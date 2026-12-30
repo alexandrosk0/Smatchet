@@ -81,7 +81,7 @@ RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -60
 
-if echo "$RAW_OUTPUT" | grep -qE "(==ERROR: AddressSanitizer:|runtime error:|UndefinedBehaviorSanitizer:|LeakSanitizer:)"; then
+if grep -qE "(==ERROR: AddressSanitizer:|runtime error:|UndefinedBehaviorSanitizer:|LeakSanitizer:)" <<<"$RAW_OUTPUT"; then
     echo >&2
     echo "FAIL: sanitizer report detected — the automation.reload-hooks race regression has re-opened." >&2
     echo "Passed: 0  Failed: 1"

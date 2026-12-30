@@ -221,6 +221,21 @@ template <typename Panes> std::vector<std::string> PaneIdsShowingView(const Pane
     return ids;
 }
 
+/// Asks every pane that shows `viewId` of tracker `backendKey` (view ids are per tracker) to take its sort from the
+/// view again on its next draw. ImGui keeps a table's own sort, so an edit of ViewDefinition::SortSpecs reaches the
+/// grid only through this request.
+template <typename Panes>
+void RequestSortReapply(Panes& panes, const std::string& backendKey, const std::string& viewId) {
+    if (viewId.empty()) {
+        return;
+    }
+    for (auto& pane : panes) {
+        if (pane.viewId == viewId && pane.backendKey == backendKey) {
+            pane.forceApplySortSpecs = true;
+        }
+    }
+}
+
 /// View-delete Undo: whether the restored view becomes the active one. The active view is the focused pane's
 /// view, so it does when the pane focused now is one that showed the deleted view (`paneIds`), even if focus
 /// moved there during the Undo window. It also does when the deleted view was the active one (`wasActive`) and
@@ -281,6 +296,9 @@ bool RebindPanesToRestoredView(Panes& panes, const std::string& focusedPaneId, c
 
 /// ::SyncWithCurrentView (SmatchetGridUiSupport.h) for changed tickets only.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
+
+/// Every pane that shows `view` of the loaded tracker applies its sort rules on its next draw.
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view);
 
 /// Loads the Views editor's draft and its text buffers from a saved view, dropping any edit in progress.
 void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);

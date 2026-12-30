@@ -269,7 +269,12 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
 | [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
 | [`release-gate-r1-r2`](shipped/release-gate-r1-r2.md) | 2026-12-25 | Plan — Release gates R1 and R2 |
+| [`release-gate-r3-upgrade-matrix`](shipped/release-gate-r3-upgrade-matrix.md) | 2026-12-26 | Release gate R3 — install each published release, create data with its own CLI, upgrade with the candidate installer, assert the data, the queue replay and the layout; uninstall; one downgrade. |
 | [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
+| [`release-gate-r6-contract-snapshots`](shipped/release-gate-r6-contract-snapshots.md) | 2026-12-26 | release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts |
+| [`linear-account-identity`](shipped/linear-account-identity.md) | 2026-12-27 | Plan — Linear writes and rows belong to their account |
+| [`release-gate-r5-differential`](shipped/release-gate-r5-differential.md) | 2026-12-28 | Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. |
+| [`release-gate-r7-soak`](shipped/release-gate-r7-soak.md) | 2026-12-28 | Plan — Release gate R7: soak the candidate |
 <!-- END auto-plan-index -->
 
 ### Notes

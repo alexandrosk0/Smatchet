@@ -7,12 +7,15 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/IAppThreading.h"
+#include "Commands/MainThreadDispatch.h" // RunOnUiThread
 
 // fan-in Phase 5: depend on the narrow IAppTicketMutations facet, not the full AppController.h.
 // The facet forward-declares the rank-3 Tracker payload types; this TU includes their full
 // definitions (below) since it constructs/derefs them and reads IssueCreateResult from the future.
 #include "Interfaces/IAppTicketMutations.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LaunchClaim.h"
 #include "LocalCacheManager.h"
@@ -21,6 +24,7 @@
 #include "IssueCreatePipeline.h" // IssueCreateResult (returned by CreateIssueAsync().get())
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerFieldValueUtils.h"
+#include "PendingActionTypes.h"
 #include "OfflineFieldConflictPolicy.h"      // SameFieldValue
 #include "Tracker/TrackerFieldPayloadPure.h" // FieldUsesAdfDocument
 #include "Ui/BulkFieldEditPure.h"
@@ -29,6 +33,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -47,13 +52,23 @@ using builtin_detail::PString;
 namespace {
 
 const char* const kWaitsForKeyMessage =
-    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+    "not sent: the account of the API key has changed or is not known yet; it waits in the offline queue";
+const char* const kWaitsForSiteMessage = "not sent: the settings name another server than this ticket's; it waits in "
+                                         "the offline queue until those settings are back";
+
+// Why a queued write waits for a change of the settings and not for the tracker; null when it does not.
+const char* HeldMessage(const PendingActionSubmitResult& result) {
+    if (result.HeldForSite) {
+        return kWaitsForSiteMessage;
+    }
+    return result.HeldForAccount ? kWaitsForKeyMessage : nullptr;
+}
 
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
 // worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
-// its API key and not for the tracker.
+// its API key or its server and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -62,11 +77,39 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         if (result.NeedsReview) {
             data["needsReview"] = true;
         }
-        if (result.HeldForAccount) {
-            data["message"] = kWaitsForKeyMessage;
+        if (const char* const held = HeldMessage(result)) {
+            data["message"] = held;
         }
     }
     return data;
+}
+
+const char* const kPaneChangedMessage =
+    "The focused pane or its tracker changed before this started, so nothing was written. Run it again in that pane.";
+
+// The pane a write that needs nothing else of the pane goes to: the one the user confirmed it for, else the focused.
+PendingActionTarget WriteTarget(const IAppTicketMutations& app, const CommandContext& ctx) {
+    return ctx.ConfirmedTarget ? *ctx.ConfirmedTarget : app.LatchPendingActionTarget();
+}
+
+// False when `now` is not the pane, or not the tracker, the user confirmed the command for. For a command that also
+// reads the focused pane's fields or issues: those would be another tracker's, so it is refused and not redirected.
+// Checked after those reads and before the first send.
+bool IsConfirmedPane(const CommandContext& ctx, const PendingActionTarget& now) {
+    const PendingActionTarget* confirmed = ctx.ConfirmedTarget.get();
+    return confirmed == nullptr ||
+           (confirmed->PaneId == now.PaneId && confirmed->BackendKey == now.BackendKey &&
+            confirmed->BackendGeneration == now.BackendGeneration && confirmed->QueuedAccount == now.QueuedAccount);
+}
+
+CommandResult PaneChangedResult() { return CommandResult::Failure(ErrorCode::ValidationError, kPaneChangedMessage); }
+
+// A field the focused pane's catalog does not have: missing, or looked up in another pane than the confirmed one.
+CommandResult FieldNotFoundResult(const IAppTicketMutations& app, const CommandContext& ctx,
+                                  const std::string& message) {
+    return IsConfirmedPane(ctx, app.LatchPendingActionTarget())
+               ? CommandResult::Failure(ErrorCode::NotFound, message, "Run fields.refresh_catalog first.")
+               : PaneChangedResult();
 }
 
 std::string PendingActionError(const PendingActionSubmitResult& result) {
@@ -98,10 +141,12 @@ static void RegisterSetFieldCommand(CommandRegistry& reg, IAppTicketMutations& a
             }
             const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(field);
             if (!fieldMeta) {
-                return CommandResult::Failure(ErrorCode::NotFound, "Field '" + field + "' not found in catalog.",
-                                              "Run fields.refresh_catalog first.");
+                return FieldNotFoundResult(app, ctx, "Field '" + field + "' not found in catalog.");
             }
             const PendingActionTarget target = app.LatchPendingActionTarget();
+            if (!IsConfirmedPane(ctx, target)) {
+                return PaneChangedResult();
+            }
             const PendingActionSubmitResult r = app.SubmitFieldEditOrQueue(target, id, *fieldMeta, {value});
             if (r.K == PendingActionSubmitResult::Kind::Failed) {
                 return CommandResult::Failure(ErrorCode::BackendError, "Field edit failed: " + PendingActionError(r),
@@ -122,10 +167,10 @@ static void RegisterSetFieldCommand(CommandRegistry& reg, IAppTicketMutations& a
 
 static void RegisterAddCommentCommand(CommandRegistry& reg, IAppTicketMutations& app) {
     Command c = MakeCommand("ticket.add_comment", "Post a plain-text comment on a ticket.",
-                            [&app](const nlohmann::json& args, const CommandContext&) {
+                            [&app](const nlohmann::json& args, const CommandContext& ctx) {
                                 const std::string id = args.value("id", std::string());
                                 const std::string body = args.value("body", std::string());
-                                const PendingActionTarget target = app.LatchPendingActionTarget();
+                                const PendingActionTarget target = WriteTarget(app, ctx);
                                 const PendingActionSubmitResult r = app.SubmitOrQueueComment(target, id, body);
                                 if (r.K == PendingActionSubmitResult::Kind::Failed) {
                                     return CommandResult::Failure(ErrorCode::BackendError,
@@ -145,7 +190,7 @@ static void RegisterAddCommentCommand(CommandRegistry& reg, IAppTicketMutations&
 static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations& app) {
     Command c = MakeCommand(
         "ticket.add_worklog", "Log time worked on a ticket.",
-        [&app](const nlohmann::json& args, const CommandContext&) {
+        [&app](const nlohmann::json& args, const CommandContext& ctx) {
             const int seconds = args.value("seconds", 0);
             // Reject a non-positive duration HERE, not at the tracker. The registry's
             // Required check only catches an omitted `seconds`; 0 (the value.value()
@@ -161,7 +206,7 @@ static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations&
             const std::string comment = args.value("comment", std::string());
             const std::string started = args.value("started", std::string());
             const std::string timeSpent = builtin_detail::FormatWorklogTimeSpent(seconds);
-            const PendingActionTarget target = app.LatchPendingActionTarget();
+            const PendingActionTarget target = WriteTarget(app, ctx);
             const PendingActionSubmitResult r =
                 app.SubmitOrQueueWorklog(target, id, timeSpent, "", "auto", comment, started);
             if (r.K == PendingActionSubmitResult::Kind::Failed) {
@@ -189,6 +234,7 @@ static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations&
         // for any path that resolves args without the validator (the BuiltinCommands_Debug
         // `lines` param sets the same belt-and-braces precedent).
         ps.MinInt = std::make_shared<long long>(1);
+        ps.MaxInt = std::make_shared<long long>(INT_MAX); // the handler reads an int
         c.Params.push_back(std::move(ps));
     }
     c.Params.push_back(PString("id", "Ticket id.", true));
@@ -208,10 +254,12 @@ static void RegisterTransitionCommand(CommandRegistry& reg, IAppTicketMutations&
             }
             const std::shared_ptr<const TrackerField> statusField = app.FindFieldSnapshotById("status");
             if (!statusField) {
-                return CommandResult::Failure(ErrorCode::NotFound, "Status field not found in catalog.",
-                                              "Run fields.refresh_catalog first.");
+                return FieldNotFoundResult(app, ctx, "Status field not found in catalog.");
             }
             const PendingActionTarget target = app.LatchPendingActionTarget();
+            if (!IsConfirmedPane(ctx, target)) {
+                return PaneChangedResult();
+            }
             const PendingActionSubmitResult r = app.SubmitFieldEditOrQueue(target, id, *statusField, {toStatus});
             if (r.K == PendingActionSubmitResult::Kind::Failed) {
                 return CommandResult::Failure(ErrorCode::BackendError, "Transition failed: " + PendingActionError(r));
@@ -241,11 +289,20 @@ static void RegisterSetFieldsCommand(CommandRegistry& reg, IAppTicketMutations& 
                         if (ctx.DryRun) {
                             return CommandResult::Success({{"wouldDo", {{"ticket", id}, {"fields", fieldsMap}}}});
                         }
+                        // Every field is looked up before the first send: a send takes a tracker round-trip, and the
+                        // catalog is the focused pane's, which may be another tracker's by then.
+                        std::unordered_map<std::string, std::shared_ptr<const TrackerField>> fieldsById;
+                        for (const auto& kv : fieldsMap.items()) {
+                            fieldsById[kv.key()] = app.FindFieldSnapshotById(kv.key());
+                        }
                         nlohmann::json results = nlohmann::json::object();
                         // One latch for the whole call: every field goes to the same pane's tracker.
                         const PendingActionTarget target = app.LatchPendingActionTarget();
+                        if (!IsConfirmedPane(ctx, target)) {
+                            return PaneChangedResult();
+                        }
                         for (const auto& kv : fieldsMap.items()) {
-                            const std::shared_ptr<const TrackerField> f = app.FindFieldSnapshotById(kv.key());
+                            const std::shared_ptr<const TrackerField>& f = fieldsById[kv.key()];
                             if (!f) {
                                 results[kv.key()]["ok"] = false;
                                 results[kv.key()]["error"] = "field not found";
@@ -496,8 +553,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
             if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
-                if (r.HeldForAccount) {
-                    entry["message"] = kWaitsForKeyMessage;
+                if (const char* const held = HeldMessage(r)) {
+                    entry["message"] = held;
                 }
                 ++t.Summary.Queued;
             } else {
@@ -660,34 +717,37 @@ std::string ValidateBulkMode(const TrackerField& field, const BulkCommandArgs& a
 
 static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutations& app,
                                         const std::shared_ptr<BulkJobLog>& jobs) {
-    Command c = MakeCommand(
-        "ticket.set_field_bulk", "Set one field to the same value on several tickets.",
-        [&app, jobs](const nlohmann::json& args, const CommandContext& ctx) {
-            BulkCommandArgs a;
-            const std::string argError = ParseBulkArgs(args, a);
-            if (!argError.empty()) {
-                return CommandResult::Failure(ErrorCode::ValidationError, argError);
-            }
-            // Held for the whole handler: the rows below read this field across many tracker round-trips, and the
-            // handle keeps its catalog generation alive while a worker replaces the catalog.
-            const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(a.FieldId);
-            if (!fieldMeta) {
-                return CommandResult::Failure(ErrorCode::NotFound, "Field '" + a.FieldId + "' not found in catalog.",
-                                              "Run fields.refresh_catalog first.");
-            }
-            const std::string modeError = ValidateBulkMode(*fieldMeta, a);
-            if (!modeError.empty()) {
-                return CommandResult::Failure(ErrorCode::ValidationError, modeError);
-            }
-            // One latch for the whole call, taken right before planning (which reads the active tickets): every row
-            // is written to that pane's tracker even if focus moves while a background run is in flight.
-            const PendingActionTarget target = app.LatchPendingActionTarget();
-            const std::vector<BulkCommandRow> rows = PlanBulkRows(app, *fieldMeta, a);
-            if (ctx.DryRun) {
-                return CommandResult::Success(BulkDryRunData(a, rows));
-            }
-            return RunBulkJob(app, ctx, target, *fieldMeta, rows, jobs);
-        });
+    Command c =
+        MakeCommand("ticket.set_field_bulk", "Set one field to the same value on several tickets.",
+                    [&app, jobs](const nlohmann::json& args, const CommandContext& ctx) {
+                        BulkCommandArgs a;
+                        const std::string argError = ParseBulkArgs(args, a);
+                        if (!argError.empty()) {
+                            return CommandResult::Failure(ErrorCode::ValidationError, argError);
+                        }
+                        // Held for the whole handler: the rows below read this field across many tracker round-trips,
+                        // and the handle keeps its catalog generation alive while a worker replaces the catalog.
+                        const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(a.FieldId);
+                        if (!fieldMeta) {
+                            return FieldNotFoundResult(app, ctx, "Field '" + a.FieldId + "' not found in catalog.");
+                        }
+                        const std::string modeError = ValidateBulkMode(*fieldMeta, a);
+                        if (!modeError.empty()) {
+                            return CommandResult::Failure(ErrorCode::ValidationError, modeError);
+                        }
+                        // One latch for the whole call, taken right before planning (which reads the active tickets):
+                        // every row is written to that pane's tracker even if focus moves while a background run is in
+                        // flight.
+                        const PendingActionTarget target = app.LatchPendingActionTarget();
+                        if (!IsConfirmedPane(ctx, target)) {
+                            return PaneChangedResult();
+                        }
+                        const std::vector<BulkCommandRow> rows = PlanBulkRows(app, *fieldMeta, a);
+                        if (ctx.DryRun) {
+                            return CommandResult::Success(BulkDryRunData(a, rows));
+                        }
+                        return RunBulkJob(app, ctx, target, *fieldMeta, rows, jobs);
+                    });
     c.Destructive = true;
     c.Idempotent = false;
     c.DryRunSupported = true;
@@ -804,16 +864,21 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
             }
             const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(job.FieldId);
             if (!fieldMeta) {
-                return CommandResult::Failure(ErrorCode::NotFound, "Field '" + job.FieldId + "' not found in catalog.",
-                                              "Run fields.refresh_catalog first.");
+                return FieldNotFoundResult(app, ctx, "Field '" + job.FieldId + "' not found in catalog.");
             }
             const PendingActionTarget target = app.LatchPendingActionTarget();
-            if (target.BackendKey != job.BackendKey) {
+            if (!IsConfirmedPane(ctx, target)) {
+                return PaneChangedResult();
+            }
+            const TrackerConfig cfg = ConfigManager::Load();
+            if (target.BackendKey != job.BackendKey &&
+                !smatchet::cache_keys::IsSameLinearSiteIdentified(cfg, job.BackendKey, target.BackendKey)) {
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");
             }
-            if (target.QueuedAccount != job.Account) { // two Linear workspaces can have the same issue keys
+            if (!smatchet::cache_keys::SameQueuedAccount(
+                    cfg, target.QueuedAccount, job.Account)) { // two Linear workspaces can have the same issue keys
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit was made with another account of this tracker.",
                                               "Switch back to that account in Preferences, then run it again.");
@@ -953,9 +1018,9 @@ void PostQueuedCreateToast(IMainThreadPoster& poster, const QueuedCreateOutcome&
 // palette shows it inline as it did before the create moved off the UI thread. The live create is STARTED here, on
 // the UI thread: CreateIssueAsync reads the focused tracker, the field catalog and the cache namespace before it
 // launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker. The
-// offline create latches the focused pane's cache namespace here for the same reason: the worker runs later, and a
-// script that dispatches ticket.create then pane.next would otherwise stamp the create with the next pane's tracker,
-// which replay (an exact key match) would send it to or never send it at all.
+// offline create latches the focused pane's cache namespace and account here for the same reason: the worker runs
+// later, and a script that dispatches ticket.create then pane.next would otherwise stamp the create with the next
+// pane's tracker, which replay (an exact key match) would send it to or never send it at all.
 CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& threading, const IssueDraft& draft,
                                       const std::string& summary, bool offline) {
     IAppTicketMutations* appPtr = &app;
@@ -968,13 +1033,16 @@ CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& t
                      projectKey.c_str(), refusal.c_str());
             return CommandResult::Failure(ErrorCode::HandlerError, refusal);
         }
-        const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
+        const PendingActionTarget target = app.LatchPendingActionTarget();
+        const std::string& backendKey = target.BackendKey;
+        IssueDraft latched = draft;
+        latched.QueuedAccount = target.QueuedAccount;
         LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker, namespace latched=%s",
                   projectKey.c_str(), backendKey.empty() ? "(none; focused at insert)" : backendKey.c_str());
-        threading.LaunchBackgroundTask([appPtr, threadingPtr, draft, summary, backendKey]() {
+        threading.LaunchBackgroundTask([appPtr, threadingPtr, latched, summary, backendKey]() {
             LOG_TRACE("ticket.create: worker queueing the offline create for project=%s namespace=%s",
-                      draft.ProjectKey.c_str(), backendKey.c_str());
-            const QueuedCreateOutcome q = QueueCreate(*appPtr, draft, backendKey);
+                      latched.ProjectKey.c_str(), backendKey.c_str());
+            const QueuedCreateOutcome q = QueueCreate(*appPtr, latched, backendKey);
             PostQueuedCreateToast(*threadingPtr, q, summary);
             LOG_TRACE("ticket.create: posted the offline-queue outcome toast (id=%lld)",
                       static_cast<long long>(q.QueueId));
@@ -997,6 +1065,22 @@ CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& t
         });
     }
     return CommandResult::Success({{"started", true}, {"offline", offline}, {"projectKey", projectKey}});
+}
+
+// Checks the pane and starts the create in one step on the UI thread, where focus moves: CreateIssueAsync reads the
+// focused pane. Only the wait for the tracker is on this thread.
+CommandResult CreateLiveInConfirmedPane(IAppTicketMutations& app, const CommandContext& ctx, const IssueDraft& draft) {
+    using Started = std::shared_future<IssueCreateResult>;
+    const std::shared_ptr<const PendingActionTarget> confirmed = ctx.ConfirmedTarget;
+    IAppTicketMutations* appPtr = &app;
+    // By value: a task the dispatcher drops at shutdown can outlive this frame.
+    const Started started = RunOnUiThread<Started>(*ctx.Threading, [appPtr, confirmed, draft]() {
+        CommandContext check;
+        check.ConfirmedTarget = confirmed;
+        return IsConfirmedPane(check, appPtr->LatchPendingActionTarget()) ? appPtr->CreateIssueAsync(draft).share()
+                                                                          : Started();
+    });
+    return started.valid() ? LiveCreateResult(WaitCreateResult(started, draft.ProjectKey)) : PaneChangedResult();
 }
 
 static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app) {
@@ -1033,10 +1117,19 @@ static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app
             }
             if (offline) {
                 LOG_TRACE("ticket.create: queueing the offline create inline (the caller waits)");
-                // The insert runs now, on the caller's thread: the focused namespace it reads is the dispatch's.
-                return QueuedCreateResult(QueueCreate(app, draft, std::string()));
+                // The insert runs now, on the caller's thread: without a confirmed pane, the focused namespace and the
+                // account it reads are the dispatch's.
+                std::string backendKey;
+                if (ctx.ConfirmedTarget) {
+                    backendKey = ctx.ConfirmedTarget->BackendKey;
+                    draft.QueuedAccount = ctx.ConfirmedTarget->QueuedAccount;
+                }
+                return QueuedCreateResult(QueueCreate(app, draft, backendKey));
             }
             LOG_TRACE("ticket.create: creating live inline (the caller waits)");
+            if (ctx.ConfirmedTarget && ctx.Threading != nullptr) {
+                return CreateLiveInConfirmedPane(app, ctx, draft);
+            }
             return LiveCreateResult(WaitCreateResult(app.CreateIssueAsync(draft).share(), projectKey));
         });
     c.Destructive = true;

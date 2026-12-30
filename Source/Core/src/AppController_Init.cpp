@@ -15,6 +15,7 @@
 // clang-format on
 #include "AppControllerImpl.h"
 #include "FileTimeSeconds.h"
+#include "LeftViewHistoryService.h"
 #include "GridContextDepsAdapter.h"
 #include "Persistence/LocalCacheDbPathPure.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
@@ -97,6 +98,7 @@
 #endif
 
 #include "AiTypes.h"
+#include "FileIo.h"
 #include "CacheBackendKeyPure.h"
 #if defined(SMATCHET_WITH_AI)
 #include "AiAssistantController.h"
@@ -222,6 +224,8 @@ void AppController::WireCoreServices() {
     if (!impl_->attachmentStaging_) {
         impl_->attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
             ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
+        impl_->attachmentStaging_->SetOwner(smatchet::persistence::CacheFileOwnerId(
+            localCacheDbPath_, smatchet::fileio::PathToUtf8(ConfigManager::GetUserDataDirectory())));
         impl_->attachmentStaging_->SetReferencedIdsProvider(
             [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
     }
@@ -291,14 +295,15 @@ void AppController::PlanLocalCacheLocation_(const std::string& dbPath) {
     }
     smatchet::persistence::LocalCacheDbPathInputs inputs;
     inputs.Configured = dbPath;
-    inputs.UserDataDir = ConfigManager::GetUserDataDirectory();
+    // SQLite opens its files by UTF-8 name, and these folders can be in the active code page on Windows (#3020).
+    inputs.UserDataDir = smatchet::fileio::PathToUtf8(ConfigManager::GetUserDataDirectory());
     std::error_code cwdError;
     const ghc::filesystem::path cwd = ghc::filesystem::current_path(cwdError);
     if (!cwdError) {
         inputs.Cwd = cwd.string();
     }
-    inputs.RuntimeAssetDir = ConfigManager::GetRuntimeAssetDirectory();
-    inputs.SharedUserDataDir = ConfigManager::GetPlatformSharedUserDataDirectory();
+    inputs.RuntimeAssetDir = smatchet::fileio::PathToUtf8(ConfigManager::GetRuntimeAssetDirectory());
+    inputs.SharedUserDataDir = smatchet::fileio::PathToUtf8(ConfigManager::GetPlatformSharedUserDataDirectory());
     inputs.AllowLegacyImport = legacyCacheImportEnabled_;
     const smatchet::persistence::LocalCacheDbPathPlan plan = smatchet::persistence::PlanLocalCacheDbPath(inputs);
     localCacheDbPath_ = plan.Target;
@@ -470,6 +475,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     // Re-stamp the cache namespace with the RESOLVED tracker — an env fixture hook above may
     // have overridden the configured type (multi-grid Slice 1b).
     ctx.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
     std::atomic_store(&ctx.Backend, std::shared_ptr<ITrackerBackend>(backendFactory_->Create(activeTracker, cfg)));
     if (!ctx.Backend) {
         LOG_ERROR("AppController: tracker backend factory returned null for type '%s'.", activeTracker.c_str());
@@ -496,7 +502,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     StartupCacheOpenRequest openRequest;
     openRequest.TargetPath = localCacheDbPath_;
     openRequest.LegacyCandidates = legacyCacheCandidates_;
-    openRequest.FocusedCacheKey = ctx.CacheBackendKeyCopy();
+    openRequest.FocusedCacheKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, ctx.CacheBackendKeyCopy());
     openRequest.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
     openRequest.ActiveTrackerType = activeTrackerType;
     LaunchStartupCacheOpen_(std::move(openRequest));

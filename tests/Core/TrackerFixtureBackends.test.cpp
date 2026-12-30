@@ -105,6 +105,7 @@ TEST_CASE("Fixture factory: serves its own backend type whatever type is request
     std::unique_ptr<ITrackerBackend> fromLinear = linear->Create("Linear", cfg);
     REQUIRE(fromLinear);
     CHECK(fromLinear->Connectivity().GetTrackerType() == "Linear");
+    CHECK(fromLinear->Connectivity().ProbeReachability(cfg).Account.WorkspaceUrlName == "acme");
 
     std::unique_ptr<ITrackerBackendFactory> plane = smatchet::plane::MakePlaneFixtureBackendFactory(path);
     REQUIRE(plane);

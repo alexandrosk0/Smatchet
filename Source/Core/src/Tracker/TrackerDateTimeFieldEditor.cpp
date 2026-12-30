@@ -816,11 +816,14 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
         return;
     }
 
+    // The picker works on the value it opened on, whatever a refresh puts in the cell meanwhile: only a change the user
+    // made to that value is an edit (#3361). `queue` reads it from `state`, so it runs before ClearEditing.
+    const std::string& openedValue = state.EditInitialValue;
     const bool editJustStarted = state.EditJustStarted;
     if (editJustStarted) {
-        TrackerDateTimePure::InitDatePickerWorking(currentValue, isDateOnly, session.Working, session.ViewYear,
+        TrackerDateTimePure::InitDatePickerWorking(openedValue, isDateOnly, session.Working, session.ViewYear,
                                                    session.ViewMonth, session.ForceTextMode);
-        ResetTypedRows(currentValue, session.Working);
+        ResetTypedRows(openedValue, session.Working);
         if (SmatchetTouchEdit::TouchBuild()) {
             // Touch: anchoring the picker at the touch point pins it to a screen edge and can clip the
             // Apply / Clear / Cancel footer off-screen (phone trap). Center it on the display instead.
@@ -849,7 +852,7 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
 
         PickerAction action =
             DrawCalendarPicker(session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, isDateOnly,
-                               currentValue, state.EditBuffer, sizeof(state.EditBuffer),
+                               openedValue, state.EditBuffer, sizeof(state.EditBuffer),
                                InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&state));
 
         const bool applyPressed = (action == PickerAction::Apply);
@@ -862,7 +865,7 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
         // (lifted byte-identical; tests/Core/TrackerDateTimePure.test.cpp pins it).
         if (applyPressed || clearPressed) {
             const TrackerDateTimePure::DateTimeCommitPlan plan = TrackerDateTimePure::PlanDateTimeCommit(
-                applyPressed, clearPressed, isDateOnly, session.Working, currentValue);
+                applyPressed, clearPressed, isDateOnly, session.Working, openedValue);
             if (plan.Queue) {
                 queue(plan.Values);
             }

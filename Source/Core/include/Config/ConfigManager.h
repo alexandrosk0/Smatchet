@@ -22,6 +22,7 @@
 
 #include "AiTypes.h"
 #include "KeybindingsConfig.h"
+#include "LinearAccount.h"
 #include "TunableLimits.h"
 #include "LuaScriptConsent.h" // LuaScriptApproval — pure, nlohmann-free (keeps this header light)
 #include "SmatchetDefaults.h"
@@ -139,6 +140,9 @@ struct TrackerConfig {
     std::string LinearTeamId;                                     // Linear team UUID
     std::string LinearTeamKey;                                    // Linear team key, e.g. "ENG"
     std::string LinearWorkspaceUrl;                               // optional workspace URL / display hint
+    // Whose Linear keys are whose, the one used last at the end. Only ConfigManager::RememberLinearAccount changes the
+    // saved list; a whole save leaves it alone.
+    std::vector<smatchet::linear_account::LinearAccount> LinearAccounts;
 
     // "Log a Bug" reporter (docs/plans/shipped/log-a-bug-github.md). Bug + (phase-2)
     // crash reports go to ONE fixed dev GitHub repo, independent of the active
@@ -178,6 +182,9 @@ struct TrackerConfig {
     // When true (default), single click on a grid cell starts editing. False requires double-click.
     // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
+    // What a number with no unit means in a time field ("90"): minutes (false, Jira's default) or hours.
+    // Exposed in Preferences -> Editing -> Time estimates.
+    bool BareDurationIsHours = false;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
     // Exposed in Preferences -> Editing -> Grid behaviour.
@@ -1011,6 +1018,16 @@ class ConfigManager {
     /// is unsequenced against the other writers and can revert a snapshot that lands in between.
     /// Returns false when this call's own write failed (#2641).
     static bool UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+    /// Add an identified Linear key to the settings (TrackerConfig::LinearAccounts), in place of an older entry of the
+    /// same key. Later loads give it even when the write failed; then it is written with the next one, and this returns
+    /// false. Blocking: never call it on the UI thread.
+    static bool RememberLinearAccount(const smatchet::linear_account::LinearAccount& account);
+    /// Linear works with this key but does not name its account: drop the entry an older version's settings gave it, so
+    /// that the key gets a cache key of its own and its writes can be sent. An identified entry stays. Blocking.
+    static void ForgetUnnamedLinearKey(const std::string& keyHash, const std::string& host);
+    /// UI thread, every frame: give the live config the accounts identified since the start. No file access. Returns
+    /// true when that changed `live`.
+    static bool AdoptLinearAccounts(TrackerConfig& live);
     /// When a key written by `SetConfigKey` takes effect in the running application.
     enum class KeyEffect {
         Live,     ///< The caller also updates the UI's live config, through `ApplyKeyWrite`.
@@ -1136,8 +1153,15 @@ class ConfigManager {
     static bool JsonToInt(const nlohmann::json& v, int& out);
 
     static const char* GetDefaultImGuiDockLayoutIni();
-    static bool WriteDefaultImGuiSettingsFile();
-    static void EnsureDefaultImGuiSettingsFile();
+    /// The default layout with the panel and the primary side bar on the sides `cfg` asks for (PanelDockSide,
+    /// PrimarySideBarOnRight). The dock node ids are the same in every arrangement; the default sides give
+    /// GetDefaultImGuiDockLayoutIni() itself.
+    static std::string DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg);
+    static bool WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    static void EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    /// Loads the config and makes GetImGuiSettingsPath() ready for ImGui: the default layout is written when the file
+    /// is missing or from an older kCurrentLayoutSchemaVersion. Every boot path calls it before it sets io.IniFilename.
+    static void PrepareImGuiSettingsForBoot();
 
     /** Normalize config tracker string to a stable backend bucket key (`Jira` or `Plane`). */
     static std::string NormalizeViewsBackendKey(const std::string& trackerType);

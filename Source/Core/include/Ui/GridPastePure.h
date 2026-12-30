@@ -5,8 +5,9 @@
 // cell's field, or that it means nothing there (the cell is then skipped and counted, never written as raw text).
 // No ImGui, cpr or SQLite includes.
 
+#include "CachedTicketTypes.h"
 #include "Tracker/TrackerFieldSchema.h"
-#include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate
+#include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate, BareNumberUnit
 
 #include <string>
 #include <vector>
@@ -20,6 +21,11 @@ struct PasteValueInput {
     std::string Text;    ///< the pasted text
     std::string Exact;   ///< the stored date behind Text, when this app copied it (CopyRecord); empty otherwise
     std::string Current; ///< the cell's stored value: a date-only paste keeps a date-time's time of day
+    /// What a duration with no unit means: the user's setting (BareUnitFromSetting).
+    TrackerParseExplain::BareNumberUnit BareUnit;
+
+    /// The unit has no default: a caller that forgot the setting would write 2 minutes for 2 hours.
+    explicit PasteValueInput(TrackerParseExplain::BareNumberUnit bareUnit) : BareUnit(bareUnit) {}
 };
 
 /// The last grid copy. A date column is copied in its display form ("-2w", "Jan 5 '26"), which does not say the stored
@@ -62,13 +68,26 @@ enum class ClearVerdict {
     NotClearable, ///< read-only, rich text, or a kind no grid editor empties
 };
 
-/// The verdict for `field`, and when Clearable the values its editor queues for "no value".
-ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out);
+/// The verdict for `field`, and when Clearable the values its editor queues for "no value". `requiredOnType`: the
+/// issue's own type requires the field (IsRequiredOnType).
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out, bool requiredOnType = false);
+
+/// The create-meta entry of `ticket`'s project and issue type (a cell holds the type's name or its id); null when the
+/// tracker sent none.
+const TrackerIssueTypeCreateMeta* IssueTypeMetaOf(const std::vector<TrackerIssueTypeCreateMeta>& meta,
+                                                  const CachedTicket& ticket);
+
+/// Jira says per project and issue type which fields must hold a value, not on the field itself. Null `meta`: false.
+bool IsRequiredOnType(const TrackerIssueTypeCreateMeta* meta, const std::string& fieldId);
 
 /// True when an undo can write `shown`, the cell's value now, back after a clear: a date (stored form), a free value,
 /// labels, or a choice whose entries are all in the option list. False for a lazily filled list (users) and a
 /// cascading select, whose displayed text is not what the tracker takes.
 bool CanRestore(const TrackerField& field, const std::string& shown);
+
+/// True when `shown`, the text a cell of a choice field displays, names two options or more (two people with one
+/// display name): it then does not say which one the cell holds, so no write and no comparison may resolve it to an id.
+bool IsAmbiguousChoice(const TrackerField& field, const std::string& shown);
 
 } // namespace paste
 } // namespace grid

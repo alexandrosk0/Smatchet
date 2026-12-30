@@ -27,6 +27,7 @@
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/ActionKeysPure.h"
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -129,25 +130,22 @@ bool EscapeIsTheGrids(const GridPane& pane) {
 // Pillar 2 — fetch the thread on a worker, format+store on the UI-thread post-back. Mirrors
 // the comments modal's worker pattern (capture by value; AppController& and the UiDrawSession
 // outlive the app). FetchIssueComments latches the FOCUSED backend and
-// UpdateCachedCommentsFromThread writes into the FOCUSED snapshot, so the kick-time pane must
-// still be the focused pane — with the SAME backend — when the post-back runs: callers only
-// kick from the focused pane (pane.focused mirrors d.focusedPaneId), and the post-back
-// re-checks BOTH the focused pane id AND that pane's live backendKey against the captured
-// values, so a mid-flight focus switch or a same-pane backend swap drops the result instead
-// of writing a same-keyed row in a DIFFERENT backend's pane (issue ids are only unique
-// within one backend, so an unguarded write could cross-contaminate). A dropped id stays in
-// the pane's kicked set; the pane's next (backendKey, revision) pair clears it and re-arms
-// one fetch. Accepted residual (same class the comments modal accepts):
+// UpdateCachedCommentsFromThread writes into the FOCUSED snapshot, so callers only kick from the
+// focused pane (pane.focused mirrors d.focusedPaneId), and the post-back drops the result when
+// focus moved, or when that pane's cache key by then names another tracker, site or Linear user:
+// issue ids are only unique within one site, and one user's answer is not another's to keep. A
+// dropped id stays in the pane's kicked set; the pane's next (backendKey, revision) pair clears it
+// and re-arms one fetch. Accepted residual (same class the comments modal accepts):
 // a focus flip AWAY AND BACK inside the worker's flight window can still latch the other
 // backend for the fetch itself — needs a backend-pinned fetch API to close fully.
 void KickCommentsTooltipFetch(AppController& app, UiDrawSession& d, const std::string& paneId,
-                              const std::string& backendKey, const std::string& issueId) {
+                              const std::string& paneCacheKey, const std::string& issueId) {
     AppController* appPtr = &app;
     UiDrawSession* dPtr = &d;
     const std::string capturedPaneId = paneId;
-    const std::string capturedBackendKey = backendKey;
+    const std::string capturedCacheKey = paneCacheKey;
     const std::string capturedIssueId = issueId;
-    app.LaunchBackgroundTask([appPtr, dPtr, capturedPaneId, capturedBackendKey, capturedIssueId]() {
+    app.LaunchBackgroundTask([appPtr, dPtr, capturedPaneId, capturedCacheKey, capturedIssueId]() {
         std::vector<TrackerIssueComment> comments;
         std::string err;
         bool ok = false;
@@ -156,19 +154,11 @@ void KickCommentsTooltipFetch(AppController& app, UiDrawSession& d, const std::s
             return; // id stays in the kicked set — no retry until the pane's next snapshot
         }
         appPtr->PostToMainThread(
-            [appPtr, dPtr, capturedPaneId, capturedBackendKey, capturedIssueId, comments = std::move(comments)]() {
+            [appPtr, dPtr, capturedPaneId, capturedCacheKey, capturedIssueId, comments = std::move(comments)]() {
                 if (dPtr->focusedPaneId != capturedPaneId) {
                     return; // focus moved mid-flight — don't write into a different pane's snapshot
                 }
-                for (const GridPane& p : dPtr->gridPanes) {
-                    if (p.id == capturedPaneId) {
-                        if (p.backendKey != capturedBackendKey) {
-                            return; // pane swapped backend mid-flight — result belongs to the old one
-                        }
-                        break;
-                    }
-                }
-                appPtr->UpdateCachedCommentsFromThread(capturedIssueId, comments);
+                appPtr->UpdateCachedCommentsFromThread(capturedCacheKey, capturedIssueId, comments);
             });
     });
 }
@@ -514,7 +504,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
                 }
                 // A cached count of "0" already proves the thread is empty — no fetch to run.
                 if (currentValue != "0" && pane.CommentsTooltipFetchKicked.insert(ticket.id).second) {
-                    KickCommentsTooltipFetch(app, d, pane.id, pane.backendKey, ticket.id);
+                    KickCommentsTooltipFetch(app, d, pane.id, ctx.cacheBackendKey, ticket.id);
                 }
             }
             RenderCommentsCellTooltip(commentBlob);
@@ -731,10 +721,12 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
     // a grid click, or the mouse-down changes the selection before the menu item (which fires on release) can read it
     // — "Set <Field> for N rows..." vanished under the cursor. A popup opened from this window counts as its child
     // under ImGui's popup hierarchy, so NoPopupHierarchy is required for the hovered-popup case to fail this test.
+    // The rect is clipped to the column's visible area: the part of a cell scrolled under the frozen key column, the
+    // header row or the scrollbar must not take a press that belongs to them.
     const bool hovering =
         ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseHoveringRect(hitMin, hitMax, false);
+        ImGui::IsMouseHoveringRect(hitMin, hitMax);
     const bool mouseClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
     if (hovering && mouseClick && sel.Contains(rowIdx, colIdx)) {
@@ -814,10 +806,9 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
-    const bool readOnlyMode = ctx.readOnlyMode;
 
     // The new-issue draft is session-level state (one draft) — focused pane only.
-    if (!readOnlyMode && ctx.pane.focused) {
+    if (smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode) && ctx.pane.focused) {
         SMATCHET_UI_PERF_SCOPE("activeProject:grid.newIssue");
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {

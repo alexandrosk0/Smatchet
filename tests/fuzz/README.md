@@ -45,7 +45,7 @@ ctest --preset ninja-fuzzer-linux                # -runs=0 smoke (loads seeds, e
 | `fuzz_ai_ndjson` | `AiNdjsonParser::Feed` (NDJSON stream) | E2b PR 2b (#1301) |
 | `fuzz_github_map` | `smatchet::github::Map*JsonToCachedTicket` + GraphQL→REST adapters | E2c PR 3 (#1627) |
 | `fuzz_plane_map` | `smatchet::plane::MapPlaneWorkItem*ToCachedTicket` + pagination/query | E2c PR 3 (#1627) |
-| `fuzz_linear_map` | `smatchet::linear::MapLinearIssueNode(s)ToCachedTicket` | E2c PR 3 (#1627) |
+| `fuzz_linear_map` | `smatchet::linear::MapLinearIssueNode(s)ToCachedTicket`, `FieldChangesFromLinearIssue`, `ActivityFromLinearIssue` | E2c PR 3 (#1627) |
 | `fuzz_jql_escape` | `tracker_jql::QuoteLiteral` (JQL-injection escaper) | monkey Layer 3 (#1637) |
 | `fuzz_ai_error_redact` | `smatchet::ai::pure::RedactProviderErrorBody` (secret redaction) | monkey Layer 3 (#1637) |
 | `fuzz_ai_endpoint_sanitize` | `SanitizeAiEndpointUrl` / `ExtractUrlHost` (config-write SSRF) | monkey Layer 3 (#1637) |
@@ -90,6 +90,13 @@ it now goes through `ParseJsonIntFieldLoose`, and
 `corpus/jira_map/comment_total_out_of_range` keeps it fixed (#2363).
 Read a tracker-sent number with the range-checked `ParseJsonInt*Loose` helpers, never
 `value(key, int)` or an unguarded `get<int>()`.
+
+## MCP requests
+
+The MCP server's request handling needs a live `AppController`, so it has no driver here. It is mutated by
+`tests/Plugins/Mcp/McpRequestFuzz.posix.test.cpp` in `SmatchetCommandsTests` instead: raw HTTP requests through the
+server's real routes, in memory, from a fixed seed. That run is not coverage-guided; the file's header shows how to
+start a longer one.
 
 ## Adding a driver
 

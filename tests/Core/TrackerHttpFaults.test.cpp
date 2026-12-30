@@ -91,6 +91,18 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
         CHECK(r.error().HttpStatus == 403);
         CHECK(r.error().Detail.find("thing fetch") == 0);
     }
+    SUBCASE("a 403 with no requests left is GitHub's primary limit, not an auth failure (#3008)") {
+        fx.ScriptRaw("/thing", 403, "{}", "application/json", "GET", {{"X-RateLimit-Remaining", "0"}});
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::RateLimited);
+    }
+    SUBCASE("a 403 with requests left stays Auth") {
+        fx.ScriptRaw("/thing", 403, "{}", "application/json", "GET", {{"X-RateLimit-Remaining", "10"}});
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+    }
     SUBCASE("a plain 403 stays Auth") {
         fx.ScriptStatus("/thing", 403);
         const auto r = fetch(Url(fx, "/thing"));
@@ -195,12 +207,13 @@ TEST_CASE("A reply cut off inside its body is a connection error, never a succes
 }
 
 TEST_CASE("A cancel ends a read that is still waiting for its answer, and never a write (#2919)") {
-    JiraCatalogHttpFixture fx;
-    const TrackerConfig cfg = fx.Config();
     std::atomic<bool> arrived{false};
     std::promise<void> release;
     const std::shared_future<void> released = release.get_future().share();
     std::chrono::milliseconds serverWait(20000);
+    // After what its handler uses: a cancelled read returns while the handler still waits, and ~fx joins it.
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
     const auto cancelled = [&arrived]() { return arrived.load(); };
     const auto slow = [&](const httplib::Request&) {
         arrived = true;

@@ -53,7 +53,7 @@ bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEma
         return false;
     }
     if (authorEmailOrLogin.empty()) {
-        outError = "empty git author";
+        outError = "No GitHub user (email unknown).";
         return false;
     }
     const int capped = maxN > 0 ? maxN : 1;

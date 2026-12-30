@@ -1330,6 +1330,8 @@ class FakeTrackerClient : public ITrackerBackend,
         reachabilityResult_.Kind = kind;
         reachabilityResult_.Diagnostic = diagnostic;
     }
+    /// The account a reachability check names (a Linear key's workspace and user).
+    void SetReachabilityAccount(TrackerAccountIdentity account) { reachabilityResult_.Account = std::move(account); }
 
     // Collaboration scripting (new methods for S3)
     std::size_t FetchFieldCatalogCalls() const { return fetchFieldCatalogCalls_; }
@@ -1451,7 +1453,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // Network switch (Quality Pillar 6 offline-first harness)
     FakeNetworkSwitch* network_ = nullptr;
-    bool collaborationEnabled_ = false;
+    std::atomic<bool> collaborationEnabled_{false};
 
     std::string trackerType_ = "fake";
 
@@ -1642,7 +1644,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::mutex updateIssueFieldsHoldMutex_;
     std::shared_future<void> updateIssueFieldsHold_;
     bool supportsWorklog_ = true;
-    bool supportsWatch_ = true;
+    std::atomic<bool> supportsWatch_{true};
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

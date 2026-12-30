@@ -1,4 +1,6 @@
 name: Perf full-suite
+# The title is how release-gate.py recognises a release soak while it is still running.
+run-name: ${{ inputs.soak == 'release' && 'Perf full-suite [release soak]' || 'Perf full-suite' }}
 
 # Slice 4 of docs/plans/shipped/pillar-1-2-perf-review-system.md. Scheduled weekday-
 # morning run of all 14 production scenarios against ci-windows-latest
@@ -23,6 +25,11 @@ on:
           human reviews + merges. Default false = normal scheduled full-suite run.
         type: boolean
         default: false
+      soak:
+        description: 'Size of the run. `release` is the release soak: sizes come from scripts/publish/release-gate.json and the proof job checks them (release gate R7).'
+        type: choice
+        options: [nightly, release]
+        default: nightly
 
 # Least-privilege default (ci-workflows-05): the workflow-level token is read-only
 # so any future job added here is read-only unless it opts in. The single perf-full
@@ -46,7 +53,11 @@ jobs:
   perf-full:
     name: Perf full-suite (windows-2022)
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Release soak: three passes of every scenario instead of one (about 4 more minutes).
+    timeout-minutes: 75
+    outputs:
+      passes: ${{ steps.perf.outputs.passes }}
+      scenarios: ${{ steps.perf.outputs.scenarios }}
     # Elevated per-job (ci-workflows-05): this job pushes baseline-bump branches
     # (contents) and opens regression / scenario-failure issues (issues); the
     # baseline-recapture path opens a PR (pull-requests). The workflow-level
@@ -75,7 +86,7 @@ jobs:
           # contains only the subbuild CMakeCache, not the downloaded sources — so
           # every perf-full run cold-fetched all deps. Aligned with build-and-test.yml.
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -210,10 +221,30 @@ jobs:
             echo "::notice title=perf-full scope::Skipped ${#skipped[@]} discovered scenario(s) with no committed ci-windows-latest baseline (not perf-runnable via scenario.run --spawn): ${skipped[*]}"
           fi
 
-      - name: Run full suite + compare against baselines
-        id: perf
+      # A release soak gates on the median of several passes; a baseline recapture is a
+      # different run and cannot carry the soak's title.
+      - name: Release soak sizes (scripts/publish/release-gate.json)
+        id: soak
+        if: inputs.soak == 'release'
         shell: bash
         env:
+          RECAPTURE: ${{ inputs.recapture_baselines }}
+        run: |
+          set -euo pipefail
+          if [ "$RECAPTURE" = "true" ]; then
+            echo "::error::soak=release cannot be combined with recapture_baselines."
+            exit 1
+          fi
+          python scripts/publish/soak-profile.py request --workflow perf-full.yml | tee -a "$GITHUB_OUTPUT"
+
+      - name: Run full suite + compare against baselines
+        id: perf
+        # Below the job's bound: a hang fails this step instead of cancelling the job.
+        timeout-minutes: 40
+        shell: bash
+        env:
+          # Passes per scenario: 1 on the schedule, the manifest's count for a release soak.
+          PERF_PASSES: ${{ steps.soak.outputs.passes || '1' }}
           # Route the hidden-window GL context through Mesa llvmpipe — the
           # --spawn child inherits this step env via CreateProcessA.
           GALLIUM_DRIVER: llvmpipe
@@ -227,12 +258,39 @@ jobs:
           regression_count=0
           run_failure_count=0
           improvement_count=0
+          measured_scenarios=0
           declare -a improved=()
+          if ! [[ "$PERF_PASSES" =~ ^[1-9]$ ]]; then
+            echo "::error::PERF_PASSES must be 1..9, got '${PERF_PASSES}'." >&2
+            exit 1
+          fi
           while IFS= read -r scen; do
             [ -z "$scen" ] && continue
             echo "::group::Scenario $scen"
-            result=$(bash scripts/dev/perf-run.sh "$scen" 2>&1 | tail -1 || true)
-            if [ ! -f "$result" ]; then
+            # PERF_PASSES independent runs, gated on their median (perf-median.py picks the
+            # run with the median umbrella p99). Every pass must produce a snapshot: a
+            # scenario measured fewer times than asked is a run failure, not a smaller sample.
+            pass_runs=()
+            for pass in $(seq 1 "$PERF_PASSES"); do
+              r=$(bash scripts/dev/perf-run.sh "$scen" 2>&1 | tail -1 || true)
+              if [ ! -f "$r" ]; then
+                echo "FAIL: $scen pass $pass of $PERF_PASSES did not produce a snapshot ($r)" >&2
+                break
+              fi
+              pass_runs+=("$r")
+            done
+            result=""
+            if [ "${#pass_runs[@]}" -eq "$PERF_PASSES" ]; then
+              if [ "$PERF_PASSES" -eq 1 ]; then
+                result="${pass_runs[0]}"
+              else
+                result=$(python scripts/dev/perf-median.py "${pass_runs[@]}" | tail -1 || true)
+              fi
+            fi
+            if [ -n "$result" ] && [ -f "$result" ]; then
+              measured_scenarios=$((measured_scenarios + 1))
+            fi
+            if [ -z "$result" ] || [ ! -f "$result" ]; then
               # Plumbing failure tracked separately from regressions; gate
               # blocks hard regardless of any future override label. Mirrors
               # the Slice 3 fix on perf-pr-fast.yml. (CodeRabbit PR #324 #1.)
@@ -328,6 +386,10 @@ jobs:
           echo "regression_count=$regression_count" >> "$GITHUB_OUTPUT"
           echo "run_failure_count=$run_failure_count" >> "$GITHUB_OUTPUT"
           echo "improvement_count=$improvement_count" >> "$GITHUB_OUTPUT"
+          # What the release soak's proof job checks: every scenario below was measured
+          # PERF_PASSES times.
+          echo "passes=$PERF_PASSES" >> "$GITHUB_OUTPUT"
+          echo "scenarios=$measured_scenarios" >> "$GITHUB_OUTPUT"
           printf '%s\n' "${improved[@]}" > /tmp/improved.txt
           set -e
           cat /tmp/perf-report.md
@@ -363,7 +425,10 @@ jobs:
       # visible-cue red must not swallow a perf-regression issue / baseline bump
       # (the implicit success() would skip them once any earlier step fails).
       - name: Open regression issue
-        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 && github.ref == 'refs/heads/develop' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -393,7 +458,10 @@ jobs:
           fi
 
       - name: Open scenario-run-failure issue
-        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 && github.ref == 'refs/heads/develop' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -526,3 +594,29 @@ jobs:
             echo "::error::perf-full: regressions=${REGRESSIONS:-not reported} run failures=${RUN_FAILURES:-not reported}. See the job summary for the per-scenario table."
             exit 1
           fi
+
+  # The release gate accepts a run of this lane as the release soak only when this job passed
+  # (scripts/publish/release-gate.json, `soak.proof_job`). It fails unless the lane measured at
+  # least the manifest's minimum, so a run that was started as a soak but ran short proves
+  # nothing. Skipped on every other run, and when the lane job did not succeed.
+  soak-proof:
+    name: Release soak proof (perf)
+    needs: perf-full
+    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The run reached release size
+        shell: bash
+        env:
+          PASSES: ${{ needs.perf-full.outputs.passes }}
+          SCENARIOS: ${{ needs.perf-full.outputs.scenarios }}
+        run: |
+          python3 scripts/publish/soak-profile.py verify --workflow perf-full.yml \
+            --measured "passes=${PASSES}" \
+            --measured "scenarios=${SCENARIOS}"

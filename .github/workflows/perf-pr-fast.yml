@@ -204,7 +204,7 @@ jobs:
           # every perf run cold-fetched all deps. Now aligned with build-and-test.yml
           # so the main build's warm cache is restored here too.
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -489,8 +489,10 @@ jobs:
           # 1. Always: full table to the run's Step Summary.
           cat /tmp/perf-report.md >> "$GITHUB_STEP_SUMMARY"
           # 2. Find a prior marker comment (update target), if any.
-          existing_id=$(gh api "repos/${{ github.repository }}/issues/${PR}/comments" --paginate \
-            -q ".[] | select(.body | startswith(\"$MARKER\")) | .id" | head -1) || existing_id=""
+          # Not `| head -1`: with two of them, gh could die of SIGPIPE and the id would be lost.
+          existing_ids=$(gh api "repos/${{ github.repository }}/issues/${PR}/comments" --paginate \
+            -q ".[] | select(.body | startswith(\"$MARKER\")) | .id") || existing_ids=""
+          existing_id="${existing_ids%%$'\n'*}"
           # MISSING_COUNT is intentionally EXCLUDED — a pure missing-baseline
           # run must not post a PR comment (see policy note above). It still
           # reaches the step summary + Gate-decision ::notice::.
@@ -533,7 +535,7 @@ jobs:
           # coverage-gate.yml's live `gh pr view` query. (postmortems.md 2026-06-07.)
           override="false"
           labels="$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name' 2>/dev/null | tr '\n' ',' || echo "")"
-          if echo ",$labels," | grep -q ',perf-out-of-band,'; then
+          if grep -q ',perf-out-of-band,' <<<",$labels,"; then
             override="true"
           fi
           if [ "$MISSING_COUNT" -gt 0 ]; then

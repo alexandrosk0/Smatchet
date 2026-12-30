@@ -109,6 +109,20 @@ void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile) {
     }
 }
 
+void FlushPanesSave(UiDrawSession& d, bool viewsFromUnreadableFile) {
+    if (!d.gridPanesLoaded || !d.gridPanesDirty) {
+        return;
+    }
+    d.gridPanesDirty = false;
+    try {
+        PersistPanes(d, viewsFromUnreadableFile);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("GridPaneWindows: panes save at exit failed: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("GridPaneWindows: panes save at exit failed (unknown exception)");
+    }
+}
+
 namespace {
 
 /// A pane the link gesture opened shows, before its first answer and while offline, only the cached rows of the
@@ -516,32 +530,26 @@ void SmatchetUI::pumpGridFieldEditsOncePerFrame(AppController& app, UiDrawSessio
 // Consume-once drain of the {paneId, kind} deferred pane-action latch. Both hosts call this
 // after their draw: the desktop pane loop (once the focus/view switch has landed, so the
 // action targets the clicked pane's context) and the mobile embedded grid. A request whose
-// pane did not gain focus is dropped, never replayed — and the latch is always cleared, so a
-// mobile-latched action can never surface stale on a later desktop frame.
+// pane did not gain focus is dropped, never replayed. The latch is cleared at once, or
+// after the few frames a query edit waits for its pane's focus switch, so a mobile-latched action
+// can never surface stale on a later desktop frame.
 void SmatchetUI::drainPaneDeferredActions(AppController& app, UiDrawSession& d) {
     if (!d.paneDeferredActionPaneId.empty()) {
-        // A search commit also accepts THIS frame's focus report, not just the adopted
-        // focusedPaneId. Focus adoption is debounced across two frames (the cross-backend
-        // ping-pong guard), so on the first frame of a switch focusedPaneId still names the
-        // previous pane — and the guard would drop a commit the user typed into the pane
-        // that now holds focus, since the latch is cleared unconditionally below. The other
-        // kinds keep the stricter guard: they read the ACTIVE VIEW, which only the adopted
-        // switch updates, whereas a search commit is fully pane-scoped (it takes its target
-        // pane by reference, and the query path activates that pane's own view itself).
-        // A facet chip edit is pane-scoped the same way: it carries the view and the query it was computed from,
-        // and applyGridFacetEdit activates that pane's view itself and drops the edit when either has changed. It
-        // waits (a few frames at most) for the focus adoption to land: a one-click edit (a chip's cross) on an
-        // unfocused pane of another backend would otherwise look for that pane's view in the still-focused
-        // backend's view store and be refused.
+        // The edits of a pane's query (search box, facet chips) also accept THIS frame's focus report, not just the
+        // adopted focusedPaneId: focus adoption is debounced across two frames (the cross-backend ping-pong guard),
+        // and the user acted in the pane that has the keyboard. They then wait, a few frames at most, for the
+        // adoption to land: a sync goes to the focused pane's context, so an earlier apply would run the query in the
+        // pane being left, and a pane of another backend would look for its view in the wrong store. The other kinds
+        // keep the stricter guard: they act on the active view, whichever pane that is.
         const bool isSearchCommit = d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
         const bool isFacetApply = d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::GridFacetApply;
         const bool isSearchRevert = d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::GridSearchRevert;
         const bool paneScoped = isSearchCommit || isFacetApply || isSearchRevert;
         const bool adopted = d.paneDeferredActionPaneId == d.focusedPaneId;
         const bool paneHasFocus = adopted || (paneScoped && d.paneDeferredActionPaneId == d.paneWindowFocusedThisFrame);
-        constexpr int kFacetFocusWaitFrames = 8;
-        if (isFacetApply && paneHasFocus && !adopted && d.paneDeferredFacetWaitFrames < kFacetFocusWaitFrames) {
-            ++d.paneDeferredFacetWaitFrames;
+        constexpr int kFocusWaitFrames = 8;
+        if (paneHasFocus && !adopted && d.paneDeferredWaitFrames < kFocusWaitFrames) {
+            ++d.paneDeferredWaitFrames;
             return;
         }
         if (paneHasFocus) {
@@ -584,7 +592,7 @@ void SmatchetUI::drainPaneDeferredActions(AppController& app, UiDrawSession& d) 
         d.paneDeferredSearchText.clear();
         d.paneDeferredFacetSource.clear();
         d.paneDeferredFacetViewId.clear();
-        d.paneDeferredFacetWaitFrames = 0;
+        d.paneDeferredWaitFrames = 0;
     }
 }
 
@@ -684,6 +692,12 @@ void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession
                 // clears the stamp again if this kick fails).
                 app.RecordPaneSyncKick(pane.id, adoptedViewJql);
             }
+        } else if (active != nullptr && active->Id == pane.viewId && app.PaneRanAnotherQuery(pane.id, adoptedViewJql)) {
+            // Two panes on one view: its query was changed in the other pane, so the view needs no activation but this
+            // pane's rows still answer the old query (#3149). The editor buffers stay: they belong to the view.
+            d.cfg.JqlQuery = active->Jql;
+            d.cfg.SelectedFields = active->Fields;
+            SyncWithCurrentView(app, d, ViewState.GetStore(), crossBackend);
         }
     }
 

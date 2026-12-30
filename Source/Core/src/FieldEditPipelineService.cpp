@@ -122,6 +122,7 @@ void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorWaits = err.WaitsForSetup;
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
     out.ErrorAuth = err.Kind == TrackerErrorKind::Auth;
+    out.ErrorNotSent = err.RequestNotSent;
 }
 
 // Fills in the estimate `req` leaves alone from the tracker. False with the reason in `out` when it could not be read:
@@ -520,13 +521,14 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
             outResult.ErrorWaits = false;
             outResult.ErrorCancelled = false;
             outResult.ErrorAuth = false;
+            outResult.ErrorNotSent = false;
             LOG_WARN("FieldEditPipelineService::SubmitFieldEditNetworkOnly blocked after editmeta refresh issue=%s "
                      "field=%s",
                      issueId.c_str(), field.Id.c_str());
             return false;
         }
-        if (AccountChanged(ConfigManager::Load(), target)) {
-            outResult.ErrorOtherAccount = true; // the client would send the retry with the new key
+        if (TargetChanged(ConfigManager::Load(), target)) {
+            outResult.ErrorOtherTarget = true; // the retry would use the new key or server
             return false;
         }
         updateErr = mutations.UpdateIssueFields(issueId, fieldsPayload);
@@ -671,7 +673,11 @@ void FieldEditPipelineService::StampAccount(PendingActionTarget& target) {
 }
 
 bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
+    return smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, target.QueuedAccount);
+}
+
+bool FieldEditPipelineService::TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
+    return AccountChanged(cfg, target) || smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
 }
 
 std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
@@ -706,18 +712,25 @@ FieldEditCommitOutcome FieldEditPipelineService::QueueBound(const FieldEditCommi
     return QueuePreparedEdit(req, target, false);
 }
 
-FieldEditCommitOutcome FieldEditPipelineService::HoldForAccount(const FieldEditCommitRequest& req,
-                                                                const PendingActionTarget& target) {
-    // The same issue key may be another workspace's.
-    LOG_INFO("FieldEditPipelineService: the account changed before issue=%s field=%s was sent", req.IssueId.c_str(),
-             req.Field.Id.c_str());
+FieldEditCommitOutcome FieldEditPipelineService::HoldForTarget(const TrackerConfig& cfg,
+                                                               const FieldEditCommitRequest& req,
+                                                               const PendingActionTarget& target) {
+    // The same issue key may be another workspace's, or another server's.
+    const bool otherSite = smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
+    LOG_INFO("FieldEditPipelineService: the %s changed before issue=%s field=%s was sent",
+             otherSite ? "server" : "account", req.IssueId.c_str(), req.Field.Id.c_str());
     if (FieldEditSupportsOfflineQueue(req.Field)) {
         FieldEditCommitOutcome held = QueuePreparedEdit(req, target, false);
-        held.HeldForAccount = held.Kind == FieldEditCommitKind::QueuedOffline;
+        const bool queued = held.Kind == FieldEditCommitKind::QueuedOffline;
+        held.HeldForAccount = queued && AccountChanged(cfg, target); // the settings can be back by now
+        held.HeldForSite = queued && otherSite;
         return held;
     }
     FieldEditCommitOutcome refused;
-    refused.Error = "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+    refused.Error = otherSite
+                        ? "Not saved: the settings name another server than this issue's. Make the edit again once "
+                          "they name its own."
+                        : "Not saved: the account of the API key has changed or is not known yet. Make the edit again.";
     return refused;
 }
 
@@ -732,8 +745,8 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         rejected.Error = "Read-only mode is enabled in Preferences.";
         return rejected;
     }
-    if (AccountChanged(cfg, target)) {
-        return HoldForAccount(req, target); // it waited behind another edit while the API key changed
+    if (TargetChanged(cfg, target)) {
+        return HoldForTarget(cfg, req, target); // for one, it waited behind another edit while the settings changed
     }
     if (route == WriteRoute::QueueImmediately) {
         LOG_DEBUG("FieldEditPipelineService::CommitOrQueue tracker offline; queueing issue=%s field=%s",
@@ -752,8 +765,12 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         out.Kind = FieldEditCommitKind::SavedOnline;
         return out;
     }
-    if (out.Apply.ErrorOtherAccount) {
-        return HoldForAccount(req, target);
+    const TrackerConfig after = ConfigManager::Load();
+    // Also when the client itself found another server in the settings and refused. A failure that may have reached the
+    // tracker is not "not sent": it takes the path below.
+    if (out.Apply.ErrorOtherTarget || (queueable && out.Apply.ErrorTransient && out.Apply.ErrorNotSent &&
+                                       smatchet::cache_keys::ConfigNamesOtherGitHubServer(after, target.BackendKey))) {
+        return HoldForTarget(after, req, target);
     }
     out.Error = out.Apply.Error;
     // Only a retryable failure (transport / 5xx / rate limit) or a send cancelled by a quit (#2697; a field edit
@@ -818,6 +835,7 @@ FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEd
     }
     out.Kind = FieldEditCommitKind::QueuedOffline;
     out.Apply = std::move(prepared);
+    out.Apply.Queued = true;
     out.QueueId = queueId;
     out.QueuedAfterTransportFailure = afterTransportFailure;
     out.Error.clear();
@@ -870,7 +888,7 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
             updatedTicket.fieldRichValues.erase(pair.first);
         }
     }
-    deps_.UpdateTicketFor(bound, updatedTicket);
+    deps_.UpdateTicketFor(bound, updatedTicket, result.Queued);
     return VoidOk();
 }
 

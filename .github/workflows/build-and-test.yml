@@ -21,8 +21,12 @@ permissions:
 # SMATCHET_NO_CCACHE=1.
 # Only develop saves these caches and the FetchContent sources; PR runs restore them
 # (.github/actions/develop-cache says why). The Windows jobs share one copy of the
-# sources, saved by windows-msvc, and fetch what it lacks. Each lane's object key must
-# not start with another lane's restore prefix: tests/bats/workflow_build_caches.bats.
+# sources, saved by windows-msvc, and fetch what it lacks. A sources key hashes only the
+# files that pin dependencies. The test lists change in every third merge, and a new key
+# saves four copies of 0.5 to 0.6 GB, which evicts objects. doctest's pin is in such a
+# list: when it moves alone, every run fetches doctest until one of the hashed files changes.
+# Each lane's object key must not start with another lane's restore prefix. Both rules:
+# tests/bats/workflow_build_caches.bats.
 env:
   # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout
   # here uses `submodules: recursive`); the project is the checkout root.
@@ -285,7 +289,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -308,7 +312,7 @@ jobs:
 
       # The only save of the sources every Windows job shares, so it does not wait for the
       # build: develop runs are often cancelled by the next merge. The key is the restore
-      # step's, because hashFiles would now also hash the CMakeLists.txt of the sources.
+      # step's, so that nothing the build writes can change it.
       - name: Save FetchContent _deps (msvc)
         if: github.ref == 'refs/heads/develop' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -434,7 +438,7 @@ jobs:
         with:
           path: .fetchcontent-src
           # Sources are arch-independent, so this leg restores the x64 job's copy.
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -524,7 +528,7 @@ jobs:
           # on the C:-drive ARM runner with "CMakeCache.txt directory is different".
           # Keep this cache in a `winarm64native` namespace that no D:-drive lane
           # restores from (and that never restores a D:-drive cache).
-          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-winarm64native-fetchcontent-
 
@@ -726,7 +730,7 @@ jobs:
           # D:-drive windows-2022 FetchContent cache (baked-in absolute subbuild
           # paths fail cmake configure). Shared with the native leg so the two
           # ARM64 legs reuse each other's already-fetched sources.
-          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-winarm64native-fetchcontent-
 
@@ -810,8 +814,10 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    # Build (~25 min) + the shipped-binary checks below (~20 min).
-    timeout-minutes: 90
+    # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
+    # matrix (three upgrade rows, a downgrade, two rollback rows per release, ~30 min)
+    # + the differential draft (two builds driven through the whole script, ~30 min).
+    timeout-minutes: 150
     permissions:
       contents: read
 
@@ -823,6 +829,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+          # Whole history, as release.yml checks out: the build reports whether its
+          # checkout was shallow, and the differential draft below compares that.
+          fetch-depth: 0
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
@@ -847,7 +856,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -859,6 +868,7 @@ jobs:
         uses: ./.github/actions/install-innosetup
 
       - name: Build x64 installer (release-github.sh)
+        id: build_installer
         shell: bash
         run: |
           # No --publish (no gh/secrets) and no --sign (no signing cert in CI) — an
@@ -888,6 +898,57 @@ jobs:
           bash scripts/publish/verify-shipped-binaries.sh \
             --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
             --skip-light-standalone --skip-source-zip
+
+      # Release gate R3, on every develop commit: each of the newest published
+      # releases is installed, creates data with its own commands, and is
+      # upgraded with the installer built above; one row downgrades and comes
+      # back. The same call as job verify-upgrade of release.yml, minus the
+      # version and latest-release checks a tag adds. It wipes the runner
+      # user's Smatchet install and data between rows, and leaves none behind.
+      - name: Upgrade from the published releases (upgrade-matrix.py)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
+
+      # Release gate R4, on every develop commit: the capture that job
+      # capture-fixtures of release.yml runs on the release's own zip. It drives
+      # the build through its commands, so a command that changed is found here
+      # and not at the next tag. The set is checked and thrown away.
+      - name: Capture the user data this build writes (capture-built-release.sh)
+        shell: bash
+        run: bash scripts/publish/capture-built-release.sh --assets out/x64-installer/assets --scratch /c/smatchet-fixture --no-checksums
+
+      # Release gate R5, as a draft, on every develop commit: the newest
+      # published release and the installer built above are sent the same steps
+      # and compared (scripts/publish/differential-run.py). `--draft` reports
+      # every difference from that release and writes the entry each would need
+      # in scripts/publish/differential-approved.json; it fails only when a
+      # build cannot be driven or a step does not do what the script expects.
+      # The deciding run is job verify-differential of release.yml. This is how
+      # the entries for the next release are known before its tag.
+      # It runs whenever the installer was built, also after a red step above
+      # (the package tests, the upgrade matrix, the capture): each of those is
+      # its own finding, and one red must not hide the list this step prints.
+      # The job stays red either way. The step has its own limit (the two
+      # builds take about 8 minutes): a build that stops answering must end as
+      # a failed step, not run the job into its limit.
+      - name: Differential run against the newest published release (draft)
+        if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
+        timeout-minutes: 45
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/differential-run.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/differential --approved scripts/publish/differential-approved.json \
+            --disposable-machine --draft
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -953,6 +1014,10 @@ jobs:
             out/x64-installer/*.log
             out/x64-installer/scenario-runs/
             out/x64-installer/screenshots/
+            out/upgrade-matrix/
+            !out/upgrade-matrix/installers/
+            out/differential/
+            !out/differential/installers/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -993,7 +1058,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -1468,24 +1533,24 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50 -> 65 -> 80: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 30 -> 45 -> 50 -> 65 -> 80 -> 90: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # ~600-700 s on PR runs and ~790 s or more on a slow runner, capped by `timeout -k 5 1080`: the 960 s --timeout
+    # ~760-960 s, capped by `timeout -k 5 1320`: the 1200 s --timeout
     # deadline plus the spawn's ready/quit/exit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
-    # deadline has since gone to 960 s: three attempts killed at the outer bound
-    # (3 x 1085 s, ~54m) on a ~20m pre-test path plus ~1m after it come to ~75.3m,
-    # so the cap is 80m. The pre-test path took 16m at the median and 19m at most
+    # deadline has since gone to 1200 s: three attempts killed at the outer bound
+    # (3 x 1325 s, ~66m) on a ~20m pre-test path plus ~1m after it come to ~87.3m,
+    # so the cap is 90m. The pre-test path took 16m at the median and 19m at most
     # over 78 runs (24-26 December 2026). Coverage unchanged.
     # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 80
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -1514,7 +1579,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -1542,13 +1607,9 @@ jobs:
       # own blocking check-run. The RUN step below keeps a step-level
       # continue-on-error BY DESIGN — but ONLY because the exe's exit code is
       # unreliable (a zero-pass run can still return 0; see the parse comment
-      # inside the step). It no longer masks per-test failures: the
-      # render-dependent llvmpipe-only tests skip themselves via
-      # tests/ui/ui_test_skip.h (keyed on LIBGL_ALWAYS_SOFTWARE), so a
-      # `status=fail` sentinel is a REAL regression and the unmasked
-      # lane-integrity step below fails the job on it (testing-surface roadmap,
-      # Slice B residual a — per-test verdicts now gate). The BROKEN class
-      # (passed-nothing / parse-miss / no sentinel) hard-fails there too.
+      # inside the step). It does not mask per-test failures: the unmasked
+      # lane-integrity step below fails the job on a `status=fail` sentinel, and on
+      # the BROKEN class (passed-nothing / parse-miss / no sentinel).
 
       - name: Run bucket-E ImGui Test Engine scenario
         id: run-bucket-e
@@ -1558,6 +1619,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
           SMATCHET_LANE_STATUS_FILE: ${{ github.workspace }}/build/tmp/bucket-e-lane-status
+          SMATCHET_UI_TEST_RECORD_DIR: ${{ github.workspace }}/build/tmp/ui-test-records
         working-directory: build/ninja-ui-test-msvc
         run: |
           set -uo pipefail
@@ -1655,19 +1717,21 @@ jobs:
             # more followed: --timeout=720000 kept ~33% headroom over ~540 s. The suite then grew to
             # ~845 tests, which used 602-705 s on PR runs, and a slower develop runner hit the 720 s
             # deadline with the suite unfinished (job 160400370244). About 917 tests need at least ~790 s
-            # on such a runner: --timeout=960000 keeps ~20% headroom over that. Every attempt prints its
+            # on such a runner: --timeout=960000 kept ~20% headroom over that. ~1,000 tests then used 760-949 s of it on
+            # develop and PR runs, and one attempt tripped it at 963 s: --timeout=1200000 keeps ~25% headroom
+            # over the slowest. Every attempt prints its
             # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 1080 s (`timeout -k 5`, so the parent is KILLed by 1085 s): an
+            # The outer bound is 1320 s (`timeout -k 5`, so the parent is KILLed by 1325 s): an
             # attempt that trips the deadline takes the deadline plus the spawn's ready wait (30 s), quit POST
-            # (32 s) and exit wait (10 s), ~1032 s, plus a few seconds of probe slack (attach probe,
+            # (32 s) and exit wait (10 s), ~1272 s, plus a few seconds of probe slack (attach probe,
             # ready-probe overshoot). It stays above that so the harness, not coreutils, reports the
             # failure. The dispatch POST normally answers at once; its own limit is the deadline plus 5 s
             # (McpCallReadTimeoutSec), so only this bound covers a slow dispatch on top. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~54 min.
-            attempt_bound_secs=1080
-            deadline_ms=960000
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~66 min.
+            attempt_bound_secs=1320
+            deadline_ms=1200000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1741,7 +1805,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another sixteen minutes on the same answer.
+            # attempt would only spend another twenty minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
@@ -1780,8 +1844,7 @@ jobs:
       # Lane-integrity (NOT continue-on-error): bucket-E teeth. Reads the
       # sentinel the run step wrote; hard-fails on broken (Passed:0 Failed>0),
       # a missing sentinel (the run never produced counts — dead harness), OR
-      # status=fail (per-test failures — blocking since the llvmpipe-only tests
-      # self-skip via ui_test_skip.h; roadmap Slice B residual a).
+      # status=fail (per-test failures).
       - name: Lane-integrity — bucket-E did not pass-nothing
         shell: bash
         env:
@@ -1820,9 +1883,7 @@ jobs:
             exit 1
           fi
           if [ "$status" = "fail" ]; then
-            # Per-test failures gate (not just inform) since the llvmpipe-only
-            # render-dependent tests self-skip via tests/ui/ui_test_skip.h — a
-            # failure here is a real regression on a test that passes this lane.
+            # Per-test failures gate, not just inform.
             failed="$(sed -n 's/.*failed=\([0-9]*\).*/\1/p' "$SMATCHET_LANE_STATUS_FILE")"
             echo "::error::lane-integrity — bucket-E has ${failed:-?} failing UI test(s). Per-test verdicts are blocking (see the spawned-child log artifact for per-test failure reasons)." >&2
             exit 1
@@ -1850,12 +1911,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Read by the ui-test-coverage job.
+      - name: Upload the record of the tests that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-records-all-${{ github.run_id }}
+          path: build/tmp/ui-test-records/
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------------------------------------------------------------------
   # Dedicated, HARD-FAIL deterministic-backend fixture gate.
   # ---------------------------------------------------------------------------
-  # The `bucket-e-ui-tests` job above masks only its RUN step (per-test Mesa
-  # render-dependent failures inform, never gate — see its comment). The
-  # deterministic Jira backend fixture path
+  # The `bucket-e-ui-tests` job above masks the exit code of its RUN step (see its
+  # comment). The deterministic Jira backend fixture path
   # (tests/ui/jira_deterministic_backend.test.cpp, driven by
   # scripts/dev/test-ui-jira-deterministic-backend.sh) needs stronger teeth:
   # a regression in the fixture-backed sync/grid path is a real product
@@ -1879,6 +1948,8 @@ jobs:
     # gives the build + both retry attempts room on the software-GL slow path while
     # staying under the ~45-50 pipeline ceiling. No gate weakened; coverage unchanged.
     timeout-minutes: 45
+    env:
+      SMATCHET_UI_TEST_RECORD_DIR: ${{ github.workspace }}/build/tmp/ui-test-records
 
     steps:
       - name: Checkout
@@ -1907,7 +1978,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2044,9 +2115,12 @@ jobs:
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
       # test-ui-startup-config-toast starts the app on settings, views and panes files too large to open and checks
       # their warning toasts.
-      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
+      # test-ui-contract-app-profile compares the commands, MCP tools and settings keys that only the full application
+      # has with tests/contracts/*-app.snap.
+      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets, and
+      # ScenarioLuaProvider, one case of which needs an app started outside its own folder.
       # test-ui-description-composer overrides the fixture below with offline-first.json, which its people and comments
-      # cases need.
+      # cases need. test-ui-linear-deterministic-backend sets a Linear fixture of its own.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -2058,7 +2132,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-contract-app-profile test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2180,6 +2254,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Read by the ui-test-coverage job.
+      - name: Upload the record of the tests that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-records-fixture-${{ github.run_id }}
+          path: build/tmp/ui-test-records/
+          if-no-files-found: error
+          retention-days: 7
+
+  # A UI test that cannot run logs "SKIP: ..." and counts as passed, and most wait for a fixture only the
+  # other lane has. So each lane can be green while a test skips in both; this job compares the two.
+  ui-test-coverage:
+    name: Every UI test runs in a lane
+    needs: [bucket-e-ui-tests, bucket-e-jira-fixture-mesa-gl]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the records of both lanes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ui-test-records-*-${{ github.run_id }}
+          path: ui-test-records
+
+      - name: Compare them with the tests there are
+        run: python3 scripts/ci/ui-test-coverage.py --records ui-test-records --allow tests/ui/not-run-in-ci.txt
+
   mobile-texture-guard-smoke:
     name: Mobile texture-guard smoke (Mesa headless GL, advisory)
     # Issue #1133 — ADVISORY headless gate for the #1122 dynamic-texture crash class.
@@ -2225,7 +2330,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2437,7 +2542,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # The build takes 5 to 20 minutes and the instrumented unit tests 18 to 27: 45 cancelled the job in the middle of its tests.
+    timeout-minutes: 70
 
     steps:
       - name: Checkout
@@ -2467,7 +2573,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2498,7 +2604,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"sanitizer-out-of-band"'; then oob=1; fi
+          if grep -q '"sanitizer-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       # ctest here runs the cmake-only android-openssl fail-fast probes. The full
@@ -2623,7 +2729,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2651,7 +2757,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"ubsan-out-of-band"'; then oob=1; fi
+          if grep -q '"ubsan-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       - name: Run ctest under ASan+UBSan
@@ -2695,10 +2801,12 @@ jobs:
     # the full set of static libraries (which would be ~15+ min, too heavy for
     # per-PR). A dry-run resolves all targets + dependency edges; a broken graph
     # (missing target, wrong dep) fails here. Actual library output is NOT
-    # produced — this is a graph-resolution smoke only.
+    # produced.
+    # It then compiles, without linking, what no other per-PR job compiles: the DX12
+    # host and the DX12 plugin libraries. #3443 broke the host and passed every check.
+    # The core library, SmatchetCore_DX12, is built by windows-msvc-light.
     #
-    # NOT a required branch-protection check (branch-protection changes are
-    # out-of-scope); it runs as a non-required advisory PR check.
+    # A required check: project.config.json lists its name under required_contexts.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
@@ -2724,7 +2832,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2750,12 +2858,17 @@ jobs:
       # the compiled output links correctly or that the packaged .lib files are
       # byte-valid. A full packaging build (SmatchetCore_DX12 + all deps) would
       # provide that guarantee but takes ~15+ min and would double CI cost per PR.
+      # The step after this one compiles the DX12 host and plugins.
       # The nightly sanitizer run and the publish preset provide the deeper gate
       # on develop-post-merge; this per-PR smoke closes the "graph silently broken"
       # gap at low cost.
       - name: Validate packaging graph (Ninja dry-run)
         shell: bash
         run: cmake --build --preset ninja-iter-unreal-msvc -- -n 2>&1 | head -200
+
+      - name: Compile the DX12 host and plugin libraries
+        shell: bash
+        run: bash scripts/ci/compile-dx12-only-objects.sh build/ninja-iter-unreal-msvc
 
       - name: Report sccache stats
         if: always()
@@ -2885,7 +2998,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-posixcheck-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-posixcheck-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -2931,6 +3044,22 @@ jobs:
           # the job's working dir is the repo root).
           ./build/posix-core-check/tests/SmatchetMonkeyCli --mode=handlers --seed=1 --steps=500 \
             --fixture=tests/fixtures/jira_backend/basic-grid.json
+
+      - name: Build + run the Lua tests under ASan+UBSan
+        # The UBSan lane builds without Lua, so undefined behaviour in the Lua layer (sol2
+        # included) first showed up in a release soak (#3481). A second build directory: only
+        # this one is instrumented. After the monkey: this configure rewrites a file in the shared
+        # dependency tree, so the first directory would configure again. The first report ends the run.
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake --preset posix-core-check -B build/posix-lua-ubsan -DSMATCHET_SANITIZER=asan \
+            -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON \
+            -DSMATCHET_WITH_LUA_AUTOMATION=ON -DSMATCHET_BUILD_LUA_TESTS=ON
+          cmake --build build/posix-lua-ubsan --target SmatchetLuaTests
+          grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
+            || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
+          ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
@@ -3028,7 +3157,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -3159,7 +3288,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -3356,7 +3485,7 @@ jobs:
           fi
           # Block ONLY on the [error] tier (empty catch). [warning] (catch without
           # LOG_) is surfaced above but never fails the job.
-          if printf '%s\n' "$out" | grep -q '\[error\]'; then
+          if grep -q '\[error\]' <<<"$out"; then
             echo "::error::unmarked empty catch(...) block in diff — add LOG_ or // catch-all-ok: <reason>"
             exit 1
           fi

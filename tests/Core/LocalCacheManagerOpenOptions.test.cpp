@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 TEST_CASE("LocalCacheManager open: an abort ends a wait on a locked file promptly") {
     smatchet_tests::TempDbFile file("smatchet_open_abort_");
@@ -181,9 +182,7 @@ TEST_CASE("LocalCacheManager repair open: a failure after the move leaves the qu
     CHECK(ghc::filesystem::exists(movedTo));
     CHECK_FALSE(ghc::filesystem::exists(file.Path())); // nothing left at the database path
 
-    LocalCacheManager::OpenOptions retry;
-    retry.SalvageFrom = movedTo;
-    LocalCacheManager repaired(file.Path(), retry);
+    LocalCacheManager repaired(file.Path()); // any later open settles what the failed one left owed
     CHECK(repaired.RecoveryReport().Rebuilt);
     CHECK(repaired.RecoveryReport().SalvagedRows >= 1);
     CHECK(LocalCacheManagerTestAccess::QueryInt(repaired, "SELECT COUNT(*) FROM pending_creates") == 1);
@@ -212,4 +211,56 @@ TEST_CASE("LocalCacheManager corruption latch: a write path with its own catch r
     CHECK_FALSE(mgr.CorruptionSuspected());
     LocalCacheManagerTestAccess::NoteIfCorruption(mgr, SQLITE_CORRUPT);
     CHECK(mgr.CorruptionSuspected());
+}
+
+TEST_CASE("LocalCacheManager corruption latch: a damaged queue table offers the repair (#2993)") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_queue_");
+    const std::vector<const char*> tables = {"pending_creates", "pending_field_edits", "pending_actions"};
+    { LocalCacheManager cache(file.Path()); }
+    std::vector<long long> offsets;
+    {
+        SQLite::Database raw(file.Path(), SQLite::OPEN_READWRITE);
+        raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        const long long pageSize = raw.execAndGet("PRAGMA page_size").getInt64();
+        for (const char* table : tables) {
+            SQLite::Statement root(raw, "SELECT rootpage FROM sqlite_master WHERE name = ?");
+            root.bind(1, table);
+            REQUIRE(root.executeStep());
+            offsets.push_back((root.getColumn(0).getInt64() - 1) * pageSize);
+        }
+    }
+    LocalCacheManager cache(file.Path());
+    REQUIRE_FALSE(cache.CorruptionSuspected());
+    {
+        std::fstream bytes(file.Path(), std::ios::in | std::ios::out | std::ios::binary);
+        const std::string junk(64, '\x7f');
+        for (const long long offset : offsets) {
+            bytes.seekp(offset);
+            bytes.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+        }
+        REQUIRE(bytes.good());
+    }
+    LocalCacheManagerTestAccess::WithGuard(cache, [&cache](const LocalCacheManager::ConnGuard& guard) {
+        sqlite3_db_release_memory(
+            LocalCacheManagerTestAccess::Conn(cache, guard).getHandle()); // pages read by the open
+    });
+    SUBCASE("create") { CHECK_THROWS(cache.EnqueuePendingCreate("Jira", "{}")); }
+    SUBCASE("create, read") { CHECK_THROWS(cache.LoadPendingCreates()); }
+    SUBCASE("field edit, read") { CHECK_THROWS(cache.LoadPendingFieldEdits()); }
+    SUBCASE("action, read") { CHECK_THROWS(cache.LoadPendingActions()); }
+    CHECK(cache.CorruptionSuspected());
+}
+
+TEST_CASE("LocalCacheManager corruption latch: it is carried to the object that reopens the same file (#3011)") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_known_");
+    { LocalCacheManager cache(file.Path()); }
+    LocalCacheManager::OpenOptions options;
+    options.CorruptionKnown = true;
+    {
+        LocalCacheManager cache(file.Path(), options);
+        CHECK(cache.CorruptionSuspected());
+    }
+    options.QuarantineExistingFile = true; // the repair replaces the file
+    LocalCacheManager cache(file.Path(), options);
+    CHECK_FALSE(cache.CorruptionSuspected());
 }

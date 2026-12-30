@@ -106,7 +106,9 @@ void AppController::resumePaneCatalogFetch_(const std::string& paneId) {
         return; // nothing parked (the usual case: every backend install posts this), or still no backend
     }
     // Copies: the kick rewrites the state it reads them from.
-    const TrackerConfig cfg = *state.Config;
+    TrackerConfig cfg = *state.Config;
+    // The request may be from before the workspace of a new Linear key was known: it would park again for good.
+    (void)ConfigManager::AdoptLinearAccounts(cfg);
     const std::string viewQuery = state.AwaitingViewQuery;
     LOG_INFO("AppController::resumePaneCatalogFetch_ pane='%s': the backend is installed; starting the parked catalog "
              "fetch.",
@@ -546,8 +548,7 @@ void AppController::RetryPaneFieldCatalog(const std::string& paneId) {
         }
         // No sync running: re-arm the pane's sync kick, the way a dropped kick does, so the frame loop kicks it again
         // with the pane's current configuration and that kick fetches the catalog.
-        ctx.initialSyncKicked = false;
-        ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+        ctx.RearmFirstSync(); // the user asked for it: no earlier failure holds it back
         LOG_INFO("AppController::RetryPaneFieldCatalog pane='%s': the pane's tracker site changed; its next sync "
                  "kick fetches the catalog.",
                  paneId.c_str());

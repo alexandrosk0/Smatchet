@@ -1007,8 +1007,9 @@ bool IsLeased(AppController& app, const std::string& stagedId) {
 }
 
 // The row's create comes back failed: the tracker could not be reached, and the draft could not be queued by itself.
-void FailRowCreate(AppController& app, const std::string& stagedId) {
+void FailRowCreate(AppController& app, const std::string& stagedId, const std::string& account = std::string()) {
     IssueCreateResult failed;
+    failed.QueuedAccount = account;
     failed.Error = "connection refused";
     failed.ErrorTransient = true;
     failed.StagedLease = GridContextDepsAdapter(app).StagedLeases().Acquire({stagedId});
@@ -1080,6 +1081,42 @@ void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
     };
 }
 
+// "Queue offline" after a failed create keeps the draft for the account and the site it was sent with (#2922).
+void RegisterQueueOfflineKeepsTheAccount(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_KeepsAccountAndSiteOfTheFailedCreate");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row kept for its account")) {
+            const std::string site = "Linear@api.linear.app/uitest#0123456789ab"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/Queue offline");
+            ctx->Yield(2);
+            const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
+            std::vector<std::int64_t> kept;
+            for (const PendingCreate& create : cache->LoadPendingCreates()) {
+                if (create.BackendKey == site) {
+                    kept.push_back(create.Id);
+                    IM_CHECK_NO_RET(create.Payload.find("uitest-account") != std::string::npos);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(kept.size(), static_cast<std::size_t>(1));
+            for (const std::int64_t id : kept) {
+                cache->DeletePendingCreate(id);
+            }
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
 // Create pressed again after a failure: once it succeeds, the uploaded file's staged copy goes.
 void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "SendAgain_DeletesTheStagedCopy");
@@ -1112,7 +1149,10 @@ void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(IsLeased(row.App(), id));
                 const std::size_t before = row.Fake().CreateIssueCalls().size();
                 ctx->SetRef(kRowHost);
+                g_ui.newIssueSendKey.clear();
                 ctx->ItemClick("**/Create");
+                // "Queue offline" after a failed Create keeps the account this one was sent with.
+                IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueSendKey.c_str(), row.App().FocusedCacheBackendKey().c_str());
                 IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
                 IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCalls().size(), before + 1);
                 IM_CHECK_NO_RET(g_ui.gridEditSuccess.rfind("Created ", 0) == 0);
@@ -1889,6 +1929,11 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             g_ui.newIssueDraft.IssueTypeName = "Task";
             g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
             g_ui.newIssueDraft.FieldValues["summary"] = "From the queue";
+            PendingCreate queued;
+            queued.Id = 987654;
+            g_ui.newIssueDraft.ReplacesPending = row.App().HoldPendingCreate(queued);
+            g_ui.newIssueDraft.QueuedAccount = "0123456789ab";
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending != nullptr);
             g_ui.newIssueDraftActive = true; // as "Open as draft" does: no caret request
             ctx->Yield(3);
             ctx->SetRef(kRowHost);
@@ -1901,6 +1946,8 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
             ctx->Yield(3);
             IM_CHECK_STR_EQ_NO_RET(SentText(row, "summary").c_str(), "From the queue!");
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending == nullptr); // or the next issue would delete that row
+            IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.QueuedAccount.c_str(), "");
             ctx->KeyChars("Next one");
             ctx->Yield(2);
             if (otherWaits) {
@@ -2051,15 +2098,23 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
         unreachable.Error = "unreachable";
         unreachable.ErrorTransient = true;
         g_ui.quickCreateDraft.ProjectKey = "OTHER";
-        LandQuickCreateWhileTyping(ctx, "!", unreachable);
-        const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
-        IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
-        if (queued.size() > queuedBefore) {
-            ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
-            IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
-            IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
-            row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
+        {
+            const smatchet_tests::ScopedFakeNetworkReset network; // down: the queued issue is not sent at once
+            smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+            LandQuickCreateWhileTyping(ctx, "!", unreachable);
+            const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
+            IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
+            if (queued.size() > queuedBefore) {
+                ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
+                IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
+                IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
+                row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
+            }
         }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&row] {
+            row.App().RequestTrackerProbeNow(); // the next case finds the tracker reachable again
+            return row.App().GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable;
+        }));
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OTHER");
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Typed early!");
 
@@ -2436,6 +2491,7 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterPasteUnsupported(engine);
     RegisterDiscardAsksWhilePreparing(engine);
     RegisterRemoveAndDiscardDeleteTheCopy(engine);
+    RegisterQueueOfflineKeepsTheAccount(engine);
     RegisterSendAgainDeletesTheCopy(engine);
     RegisterClearAllWhilePreparing(engine);
     RegisterPickerAddsChip(engine);

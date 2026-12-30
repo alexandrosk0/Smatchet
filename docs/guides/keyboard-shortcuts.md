@@ -288,6 +288,9 @@ Typed text that has not been sent is saved as you type, off the UI thread, in
 Assistant message box and a typed merge resolution), so a restart or a crash does not
 lose it. Sending, saving or choosing **Discard** erases it.
 
+With several Smatchet windows open, each keeps its own unsent issue from the Create issue window. When a
+window has closed with one, another window that has none shows it in its empty Create issue window.
+
 Some actions can be taken back from their notification for a few seconds: clearing
 the Assistant conversation, deleting a view, discarding queued changes in the
 offline queue, resetting the window layout (**Reset Layout**, or moving the panel or the
@@ -316,9 +319,9 @@ leaves the keyboard where it is.
 ### Dialogs
 
 Every confirm dialog (Discard changes, Delete local database, Reset keyboard
-shortcuts, the discard questions of the long-text editor and of Comments, Unsaved
-changes in Preferences or the Lua console, and the custom-endpoint and
-outbound-context consent prompts) uses the same keys:
+shortcuts, the discard questions of the long-text editor, Comments, Quick Create and
+the New issue row, Unsaved changes in Preferences or the Lua console, and the
+custom-endpoint and outbound-context consent prompts) uses the same keys:
 
 | Shortcut | Action |
 |---|---|
@@ -329,7 +332,9 @@ outbound-context consent prompts) uses the same keys:
 When a confirm opens, the keyboard is on its safe button if the action deletes or
 replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
-deletes anything. A destructive action button is red.
+deletes anything. A destructive action button is red. The confirm of a bulk edit follows the same
+rule: it opens on **Cancel** when it empties cells, and on **Apply** when it only sets values, which
+`Enter` then writes.
 
 The buttons name their keys in dim text: `Esc` on the last button, and `Enter` on the action when
 `Enter` runs it. A red action never shows `Enter`.
@@ -484,6 +489,7 @@ No row is highlighted until you press a key:
 | `Down` / `Up` | Highlight the next / previous row |
 | `Enter` | With a row highlighted, take it (a recent query is applied at once); with none, run the box as typed (filter titles, open a key, or apply a query) |
 | `Tab` | Take the highlighted row; with none, move on |
+| Click | Take the row clicked, as `Enter` does on a highlighted one |
 | `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box. A query this box applied and you have not saved goes too: the view runs its saved query again. **Clear** does the same |
 
 The Views editor's query field lists the same recent queries while it is empty; picking

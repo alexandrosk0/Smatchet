@@ -7,6 +7,7 @@
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "TrackerHttpClient.h"
+#include "TrackerHttpPure.h" // RedactHttpBodyForLog
 #include "TrackerHttpUtils.h"
 
 #include <cpr/cpr.h>
@@ -57,7 +58,8 @@ Result<nlohmann::json, TrackerError> ReadGraphQlAnswer(const cpr::Response& resp
     using QueryResult = Result<nlohmann::json, TrackerError>;
     const std::string subject = std::string("GitHub ") + what;
     if (resp.status_code != 200) {
-        const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
+        const std::string msg =
+            RedactHttpBodyForLog(ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text));
         LOG_ERROR("%s: GraphQL HTTP %ld — %s", subject.c_str(), resp.status_code, msg.c_str());
         return QueryResult::Err(ClassifyRejectedTrackerResponse(resp, msg));
     }
@@ -67,13 +69,15 @@ Result<nlohmann::json, TrackerError> ReadGraphQlAnswer(const cpr::Response& resp
         return QueryResult::Err(TrackerErrorParse(subject + " GraphQL response was not a JSON object."));
     }
     const std::string gqlErrors = ExtractGraphQlErrors(parsed);
+    // Shortened: it can reach a toast, and a broken proxy can answer with megabytes.
+    const std::string shown = RedactHttpBodyForLog(gqlErrors);
     if (HasRateLimitError(parsed, gqlErrors)) {
-        LOG_WARN("%s: GraphQL rate limit — %s", subject.c_str(), gqlErrors.c_str());
-        return QueryResult::Err(TrackerErrorRateLimited(subject + " GraphQL rate limit: " + gqlErrors));
+        LOG_WARN("%s: GraphQL rate limit — %s", subject.c_str(), shown.c_str());
+        return QueryResult::Err(TrackerErrorRateLimited(subject + " GraphQL rate limit: " + shown));
     }
     if (!gqlErrors.empty() && !tolerateErrors) {
-        LOG_ERROR("%s: GraphQL errors — %s", subject.c_str(), gqlErrors.c_str());
-        return QueryResult::Err(TrackerErrorInvalidRequest(subject + " GraphQL error: " + gqlErrors));
+        LOG_ERROR("%s: GraphQL errors — %s", subject.c_str(), shown.c_str());
+        return QueryResult::Err(TrackerErrorInvalidRequest(subject + " GraphQL error: " + shown));
     }
     return QueryResult::Ok(std::move(parsed));
 }

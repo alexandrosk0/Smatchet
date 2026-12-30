@@ -67,6 +67,7 @@ std::string FormatWorklogTimeSpent(int seconds);
 Command MakeCommand(std::string name, std::string summary,
                     std::function<CommandResult(const nlohmann::json&, const CommandContext&)> handler);
 
+/// Its handler reads the value as `int`, so it accepts int's range; set MinInt / MaxInt for tighter bounds.
 ParamSpec PInt(std::string name, std::string desc, long long defaultVal);
 ParamSpec PString(std::string name, std::string desc, bool required = false);
 
@@ -114,6 +115,7 @@ void RegisterSyncCommands(CommandRegistry& reg, IAppSync& app, IMainThreadPoster
 void RegisterFieldsCommands(CommandRegistry& reg, IAppFields& app);
 void RegisterUsersCommands(CommandRegistry& reg, IAppUsers& app);
 void RegisterOfflineCommands(CommandRegistry& reg, IAppOfflineQueue& app);
+void RegisterDraftCommands(CommandRegistry& reg);
 void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThreadPoster& poster);
 void RegisterUiTestCommands(CommandRegistry& reg, IAppScenarios& app, IMainThreadPoster& poster);
 void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app);

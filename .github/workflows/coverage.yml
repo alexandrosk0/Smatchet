@@ -28,7 +28,7 @@ name: Coverage
 # the context is absent. So the workflow's `pull_request` trigger carries NO
 # `paths:` filter (it runs on every PR), and the single `windows-coverage` job
 # SELF-GATES internally: a `Detect coverage-relevant changes` step decides
-# whether to run the real (40-min) coverage build or no-op green. On a docs-only
+# whether to run the real (15 to 45 min) coverage build or no-op green. On a docs-only
 # / shell-only PR every heavy step skips and the job completes green — the
 # required context is reported exactly once and NEVER fake-greens a real coverage
 # failure on a code PR (the detect predicate runs the full gate whenever any
@@ -68,7 +68,10 @@ jobs:
   windows-coverage:
     name: Coverage (windows-2022 + OpenCppCoverage)
     runs-on: windows-2022
-    timeout-minutes: 40
+    # On 2026-12-26/27 38 finished runs took 15 to 38 minutes with develop's objects.
+    # Without them (evicted) three needed 38, 40 and about 46: tests and capture alone take
+    # 12 to 17. The limit is for a hang, not for a slow runner.
+    timeout-minutes: 60
     continue-on-error: false  # BLOCKING — graduated 2026-06-04 (coverage-threshold-graduation)
 
     steps:
@@ -107,9 +110,9 @@ jobs:
           # Source/Plugins, tests, the CMake build descriptors, this workflow, and
           # the coverage script) MINUS markdown — a .md-only edit under those trees
           # never affects compiled coverage. grep -E over the changed-file list.
-          if printf '%s\n' "$changed" \
+          if [ -n "$(printf '%s\n' "$changed" \
             | grep -vE '\.md$' \
-            | grep -qE '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/coverage-changed-lines\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)'; then
+            | grep -E '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/coverage-changed-lines\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)')" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "coverage-relevant changes detected — running full coverage gate."
           else
@@ -157,7 +160,7 @@ jobs:
           # every coverage run cold-fetched all deps. Aligned to .fetchcontent-src
           # and to the copy that build-and-test.yml's windows-msvc job saves.
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-

@@ -152,13 +152,9 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
                                                                    SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        // The base is what the edit opened on, so an offline replay asks about a value that arrived under the open
-        // editor (also when it is the user's own earlier save). An undo puts that newer value back.
-        QueueEdit(issueId, field, {state.EditText}, pendingEdits, state.EditInitialValue);
-        if (liveValue != state.EditInitialValue) {
-            pendingEdits.back().ReplacedValue = liveValue;
-            pendingEdits.back().HasReplacedValue = true;
-        }
+        // A value that arrived under the open editor counts as someone else's, also when it is the user's own earlier
+        // save.
+        QueueOpenedEdit(issueId, field, {state.EditText}, pendingEdits, state, liveValue);
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;
     } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
@@ -295,7 +291,7 @@ bool ResolveTypedDuration(const TrackerField& field, SpreadsheetState& state, co
         return false;
     }
     const TrackerParseExplain::DurationParse typed =
-        TrackerParseExplain::ParseDurationInput(state.EditText, TrackerParseExplain::BareNumberUnit::Minutes);
+        TrackerParseExplain::ParseDurationInput(state.EditText, TypedDurationBareUnit());
     const bool unreadable = !typed.Ok && !typed.Empty;
     if (unreadable && !in.ListShown) {
         smatchet::ui::DrawInlineParseErrorBelowRect(typed.Message, in.RectMin, in.RectMax);

@@ -11,10 +11,12 @@
 #include "SmatchetUI.h"
 #include "Logger.h"
 #include "SmatchetHelpMarker.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "StringUtil.h"
 #include "TrackerFieldValueUtils.h"
+#include "Ui/CommentTemplateListPure.h"
 #include "Ui/SmatchetInput.h"
 
 #include "imgui.h"
@@ -124,6 +126,21 @@ void DrawGridSectionBody(UiDrawSession& d) {
 }
 
 void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplateFlags& flags) {
+    if (d.prefsFilter.ShowSetting("editing.time_estimates.bare_number")) {
+        const char* const units[] = {SmatchetLocalization::T("prefs.bare_duration.minutes", "Minutes"),
+                                     SmatchetLocalization::T("prefs.bare_duration.hours", "Hours")};
+        int unit = d.cfg.BareDurationIsHours ? 1 : 0;
+        if (ImGui::Combo("A number without a unit means", &unit, units, IM_ARRAYSIZE(units))) {
+            d.cfg.BareDurationIsHours = unit == 1;
+            MarkPrefsDirty(d);
+        }
+        ImGui::SetItemTooltip(
+            "%s",
+            SmatchetLocalization::T("prefs.bare_duration.tooltip",
+                                    "How a time typed or pasted without a unit is read. With Minutes, 90 is 1h 30m; "
+                                    "with Hours, 2 is 2h. A time with a unit, like 45m, is not affected."));
+        ImGui::Spacing();
+    }
     // One descriptor covers the whole list editor — its per-row inputs are not
     // individually filterable.
     if (!d.prefsFilter.ShowSetting("editing.time_estimates.duration_suggestions")) {
@@ -340,7 +357,10 @@ void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<
         ImGui::PushID(static_cast<int>(i));
         ImGui::AlignTextToFramePadding();
         std::string displayName = st.workingList[i].Title + " (" + st.workingList[i].Id + ")";
-        if (ImGui::Selectable(displayName.c_str(), st.selectedIdx == static_cast<int>(i))) {
+        // The row spans the child, and the buttons below are drawn on top of it: without AllowOverlap it keeps the
+        // hover and they never see a click.
+        if (ImGui::Selectable(displayName.c_str(), st.selectedIdx == static_cast<int>(i),
+                              ImGuiSelectableFlags_AllowOverlap)) {
             st.selectedIdx = static_cast<int>(i);
         }
 
@@ -485,7 +505,7 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
     if (ImGui::Button("+ Add New Template", ImVec2(160.0f, 0.0f))) {
         CommentTemplate t;
         t.Title = "New Template";
-        t.Id = "new_template";
+        t.Id = CommentTemplateListPure::NextNewTemplateId(st.workingList);
         t.Text = extras.newTemplateText;
         st.workingList.push_back(t);
         st.selectedIdx = static_cast<int>(st.workingList.size()) - 1;

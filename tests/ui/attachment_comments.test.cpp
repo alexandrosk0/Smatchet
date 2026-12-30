@@ -10,6 +10,7 @@
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
+#include "ITrackerCollaboration.h"
 #include "MainThreadDispatcher.h"
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
@@ -879,6 +880,45 @@ void RegisterReopenWhilePosting(ImGuiTestEngine* engine) {
     };
 }
 
+// Opening the window only reads the thread, so a sync's newer row may still replace the ticket's; the read after the
+// user's own post counts as an edit, so a sync answered before the post does not take the comment out of the grid.
+void RegisterOwnPostCountsAsEdit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentComments", "Post_OwnCommentCountsAsAnEdit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        CommentsFixture fx(ctx);
+        if (!fx.Ready()) {
+            return;
+        }
+        TrackerIssueComment comment;
+        comment.Id = "own-post-1";
+        comment.Body = "from a colleague";
+        fx.Fake().SetIssueComments(kIssue, {comment}); // new to the ticket, so the load below writes it to the row
+        SmatchetToastManager::Instance().ClearHistory();
+        const std::uint64_t mark = fx.App().MarkUserEditsForTest();
+        if (!OpenAndType(ctx, fx.App(), "my own comment")) {
+            CloseComments(ctx);
+            return;
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
+            return !snap.FetchInFlight && !snap.FetchFailed && snap.CommentCount == 1;
+        }));
+        IM_CHECK_NO_RET(!fx.App().UserEditedSinceForTest(kIssue, mark));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !LastToast("Comment Posted").empty(); }, 600));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GetCommentsModalSnapshotForTests().FetchInFlight; }, 600));
+        IM_CHECK_NO_RET(fx.App().UserEditedSinceForTest(kIssue, mark));
+        // The next load is a plain read again.
+        CloseComments(ctx);
+        const std::uint64_t later = fx.App().MarkUserEditsForTest();
+        OpenCommentsModal(fx.App(), kIssue);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GetCommentsModalSnapshotForTests().FetchInFlight; }, 600));
+        IM_CHECK_NO_RET(!fx.App().UserEditedSinceForTest(kIssue, later));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseComments(ctx);
+    };
+}
+
 // Discarding the reopened comment while its post still runs lets the post finish: the post owns its files, and its
 // result lands on a closed window without harm.
 void RegisterDiscardWhilePosting(ImGuiTestEngine* engine) {
@@ -1655,6 +1695,7 @@ void RegisterOfflinePostQueues(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine) {
     RegisterRefusedPostKeepsText(engine);
+    RegisterOwnPostCountsAsEdit(engine);
     RegisterLoadSurvivesQueueOverflow(engine);
     RegisterDropOnThreadAddsChip(engine);
     RegisterDropUnsupported(engine);

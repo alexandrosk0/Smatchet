@@ -31,7 +31,8 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
-#include "FakeNetworkSwitch.h" // the offline two-site case
+#include "FakeNetworkSwitch.h"       // the offline two-site case
+#include "SmatchetGridPaneWindows.h" // MarkPanesDirty, FlushPanesSave
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -40,7 +41,8 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
-#include "TicketGridModel.h" // GridCatalogCue
+#include "RecentSelections.h" // a test scope for the recent queries
+#include "TicketGridModel.h"  // GridCatalogCue
 #include "UiTestWriteScope.h"
 #include "prefs_test_fixture.h"
 #include "two_tracker_panes.h"
@@ -60,6 +62,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -275,6 +278,59 @@ static void RegisterGridPaneNewSplitFocusClose(ImGuiTestEngine* engine) {
     };
 }
 
+namespace {
+
+struct PaneTwo {
+    std::string Id;
+    std::string Name; ///< its window name
+};
+
+// Closes pane 2 to restore the one-pane start every test boots into.
+void ClosePaneTwo(ImGuiTestContext* ctx, const std::string& paneTwoId) {
+    if (GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId)) {
+        paneTwo->open = false;
+    }
+    const bool closed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; });
+    IM_CHECK_NO_RET(closed);
+}
+
+// Opens a second pane with the "+" button and docks it to the right of the primary, so both are on screen. On true the
+// caller ends with ClosePaneTwo; on false (checked) nothing is left open.
+bool OpenPaneTwoBesidePrimary(ImGuiTestContext* ctx, PaneTwo& out) {
+    ctx->SetRef(kPrimary);
+    ctx->ItemClick("+##PaneAdd");
+    const bool paneAdded = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+    IM_CHECK_NO_RET(paneAdded);
+    if (!paneAdded) {
+        return false;
+    }
+    out.Id = g_ui.gridPanes[1].id;
+    // Let the "+" hand-off settle before moving focus anywhere. The new pane docks as a TAB in the primary's node and
+    // re-selects its own tab for selectTabFrames frames, pulling ImGui focus back with it; a focus move issued inside
+    // that window is undone a frame later.
+    const bool settled = YieldUntil(ctx, [&] {
+        const GridPane* pane = FindGridPaneById(g_ui.gridPanes, out.Id);
+        return pane != nullptr && !pane->cachedWindowName.empty() && pane->selectTabFrames == 0 &&
+               g_ui.focusedPaneId == out.Id && WindowIsLive(pane->cachedWindowName.c_str());
+    });
+    IM_CHECK_NO_RET(settled);
+    if (!settled) {
+        ClosePaneTwo(ctx, out.Id);
+        return false;
+    }
+    out.Name = FindGridPaneById(g_ui.gridPanes, out.Id)->cachedWindowName;
+    // A tab behind the primary is not visible (its Begin returns false), so split.
+    ctx->DockInto((std::string("//") + out.Name).c_str(), (std::string("//") + kPrimary).c_str(), ImGuiDir_Right);
+    const bool bothVisible = YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(out.Name.c_str()); });
+    IM_CHECK_NO_RET(bothVisible);
+    if (!bothVisible) {
+        ClosePaneTwo(ctx, out.Id);
+    }
+    return bothVisible;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // GridPanes / NonFocusedVisiblePaneReceivesTickets (multi-grid Slice 3)
 //
@@ -292,62 +348,14 @@ static void RegisterNonFocusedVisiblePaneSyncs(ImGuiTestEngine* engine) {
         if (app == nullptr) {
             return;
         }
-        ctx->SetRef(kPrimary);
-
-        // Open a second pane via the production "+" button.
-        ctx->ItemClick("+##PaneAdd");
-        const bool paneAdded = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
-        IM_CHECK_NO_RET(paneAdded);
-        if (!paneAdded) {
+        PaneTwo paneTwo;
+        if (!OpenPaneTwoBesidePrimary(ctx, paneTwo)) {
             return;
         }
-        const std::string paneTwoId = g_ui.gridPanes[1].id;
-        // Teardown on every exit path past this point: close pane 2 to restore the min-1 invariant,
-        // so a failure here never leaves a later test booting into two panes.
-        auto closePaneTwo = [&] {
-            if (GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId)) {
-                paneTwo->open = false;
-            }
-            const bool closed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; });
-            IM_CHECK_NO_RET(closed);
-        };
-        const bool nameReady = YieldUntil(ctx, [&] {
-            const GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId);
-            return paneTwo != nullptr && !paneTwo->cachedWindowName.empty();
-        });
-        IM_CHECK_NO_RET(nameReady);
-        if (!nameReady) {
-            closePaneTwo();
-            return;
-        }
-        const std::string paneTwoName = FindGridPaneById(g_ui.gridPanes, paneTwoId)->cachedWindowName;
-
-        // Let the "+" hand-off settle before moving focus anywhere. The new pane docks as a TAB in
-        // the primary's node and re-selects its own tab for selectTabFrames frames, pulling ImGui
-        // focus back with it; a focus move issued inside that window is undone a frame later.
-        const bool paneTwoSettled = YieldUntil(ctx, [&] {
-            const GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId);
-            return paneTwo != nullptr && paneTwo->selectTabFrames == 0 && g_ui.focusedPaneId == paneTwoId &&
-                   WindowIsLive(paneTwoName.c_str());
-        });
-        IM_CHECK_NO_RET(paneTwoSettled);
-        if (!paneTwoSettled) {
-            closePaneTwo();
-            return;
-        }
-
-        // A tab behind the primary is not visible (its Begin returns false), so split pane 2 to the
-        // RIGHT of the primary first: "non-focused but visible" needs both windows on screen at once.
-        const std::string paneTwoAbsRef = std::string("//") + paneTwoName;
+        const std::string& paneTwoId = paneTwo.Id;
+        const std::string& paneTwoName = paneTwo.Name;
+        const auto closePaneTwo = [&] { ClosePaneTwo(ctx, paneTwoId); };
         const std::string primaryAbsRef = std::string("//") + kPrimary;
-        ctx->DockInto(paneTwoAbsRef.c_str(), primaryAbsRef.c_str(), ImGuiDir_Right);
-        const bool bothVisible =
-            YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(paneTwoName.c_str()); });
-        IM_CHECK_NO_RET(bothVisible);
-        if (!bothVisible) {
-            closePaneTwo();
-            return;
-        }
 
         // Refocus the PRIMARY so pane 2 is non-focused BUT still visible. The host adopts a focus
         // report only after two consecutive frames, so require the state to HOLD rather than
@@ -381,6 +389,72 @@ static void RegisterNonFocusedVisiblePaneSyncs(ImGuiTestEngine* engine) {
         }
 
         closePaneTwo();
+    };
+}
+
+// ---------------------------------------------------------------------------
+// GridPanes / QueryChangedInOtherPane (#3149)
+//
+// Two panes on one view: a query applied in the primary changes the shared view, and pane 2 fetches with it once it
+// takes the focus. The primary, which ran the query itself, is not synced again when the focus returns. The focus
+// change also ages the Lua windows' cached content, which lists the focused pane's tickets (#3144).
+// ---------------------------------------------------------------------------
+static void RegisterQueryChangedInOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "QueryChangedInOtherPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        // The queries applied here stay out of the recent ones: an empty search box lists those, and Esc closes the
+        // list first, which would change what the later tests' keys do.
+        struct RecentsScope {
+            RecentsScope() { smatchet::recents::BeginSharedTestScope(); }
+            ~RecentsScope() { smatchet::recents::EndSharedTestScope(); }
+        } recentsScope;
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        PaneTwo paneTwo;
+        if (!OpenPaneTwoBesidePrimary(ctx, paneTwo)) {
+            return;
+        }
+        const auto focusHeld = [&](const char* window, const std::string& paneId) {
+            ctx->WindowFocus((std::string("//") + window).c_str());
+            return YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == paneId; });
+        };
+        const auto applyInPrimary = [&](const std::string& query) {
+            const bool focused = focusHeld(kPrimary, "main");
+            IM_CHECK_NO_RET(focused);
+            ctx->SetRef(kPrimary);
+            ctx->ItemInputValue("##GridFilter", query.c_str()); // ends with Enter
+            const bool applied = YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == query; });
+            IM_CHECK_NO_RET(applied);
+            g_ui.focusedPane().gridSearchBuf[0] = '\0';
+            const bool idle = YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); });
+            IM_CHECK_NO_RET(idle);
+        };
+        const bool paneTwoSynced =
+            YieldUntil(ctx, [&] { return app->IsPaneSyncLive(paneTwo.Id) && !app->IsSyncPendingOrActive(); });
+        IM_CHECK_NO_RET(paneTwoSynced);
+
+        const std::string query = "summary ~ paneprobe";
+        applyInPrimary(query);
+        IM_CHECK_STR_EQ_NO_RET(app->GetPaneLastSyncedJql("main").c_str(), query.c_str());
+        IM_CHECK_NO_RET(app->GetPaneLastSyncedJql(paneTwo.Id) != query);
+
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+        // Within one frame, so nothing but the focus change itself can age them.
+        const std::uint64_t luaGeneration = app->LuaTicketDataGenerationForTest();
+        app->SetFocusedPane(paneTwo.Id);
+        IM_CHECK_NO_RET(app->LuaTicketDataGenerationForTest() != luaGeneration);
+        app->SetFocusedPane("main");
+#endif
+        const bool paneTwoFocused = focusHeld(paneTwo.Name.c_str(), paneTwo.Id);
+        IM_CHECK_NO_RET(paneTwoFocused);
+        const bool paneTwoRefetched = YieldUntil(ctx, [&] { return app->GetPaneLastSyncedJql(paneTwo.Id) == query; });
+        IM_CHECK_NO_RET(paneTwoRefetched);
+
+        applyInPrimary(queryBefore); // the later tests start from the view's own query
+        ClosePaneTwo(ctx, paneTwo.Id);
     };
 }
 
@@ -1175,6 +1249,101 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
     };
 }
 
+// GridPanes / SortReachesTheOtherPaneOnTheSameView (#3246): a header sort in one pane is applied by the other pane that
+// shows the same view, so that pane's next header click does not write its older rules over it.
+static void RegisterSortReachesOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SortReachesTheOtherPaneOnTheSameView");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->ItemClick("+##PaneAdd");
+        IM_CHECK(
+            YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2 && !g_ui.gridPanes[1].cachedWindowName.empty(); }));
+        const std::string twoId = g_ui.gridPanes[1].id;
+        const std::string twoName = g_ui.gridPanes[1].cachedWindowName;
+        ctx->DockInto(("//" + twoName).c_str(), (std::string("//") + kPrimary).c_str(), ImGuiDir_Right);
+        const bool both = YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(twoName.c_str()); });
+        IM_CHECK_NO_RET(both);
+        const auto fingerprint = [](const std::string& id) {
+            const GridPane* pane = FindGridPaneById(g_ui.gridPanes, id);
+            return pane != nullptr ? pane->cachedSortFingerprint : std::string();
+        };
+        if (both) {
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") == fingerprint(twoId); }));
+            const std::string before = fingerprint(twoId);
+            const std::string table = std::string("//") + kPrimary + "/TicketGrid";
+            ctx->TableClickHeader(table.c_str(), "ID");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") != before; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint(twoId) == fingerprint("main"); }, 60));
+        }
+        if (GridPane* two = FindGridPaneById(g_ui.gridPanes, twoId)) {
+            two->open = false;
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
+// GridPanes / PaneSaveWaitingAtExitIsWritten (#3244): a change younger than the save delay reaches the file.
+static void RegisterPaneSaveAtExit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "PaneSaveWaitingAtExitIsWritten");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        GridPane& pane = g_ui.gridPanes.front();
+        const std::string title = pane.title;
+        const bool overridden = pane.titleOverridden;
+        pane.titleOverridden = true;
+        pane.title = "Closed right after the rename";
+        g_ui.gridPanesDirty = false;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        // What ~SmatchetUI does; no frame ran since the change.
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+        IM_CHECK_NO_RET(!g_ui.gridPanesDirty);
+        // The save worker writes it (at exit it is stopped, and the write is made at once).
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            const PersistentPanesFile disk = ConfigManager::LoadPanesFromDisk();
+            return !disk.Panes.empty() && disk.Panes.front().Title == "Closed right after the rename";
+        }));
+        pane.title = title;
+        pane.titleOverridden = overridden;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+    };
+}
+
+// GridPanes / MovingAColumnKeepsTheNewIssueRow (#3248): only another view or another query closes the row.
+static void RegisterColumnChangeKeepsDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "MovingAColumnKeepsTheNewIssueRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->Yield(3);
+        std::vector<std::string> keys = g_ui.gridPanes.front().lastDrawnColumnKeys;
+        IM_CHECK(keys.size() > 2);
+        const nlohmann::json original = {{"columns", keys}};
+        std::swap(keys[1], keys[2]);
+        const nlohmann::json moved = {{"columns", keys}};
+        g_ui.newIssueDraft = IssueDraft{};
+        g_ui.newIssueDraft.ProjectKey = "SMAT";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", moved).Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.front().lastDrawnColumnKeys == keys; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        g_ui.newIssueDraftActive = false;
+        g_ui.newIssueDraft = IssueDraft{};
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", original).Ok);
+        ctx->Yield(3);
+    };
+}
+
 // ---------------------------------------------------------------------------
 // GridPanes / UnsavedQuery* — whose rows a grid shows once an applied, unsaved query ends.
 // ---------------------------------------------------------------------------
@@ -1311,6 +1480,39 @@ static void RegisterUnsavedQueryPaneSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
         ctx->Yield(10);
         IM_CHECK_NO_RET(MarkOf(app, "main").request == settled.request);
+    };
+}
+
+// Enter in a pane's search box in the very frame the pane gets the keyboard, before it is the focused one: the query
+// runs in that pane, and the pane being left goes back to its saved one.
+static void RegisterUnsavedQueryEarlySearch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EarlySearchRunsInItsOwnPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        guard.created.push_back(CreateView(ctx, app, "zz pane left", saved.c_str()));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxdropped");
+        const PaneSyncMark other = MarkOf(app, second);
+
+        g_ui.paneDeferredSearchText = "summary ~ zqxearly"; // what Enter in the second pane's box leaves
+        g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
+        g_ui.paneDeferredActionPaneId = second;
+        ImGui::FocusWindow(ImGui::FindWindowByName(g_ui.gridPanes[1].cachedWindowName.c_str()));
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPaneId.c_str(), "main"); // else the search was not early
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, other, "summary ~ zqxearly"));
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        IM_CHECK_NO_RET(g_ui.viewsDirty && g_ui.cfg.JqlQuery == "summary ~ zqxearly");
+        IM_CHECK_EQ_NO_RET(MarkOf(app, "main").request, typed.request + 1); // asked for its saved query only
     };
 }
 
@@ -1748,6 +1950,7 @@ static void RegisterSecondTrackerCreate(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
+    RegisterQueryChangedInOtherPane(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
     RegisterTwoJiraSitesRowOpensPaneOffline(engine);
@@ -1759,9 +1962,13 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCloseKeepsLog(engine);
     RegisterAddReplacesLatch(engine);
     RegisterHiddenPaneRetires(engine);
+    RegisterSortReachesOtherPane(engine);
+    RegisterPaneSaveAtExit(engine);
+    RegisterColumnChangeKeepsDraft(engine);
     RegisterCatalogCue(engine);
     RegisterSecondTrackerCreate(engine);
     RegisterUnsavedQueryPaneSwitch(engine);
+    RegisterUnsavedQueryEarlySearch(engine);
     RegisterUnsavedQuerySameView(engine);
     RegisterUnsavedQueryNewPane(engine);
     RegisterUnsavedQueryOffline(engine);

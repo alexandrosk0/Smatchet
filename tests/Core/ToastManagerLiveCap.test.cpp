@@ -293,3 +293,22 @@ TEST_CASE("SmatchetToastManager: DismissUndoable commits and takes the toast dow
     mgr.DismissAllLive();
     mgr.ClearHistory();
 }
+
+TEST_CASE("SmatchetToastManager: ForgetAll keeps only a toast whose undo is still pending") {
+    SmatchetToastManager& mgr = SmatchetToastManager::Instance();
+    mgr.DismissAllLive();
+    ToastUndoCounts counts;
+    mgr.Push("Issues", "ENG-1 changed", ToastType::Error, 4000);
+    const std::uint64_t id =
+        mgr.PushUndoable("Discarded", "", 8000, [&counts]() { ++counts.Undone; }, [&counts]() { ++counts.Committed; });
+    mgr.ForgetAll();
+    CHECK(mgr.History().empty());
+    CHECK(mgr.UnreadErrorCount() == 0);
+    CHECK(mgr.LiveCount() == 1);
+    CHECK(mgr.IsUndoLive(id));
+    CHECK(counts.Committed == 0); // not made final
+    CHECK(mgr.UndoNewest());
+    CHECK(counts.Undone == 1);
+    mgr.DismissAllLive();
+    mgr.ClearHistory();
+}

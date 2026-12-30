@@ -346,6 +346,34 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().Kind == TrackerErrorKind::Unknown);
     }
+    SUBCASE("a walk stopped by a limit after it met one of two issues") {
+        fx.ScriptJson(
+            kItemsPath,
+            nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1", "SMT-2"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value()); // SMT-1 may exist, and this server has no address for it
+        CHECK(rows.error().Kind == TrackerErrorKind::Unknown);
+        CHECK(fx.RequestCount("/api/v1/workspaces/ws/work-items/SMT-1/") == 1);
+    }
+    SUBCASE("a cancel sends nothing") {
+        fx.ScriptJson(byKey, item);
+        const auto rows =
+            client.FetchIssuesForKeysCancellable(PlaneConfig(fx), {"OPS-7"}, ViewsStore(), []() { return true; });
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount(byKey) == 0);
+    }
+    SUBCASE("the parent is asked for") {
+        std::string expand;
+        fx.ScriptHandler(byKey, [&expand, item](const httplib::Request& req) {
+            expand = req.get_param_value("expand");
+            return item;
+        });
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        CHECK(expand == "assignees,labels,state,parent");
+        CHECK(rows.value().front().GetFieldValue("parent").empty());
+    }
     SUBCASE("any other failure keeps its kind") {
         fx.ScriptStatus(byKey, 401);
         const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
@@ -675,6 +703,44 @@ TEST_CASE("Plane activity feed — a rejected or unreadable discovery page is a 
         REQUIRE(r.has_value());
         CHECK(r.value().empty());
     }
+}
+
+TEST_CASE("Plane fetch — a view without a project keeps why the project list could not be read (#3008)") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = PlaneConfig(fx, " "); // no project in the query: the workspace's only project is looked up
+    TrackerErrorKind expected = TrackerErrorKind::InvalidRequest;
+    SUBCASE("the tracker is unreachable") {
+        cfg.PlaneUrl = "http://127.0.0.1:9";
+        expected = TrackerErrorKind::Transport;
+    }
+    SUBCASE("throttled") {
+        fx.ScriptRaw(kProjectsPath, 403, "{}", "application/json", "GET", {{"Retry-After", "60"}});
+        expected = TrackerErrorKind::RateLimited;
+    }
+    SUBCASE("read, but there is no single project to pick") {
+        fx.ScriptJson(kProjectsPath, nlohmann::json{{"results", nlohmann::json::array()}});
+    }
+    SUBCASE("not configured") { cfg.PlaneWorkspaceSlug.clear(); }
+    ConfigManager::Save(cfg);
+    PlaneClient client;
+    std::string fetchError;
+    TrackerError structured;
+    client.FetchIssues(nullptr, &cfg, nullptr, &fetchError, nullptr, &structured);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(structured.Kind == expected);
+    CHECK(fx.RequestCount(kItemsPath) == 0);
+}
+
+TEST_CASE("Plane fetch — a throttled work-items page is not a refused sign-in (#3008)") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptRaw(kItemsPath, 403, "{}", "application/json", "GET", {{"Retry-After", "60"}});
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    TrackerError structured;
+    client.FetchIssues(nullptr, &cfg, nullptr, nullptr, nullptr, &structured);
+    CHECK(structured.Kind == TrackerErrorKind::RateLimited);
 }
 
 namespace {

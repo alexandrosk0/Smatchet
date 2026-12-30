@@ -14,6 +14,7 @@
 #include "ITrackerIssueReader.h"
 #include "ISyncCache.h"
 #include "Json/BoundedJsonParse.h"
+#include "LaunchClaim.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/LazyEnrichmentCarryForwardPure.h"
@@ -23,6 +24,7 @@
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
 #include "OfflineQueueReplayPolicy.h"
+#include "PendingActionPolicyPure.h"
 #include "ScopeExit.h"
 #include "TextMerge.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
@@ -556,8 +558,7 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
     IssueDraft queued = draft;
     if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
-        queued.QueuedAccount =
-            smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
+        queued.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), stampKey);
     }
     const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
@@ -573,6 +574,8 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(), std::to_string(id), true,
                                         std::string(),
                                         nlohmann::json{{"pending_create_id", id}, {"draft", auditDraft}});
+        // After the insert: never without a row.
+        DropReplacedCreateAsync(draft.ReplacesPending, cache, stampKey, queued.QueuedAccount);
         RefreshSnapshotAsync(true);
         return id;
     } catch (const std::exception& ex) {
@@ -1137,7 +1140,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& backendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.
-    if (IsReplayPaused(backendKey)) {
+    if (deps_.IsTrackerKnownDown() || IsReplayPaused(backendKey)) {
         return;
     }
     // Capture-then-check token (issue #1081), re-checked before the post-replay RefreshLocalData below, so a replay
@@ -1329,6 +1332,9 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     // while the failure is transient, then asks the user, like a based edit.
     if (!fetchOk || freshTickets.empty()) {
         const bool transient = fetchOk ? true : fetchErrTransient;
+        if (fetchErrTransient) {
+            deps_.RequestConnectivityProbe(); // in an outage a based edit fails here, before its write is tried
+        }
         if (transient && !OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
             // Transient + below cap: retry next tick (caller bumps attempts). Never a silent replay.
             LOG_INFO("TickOfflineFieldEdits: re-fetch unavailable (transient) issue=%s field=%s — retry next tick",
@@ -1651,6 +1657,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     if (RunFieldEditCacheMutation(
             "delete_pending_field_edit", row.Id, [&]() { cache->DeletePendingFieldEdit(row.Id); }, tally)) {
         ++tally.Successes;
+        if (!MayHaveQueuedFieldEdit(row.BackendKey, row.IssueKey,
+                                    row.FieldId)) { // else the shown value is not this one
+            depsRef.NoteFieldEditSent(row.BackendKey, row.IssueKey, row.FieldId);
+        }
         depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
         BackendAuditTrail::AppendResult("offline_replay_field_edit", "offline_field_replay", row.IssueKey,
                                         std::to_string(row.Id), true, std::string(),
@@ -1703,6 +1713,7 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
         return;
     }
     if (updateErr.CanRepeatQueuedWrite()) {
+        deps_.RequestConnectivityProbe();
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
             const std::string terminal = FormatOfflineQueueTerminalLine(
@@ -1871,6 +1882,151 @@ bool IsOffSite(const std::string& backendKey) {
 
 } // namespace
 
+std::shared_ptr<const smatchet::sync::PendingCreateHold>
+OfflineQueueService::HoldPendingCreate(const PendingCreate& row) {
+    // Claimed: it was sent, or another Smatchet sends it now. The replay settles it; a draft could file it again. Asked
+    // of the published view: a list on screen does not carry the claim.
+    const std::shared_ptr<const OfflineQueueSnapshot> queues = Snapshot();
+    const auto queued = std::find_if(queues->PendingCreates.begin(), queues->PendingCreates.end(),
+                                     [&row](const PendingCreate& other) { return other.Id == row.Id; });
+    const PendingCreate& newest = queued != queues->PendingCreates.end() ? *queued : row;
+    return newest.ClaimedAtEpochSec == 0 ? createHolds_->TryHold(row) : nullptr;
+}
+
+bool OfflineQueueService::HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                                     const std::string& account) {
+    if (!hold || cache == nullptr) {
+        return false;
+    }
+    // The row may date from before Linear said whose the API key is, under another key and mark of the same user.
+    const TrackerConfig cfg = ConfigManager::Load();
+    const auto isHeldRow = [&](const PendingCreate& row) {
+        namespace keys = smatchet::cache_keys;
+        if (!hold->IsRow(row) || !(backendKey.empty() || row.BackendKey == backendKey ||
+                                   keys::IsSameLinearSiteIdentified(cfg, row.BackendKey, backendKey) ||
+                                   keys::IsSameLinearSiteIdentified(cfg, backendKey, row.BackendKey))) {
+            return false;
+        }
+        const std::string rowAccount = smatchet::pendingaction::QueuedAccountOf(row.Payload);
+        return account.empty() || rowAccount.empty() || keys::SameQueuedAccount(cfg, rowAccount, account);
+    };
+    const auto isQueued = [&]() {
+        const std::vector<PendingCreate> rows = cache->LoadPendingCreates();
+        return std::any_of(rows.begin(), rows.end(), isHeldRow);
+    };
+    if (isQueued()) {
+        return true;
+    }
+    // Discarded with its Undo still on offer: Undo would queue the issue again next to the one its draft filed. The
+    // cache's delete and archive of the row take its discarded copy.
+    const std::vector<DeadPendingCreate> dead = cache->LoadDeadPendingCreates();
+    const bool isDiscarded = std::any_of(dead.begin(), dead.end(), [&](const DeadPendingCreate& copy) {
+        PendingCreate row;
+        row.Id = copy.OriginalId;
+        row.Payload = copy.Payload;
+        row.BackendKey = copy.BackendKey;
+        row.CreatedAtEpochSec = copy.CreatedAtEpochSec;
+        return copy.TerminalReason == kDiscardedByUserReason && isHeldRow(row);
+    });
+    return isDiscarded || isQueued(); // an Undo between the two reads hides the row from both
+}
+
+std::string OfflineQueueService::WhyReplacedRowBlocksCreate(const CreateHoldPtr& hold, ISyncCache* cache) const {
+    if (!hold || cache == nullptr) {
+        return std::string();
+    }
+    try {
+        const std::vector<PendingCreate> rows = cache->LoadPendingCreates();
+        const bool claimed = std::any_of(rows.begin(), rows.end(), [&hold](const PendingCreate& row) {
+            return hold->IsRow(row) && row.ClaimedAtEpochSec != 0;
+        });
+        return claimed ? "Another Smatchet is sending the queued create this draft was opened from, or was cut off "
+                         "while it did. Nothing was sent. Close this draft and check the offline queue."
+                       : std::string();
+    } catch (const std::exception& ex) {
+        LOG_WARN("OfflineQueueService: could not check whether queued create id=%lld is being sent: %s",
+                 static_cast<long long>(hold->PendingId()), ex.what());
+        return "The offline queue could not be read, and this draft replaces a queued create in it. Nothing was sent. "
+               "Try again.";
+    }
+}
+
+bool OfflineQueueService::DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                                            const std::string& account) {
+    if (!hold) {
+        return false;
+    }
+    const std::int64_t id = hold->PendingId();
+    try {
+        if (!HoldsRowOf(hold, cache, backendKey, account)) {
+            return false;
+        }
+        cache->DeletePendingCreate(id);
+        LOG_INFO("OfflineQueueService: queued create id=%lld replaced by the draft opened from it",
+                 static_cast<long long>(id));
+        BackendAuditTrail::AppendResult("offline_queue_delete", "ui", std::string(), std::to_string(id), true,
+                                        std::string(),
+                                        nlohmann::json{{"pending_create_id", id}, {"reason", "replaced_by_draft"}});
+        return true;
+    } catch (const std::exception& ex) {
+        createHolds_->HoldForGood(id); // its issue exists: sending the row as well would file it twice
+        LOG_ERROR("OfflineQueueService: queued create id=%lld could not be deleted after its draft was filed: %s",
+                  static_cast<long long>(id), ex.what());
+        return false;
+    }
+}
+
+void OfflineQueueService::DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache,
+                                             const std::string& backendKey, const std::string& account) {
+    if (DeleteReplacedRow(hold, cache, backendKey, account)) {
+        RefreshSnapshotAsync(true);
+    }
+}
+
+void OfflineQueueService::DropReplacedCreateAsync(const CreateHoldPtr& hold, const std::shared_ptr<ISyncCache>& cache,
+                                                  const std::string& backendKey, const std::string& account) {
+    if (!hold) {
+        return;
+    }
+    try {
+        // Unrun (the shutdown came first): the row must still go, or the next launch would send it next to its draft.
+        const std::shared_ptr<smatchet::LaunchClaim> claim =
+            std::make_shared<smatchet::LaunchClaim>([this, hold, cache, backendKey, account]() {
+                (void)DeleteReplacedRow(hold, cache.get(), backendKey, account);
+            });
+        deps_.LaunchBackgroundTask([this, claim, hold, cache, backendKey, account]() {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms, one read of the queued creates and one delete
+            if (claim->TakeForRun()) {
+                DropReplacedCreate(hold, cache.get(), backendKey, account);
+            }
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("OfflineQueueService: no worker to delete a replaced create: %s", ex.what()); // the claim deleted it
+    }
+}
+
+void OfflineQueueService::ArchiveReplacedCreate(const IssueDraft& draft, ISyncCache* cache,
+                                                const std::string& backendKey, const std::string& error) {
+    if (!draft.ReplacesPending) {
+        return;
+    }
+    const std::int64_t id = draft.ReplacesPending->PendingId();
+    try {
+        if (!HoldsRowOf(draft.ReplacesPending, cache, backendKey, draft.QueuedAccount)) {
+            return;
+        }
+        cache->ArchivePendingCreate(id, kAmbiguousCreateReason,
+                                    FormatOfflineQueueTerminalLine("draft_create", "issue_create",
+                                                                   kAmbiguousCreateReason,
+                                                                   std::string(kAmbiguousCreateHint) + " " + error));
+        RefreshSnapshotAsync(true);
+    } catch (const std::exception& ex) {
+        createHolds_->HoldForGood(id); // the issue may exist already
+        LOG_ERROR("OfflineQueueService: queued create id=%lld could not be archived after its draft's create: %s",
+                  static_cast<long long>(id), ex.what());
+    }
+}
+
 IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache,
                                                      const std::string& backendKey, const IssueDraft& draft,
                                                      const RequiredFieldSet& required,
@@ -1881,6 +2037,21 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         IssueCreateResult refused;
         refused.Error = "The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
                         "then create it again.";
+        return refused;
+    }
+    // The cache is withdrawn while it is repaired or recreated. The queued row this draft replaces could not be deleted
+    // then, and the replay would file the issue a second time.
+    if (draft.ReplacesPending && cache == nullptr) {
+        IssueCreateResult refused;
+        refused.Error =
+            "The local database is being rebuilt, and this draft replaces a queued create in it. Nothing was "
+            "sent. Wait a moment, then create it again.";
+        return refused;
+    }
+    const std::string blocked = WhyReplacedRowBlocksCreate(draft.ReplacesPending, cache);
+    if (!blocked.empty()) {
+        IssueCreateResult refused;
+        refused.Error = blocked;
         return refused;
     }
     smatchet::staging::StagedCopyLeases::Lease lease = deps_.StagedLeases().Acquire(StagedIdsOf(draft));
@@ -1903,6 +2074,9 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     holds.clear();
     if (!result.Ok) {
+        if (IsAmbiguousCreateFailure(result)) {
+            ArchiveReplacedCreate(draft, cache, backendKey, result.Error);
+        }
         result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
         return result;
     }
@@ -1915,6 +2089,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                  leftovers.NeedsReview, leftovers.Lost.size() + leftovers.Unsaved.size());
     }
     lease.reset(); // the files the issue did not get have rows of their own now
+    // After those rows exist, before the copies go: the replaced row can name the same copies.
+    DropReplacedCreate(draft.ReplacesPending, cache, backendKey, draft.QueuedAccount);
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
     return result;
 }
@@ -2028,6 +2204,7 @@ bool OfflineQueueService::SettleClaimedCreate(const PendingCreate& pc, ISyncCach
 
 void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
                                              const IssueCreateResult& result, CreateReplayTally& tally) {
+    deps_.RequestConnectivityProbe();
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
     const int nextAttempts = pc.Attempts + 1;
     // A create that may have been applied (its response lost) is never resent blind: it goes to the
@@ -2076,8 +2253,8 @@ void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache
 
 bool OfflineQueueService::HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache,
                                      const std::string& backendKey, bool claimed, CreateReplayTally& tally) {
-    const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
-                                                                          draft.QueuedAccount, draft.ProjectKey);
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), backendKey, draft.QueuedAccount);
     if (hold.empty()) {
         return false;
     }
@@ -2233,6 +2410,30 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     RecordFailedCreate(pc, *cache, result, tally);
 }
 
+bool OfflineQueueService::ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache,
+                                                 ITrackerIssueMutations* mutations,
+                                                 const std::vector<TrackerField>& catalog,
+                                                 const std::string& backendKey, CreateReplayTally& tally) {
+    if (!createHolds_->TryTake(pc.Id)) {
+        return false; // open as a draft, which replaces the row or gives it back
+    }
+    const int settledBefore = tally.Successes + tally.Archived;
+    ReplayOneCreate(pc, cache, mutations, catalog, backendKey, deps_, tally);
+    // A sent create whose outcome is not stored yet stays taken: a draft of it would file the issue again (#2892).
+    if (tally.Successes + tally.Archived == settledBefore && unsavedCreateResults_.count(pc.Id) == 0) {
+        createHolds_->GiveBack(pc.Id);
+    }
+    return true;
+}
+
+std::chrono::seconds OfflineQueueService::NextCreatePassDelay(const CreateReplayTally& tally, bool hadRows,
+                                                              bool leftToDraft) {
+    // A row left to its draft can be sent as soon as the draft closes, so it never causes the long wait.
+    const bool onlyWaited = hadRows && (!leftToDraft || tally.LeftToOtherRun);
+    return std::chrono::seconds(OfflineQueueReplayPolicy::CreateReplayDelaySec(
+        onlyWaited, tally.RanCreate, tally.LeftToOtherRun, (tally.Failures > 0 || tally.Held) && tally.Successes == 0));
+}
+
 void OfflineQueueService::FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld,
                                            std::uint64_t settingsAtStart) {
     PublishSnapshot(cache);
@@ -2260,11 +2461,12 @@ void OfflineQueueService::TickOfflineCreates() {
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& capturedBackendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.
-    if (IsReplayPaused(capturedBackendKey)) {
+    if (deps_.IsTrackerKnownDown() || IsReplayPaused(capturedBackendKey)) {
         return;
     }
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
-    if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey, [](const PendingCreate&) { return true; })) {
+    if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey,
+                          [this](const PendingCreate& row) { return !createHolds_->IsHeld(row.Id); })) {
         return;
     }
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
@@ -2305,6 +2507,7 @@ void OfflineQueueService::TickOfflineCreates() {
                 FinishCreatePass(*cache, nextDelay, tally.Held && tally.Failures == 0, settingsAtStart);
             });
 
+            createHolds_->BeginPass(); // before the load: a row whose draft goes from here on is not taken
             std::vector<PendingCreate> pending;
             try {
                 pending = cache->LoadPendingCreates();
@@ -2316,6 +2519,7 @@ void OfflineQueueService::TickOfflineCreates() {
             // backend are replayed; other backends' rows stay queued for their own context.
             FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
 
+            bool leftToDraft = false;
             for (const auto& pc : pending) {
                 if (depsRef.IsShuttingDown()) {
                     break; // the rows stay queued, with no attempt spent
@@ -2323,7 +2527,10 @@ void OfflineQueueService::TickOfflineCreates() {
                 if (!smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id)) {
                     continue; // discarded since this pass read the queue
                 }
-                ReplayOneCreate(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey, depsRef, tally);
+                if (!ReplayCreateUnlessHeld(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey,
+                                            tally)) {
+                    leftToDraft = true;
+                }
             }
             if (tally.Successes > 0 || !tally.CreatedKeys.empty()) {
                 // To the pane this pass ran for, wherever the focus is now. It checks that pane's generation, so rows
@@ -2335,9 +2542,7 @@ void OfflineQueueService::TickOfflineCreates() {
                          "cache_op_failures=%d",
                          tally.Successes, tally.Failures, tally.Archived, tally.CacheOpFailures);
             }
-            nextDelay = std::chrono::seconds(OfflineQueueReplayPolicy::CreateReplayDelaySec(
-                !pending.empty(), tally.RanCreate, tally.LeftToOtherRun,
-                (tally.Failures > 0 || tally.Held) && tally.Successes == 0));
+            nextDelay = NextCreatePassDelay(tally, !pending.empty(), leftToDraft);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("OfflineQueueService: could not start a create replay pass: %s", ex.what());

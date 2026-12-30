@@ -2,7 +2,7 @@
 
 > **Slug**: `bulk-edit-one-request` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 merged (#3416); S4 built (second PR), not yet run against a live Jira Cloud site; S5 open.
+> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 merged (#3416); S4 built (second PR), never run against a live Jira Cloud site; S5 measured, not shipped.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -267,7 +267,7 @@ N/A — the plan extracts nothing. `SmatchetGridFieldEditPipeline.cpp` is over 1
 
 ## Implementation handoff
 
-Sizes are rough line estimates (product + tests). Three PRs: S0 to S3 (the shared path and Linear), then S4 (Jira Cloud), then S5 (connection reuse). S4 is separate because it needs a live Jira Cloud run before it merges, and Linear should not wait for that.
+Sizes are rough line estimates (product + tests). Three PRs: S0 to S3 (the shared path and Linear), then S4 (Jira Cloud), then S5 (connection reuse). S4 is separate because it was to have a live Jira Cloud run before it merges (dropped by the owner on 2026-12-29, § Deviations), and Linear should not wait for that.
 
 **S0 characterization tests** (0 + 150). Pin: one edit in flight, shutdown stash, `RunBulkRows` row order and states, one audit pair per row.
 
@@ -312,10 +312,10 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - **E** (extend `tests/ui/bulk_field_edit.test.cpp`): badges on all rows, gate released once, gate released when a row's completion throws, an all-unconfirmed job shows a Warning, the select action, a later single edit lands after the batch.
 - **Perf:** p99 at most 10.0 ms while 200 rows land, and for the frame that starts a 200-row batch on a field with thousands of options.
 - **Build:** `SmatchetStandalone` and `SmatchetCore_DX12`.
-- **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. **Do not merge S4 before one real Jira Cloud run**; fakes cannot prove the request shape.
+- **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. The condition "one real Jira Cloud run before S4 merges" was dropped by the owner on 2026-12-29 (§ Deviations); fakes cannot prove the request shape.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: done 2026-12-26 as an independent review against the code; the outcome is in § Deviations.
-- **Manual residue**: one live Jira Cloud run before S4 merges. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test ([backlog entry](../../self-improvement/categories/tooling/2026-12-26-jira-cloud-bulk-edit-live-smoke-test.md)).
+- **Manual residue**: one live Jira Cloud run, no longer a condition for the merge. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test ([backlog entry](../../self-improvement/categories/tooling/2026-12-26-jira-cloud-bulk-edit-live-smoke-test.md)).
 
 ## Open questions
 
@@ -337,7 +337,8 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - `1dc52a570` · every queued write stays with the account it was made on; a waiting row reads its estimates again; a refused row drops its cached edit rules.
 - `4c69db240` · #3416 merged: S1 to S3 with the four commits above.
 - S4 (second PR): Jira Cloud. One id read, one bulk edit, its background task and the read-back; the memory for unfinished tasks and its check in `UpdateIssueFields`.
-- Open: one live Jira Cloud run before S4 merges, and S5 (connection reuse, third PR).
+- S5 (connection reuse): built and measured, not shipped. It saved about 20 to 35 ms per request on Jira and Linear, under the 50 ms limit set above.
+- Open: a live Jira Cloud run. It no longer blocks the merge (§ Deviations).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -385,7 +386,8 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - The limit of 3 minutes is split: 2 min 15 s for following the task and 45 s for reading back. Both also end a request or a retry that is under way, so a server that asks for long waits cannot stretch them.
 - Of two bulk edits that start at the same moment on the same cells, the later one waits: each is remembered before it looks for earlier ones.
 - "Still running" is used again for 2 seconds, since every waiting row of the offline queue asks on every pass. When Jira cannot be reached, an edit that would have to ask says so instead of waiting, so the job stops trying its other rows.
-- The live run before the merge is done by hand in the app, because the live check tool (`tests/live/tracker_live_writes.cpp`) builds on Linux only. The log line `JiraClient::BulkUpdateField: field=… issues=… confirmed=… task=…` proves that one request was used. Adding the bulk edit to that tool stays an open entry.
+- 2026-12-29: the owner decided to merge S4 without the live Jira Cloud run that § Verification asks for. The request shape, the permission and the task states are therefore still unproven against a real site. If Jira refuses the bulk request, each row is saved by itself as before.
+- A live run is done by hand in the app, because the live check tool (`tests/live/tracker_live_writes.cpp`) builds on Linux only. The log line `JiraClient::BulkUpdateField: field=… issues=… confirmed=… task=…` proves that one request was used. Adding the bulk edit to that tool stays an open entry.
 - The files are named `JiraIssueBulkMutation.{h,cpp}` and `JiraBulkTaskMemory.{h,cpp}`, and the HTTP tests `tests/Core/JiraIssueBulkHttp.test.cpp`.
 - An import row that updates an existing issue goes through the create queue. When its update is held back for a running bulk edit, the row waits there too and spends no attempt (`IssueCreateResult::ErrorWaits`); otherwise five passes would move it to the failed list, from where a restore creates a new issue.
 - An edit that is held back for a running bulk edit leaves no audit entry, because nothing was sent and the queue asks again on every pass. This is the rule that #3409 brought for every client.
@@ -415,7 +417,7 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - UI tests: `BulkFieldEdit` 50 of 50, `GridSpreadsheet` 46 of 46.
 - The test for a stop right before the write fails when that check is taken out of the code.
 - Lint, docs suite, duplication and function size against develop: clean. `ninja-iter-unreal-msvc` builds.
-- Not run: a live Jira Cloud site (due before the merge), the frame-time checks, and the POSIX and sanitizer lanes, which only CI has.
+- Not run: a live Jira Cloud site (skipped by the owner on 2026-12-29), the frame-time checks, and the POSIX and sanitizer lanes, which only CI has.
 - Not tested: a write that never left the computer, for example because the site's name could not be resolved.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)

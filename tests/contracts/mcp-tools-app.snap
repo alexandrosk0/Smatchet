@@ -1,0 +1,57 @@
+# Smatchet contract snapshot: mcp-tools-app
+# Profile: the full application (MCP, AI, Whisper and Lua on); only what it adds to or changes in mcp-tools.snap
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh --only app
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+tool ai.dump-request => visible-to=every-client inputSchema={"type":"object"}
+tool ai.list-models => visible-to=every-client inputSchema={"type":"object"}
+tool ai.probe => visible-to=command-line-instance inputSchema={"type":"object"}
+tool ai.send-once => visible-to=command-line-instance inputSchema={"type":"object"}
+tool ai.validate-prefs => visible-to=every-client inputSchema={"type":"object"}
+tool view.assistant => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.mcp_server => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.scripts => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.cancel-download => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.download-model => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.model-progress => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.simulate-press => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.simulate-release => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.status => visible-to=every-client inputSchema={"type":"object"}
+tool whisper.transcribe-once => visible-to=every-client inputSchema={"type":"object"}
+tool-argument ai.dump-request model => required=no schema={"type":"string"}
+tool-argument ai.dump-request prompt => required=yes schema={"type":"string"}
+tool-argument ai.dump-request provider => required=yes enum=restricted schema={"type":"string"}
+tool-argument ai.dump-request system => required=no schema={"type":"string"}
+tool-argument ai.list-models provider => required=no enum=restricted schema={"default":"openai","type":"string"}
+tool-argument ai.probe provider => required=yes enum=restricted schema={"type":"string"}
+tool-argument ai.send-once model => required=no schema={"type":"string"}
+tool-argument ai.send-once prompt => required=yes schema={"type":"string"}
+tool-argument ai.send-once provider => required=yes enum=restricted schema={"type":"string"}
+tool-argument ai.send-once system => required=no schema={"type":"string"}
+tool-argument ai.send-once timeout-ms => required=no schema={"default":30000,"type":"integer"}
+tool-argument whisper.download-model name => required=yes schema={"type":"string"}
+tool-argument whisper.transcribe-once file => required=no schema={"type":"string"}
+tool-argument whisper.transcribe-once mode => required=no enum=restricted schema={"default":"cloud","type":"string"}
+tool-argument whisper.transcribe-once seconds => required=no schema={"default":5,"type":"integer"}
+tool-enum ai.dump-request provider anthropic => allowed
+tool-enum ai.dump-request provider deepseek => allowed
+tool-enum ai.dump-request provider ollama-native => allowed
+tool-enum ai.dump-request provider ollama-openai => allowed
+tool-enum ai.dump-request provider openai => allowed
+tool-enum ai.list-models provider anthropic => allowed
+tool-enum ai.list-models provider deepseek => allowed
+tool-enum ai.list-models provider ollama-native => allowed
+tool-enum ai.list-models provider ollama-openai => allowed
+tool-enum ai.list-models provider openai => allowed
+tool-enum ai.probe provider anthropic => allowed
+tool-enum ai.probe provider deepseek => allowed
+tool-enum ai.probe provider ollama-native => allowed
+tool-enum ai.probe provider ollama-openai => allowed
+tool-enum ai.probe provider openai => allowed
+tool-enum ai.send-once provider anthropic => allowed
+tool-enum ai.send-once provider deepseek => allowed
+tool-enum ai.send-once provider ollama-native => allowed
+tool-enum ai.send-once provider ollama-openai => allowed
+tool-enum ai.send-once provider openai => allowed
+tool-enum whisper.transcribe-once mode auto => allowed
+tool-enum whisper.transcribe-once mode cloud => allowed
+tool-enum whisper.transcribe-once mode local => allowed

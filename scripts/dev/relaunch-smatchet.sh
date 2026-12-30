@@ -72,7 +72,7 @@ esac
 if command -v tasklist >/dev/null 2>&1; then
     # tasklist /FI "IMAGENAME eq Smatchet.exe" prints a header even when no
     # process matches; the "INFO: No tasks" line on stderr distinguishes.
-    if tasklist /FI "IMAGENAME eq Smatchet.exe" 2>/dev/null | grep -qi "Smatchet.exe"; then
+    if grep -qi "Smatchet.exe" <<<"$(tasklist /FI "IMAGENAME eq Smatchet.exe" 2>/dev/null)"; then
         echo "[relaunch] killing running Smatchet.exe ..." >&2
         taskkill //IM Smatchet.exe //F >/dev/null 2>&1 || true
         # Give the OS a moment to release the file handle before the link step.

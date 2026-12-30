@@ -6,11 +6,10 @@ were left out, each for a reason the plan records:
 
 - **Review lows (slice 3):** the caret is not returned to an outer modal's field when a nested modal closes, and
   Update Available can still be dismissed by a stray Enter (Later is the safe choice there).
-- **Two draft discard confirms draw their own buttons** (`DrawDraftDiscardConfirm` in `SmatchetNewIssueDraftUi.cpp`, the
-  quick-create one in `SmatchetQuickCreateIssueUi.cpp`) instead of `BeginDialog` / `ConfirmFooter`.
 
 Concrete next action:
 The two slice-3 lows. Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-12-25 (#93, the stale comments and the Annotate assignee dialog are fixed)
+Last-reviewed: 2026-12-27 (#93, the stale comments, the Annotate assignee dialog and the two draft discard
+questions, #3300, are fixed)

@@ -36,13 +36,16 @@ setup() {
     unset GITHUB_STEP_SUMMARY GITHUB_ACTOR
 }
 
-# Adds a passed nightly run (and its jobs, from the manifest) for every nightly lane.
+# Adds a passed nightly run (and its jobs, from the manifest) for every nightly lane. A lane with a
+# soak entry gets a release soak: the marker on its title and its proof job among the jobs.
 _with_nightlies() {
     jq --arg sha "$SHA" --arg lanes "$NIGHTLIES" --slurpfile m "$MANIFEST" '
       reduce ($lanes | split(" ") | to_entries[]) as $e (.;
         (900000 + $e.key) as $id
+        | ($m[0].workflows.required[$e.value + ".yml"].soak.marker // "") as $marker
         | .runs += [{id: $id, path: (".github/workflows/" + $e.value + ".yml"), event: "workflow_dispatch",
-                     status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+                     status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u",
+                     display_title: ($e.value + " " + $marker)}]
         | .jobs[($id | tostring)] = [ $m[0].workflows.required[$e.value + ".yml"].required_jobs[]
                                       | {name: ., status: "completed", conclusion: "success"} ])' "$1"
 }
@@ -581,4 +584,352 @@ _assets_case() {
     FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 FAKE_GH_TOTAL_DRIFT=1 _gate_run
     [ "$status" -ne 0 ]
     [[ "$output" == *"are from events the manifest classifies"* ]] || { echo "$output"; false; }
+}
+
+# ---------------------------------------------------------------- R7: the soak
+
+# A second, newer run of a soak lane at nightly size: no marker, proof job skipped.
+_nightly_size_run() { # <lane> <id> <conclusion>
+    jq --arg sha "$SHA" --arg lane "$1" --argjson id "$2" --arg conclusion "$3" --slurpfile m "$MANIFEST" '
+        $m[0].workflows.required[$lane + ".yml"] as $entry
+        | .runs += [{id: $id, path: (".github/workflows/" + $lane + ".yml"), event: "schedule", status: "completed",
+                     conclusion: $conclusion, run_attempt: 1, head_sha: $sha, html_url: "u", display_title: $lane}]
+        | .jobs[($id | tostring)] = [ $entry.required_jobs[]
+            | {name: ., status: "completed",
+               conclusion: (if . == $entry.soak.proof_job then "skipped" else $conclusion end)} ]'
+}
+
+@test "soak: a lane that ran only at nightly size is refused, naming the lane and the release-size command" {
+    _edit '(.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .display_title) = "Monkey nightly"
+           | (.jobs[][] | select(.name == "Release soak proof (command monkey)") | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"missing"*"monkey-nightly.yml"*"no release soak"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"gh workflow run monkey-nightly.yml --ref v9.9.9 -f soak=release"* ]]
+    # The other soak lanes are proven and are not named as a problem.
+    [[ "$output" != *"| fuzz-smoke.yml"* ]]
+}
+
+@test "soak: each soak lane is refused the same way when its run has no marker" {
+    for lane in monkey-nightly ui-monkey-nightly fuzz-smoke perf-full; do
+        _edit --arg lane "$lane" '(.runs[] | select(.path | endswith("/" + $lane + ".yml")) | .display_title) = "a nightly"'
+        _eval "$W/case.json"
+        [ "$status" -eq 1 ] || { echo "$lane"; echo "$output"; false; }
+        [[ "$output" == *"$lane.yml"*"no release soak"* ]] || { echo "$lane"; echo "$output"; false; }
+    done
+}
+
+@test "soak: the marker alone is not proof: a marked run whose proof job was skipped is refused" {
+    _edit '(.jobs[][] | select(.name == "Release soak proof (UI monkey)") | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"ui-monkey-nightly.yml"*"Release soak proof (UI monkey)"*"was skipped"* ]] || { echo "$output"; false; }
+}
+
+@test "soak: a marked run without its proof job in the job list is refused" {
+    _edit 'del(.jobs[][] | select(.name == "Release soak proof (fuzz)"))'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"fuzz-smoke.yml"*"Release soak proof (fuzz)"*"did not run"* ]] || { echo "$output"; false; }
+}
+
+@test "soak: the proof job alone is not proof: a run without the marker does not count although the job passed" {
+    _edit '(.runs[] | select(.path | endswith("/perf-full.yml")) | .display_title) = "Perf full-suite"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"perf-full.yml"*"no release soak"* ]]
+}
+
+@test "soak: a run that fell short of the size fails its proof job and is refused as failed" {
+    _edit '(.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .conclusion) = "failure"
+           | (.jobs[][] | select(.name == "Release soak proof (command monkey)") | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"monkey-nightly.yml"* ]]
+}
+
+@test "soak: a soak with a finding is refused: the lane job failed, so the proof job never ran" {
+    _edit '(.runs[] | select(.path | endswith("/ui-monkey-nightly.yml")) | .conclusion) = "failure"
+           | (.jobs[][] | select(.name | startswith("UI monkey nightly")) | .conclusion) = "failure"
+           | (.jobs[][] | select(.name == "Release soak proof (UI monkey)") | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"ui-monkey-nightly.yml"* ]]
+}
+
+@test "soak: a newer nightly-size run that passed does not replace the soak, and the commit stays proven" {
+    _nightly_size_run monkey-nightly 990001 success < "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "soak: a newer nightly-size run that failed is not hidden by the older soak" {
+    _nightly_size_run monkey-nightly 990001 failure < "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"monkey-nightly.yml"*"990001"* ]] || { echo "$output"; false; }
+}
+
+@test "soak: a failed soak is not repaired by a newer nightly-size pass" {
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .conclusion) = "failure"'
+    _nightly_size_run fuzz-smoke 990002 success < "$W/case.json" > "$W/case2.json"
+    _eval "$W/case2.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"fuzz-smoke.yml"*"release soak"* ]] || { echo "$output"; false; }
+}
+
+@test "soak: a newer soak decides: it repairs a failed one, and a later failed one overrides a pass" {
+    soak_id="$(jq -r '.runs[] | select(.path | endswith("/perf-full.yml")) | .id' "$W/green.json")"
+    jq --arg id "$soak_id" --arg sha "$SHA" '.runs += [{id: 990003, path: ".github/workflows/perf-full.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha,
+        html_url: "u", display_title: "perf-full [release soak]"}] | .jobs["990003"] = .jobs[$id]' "$W/green.json" > "$W/two.json"
+    jq --arg id "$soak_id" '(.runs[] | select(.id == ($id | tonumber)) | .conclusion) = "failure"' "$W/two.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    jq '(.runs[] | select(.id == 990003) | .conclusion) = "failure"' "$W/two.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+}
+
+@test "soak: a soak that is still running is waited for, not judged" {
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml"))) |= (.status = "in_progress" | .conclusion = null)
+           | (.jobs[][] | select(.name == "Release soak proof (fuzz)")) |= (.status = "queued" | .conclusion = null)'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"pending"*"fuzz-smoke.yml"* ]]
+    [[ "$output" != *"no release soak"* ]]
+}
+
+@test "soak: a pull_request fuzz run with the marker in its title is still not proof" {
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .event) = "pull_request"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"fuzz-smoke.yml"*"no release soak"* ]]
+}
+
+@test "soak: a lane without a soak entry is proven by a run of any size" {
+    _edit '(.runs[] | select(.path | endswith("/tsan-linux-nightly.yml")) | .display_title) = "anything"'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "soak manifest: an entry that would let a small run count is rejected" {
+    bad() { jq "$1" "$MANIFEST" > "$W/m.json"; run python3 "$GATE" evaluate --manifest "$W/m.json" --snapshot "$W/green.json"; [ "$status" -eq 3 ] || { echo "$1"; echo "$output"; false; }; }
+    bad '.workflows.required["monkey-nightly.yml"].soak.minimum = {}'
+    bad '.workflows.required["monkey-nightly.yml"].soak.minimum.seeds = 0'
+    bad '.workflows.required["monkey-nightly.yml"].soak.minimum.seeds = "3"'
+    bad '.workflows.required["monkey-nightly.yml"].soak.minimum.seeds = true'
+    bad '.workflows.required["monkey-nightly.yml"].soak.marker = " "'
+    bad '.workflows.required["monkey-nightly.yml"].soak.proof_job = "Some other job"'
+    bad 'del(.workflows.required["monkey-nightly.yml"].soak.proof_job)'
+    bad '.workflows.required["monkey-nightly.yml"].dispatch.inputs = {}'
+    bad '.workflows.required["monkey-nightly.yml"].dispatch.inputs.soak = "nightly"'
+    bad 'del(.workflows.required["monkey-nightly.yml"].dispatch)'
+    bad '.workflows.required["monkey-nightly.yml"].soak.request = {}'
+    bad '.workflows.required["monkey-nightly.yml"].soak = "release"'
+}
+
+@test "run: a lane with no release soak is dispatched with soak=release, waited for, and then the commit passes" {
+    _edit '(.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .display_title) = "Monkey nightly"
+           | (.jobs[][] | select(.name == "Release soak proof (command monkey)") | .conclusion) = "skipped"'
+    cp "$W/case.json" "$W/p1.json"
+    soak_jobs="$(jq -c '[.workflows.required["monkey-nightly.yml"].required_jobs[] | {name: ., status: "completed", conclusion: "success"}]' "$MANIFEST")"
+    # Phase 2: the dispatched soak is running, and its proof job is not listed yet.
+    jq --arg sha "$SHA" '.runs += [{id: 990010, path: ".github/workflows/monkey-nightly.yml", event: "workflow_dispatch",
+        status: "in_progress", conclusion: null, run_attempt: 1, head_sha: $sha, html_url: "u",
+        display_title: "Monkey nightly [release soak]"}]
+        | .jobs["990010"] = [{name: "Monkey nightly (Linux Clang ASan+UBSan)", status: "in_progress", conclusion: null}]' \
+        "$W/p1.json" > "$W/p2.json"
+    jq --argjson jobs "$soak_jobs" '(.runs[] | select(.id == 990010)) |= (.status = "completed" | .conclusion = "success")
+        | .jobs["990010"] = $jobs' "$W/p2.json" > "$W/p3.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json $W/p3.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; _posts; false; }
+    [ "$(_posts | wc -l)" -eq 1 ] || { _posts; false; }
+    _posts | grep -q 'inputs\[soak\]=release repos/o/r/actions/workflows/monkey-nightly.yml/dispatches'
+}
+
+@test "run: a nightly-size run that lands while the dispatched soak is awaited does not end the wait" {
+    # The schedule fires on the same commit right after the gate dispatched the soak: a newer run
+    # of the lane exists and it is not the soak. The gate must keep waiting for the marked run.
+    _edit '(.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .display_title) = "Monkey nightly"
+           | (.jobs[][] | select(.name == "Release soak proof (command monkey)") | .conclusion) = "skipped"'
+    cp "$W/case.json" "$W/p1.json"
+    _nightly_size_run monkey-nightly 990020 success < "$W/p1.json" > "$W/p2.json"
+    soak_jobs="$(jq -c '[.workflows.required["monkey-nightly.yml"].required_jobs[] | {name: ., status: "completed", conclusion: "success"}]' "$MANIFEST")"
+    jq --arg sha "$SHA" --argjson jobs "$soak_jobs" '.runs += [{id: 990021, path: ".github/workflows/monkey-nightly.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha,
+        html_url: "u", display_title: "Monkey nightly [release soak]"}] | .jobs["990021"] = $jobs' "$W/p2.json" > "$W/p3.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json $W/p3.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; _posts; false; }
+    [ "$(_posts | wc -l)" -eq 1 ] || { _posts; false; }
+}
+
+@test "run: a dispatched soak that never appears is refused after the grace period, and is not sent twice" {
+    _edit '(.runs[] | select(.path | endswith("/perf-full.yml")) | .display_title) = "Perf full-suite"'
+    export FAKE_GH_PHASES="$W/case.json"
+    RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ "$(_posts | wc -l)" -eq 1 ] || { _posts; false; }
+    [[ "$output" == *"never appeared"* ]]
+}
+
+# ---------------------------------------------------------------- R7: open findings
+
+_with_issue() { # <title> [author]
+    jq --arg title "$1" --arg author "${2:-github-actions[bot]}" '.open_issues += [{number: 3400, title: $title,
+        author: $author, updated_at: "2026-12-28T13:22:26Z", html_url: "https://example.invalid/issues/3400"}]' "$W/green.json"
+}
+
+@test "findings: an open issue filed by a lane refuses the commit, naming the issue and the two ways out" {
+    _with_issue "Sanitizer nightly HARNESS BREAK (the doctest rig reached no verdict, not a sanitizer finding)" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"finding"*"#3400"*"Sanitizer nightly HARNESS BREAK"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"gh issue close 3400"* ]]
+    [[ "$output" == *"allow_open_findings"* ]]
+}
+
+@test "findings: every title prefix the manifest lists blocks" {
+    while IFS= read -r prefix; do
+        _with_issue "${prefix}something" > "$W/case.json"
+        _eval "$W/case.json"
+        [ "$status" -eq 1 ] || { echo "$prefix"; echo "$output"; false; }
+    done < <(jq -r '.finding_issues.title_prefixes[]' "$MANIFEST")
+}
+
+@test "findings: an issue by a person, or by the bot under another title, does not block" {
+    _with_issue "Sanitizer nightly failed (MSVC ASan report)" "some-user" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _with_issue "chore: weekly dependency report" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # A prefix in the middle of a title is not a lane's title.
+    _with_issue "Re: Sanitizer nightly failed" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "findings: an issue list the gate cannot read is an error, never a pass" {
+    jq '.open_issues = "none"' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+    jq '.open_issues = [{"title": "Monkey nightly found a defect"}]' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+}
+
+@test "findings manifest: no author or no prefixes is rejected" {
+    bad() { jq "$1" "$MANIFEST" > "$W/m.json"; run python3 "$GATE" evaluate --manifest "$W/m.json" --snapshot "$W/green.json"; [ "$status" -eq 3 ] || { echo "$1"; echo "$output"; false; }; }
+    bad 'del(.finding_issues)'
+    bad '.finding_issues.title_prefixes = []'
+    bad '.finding_issues.title_prefixes = [""]'
+    bad '.finding_issues.title_prefixes = ["   "]'
+    bad '.finding_issues.author = ""'
+    bad '.finding_issues.title_prefixes = "Monkey nightly "'
+}
+
+@test "run: open issues are read from the API, pull requests and other authors left out, and one refuses at once" {
+    _with_issue "Monkey nightly found a defect (ASan+UBSan / command-registry)" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#3400"* ]]
+    [ -z "$(_posts)" ]
+    # The same title on a pull request, and on an issue by someone else, is not a lane's finding.
+    jq '.open_issues = [{number: 7, title: "Monkey nightly found a defect", author: "github-actions[bot]", pull_request: true},
+                        {number: 8, title: "Monkey nightly found a defect", author: "mallory"}]' "$W/green.json" > "$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run: a failed issue listing refuses" {
+    export FAKE_GH_PHASES="$W/green.json"
+    FAKE_GH_FAIL_ON="/issues" _gate_run
+    [ "$status" -eq 3 ]
+    FAKE_GH_GARBAGE_ON="/issues" _gate_run
+    [ "$status" -eq 3 ]
+}
+
+@test "run: allow_open_findings waives the open issue only, and writes who, why and which issue to the summary" {
+    _with_issue "TSan Linux nightly failed (race, test or build break on develop)" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5 --actor some-owner --summary-file "$W/summary.md" \
+        --allow-open-findings 'fixed in #3500; the issue is kept open to watch one more `nightly`'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -q 'allow_open_findings' "$W/summary.md"
+    grep -q 'some-owner' "$W/summary.md"
+    grep -q '#3400' "$W/summary.md"
+    grep -qF "the issue is kept open to watch one more 'nightly'" "$W/summary.md"
+    # Everything else is still enforced.
+    jq '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' "$W/p1.json" > "$W/p2.json"
+    export FAKE_GH_PHASES="$W/p2.json"
+    _gate_run --dispatch --wait-minutes 5 --allow-open-findings 'fixed in #3500, the issue stays open for a week'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"perf-full.yml"* ]]
+}
+
+@test "run: allow_open_findings needs a sentence, like the other override" {
+    export FAKE_GH_PHASES="$W/green.json"
+    for reason in "true" "yes" "n/a" "x" "$(printf 'x %.0s' $(seq 1 251))"; do
+        _gate_run --allow-open-findings "$reason"
+        [ "$status" -eq 2 ] || { echo "reason: $reason"; echo "$output"; false; }
+    done
+    # An empty value is the input left blank: the check stays on.
+    _with_issue "Fuzz smoke nightly failed (parser crash on develop)" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --allow-open-findings ""
+    [ "$status" -eq 1 ]
+}
+
+# ---------------------------------------------------------------- R7: review round 1
+
+@test "soak: a failed soak repaired by a newer one is named in the report, not passed over in silence" {
+    soak_id="$(jq -r '.runs[] | select(.path | endswith("/perf-full.yml")) | .id' "$W/green.json")"
+    jq --arg id "$soak_id" --arg sha "$SHA" '.runs += [{id: 990003, path: ".github/workflows/perf-full.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha,
+        html_url: "u", display_title: "perf-full [release soak]"}] | .jobs["990003"] = .jobs[$id]
+        | (.runs[] | select(.id == ($id | tonumber)) | .conclusion) = "failure"' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"an earlier release soak of perf-full.yml failed on this commit (run $soak_id)"* ]] || { echo "$output"; false; }
+    # No such note on the commit whose soaks all passed first time.
+    _eval "$W/green.json"
+    [[ "$output" != *"an earlier release soak"* ]]
+}
+
+@test "run: a lane whose newest run and newest soak were both cancelled has each re-run, once" {
+    soak_id="$(jq -r '.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .id' "$W/green.json")"
+    _nightly_size_run monkey-nightly 990500 cancelled < "$W/green.json" \
+        | jq --arg id "$soak_id" '(.runs[] | select(.id == ($id | tonumber)) | .conclusion) = "cancelled"' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ]
+    [ "$(_posts | grep -c "repos/o/r/actions/runs/990500/rerun")" -eq 1 ] || { _posts; false; }
+    [ "$(_posts | grep -c "repos/o/r/actions/runs/$soak_id/rerun")" -eq 1 ] || { _posts; false; }
+    [ "$(_posts | wc -l)" -eq 2 ] || { _posts; false; }
+    [[ "$output" != *"the gap is still there"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a gh call that never answers is cut off and counted as a failed attempt" {
+    grep -q 'timeout=API_CALL_SECONDS' "$GATE"
+    run python3 - "$GATE" <<'PY'
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+def never(*args, **kwargs):
+    assert kwargs.get("timeout") == gate.API_CALL_SECONDS
+    raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+gate.subprocess.run = never
+gate.time.sleep = lambda seconds: None
+try:
+    gate.gh_api(["repos/o/r/x"], attempts=2)
+except gate.GateError as error:
+    print("GateError: %s" % error)
+PY
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"GateError:"*"failed 2 times (no answer within"* ]] || { echo "$output"; false; }
 }

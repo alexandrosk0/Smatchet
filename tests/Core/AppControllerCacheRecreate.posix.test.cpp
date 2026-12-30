@@ -11,6 +11,7 @@
 
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -21,6 +22,8 @@
 #include "ITrackerBackendFactory.h"
 #include "LocalCacheManager.h"
 #include "../support/LocalCacheManagerTestAccess.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
 
@@ -28,6 +31,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <functional>
 #include <memory>
 #include <sqlite3.h>
@@ -413,6 +417,92 @@ TEST_CASE("AppController cache repair: a corruption error offers the repair, whi
     CHECK_FALSE(app.TakeLocalCacheRepairNotice().empty());
 }
 
+TEST_CASE("AppController cache repair: a repair that fails is still offered afterwards (#3011)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    {
+        const std::shared_ptr<LocalCacheManager> manager =
+            std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+        REQUIRE(manager);
+        REQUIRE(manager->EnqueuePendingCreate("Jira", "{}") > 0);
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    }
+    {
+        LocalCacheManager another(db.Path); // a second program that has the file open: it is not moved from under it
+        int doneCalls = 0;
+        smatchet::sync::CacheRecreateOutcome outcome;
+        REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                       ++doneCalls;
+                       outcome = finished;
+                   })
+                    .has_value());
+        REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+        CHECK_FALSE(outcome.Ok);
+        CHECK_FALSE(outcome.Wiped);
+    }
+    CHECK(app.GetLocalCacheStatus().RepairSuggested);
+    REQUIRE(adapter.CacheShared());
+    CHECK(adapter.CacheShared()->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("AppController cache recreate: a background task that does not use the cache is not waited for (#3012)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    std::promise<void> download;
+    const std::shared_future<void> downloaded = download.get_future().share();
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    app.LaunchBackgroundTask([downloaded]() { (void)downloaded.wait_for(std::chrono::seconds(60)); });
+    int doneCalls = 0;
+    const VoidResult started = app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& o) {
+        ++doneCalls;
+        CHECK(o.Ok);
+    });
+    CHECK(started.has_value());
+    CHECK(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    download.set_value(); // before ~AppController, which joins the task
+}
+
+TEST_CASE("AppController cache recreate: a prefetch waiting for the tracker does not hold the cache (#3012)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    std::promise<void> answer;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    const std::shared_future<void> answered = answer.get_future().share();
+    const std::shared_ptr<std::atomic<int>> requests = std::make_shared<std::atomic<int>>(0);
+    const std::shared_ptr<smatchet_tests::FakeTrackerClient> tracker =
+        std::make_shared<smatchet_tests::FakeTrackerClient>();
+    tracker->OnFetchIssuesForKeys = [answered, requests]() {
+        requests->fetch_add(1);
+        (void)answered.wait_for(std::chrono::seconds(60));
+    };
+    GridLiveContext* const pane = app.EnsurePaneContextLive("main", "Jira");
+    REQUIRE(pane != nullptr);
+    (void)pane->InstallBackend(tracker, "Jira@test#1");
+    app.SetFocusedPane("main");
+    app.PrefetchIssueTicketsForKeys({"PROJ-1"});
+    REQUIRE(PumpUntil(app, [&]() { return requests->load() > 0; }));
+
+    app.SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds(300)); // shorter than the request
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    CHECK(app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                 ++doneCalls;
+                 outcome = finished;
+             })
+              .has_value());
+    CHECK(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK_MESSAGE(outcome.Ok, outcome.Error);
+    answer.set_value(); // before ~AppController, which joins the task
+}
+
 TEST_CASE("AppController cache repair: a later plain recreate clears the repair's recovery record (#2592)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db;
@@ -492,6 +582,96 @@ TEST_CASE("AppController cache repair: a failure after the damaged file moved is
     REQUIRE(repaired);
     CHECK(repaired->LoadPendingCreates().size() == 1u); // the row was not stranded in the moved copy
     CHECK_FALSE(app.GetLocalCacheStatus().RepairSuggested);
+}
+
+TEST_CASE("AppController cache repair: a queued row still under an old site key is moved to the site's key (#3062)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "https://team.example.test";
+    cfg.Email = "user@example.test";
+    ConfigManager::Save(cfg);
+    const std::vector<std::pair<std::string, std::string>> rekeys =
+        smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
+    REQUIRE_FALSE(rekeys.empty());
+    REQUIRE(rekeys.front().first == "Jira");
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    {
+        std::shared_ptr<ISyncCache> original = adapter.CacheShared();
+        REQUIRE(original);
+        REQUIRE(original->EnqueuePendingCreate("Jira", "{\"summary\":\"queued by an older version\"}") > 0);
+        std::shared_ptr<LocalCacheManager> manager = std::dynamic_pointer_cast<LocalCacheManager>(original);
+        REQUIRE(manager);
+        LocalCacheManagerTestAccess::WithGuard(*manager, [&](const LocalCacheManager::ConnGuard& guard) {
+            LocalCacheManagerTestAccess::Conn(*manager, guard)
+                .exec("DELETE FROM cache_meta WHERE key = 'cache_identity_rekey_v1'"); // that version had no such step
+        });
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    }
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    std::remove(outcome.QuarantinedPath.c_str());
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    const std::vector<PendingCreate> rows = repaired->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].BackendKey == rekeys.front().second);
+}
+
+TEST_CASE("AppController cache repair: a queued row without a key does not get a known Linear user's key") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamId = "team";
+    cfg.LinearApiKey = "lin_api_first_user";
+    ConfigManager::Save(cfg);
+    smatchet_tests::RememberTwoLinearUsers();
+    cfg = ConfigManager::Load();
+    const std::string userKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::string expected = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, userKey);
+    REQUIRE(expected != userKey);
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    adapter.SetCacheBackendKey(userKey);
+    {
+        const std::shared_ptr<LocalCacheManager> manager =
+            std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+        REQUIRE(manager);
+        REQUIRE(manager->EnqueuePendingCreate("", "{\"summary\":\"queued by an older version\"}") > 0);
+        LocalCacheManagerTestAccess::WithGuard(*manager, [&](const LocalCacheManager::ConnGuard& guard) {
+            LocalCacheManagerTestAccess::Conn(*manager, guard)
+                .exec("DELETE FROM cache_meta WHERE key = 'pending_queue_backend_key_stamp_v1'");
+        });
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    }
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    std::remove(outcome.QuarantinedPath.c_str());
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    const std::vector<PendingCreate> rows = repaired->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].BackendKey == expected);
 }
 
 TEST_CASE("AppController cache repair: refused for a session-only cache and for a borrowed older file") {
@@ -576,6 +756,36 @@ constexpr std::chrono::milliseconds kInFlightPage(1500);
 
 } // namespace
 
+TEST_CASE("AppController cache retry: a retry that fails starts the syncs again that it cut off, and no other") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    std::unique_ptr<InFlightBackendFactory> owned =
+        std::make_unique<InFlightBackendFactory>(std::chrono::milliseconds(300));
+    const InFlightBackendFactory& factory = *owned;
+    app.SetBackendFactory(std::move(owned));
+    app.StartStartupCacheOpenForTest(ConfigManager::GetUserDataDirectory() + "no_such_dir_for_retry/cache.sqlite",
+                                     "Jira@retry#1");
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly);
+    GridLiveContext* const idle = app.EnsurePaneContextLive("pane-idle", "Jira");
+    REQUIRE(idle != nullptr);
+    GridLiveContext* const cutOff = StartInFlightPaneSync(app, factory, "pane-in-flight");
+    SUBCASE("in a pane beside the focused one") {}
+    SUBCASE("in the focused pane") { app.SetFocusedPane("pane-in-flight"); }
+    for (GridLiveContext* pane : {idle, cutOff}) {
+        pane->initialSyncKicked = true;
+        pane->lastSyncedJql = "project = A";
+    }
+
+    REQUIRE(app.StartReopenLocalCache().has_value()); // the folder is still missing
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    CHECK(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly);
+    CHECK_FALSE(app.GetLocalCacheStatus().LastError.empty());
+    CHECK_FALSE(cutOff->initialSyncKicked); // syncs again on its next frame
+    CHECK(cutOff->lastSyncedJql.empty());
+    CHECK(idle->initialSyncKicked);
+}
+
 TEST_CASE("AppController cache recreate: a worker that cannot start never joins pane syncs on the UI thread (#2606)") {
     // No thread could be created (resource exhaustion). The UI thread must not wait for a sync request on the wire:
     // the gate stays up, a joiner started on a later frame waits for it, and only then is the gate undone.
@@ -587,6 +797,7 @@ TEST_CASE("AppController cache recreate: a worker that cannot start never joins 
     const InFlightBackendFactory& factory = *owned;
     app.SetBackendFactory(std::move(owned));
     GridLiveContext* const pane = StartInFlightPaneSync(app, factory, "pane-in-flight");
+    pane->initialSyncKicked = true;
 
     app.FailCacheGateThreadStartsForTest(2); // the recreate worker, then the first joiner attempt
     const auto start = std::chrono::steady_clock::now();
@@ -603,6 +814,38 @@ TEST_CASE("AppController cache recreate: a worker that cannot start never joins 
     CHECK_FALSE(app.IsCacheGateParkedForTest());
     CHECK_FALSE(pane->ticketSync_->IsCacheTeardownActive());
     CHECK(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready); // nothing was replaced
+    CHECK_FALSE(pane->initialSyncKicked); // the sync that was cut off starts again
+}
+
+TEST_CASE("AppController cache recreate: one that is refused starts the syncs again that it cut off, and no other") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    std::unique_ptr<InFlightBackendFactory> owned =
+        std::make_unique<InFlightBackendFactory>(std::chrono::milliseconds(300));
+    const InFlightBackendFactory& factory = *owned;
+    app.SetBackendFactory(std::move(owned));
+    GridLiveContext* const idle = app.EnsurePaneContextLive("pane-idle", "Jira");
+    REQUIRE(idle != nullptr);
+    GridLiveContext* const cutOff = StartInFlightPaneSync(app, factory, "pane-in-flight");
+    idle->initialSyncKicked = true;
+    cutOff->initialSyncKicked = true;
+
+    app.SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds(200));
+    const std::shared_ptr<ISyncCache> held = GridContextDepsAdapter(app).CacheShared(); // so the file must stay
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK_FALSE(outcome.Ok);
+    CHECK_FALSE(outcome.Wiped);
+    CHECK_FALSE(cutOff->initialSyncKicked);
+    CHECK(idle->initialSyncKicked);
 }
 
 TEST_CASE("AppController cache reopen: a Retry whose worker cannot start publishes session-only once syncs stop") {

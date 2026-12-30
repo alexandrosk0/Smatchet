@@ -7,6 +7,7 @@
 #include "Tracker/TrackerLabelsPure.h"
 
 #include <algorithm>
+#include <cctype>
 #include <set>
 
 namespace smatchet {
@@ -177,6 +178,23 @@ std::string MixedValueLabel(const BulkFieldEditJob& job) {
 }
 
 bool NeedsConfirm(int rowCount, int threshold) { return rowCount > threshold; }
+
+bool ClearsField(const std::vector<std::string>& values) {
+    return std::all_of(values.begin(), values.end(), [](const std::string& value) {
+        return std::all_of(value.begin(), value.end(), [](unsigned char ch) { return std::isspace(ch) != 0; });
+    });
+}
+
+bool EmptiesAnyCell(const BulkFieldEditJob& job, const std::vector<std::vector<std::string>>& rowValues) {
+    const std::size_t count = (std::min)(job.Rows.size(), rowValues.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const BulkRow& row = job.Rows[i];
+        if (row.State == BulkRowState::Pending && !ClearsField({row.BeforeValue}) && ClearsField(rowValues[i])) {
+            return true;
+        }
+    }
+    return false;
+}
 
 std::vector<std::string> BeforeValuesFor(const TrackerField& field, BulkFieldKind kind, const std::string& value) {
     if (value.empty()) {

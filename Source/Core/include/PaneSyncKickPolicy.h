@@ -12,17 +12,91 @@
 //     otherwise the queued pre-switch cfgCopy swaps the backend BACK (stale-cfg flip-flop)
 //     and seeds the old backend's cache rows into the new backend's grid.
 
+#include "TrackerError.h"
+
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 namespace smatchet {
 
+/// How a pane's last finished sync failed. None once a sync succeeded or a new one was requested.
+enum class PaneSyncFailure : std::uint8_t {
+    None,
+    MayPass, ///< can go away by itself: tried again after GridLiveContext::syncRetryAfter
+    Refused, ///< the tracker refused the query or the account: tried again after kRefusedSyncRetry (#3008)
+};
+
+/// How long an unchanged request waits after a refusal. Not for ever: a backend can report a passing condition as a
+/// refusal (a proxy's 408, a throttle answered with a 403), and then nothing else would wake the pane.
+constexpr std::chrono::minutes kRefusedSyncRetry(15);
+
+/// An outage, a throttle, an unusable answer and an unclassified failure may pass. A rejected query, a missing
+/// project and a refused sign-in do not.
+inline PaneSyncFailure ClassifyPaneSyncFailure(TrackerErrorKind kind) {
+    switch (kind) {
+    case TrackerErrorKind::None:
+        return PaneSyncFailure::None;
+    case TrackerErrorKind::Auth:
+    case TrackerErrorKind::NotFound:
+    case TrackerErrorKind::InvalidRequest:
+        return PaneSyncFailure::Refused;
+    case TrackerErrorKind::Transport:
+    case TrackerErrorKind::RateLimited:
+    case TrackerErrorKind::ServerError:
+    case TrackerErrorKind::Parse:
+    case TrackerErrorKind::Cancelled:
+    case TrackerErrorKind::Unknown:
+        break;
+    }
+    return PaneSyncFailure::MayPass;
+}
+
+/// What the last sync request for a pane asked, to tell a changed request from a repeated one.
+struct PaneSyncRequestMark {
+    std::size_t Connection = 0; ///< sync::TrackerConnectionFingerprint of its configuration
+    std::string ViewId;
+    std::string Query; ///< the query of the configuration it was given: the pane's own only while it has the focus
+};
+
+/// True when a pane whose last sync was refused should sync again at once: its tracker settings, its view or (for the
+/// focused pane, whose configuration carries its own query) its query changed. Without a sign-in (`signInSet`,
+/// sync::TrackerSignInSet) nothing is ever sent, so only the settings count: another query or view would just repeat
+/// the same two notices. An explicit refresh never asks this.
+inline bool RefusedSyncRequestChanged(const PaneSyncRequestMark& refused, std::size_t connection, bool signInSet,
+                                      const std::string& viewId, const std::string& query, bool paneFocused) {
+    if (refused.Connection != connection) {
+        return true;
+    }
+    return signInSet && (refused.ViewId != viewId || (paneFocused && refused.Query != query));
+}
+
+/// What the focused pane does when the tracker is reachable again.
+enum class RecoverySyncStep : std::uint8_t { Skip, Wait, SyncNow };
+
+/// - A loss a probe had reported (`endedProbedLoss`) ended: sync now, the rows may be old.
+/// - Otherwise only a failed fetch had marked the tracker as down, while its status address answered all along. A pane
+///   whose own sync failed waits out its retry window (`retryDue`), or a query that keeps timing out would be sent
+///   again without a pause (#2992); any other pane has nothing to catch up on.
+inline RecoverySyncStep DecideRecoverySync(bool endedProbedLoss, PaneSyncFailure failure, bool retryDue) {
+    if (endedProbedLoss) {
+        return RecoverySyncStep::SyncNow;
+    }
+    if (failure != PaneSyncFailure::MayPass) {
+        return RecoverySyncStep::Skip;
+    }
+    return retryDue ? RecoverySyncStep::SyncNow : RecoverySyncStep::Wait;
+}
+
 /// True when EnsurePaneLiveSyncStarted should kick the pane's initial sync: the one-shot
-/// latch is not set AND the failure-backoff retry window (if any) has elapsed.
+/// latch is not set AND the failure-backoff retry window (if any) has elapsed. The retry of a failed session is
+/// periodic traffic while the tracker is down, so it waits while the app is idle in the background
+/// (activity::IsBackgroundIdle) and runs on the first active frame; a first sync or a re-arm by the user does not.
 inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, bool initialSyncKicked,
-                                  std::chrono::steady_clock::time_point syncRetryAfter) {
-    return !initialSyncKicked && now >= syncRetryAfter;
+                                  std::chrono::steady_clock::time_point syncRetryAfter, bool backgroundIdle) {
+    const bool retry = syncRetryAfter != std::chrono::steady_clock::time_point();
+    return !initialSyncKicked && now >= syncRetryAfter && !(retry && backgroundIdle);
 }
 
 /// True when a pane catalog fetch for `requestKey` (TrackerCacheBackendKey of the request's configuration) must wait
@@ -36,7 +110,8 @@ inline bool PaneCatalogKickMustPark(const std::string& installedKey, const std::
 /// True when a sync kick's cache seed (rows saved for `seedKey`) may be published into the pane: the pane's installed
 /// backend serves that site (`installedKey`). After a Jira site switch the kick's sync may only be queued behind the
 /// previous site's running session, leaving the old backend installed; publishing the new site's rows then would show
-/// them under the old site's backend. The new site's own sync fetch fills the grid once it starts. An empty key (not
+/// them under the old site's backend. The new site's saved rows are
+/// read when its own sync installs its backend (AppController::seedRosterAfterBackendSwap_). An empty key (not
 /// stamped yet) publishes as before.
 inline bool PaneSeedMatchesInstalledSite(const std::string& installedKey, const std::string& seedKey) {
     return !PaneCatalogKickMustPark(installedKey, seedKey);

@@ -4,14 +4,15 @@
 // there via using-aliases) — NOT the full AppController.h. Keeping the include out stops
 // SmatchetUiSession.h transitively spreading AppController.h into every Ui TU that includes
 // it; TUs that really use AppController methods must (and do) include it directly.
-#include "Types/AppUpdateTypes.h"    // AppUpdateInfo (by-value member + std::future<AppUpdateInfo>)
-#include "Types/AttachmentTypes.h"   // AttachmentDescriptor
-#include "Types/FieldEditTypes.h"    // FieldEditResult
-#include "Types/TransitionsTypes.h"  // TransitionsQuery (the bulk-edit status picker's per-row queries)
-#include "StatusComboOptionsPure.h"  // StatusOptionsSource (the bulk-edit status picker's cached list)
-#include "Types/CatalogFetchTypes.h" // GridCatalogFetchLatch (the grid's catalog fetch, latched at launch)
-#include "PendingActionTypes.h"      // PendingActionTarget (the pane a grid edit was made in)
-#include "Sync/SyncTypes.h"          // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
+#include "Types/AppUpdateTypes.h"       // AppUpdateInfo (by-value member + std::future<AppUpdateInfo>)
+#include "Types/AttachmentTypes.h"      // AttachmentDescriptor
+#include "Types/FieldEditTypes.h"       // FieldEditResult
+#include "Types/TransitionsTypes.h"     // TransitionsQuery (the bulk-edit status picker's per-row queries)
+#include "StatusComboOptionsPure.h"     // StatusOptionsSource (the bulk-edit status picker's cached list)
+#include "Types/CatalogFetchTypes.h"    // GridCatalogFetchLatch (the grid's catalog fetch, latched at launch)
+#include "PendingActionTypes.h"         // PendingActionTarget (the pane a grid edit was made in)
+#include "Sync/SyncTypes.h"             // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
+#include "Config/CacheBackendKeyPure.h" // ShownLinearRows
 #include "ConfigManager.h"
 #include "GridPane.h"
 #include "SmatchetDefaults.h"
@@ -210,7 +211,9 @@ struct BulkEditPopupRequest {
     smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
     std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
+    bool EmptiesCells = false;              ///< the write waiting for the confirm step empties a cell (EmptiesAnyCell)
     bool Clear = false;                     ///< the pending apply clears the field
+    bool RequiredOnRows = false;            ///< a row's issue type requires the field, so it cannot be cleared
     std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
     smatchet::ui::DialogScopeState Scope;   ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     smatchet::ui::DialogScopeState ConfirmScope; ///< the confirm step's, a dialog of its own
@@ -247,6 +250,7 @@ struct PendingBulkConfirm {
     int ToWrite = 0;     ///< cells that will be written, as of the request
     int Skipped = 0;     ///< cells that will be left alone, as of the request
     int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
+    bool Clears = false; ///< a cell is emptied (EmptiesAnyCell), as of the request
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -262,6 +266,7 @@ struct FieldEditCommitResult {
     /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
     bool Unconfirmed = false;
     bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
+    bool HeldForSite = false;    ///< QueuedOffline only: see FieldEditCommitOutcome
 };
 
 struct FieldCatalogFetchResult {
@@ -1160,6 +1165,8 @@ struct UiDrawSession {
     /// GitHub repo, Linear team) resets the site-specific session state: the kind-keyed reset above
     /// does not fire for it.
     std::string lastCacheSiteKey;
+    /// Whose Linear rows the windows may show, worked out from the settings once per frame (ADR 0028).
+    smatchet::cache_keys::ShownLinearRows shownLinearRows;
     /// Consume-once latch set by the pane focus-switch path when it re-points
     /// cfg.TrackerType at a pane whose own GridLiveContext is already sync-live
     /// (Slice 3): the lastViewsBackendKey session reset above must still fire
@@ -1179,7 +1186,7 @@ struct UiDrawSession {
     /// steady-state pane↔view sync rebound the survivor to the CLOSED pane's view
     /// and persisted the loss (review HIGH-2 / MEDIUM-3).
     bool gridPaneFocusReassigned = false;
-    /// Kinds for the one-frame deferred pane action latch below (multi-grid Slice 3,
+    /// Kinds for the deferred pane action latch below (multi-grid Slice 3,
     /// plan item 19 — extends Slice 2's refresh-only latch, review MEDIUM-2).
     enum class PaneDeferredActionKind {
         None,
@@ -1190,7 +1197,7 @@ struct UiDrawSession {
         GridSearchRevert, ///< Clear or Esc in the search box: also take back the query its Enter applied
         GridFacetApply,
     };
-    /// One-frame deferred toolbar action from a not-yet-focused pane ({paneId, kind}):
+    /// Deferred action from a not-yet-focused pane ({paneId, kind}):
     /// acting on the click frame would target the still-focused pane's live context /
     /// active view. The host consumes this AFTER applying the focus/view switch;
     /// consume-once (a request whose pane didn't gain focus drops).
@@ -1205,8 +1212,8 @@ struct UiDrawSession {
     /// still shows that view and the live view still holds that query.
     std::string paneDeferredFacetSource;
     std::string paneDeferredFacetViewId;
-    /// Frames a GridFacetApply has waited for its pane's focus switch to be adopted (the drain holds it a few).
-    int paneDeferredFacetWaitFrames = 0;
+    /// Frames an edit of a pane's query has waited for its pane's focus switch to be adopted (at most a few).
+    int paneDeferredWaitFrames = 0;
     /// The facet picker open in a grid pane's chip row (SmatchetGridFacetChipsUi.cpp). One popup is open at a time,
     /// so one picker serves every pane. Built once when the popup opens: the chip it edits (-1 = a new condition from
     /// "+ Filter"), the view and query it was read from, and the options. A tick-box list applies when it closes.
@@ -1215,6 +1222,7 @@ struct UiDrawSession {
         bool Multi = false;
         bool Dirty = false; ///< a tick-box list was changed since it opened
         bool Negated = false;
+        bool NoPeople = false; ///< a person field whose lists name nobody but the signed-in user
         int ChipIndex = -1;
         int Dialect = 0; ///< query_facets::FacetDialect the pane's query was read in
         std::string PaneId;
@@ -1230,6 +1238,9 @@ struct UiDrawSession {
         std::vector<char> Checked;
     };
     GridFacetPicker gridFacetPicker;
+    /// People the person pickers listed this session, by cache backend key and field: a filter on one person takes
+    /// everybody else's rows away, and those rows are the only list of people a GitHub pane has.
+    std::unordered_map<std::string, std::vector<std::string>> gridFacetPeopleSeen;
     std::string focusedPaneId;
     /// ticket-change-monitor: one-shot "scroll this ticket into view" latch. Set by
     /// FocusTicketInGrid (a Notification Center row click) alongside a focus reassignment to the
@@ -1382,7 +1393,8 @@ struct UiDrawSession {
 
     /// Installer-download worker state for `DrawAppUpdateModal` (Pillar 2 — finding #4).
     /// `installerDownloadInFlight` gates re-issue while the worker is running; `installerDownloadCancel`
-    /// is checked by the cpr write callback so closing the modal aborts the download.
+    /// is checked while the transfer runs and again before the installer is launched, so closing the modal or
+    /// quitting the app aborts the update.
     bool installerDownloadInFlight = false;
     std::shared_ptr<std::atomic<bool>> installerDownloadCancel;
 
@@ -1420,6 +1432,10 @@ struct UiDrawSession {
     std::vector<std::string> newIssueMissingFieldIds;
     bool newIssueQueueFallbackVisible = false;
     std::string newIssueQueueFallbackError;
+    /// Whose the failed create is (IssueCreateResult::QueuedAccount): "Queue offline" keeps it for that account.
+    std::string newIssueQueueFallbackAccount;
+    /// Cache key of the pane the last create was sent from: "Queue offline" keeps the draft for that site.
+    std::string newIssueSendKey;
     // When the draft's ProjectKey diverges from this guard, the new-issue draft UI kicks an
     // async RefreshFieldCatalog so per-project required-fields/create-meta land before submit.
     std::string newIssueDraftLastFetchedProjectKey;

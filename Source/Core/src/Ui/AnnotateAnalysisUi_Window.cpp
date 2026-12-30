@@ -998,17 +998,13 @@ void DrawAssignQuickCommentTemplates(AnnotateDrawCtx& ctx, const TrackerConfig& 
     {
         int annotateTplIndex = 0;
         for (const auto& t : jiraCfg.AnnotateCommentTemplates) {
-            if (!t.Id.empty()) {
-                ImGui::PushID(t.Id.c_str());
-            } else {
-                ImGui::PushID(annotateTplIndex);
-            }
+            ImGui::PushID(annotateTplIndex); // not the Id: it is user-edited and can repeat
             if (ImGui::SelectableRaw(t.Title.c_str(), false)) {
                 AppController* appPtr = &app;
                 const PendingActionTarget target = app.LatchPendingActionTarget();
                 const std::string capturedIssueKey = selectedJiraIssueKey;
-                const std::string commentBody = BuildAnnotateQuickCommentTemplate(
-                    selectedJiraIssueKey, t.Id, State().assignRow, jiraCfg.AnnotateCommentTemplates);
+                const std::string commentBody =
+                    BuildAnnotateQuickCommentTemplate(selectedJiraIssueKey, t, State().assignRow);
                 RunAnnotateTrackerWrite(
                     app,
                     [appPtr, target, capturedIssueKey, commentBody]() {
@@ -1074,7 +1070,7 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 },
                 [assignQueued](const PendingActionSubmitResult& commented) {
                     const bool commentQueued = commented.K == PendingActionSubmitResult::Kind::Queued;
-                    if (commented.HeldForAccount) {
+                    if (commented.HeldForAccount || commented.HeldForSite) {
                         return (assignQueued->load() ? std::string() : std::string("Assigned; comment: ")) +
                                smatchet::ui::QueuedWriteText(commented, "");
                     }

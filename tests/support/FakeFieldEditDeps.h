@@ -51,6 +51,7 @@ class FakeFieldEditDeps : public IFieldEditDeps {
 
     /// Recorded side effects.
     std::vector<CachedTicket> UpdatedTickets; ///< every UpdateTicketFor() ticket applied to the pane, in order
+    bool LastUpdateWasQueued = false;         ///< the `queued` of the last one
     mutable int DeferredNotifyCalls = 0;      ///< RequestDeferredLiveTrackerBackendSuccessNotify() count
 
     /// One EnqueueOfflineFieldEdit() call, as persisted.
@@ -87,8 +88,9 @@ class FakeFieldEditDeps : public IFieldEditDeps {
         return std::make_shared<const std::vector<CachedTicket>>(ActiveTicketsImpl);
     }
 
-    void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) override {
+    void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) override {
         if (IsLivePane(target)) {
+            LastUpdateWasQueued = queued;
             UpdatedTickets.push_back(ticket);
         }
     }

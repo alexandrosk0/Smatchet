@@ -1,4 +1,6 @@
 name: Monkey nightly
+# The title is how release-gate.py recognises a release soak while it is still running.
+run-name: ${{ inputs.soak == 'release' && 'Monkey nightly [release soak]' || 'Monkey nightly' }}
 
 # Nightly "code monkey" for the command registry (plan: nightly-monkey-tester.md).
 # A seeded, reproducible fuzzer fires a long sequence of randomized-but-guaranteed-
@@ -22,9 +24,14 @@ on:
         required: false
         default: ''
       steps:
-        description: 'Max dispatch steps.'
+        description: 'Max pre-handler dispatch steps (blank = 2000000).'
         required: false
-        default: '2000000'
+        default: ''
+      soak:
+        description: 'Size of the run. `release` is the release soak: sizes come from scripts/publish/release-gate.json and the proof job checks them (release gate R7).'
+        type: choice
+        options: [nightly, release]
+        default: nightly
 
 permissions:
   contents: read
@@ -39,7 +46,12 @@ jobs:
     name: Monkey nightly (Linux Clang ASan+UBSan)
     # Same image as mobile-posix-core-check, which builds the same preset on every PR.
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    # Release soak: 3 seeds x (900 s + 300 s) = 60 min of monkey after a 14 min build.
+    timeout-minutes: 110
+    outputs:
+      seeds: ${{ steps.run.outputs.seeds }}
+      prehandler_seconds: ${{ steps.run.outputs.prehandler_seconds }}
+      handlers_seconds: ${{ steps.run.outputs.handlers_seconds }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +75,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-monkey-asan-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-monkey-asan-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-posixcheck-
             ${{ runner.os }}-fetchcontent-
@@ -83,43 +95,40 @@ jobs:
           set -o pipefail
           cmake --build --preset posix-core-check --target SmatchetMonkeyCli 2>&1 | tee build-monkey-asan.log
 
+      # A release soak takes every size from the manifest. A seed or a step count typed into
+      # the dispatch would make it a different run under the soak's title, so it is refused.
+      - name: Release soak sizes (scripts/publish/release-gate.json)
+        id: soak
+        if: inputs.soak == 'release'
+        shell: bash
+        env:
+          MONKEY_SEED: ${{ inputs.seed }}
+          MONKEY_STEPS: ${{ inputs.steps }}
+        run: |
+          set -euo pipefail
+          if [ -n "$MONKEY_SEED" ] || [ -n "$MONKEY_STEPS" ]; then
+            echo "::error::soak=release takes its sizes from release-gate.json; leave seed and steps blank."
+            exit 1
+          fi
+          python3 scripts/publish/soak-profile.py request --workflow monkey-nightly.yml | tee -a "$GITHUB_OUTPUT"
+
       - name: Run the monkey under ASan+UBSan
         id: run
         shell: bash
         env:
-          MONKEY_SEED: ${{ github.event.inputs.seed }}
-          MONKEY_STEPS: ${{ github.event.inputs.steps }}
-        run: |
-          set -uo pipefail
-          bin=./build/posix-core-check/tests/SmatchetMonkeyCli
-          steps="${MONKEY_STEPS:-2000000}"
-          seed_arg=""
-          if [ -n "${MONKEY_SEED:-}" ]; then seed_arg="--seed=${MONKEY_SEED}"; fi
-          export ASAN_OPTIONS="abort_on_error=1:detect_leaks=1:print_stats=0"
-          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
-          # `timeout` bounds wall-clock: a genuine hang (exit 124) is itself a finding.
-          # The driver also self-bounds via --time-budget-ms so a healthy run finishes well
-          # inside the hard cap. Run BOTH modes: 1a (pre-handler fuzz, large budget) then 1b
-          # (allow-listed handler execution vs the fake Jira backend). Fail on the first trip.
-          rc=0
-          set +e
-          timeout 720 "$bin" ${seed_arg} --mode=prehandler --steps="${steps}" --time-budget-ms=540000 \
-            2>&1 | tee monkey.log
-          rc=${PIPESTATUS[0]}
-          if [ "${rc}" -eq 0 ]; then
-            timeout 240 "$bin" ${seed_arg} --mode=handlers --steps=200000 --time-budget-ms=120000 \
-              --fixture=tests/fixtures/jira_backend/basic-grid.json 2>&1 | tee -a monkey.log
-            rc=${PIPESTATUS[0]}
-          fi
-          set -e
-          echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
-          # Surface the reproducing seed regardless of outcome (first line: `monkey seed=N`).
-          seed="$(grep -m1 '^monkey seed=' monkey.log | sed 's/^monkey seed=//' || true)"
-          echo "seed=${seed}" >> "$GITHUB_OUTPUT"
-          if [ "${rc}" -eq 124 ]; then
-            echo "monkey: HANG — timeout (treated as a finding)" | tee -a monkey.log
-          fi
-          exit "${rc}"
+          MONKEY_BIN: ./build/posix-core-check/tests/SmatchetMonkeyCli
+          MONKEY_FIXTURE: tests/fixtures/jira_backend/basic-grid.json
+          MONKEY_SEED: ${{ inputs.seed }}
+          # Nightly: one seed, 2M pre-handler steps (about a minute) under a 540 s budget, then
+          # 200k handler steps under 120 s. Release soak: the manifest's sizes.
+          MONKEY_SEEDS: ${{ steps.soak.outputs.seeds || '1' }}
+          MONKEY_PREHANDLER_STEPS: ${{ steps.soak.outputs.prehandler_steps || inputs.steps || '2000000' }}
+          MONKEY_PREHANDLER_SECONDS: ${{ steps.soak.outputs.prehandler_seconds || '540' }}
+          MONKEY_HANDLERS_STEPS: ${{ steps.soak.outputs.handlers_steps || '200000' }}
+          MONKEY_HANDLERS_SECONDS: ${{ steps.soak.outputs.handlers_seconds || '120' }}
+        # Exit 0 only when every seed ran both modes to a clean summary; a hang (124) and an
+        # exit 0 without a verdict (90) are findings (scripts/ci/command-monkey-soak.sh).
+        run: bash scripts/ci/command-monkey-soak.sh
 
       - name: Surface monkey report in job summary
         if: failure()
@@ -132,24 +141,28 @@ jobs:
             echo "## Monkey nightly failure (Linux Clang ASan+UBSan)"
             echo ""
             echo "- Reproducing seed: \`${SEED:-unknown}\`"
-            echo "- Driver exit code: \`${RC:-unknown}\` (2=exception, 3=unexpected-Ok, 4=malformed-envelope, 124=hang)"
+            echo "- Driver exit code: \`${RC:-unknown}\` (2=exception, 3=unexpected-Ok, 4=malformed-envelope, 90=exit 0 without a verdict, 124=hang)"
             echo "- Replay: \`SmatchetMonkeyCli --seed=${SEED:-<seed>} --steps=<same>\`"
             echo ""
             echo '```'
             # The ASan/UBSan report + the driver's own VIOLATION line (with cmd/probe/args).
-            grep -A 30 -E 'ERROR: AddressSanitizer|runtime error:|UndefinedBehaviorSanitizer|monkey VIOLATION|monkey: HANG' monkey.log \
+            grep -A 30 -E 'ERROR: AddressSanitizer|runtime error:|UndefinedBehaviorSanitizer|monkey VIOLATION|monkey: HANG|monkey: NO VERDICT' monkey.log \
               | head -160 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update bug issue on failure
-        # develop only: a dispatch against a branch or a release tag reports in its own run.
-        if: failure() && github.ref == 'refs/heads/develop'
+        # develop, or a release soak: any other dispatch reports in its own run.
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: failure() && (github.ref == 'refs/heads/develop' || inputs.soak == 'release')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SEED: ${{ steps.run.outputs.seed }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
         run: |
           set -uo pipefail
           # Distinguish a COMPILE break (no instrumented binary was produced) from a
@@ -173,6 +186,16 @@ jobs:
 
           See \`build-monkey-asan.log\` in the run for the failing TU. Fix it as a
           build break (BUILD.md § Troubleshooting), not as a monkey finding."
+          elif [ "$RUN_OUTCOME" != "failure" ]; then
+            # The monkey step itself did not fail: setup, configure or the soak-size step did.
+            # Filed apart from a finding, because an open finding stops a release.
+            title="Monkey nightly HARNESS BREAK (the job failed before the monkey ran, not a monkey finding)"
+            label="build-break"
+            body="The command-registry monkey job on \`${GITHUB_REF_NAME}\` failed before or outside the monkey step (its outcome: \`${RUN_OUTCOME:-not run}\`): toolchain setup, configure, or the release-soak size step.
+
+          Run: ${RUN_URL}
+
+          Fix it as a broken harness, not as a monkey finding."
           else
             title="Monkey nightly found a defect (ASan+UBSan / command-registry)"
             label="bug"
@@ -200,3 +223,31 @@ jobs:
           else
             gh issue create --title "$title" --label "$label" --body "$body" || true
           fi
+
+  # The release gate accepts a run of this lane as the release soak only when this job passed
+  # (scripts/publish/release-gate.json, `soak.proof_job`). It fails unless the lane measured at
+  # least the manifest's minimum, so a run that was started as a soak but ran short proves
+  # nothing. Skipped on every other run, and when the lane job did not succeed.
+  soak-proof:
+    name: Release soak proof (command monkey)
+    needs: monkey-nightly
+    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The run reached release size
+        shell: bash
+        env:
+          SEEDS: ${{ needs.monkey-nightly.outputs.seeds }}
+          PREHANDLER_SECONDS: ${{ needs.monkey-nightly.outputs.prehandler_seconds }}
+          HANDLERS_SECONDS: ${{ needs.monkey-nightly.outputs.handlers_seconds }}
+        run: |
+          python3 scripts/publish/soak-profile.py verify --workflow monkey-nightly.yml \
+            --measured "seeds=${SEEDS}" \
+            --measured "prehandler_seconds=${PREHANDLER_SECONDS}" \
+            --measured "handlers_seconds=${HANDLERS_SECONDS}"

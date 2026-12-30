@@ -4,6 +4,7 @@
 #include "Ui/SmatchetUserInfoUi.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "P4Annotate.h"
@@ -13,6 +14,7 @@
 #include "Ui/P4ClPreview.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
+#include "Ui/UserInfoTargetPure.h"
 #include "Vcs/GitHubCommits.h"
 
 #include "imgui.h"
@@ -80,7 +82,8 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     }
     if (d.userInfoRequestPending) {
         adoptPendingRequest(app, d);
-    } else if (!wasOpen_) {
+    } else {
+        followSite(app, d);
         resumeInterruptedFetches(app, d);
     }
     wasOpen_ = true;
@@ -96,6 +99,12 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     }
     const bool narrow = ImGui::GetContentRegionAvail().x < smatchet::ui::kNarrowLayoutWidthPx;
     drawIdentitySection();
+    if (!onSite_) {
+        ImGui::TextWrapped("%s", SmatchetLocalization::T("user_info.other_site",
+                                                         "This user is from another tracker site than the grid in use "
+                                                         "now. What was loaded stays here; open a user from the "
+                                                         "grid to look up someone on its site."));
+    }
     drawVcsSection(app, d, narrow);
     drawActivitySection(app, d, narrow);
     drawGroupsSection(app, d);
@@ -105,6 +114,55 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
         closeCleanup(app);
         wasOpen_ = false;
     }
+}
+
+void SmatchetUserInfoUi::CloseForAnotherLinearUser(AppController& app, UiDrawSession& d, bool& open) {
+    if (isForAnotherLinearUser(app, d)) {
+        forgetTarget(app, d);
+        open = false;
+    }
+}
+
+bool SmatchetUserInfoUi::isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const {
+    const auto isOther = [&d](const std::string& key) {
+        return !key.empty() && !smatchet::cache_keys::ShowsRowsOf(d.shownLinearRows, key);
+    };
+    return isOther(siteKey_) || (d.userInfoRequestPending && isOther(app.PaneCacheBackendKey(d.userInfoSourcePaneId)));
+}
+
+void SmatchetUserInfoUi::forgetTarget(AppController& app, UiDrawSession& d) {
+    if (wasOpen_) {
+        closeCleanup(app);
+        wasOpen_ = false;
+    }
+    clearLists();
+    siteKey_.clear();
+    paneId_.clear();
+    displayName_.clear();
+    email_.clear();
+    accountId_.clear();
+    gitAuthor_.clear();
+    supportsActivity_ = false;
+    d.userInfoRequestPending = false;
+    d.userInfoSourcePaneId.clear();
+    d.userInfoDisplayName.clear();
+    d.userInfoEmail.clear();
+    d.userInfoAccountId.clear();
+}
+
+void SmatchetUserInfoUi::clearLists() {
+    vcsInterrupted_ = false;
+    activityInterrupted_ = false;
+    groupsInterrupted_ = false;
+    vcs_ = VcsPayload();
+    activity_ = ActivityPayload();
+    groups_ = GroupsPayload();
+    vcsLoaded_ = false;
+    activityLoaded_ = false;
+    groupsLoaded_ = false;
+    membersCache_.clear();
+    membersErrors_.clear();
+    membersReload_.Clear();
 }
 
 void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& d) {
@@ -118,21 +176,15 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     // flag.
     cancelGate_.SignalAndReset();
     paneId_ = d.userInfoSourcePaneId;
+    siteKey_ = app.PaneCacheBackendKey(paneId_);
+    onSite_ = true;
     displayName_ = d.userInfoDisplayName;
     email_ = d.userInfoEmail;
     accountId_ = d.userInfoAccountId;
+    gitAuthor_ =
+        smatchet::ui::GitAuthorOf(email_, accountId_, smatchet::cache_keys::CacheBackendKeyKind(siteKey_) == "GitHub");
     ++generation_;
-    vcsInterrupted_ = false;
-    activityInterrupted_ = false;
-    groupsInterrupted_ = false;
-    vcs_ = VcsPayload();
-    activity_ = ActivityPayload();
-    groups_ = GroupsPayload();
-    vcsLoaded_ = false;
-    activityLoaded_ = false;
-    groupsLoaded_ = false;
-    membersCache_.clear();
-    membersErrors_.clear();
+    clearLists();
     annotateCfg_ = ConfigManager::LoadAnnotateAnalysis();
     supportsActivity_ = app.PaneSupportsActivity(paneId_);
     activityDayFilter_ = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
@@ -141,6 +193,14 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
         startActivityFetch(app);
         startGroupsFetch(app);
     }
+}
+
+void SmatchetUserInfoUi::followSite(const AppController& app, const UiDrawSession& d) {
+    const std::string shown = app.PaneCacheBackendKey(paneId_);
+    if (shown != siteKey_ && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, siteKey_, shown)) {
+        siteKey_ = shown; // the same Linear user, known by now
+    }
+    onSite_ = shown == siteKey_;
 }
 
 void SmatchetUserInfoUi::startVcsFetch(UiDrawSession& d) {
@@ -171,13 +231,16 @@ void SmatchetUserInfoUi::resumeInterruptedFetches(AppController& app, UiDrawSess
     if (vcsInterrupted_) {
         startVcsFetch(d);
     }
+    vcsInterrupted_ = false;
+    if (!onSite_) {
+        return; // these wait until the pane is back on the user's site
+    }
     if (activityInterrupted_) {
         startActivityFetch(app);
     }
     if (groupsInterrupted_) {
         startGroupsFetch(app);
     }
-    vcsInterrupted_ = false;
     activityInterrupted_ = false;
     groupsInterrupted_ = false;
 }
@@ -192,9 +255,7 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
     const int dayWindow = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
     const std::string cutoff = IsoDateUtcDaysAgo(dayWindow);
     const std::string email = email_;
-    // GitHub's ?author= accepts an email or a login — fall back to the account
-    // id (the login on GitHub panes) when the tracker has no email.
-    const std::string gitAuthor = email_.empty() ? accountId_ : email_;
+    const std::string gitAuthor = gitAuthor_;
     const AnnotateAnalysisConfig annotateCfg = annotateCfg_;
     const TrackerConfig cfg = d.cfg;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
@@ -271,12 +332,13 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
     const std::string dayFrom = IsoDateUtcDaysAgo(activityDayFilter_ > 0 ? activityDayFilter_ : 30);
     const std::string dayTo = IsoDateUtcDaysAgo(0);
     const std::string paneId = paneId_;
+    const std::string siteKey = siteKey_;
     const std::string accountId = accountId_;
     AppController* appPtr = &app;
     TrackerActivityProgress* progress = &activityProgress_;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
     activityFuture_ =
-        std::async(std::launch::async, [gen, dayFrom, dayTo, paneId, accountId, appPtr, progress, cancel]() {
+        std::async(std::launch::async, [gen, dayFrom, dayTo, paneId, siteKey, accountId, appPtr, progress, cancel]() {
             ActivityPayload p;
             p.Gen = gen;
             // WS-A (Pillar-3): if cancel was signalled before the worker started, return
@@ -289,7 +351,7 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
                 return p;
             }
             Result<std::vector<TrackerActivityEntry>> r =
-                appPtr->FetchPaneUserActivity(paneId, accountId, dayFrom, dayTo, std::string(), *progress);
+                appPtr->FetchPaneUserActivity(paneId, accountId, dayFrom, dayTo, std::string(), *progress, siteKey);
             if (r.has_value()) {
                 p.Entries = std::move(r.value());
             } else {
@@ -313,17 +375,18 @@ void SmatchetUserInfoUi::launchGroupsFetch(AppController& app) {
     groupsLoading_ = true;
     const int gen = generation_;
     const std::string paneId = paneId_;
+    const std::string siteKey = siteKey_;
     const std::string accountId = accountId_;
     AppController* appPtr = &app;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
-    groupsFuture_ = std::async(std::launch::async, [gen, paneId, accountId, appPtr, cancel]() {
+    groupsFuture_ = std::async(std::launch::async, [gen, siteKey, paneId, accountId, appPtr, cancel]() {
         GroupsPayload p;
         p.Gen = gen;
         // WS-A (Pillar-3): bail before dereferencing appPtr if cancelled.
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<std::string>> r = appPtr->FetchPaneUserGroupNames(paneId, accountId);
+        Result<std::vector<std::string>> r = appPtr->FetchPaneUserGroupNames(paneId, accountId, siteKey);
         if (r.has_value()) {
             p.Names = std::move(r.value());
         } else {
@@ -334,21 +397,25 @@ void SmatchetUserInfoUi::launchGroupsFetch(AppController& app) {
 }
 
 void SmatchetUserInfoUi::launchMembersFetch(AppController& app, const std::string& groupName) {
-    if (membersLoading_ || membersCache_.count(groupName) != 0 || membersErrors_.count(groupName) != 0) {
+    const bool loaded = membersCache_.count(groupName) != 0 && !membersReload_.IsAsked(groupName);
+    if (membersLoading_ || loaded || membersErrors_.count(groupName) != 0) {
         return;
     }
     if (app.IsTrackerOffline()) {
         membersErrors_[groupName] = OfflineLookupError(); // Pillar 6: no request; the group offers Retry
+        membersReload_.Forget(groupName);
         return;
     }
     membersLoading_ = true;
+    const bool forceReload = membersReload_.Begin(groupName);
     membersFetchGroup_ = groupName;
     const int gen = generation_;
     membersFetchGeneration_ = gen;
     const std::string paneId = paneId_;
+    const std::string siteKey = siteKey_;
     AppController* appPtr = &app;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
-    membersFuture_ = std::async(std::launch::async, [gen, paneId, groupName, appPtr, cancel]() {
+    membersFuture_ = std::async(std::launch::async, [gen, siteKey, paneId, groupName, forceReload, appPtr, cancel]() {
         MembersPayload p;
         p.Gen = gen;
         p.GroupName = groupName;
@@ -356,7 +423,7 @@ void SmatchetUserInfoUi::launchMembersFetch(AppController& app, const std::strin
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName);
+        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName, forceReload, siteKey);
         if (r.has_value()) {
             p.Members = std::move(r.value());
         } else {
@@ -485,6 +552,7 @@ void SmatchetUserInfoUi::pollMembersFuture() {
         }
     }
     membersLoading_ = false;
+    membersReload_.Finish();
     membersFetchGroup_.clear();
 }
 
@@ -497,9 +565,10 @@ void SmatchetUserInfoUi::closeCleanup(AppController& app) {
     LatchShutdownCancelHook();
     cancelGate_.SignalAndReset();
     // A cancelled worker still returns what it had, without an error. The new generation drops that cut-short
-    // answer, so it never reads as "none", and the sections it was for load again on the next open (#3278). A group's
-    // members need no flag: a group with neither members nor an error is asked for when it is drawn.
+    // answer, so it never reads as "none", and the sections it was for load again on the next open (#3278). The
+    // same goes for the members of a group, which may be on screen from an earlier answer.
     ++generation_;
+    membersReload_.CutShort();
     vcsInterrupted_ = vcsInterrupted_ || vcsLoading_;
     activityInterrupted_ = activityInterrupted_ || activityLoading_;
     groupsInterrupted_ = groupsInterrupted_ || groupsLoading_;

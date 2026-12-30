@@ -122,3 +122,41 @@ TEST_CASE("Linear history: an oversized answer is cut") {
     issue["identifier"] = std::string(5000, 'E');
     CHECK(FieldChangesFromLinearIssue(issue)[0].issueKey.size() < 1100);
 }
+
+TEST_CASE("Linear history: what one person did") {
+    nlohmann::json issue = nlohmann::json::object();
+    issue["identifier"] = "ENG-1";
+    issue["history"]["nodes"] = nlohmann::json::parse(R"([
+        {"actorId": "u1", "createdAt": "2026-01-05T00:00:00.000Z",
+         "addedLabels": [{"name": "ui"}], "archived": true, "toDueDate": "2026-02-01"},
+        {"actorId": "u2", "createdAt": "2026-01-05T00:00:00.000Z", "toTitle": "x"},
+        {"actorId": null, "createdAt": "2026-01-05T00:00:00.000Z", "toTitle": "x"},
+        null])");
+    const auto activity = smatchet::linear::ActivityFromLinearIssue(issue, "u1", "", "");
+    REQUIRE(activity.size() == 3);
+    CHECK(activity[0].Details == "(none) -> 2026-02-01");
+    CHECK(activity[1].Details == "+ui");
+    CHECK(activity[2].Details == "yes");
+    CHECK(activity[0].IssueUrl.empty());
+    CHECK(smatchet::linear::ActivityFromLinearIssue(issue, "", "", "").empty());
+
+    const auto addressOf = [&issue](const std::string& url) {
+        issue["url"] = url;
+        return smatchet::linear::ActivityFromLinearIssue(issue, "u1", "", "")[0].IssueUrl;
+    };
+    issue["title"] = std::string(5000, 't');
+    CHECK(smatchet::linear::ActivityFromLinearIssue(issue, "u1", "", "")[0].Summary.size() < 1100);
+
+    const std::string own = "https://linear.app/acme/issue/ENG-1/title";
+    CHECK(addressOf(own) == own);
+    CHECK(addressOf("https://evil.example/login").empty());
+    CHECK(addressOf("https://linear.app.evil.example/").empty());
+    CHECK(addressOf("http://linear.app/acme").empty());
+    CHECK(addressOf(own + std::string(1000, 'x')).empty()); // never cut: that is another address
+    CHECK(smatchet::linear::ActivityFromLinearIssue(nlohmann::json(), "u1", "", "").empty());
+
+    while (issue["history"]["nodes"].size() < 40) {
+        issue["history"]["nodes"].push_back(issue["history"]["nodes"][0]);
+    }
+    CHECK(smatchet::linear::ActivityFromLinearIssue(issue, "u1", "", "").size() == 3 * 22); // 25 entries are read
+}

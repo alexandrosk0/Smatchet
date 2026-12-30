@@ -40,6 +40,31 @@ int ExitCodeForSpawnShutdown(SpawnShutdown shutdown) {
     return shutdown == SpawnShutdown::Failed ? kExitHandler : kExitOk;
 }
 
+std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope) {
+    if (httpStatus == 0)
+        return std::string();
+    if (httpStatus != 200)
+        return "HTTP " + std::to_string(httpStatus);
+    if (!envelope.is_object())
+        return std::string();
+    const auto ok = envelope.find("ok");
+    if (ok == envelope.end() || !ok->is_boolean() || ok->get<bool>())
+        return std::string();
+    const auto error = envelope.find("error");
+    if (error != envelope.end() && error->is_object()) {
+        const auto code = error->find("code");
+        if (code != error->end() && code->is_string())
+            return code->get<std::string>();
+    }
+    return "error";
+}
+
+SpawnQuitStep NextSpawnQuitStep(const std::string& refusal, bool askedAgain, bool childExited) {
+    if (refusal.empty() || childExited)
+        return SpawnQuitStep::Leave;
+    return refusal == "rate-limited" && !askedAgain ? SpawnQuitStep::AskAgain : SpawnQuitStep::Stop;
+}
+
 SpawnedChildStatus ChildExitMemory::Poll(const std::function<SpawnedChildStatus(int&)>& query, int& outExitCode) {
     if (!exited_) {
         const SpawnedChildStatus status = query(exitCode_);

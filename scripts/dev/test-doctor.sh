@@ -140,7 +140,7 @@ else
     note_fail "expected exit >= 1 with cl.exe/clang-cl stripped, got $RC_FAIL"
 fi
 
-if echo "$OUT_FAIL" | grep -qiE 'cl\.exe|clang-cl|compiler'; then
+if grep -qiE 'cl\.exe|clang-cl|compiler' <<<"$OUT_FAIL"; then
     note_pass "doctor output names the C++ compiler (actionable install hint present)"
 else
     note_fail "doctor output did not mention the C++ compiler -- install hint missing or reworded"

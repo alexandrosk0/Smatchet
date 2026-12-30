@@ -176,6 +176,26 @@ void RegisterNaturalDurationCommitsCanonical(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterBareNumberFollowsSetting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_BareNumberFollowsTheSetting");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            OpenCellAndType(ctx, "2");
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_EQ(static_cast<int>(g_cell.Edits.size()), 1);
+            IM_CHECK(!g_cell.Edits.front().Values.empty());
+            IM_CHECK_STR_EQ(g_cell.Edits.front().Values.front().c_str(), hours ? "2h" : "2m");
+        }
+    };
+}
+
 void RegisterFocusLossOnUnreadableToasts(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_FocusLossOnUnreadable_NothingSavedAndToast");
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
@@ -556,6 +576,73 @@ void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
     };
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// Where the overlay is painted (#3250)
+// -----------------------------------------------------------------------------------------------------------
+
+const char* const kOverlayWindow = "SmatchetTest::InlineErrorPlacement";
+const char* const kOverlayText =
+    "A reason that is long enough to need several lines when it is wrapped to the width of a "
+    "narrow cell, so its box is much larger than the cell it explains.";
+struct OverlayProbe {
+    bool Shown = false;
+    ImVec2 At;            // the cell's top left corner on screen
+    bool Outside = false; // draw the cell outside the window's clip rect
+} g_overlay;
+
+void DrawOverlayProbe(ImGuiTestContext*) {
+    if (!g_overlay.Shown) {
+        return;
+    }
+    const ImVec2 cell(60.0f, 18.0f);
+    ImGui::SetNextWindowPos(g_overlay.At);
+    ImGui::SetNextWindowSize(cell);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::Begin(kOverlayWindow, nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
+    const float shift = g_overlay.Outside ? 100.0f : 0.0f;
+    smatchet::ui::DrawInlineTextErrorBelowRect(kOverlayText, ImVec2(g_overlay.At.x, g_overlay.At.y + shift),
+                                               ImVec2(g_overlay.At.x + cell.x, g_overlay.At.y + cell.y + shift));
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+// The box stays inside the work area at the right and the bottom edge, above the cell when there is no room below, and
+// is not painted for a cell that is scrolled out of sight.
+void RegisterOverlayStaysInTheWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "Overlay_StaysInsideTheWindow");
+    t->GuiFunc = DrawOverlayProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const ImVec2 lo = viewport->WorkPos;
+        const ImVec2 hi(lo.x + viewport->WorkSize.x, lo.y + viewport->WorkSize.y);
+        ImVec2 boxMin;
+        ImVec2 boxMax;
+        const auto draw = [&](const ImVec2& at, bool outside) {
+            g_overlay.At = at;
+            g_overlay.Outside = outside;
+            g_overlay.Shown = true;
+            smatchet::ui::ResetInlineErrorForTests();
+            ctx->Yield(2);
+            return smatchet::ui::InlineErrorBoxForTests(boxMin, boxMax);
+        };
+        IM_CHECK_NO_RET(draw(ImVec2(lo.x + 100.0f, lo.y + 100.0f), false));
+        IM_CHECK_NO_RET(boxMin.y >= lo.y + 118.0f); // under the cell where there is room
+
+        IM_CHECK_NO_RET(draw(ImVec2(hi.x - 62.0f, lo.y + 100.0f), false));
+        IM_CHECK_NO_RET(boxMax.x <= hi.x && boxMin.x >= lo.x);
+
+        IM_CHECK_NO_RET(draw(ImVec2(lo.x + 100.0f, hi.y - 20.0f), false));
+        IM_CHECK_NO_RET(boxMax.y <= hi.y - 20.0f); // above the cell
+
+        IM_CHECK_NO_RET(!draw(ImVec2(lo.x + 100.0f, lo.y + 100.0f), true));
+        g_overlay.Shown = false;
+        ctx->Yield();
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* engine) {
@@ -568,6 +655,8 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
     RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row
     RegisterPerforcePathFieldCommits(engine);                     // 7: Preferences > Perforce, a pasted path
+    RegisterBareNumberFollowsSetting(engine);                     // 8: "2" is 2m or 2h, as Preferences says
+    RegisterOverlayStaysInTheWindow(engine);                      // 9: the overlay near a window edge
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

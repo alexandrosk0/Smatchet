@@ -139,6 +139,11 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         return EnqueueBlockImpl != smatchet::persistence::CacheEnqueueBlock::None ? EnqueueBlockImpl
                                                                                   : IOfflineQueueDeps::EnqueueBlock();
     }
+    /// Set by a test to model an outage the connectivity monitor has reported.
+    bool TrackerKnownDownImpl = false;
+    bool IsTrackerKnownDown() const override { return TrackerKnownDownImpl; }
+    int ProbeRequests = 0;
+    void RequestConnectivityProbe() override { ++ProbeRequests; }
     std::uint64_t BackendGeneration() const override { return BackendGenerationImpl; }
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override {
         return std::make_shared<std::vector<TrackerField>>(Fields);
@@ -166,6 +171,13 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
             ++CheckedRefreshLocalDataDrops;
         }
     }
+    /// "<backend key>|<issue>|<field>" of every NoteFieldEditSent call, in order.
+    std::vector<std::string> SentFieldEdits;
+    void NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,
+                           const std::string& fieldId) override {
+        SentFieldEdits.push_back(backendKey + "|" + issueKey + "|" + fieldId);
+    }
+
     /// Every key handed to ShowCreatedIssues, in order.
     std::vector<std::string> ShownCreatedIssues;
     void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override {

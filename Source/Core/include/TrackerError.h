@@ -107,6 +107,12 @@ inline TrackerError MakeTrackerError(TrackerErrorKind kind, std::string detail, 
 inline TrackerError TrackerErrorTransport(std::string detail, int status = 0) {
     return MakeTrackerError(TrackerErrorKind::Transport, std::move(detail), status);
 }
+/// A request the client itself held back, since sending it now could reach the wrong place. Safe to try again later.
+inline TrackerError TrackerErrorTransportNotSent(std::string detail) {
+    TrackerError error = TrackerErrorTransport(std::move(detail));
+    error.RequestNotSent = true;
+    return error;
+}
 inline TrackerError TrackerErrorAuth(std::string detail, int status = 0) {
     return MakeTrackerError(TrackerErrorKind::Auth, std::move(detail), status);
 }

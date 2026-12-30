@@ -14,6 +14,14 @@
 /// The three offline queues, for the operations that work the same way on each.
 enum class SyncQueue { Creates, FieldEdits, Actions };
 
+/// What ISyncCache::ReassignPendingRow compares and writes: where a queued row belongs and what it sends.
+struct PendingRowAccount {
+    std::string BackendKey;
+    /// The account mark of a field edit. A create or an action carries its mark inside Payload; leave it empty there.
+    std::string Account;
+    std::string Payload;
+};
+
 /// The terminal reason of a row the user discarded whose Undo may still be on offer. It marks the row in the
 /// dead-letter table, so it is never confused with a failed send of the same row.
 constexpr const char* kDiscardedByUserReason = "discarded";
@@ -92,6 +100,15 @@ class ISyncCache {
         for (const std::string& id : ids) {
             DeleteTicket(backendKey, id);
         }
+    }
+
+    /// The tracker listed these cached issues at `nowSec`: each stays cached for 30 days from then, whichever view asks
+    /// (#3169). Ids that are not cached are ignored. Worker threads. Default: nothing, for a cache that keeps its rows.
+    virtual void MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids,
+                                 std::int64_t nowSec) {
+        (void)backendKey;
+        (void)ids;
+        (void)nowSec;
     }
 
     // --- Pending creates ---
@@ -205,4 +222,11 @@ class ISyncCache {
     virtual bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) = 0;
     /// True while the live queue holds the row.
     virtual bool HasPendingRow(SyncQueue queue, std::int64_t id) = 0;
+
+    /// Gives the live row another key, account and payload, so that the next replay sends it with that account. Only
+    /// while the row still holds exactly `from`: false, and nothing changed, when anything differs, when the row is
+    /// gone, or when it is an action being sent or a claimed create. A field edit has no such state, so one that is
+    /// being sent cannot be recognised here. Attempts and last error start anew; the state and an open conflict stay.
+    virtual bool ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                                    const PendingRowAccount& to) = 0;
 };

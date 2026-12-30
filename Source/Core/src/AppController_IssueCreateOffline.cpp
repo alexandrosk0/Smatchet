@@ -9,6 +9,7 @@
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/HeldRowSend.h"
 #include "Sync/PendingActionQueueService.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
@@ -160,8 +161,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
     // The account at submit: the settings can change before a failed create is queued.
-    draftCopy.QueuedAccount =
-        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, target.BackendKey, draft.ProjectKey);
+    draftCopy.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(submitCfg, target.BackendKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -190,12 +190,18 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
-        // Staged files go through their checked copies, and the files the issue did not get are queued
-        // (OfflineQueueService::RunLiveCreate).
-        IssueCreateResult result =
-            offlineQueue_
-                ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
-                : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        IssueCreateResult result;
+        if (smatchet::cache_keys::HoldsLiveWrite(ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount)) {
+            // The client would send it as whoever the settings name by now. Queued, it waits for its own account.
+            result.Error = "Not created: the account of the API key has changed or is not known yet.";
+            result.ErrorTransient = true;
+        } else if (offlineQueue_) {
+            // Staged files go through their checked copies, and the files the issue did not get are queued.
+            result =
+                offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        } else {
+            result = RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        }
         result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
@@ -396,13 +402,19 @@ PendingActionTarget AppController::LatchPendingActionTarget() const {
     return LatchTargetFrom(focusedContext(), GetLastTrackerConnectivityState());
 }
 
+GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    const auto it = gridContexts_.find(paneId);
+    return it != gridContexts_.end() ? it->second.get() : nullptr;
+}
+
+LatchedBackend AppController::LatchPaneBackend(const std::string& paneId) const {
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
+    return pane != nullptr ? pane->LatchBackend() : LatchedBackend();
+}
+
 PendingActionTarget AppController::LatchPendingActionTargetForPane(const std::string& paneId) const {
-    const GridLiveContext* pane = nullptr;
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        const auto it = gridContexts_.find(paneId);
-        pane = (it != gridContexts_.end()) ? it->second.get() : nullptr;
-    }
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
     if (pane == nullptr) {
         PendingActionTarget none;
         none.PaneId = paneId;
@@ -508,6 +520,15 @@ std::int64_t AppController::FindQueuedPendingActionId(PendingActionKind kind, co
 
 std::string AppController::FocusedCacheBackendKey() const { return focusedContext().CacheBackendKeyCopy(); }
 
+void AppController::Impl::RepublishQueueViews(ISyncCache& cache) {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->PublishSnapshot(cache);
+    }
+    if (app_.pendingActions_) {
+        app_.pendingActions_->PublishSnapshot(cache);
+    }
+}
+
 void AppController::Impl::InitQueuedDiscards() {
     if (queuedDiscards_) {
         return;
@@ -515,14 +536,7 @@ void AppController::Impl::InitQueuedDiscards() {
     smatchet::sync::QueuedRowDiscards::Deps deps;
     deps.CacheNow = [this]() { return app_.SyncCacheShared(); };
     deps.Launch = [this](std::function<void()> task) { app_.LaunchBackgroundTask(std::move(task)); };
-    deps.Republish = [this](ISyncCache& cache) {
-        if (app_.offlineQueue_) {
-            app_.offlineQueue_->PublishSnapshot(cache);
-        }
-        if (app_.pendingActions_) {
-            app_.pendingActions_->PublishSnapshot(cache);
-        }
-    };
+    deps.Republish = [this](ISyncCache& cache) { RepublishQueueViews(cache); };
     deps.PostToUi = [this](std::function<void()> task) {
         app_.mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
     };
@@ -554,6 +568,38 @@ void AppController::SendPendingActionAgain(std::int64_t id) {
     if (pendingActions_) {
         pendingActions_->SendAgain(id);
     }
+}
+
+void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                                std::function<void(smatchet::sync::HeldRowSendResult)> onDone) {
+    LaunchBackgroundTask([this, send, onDone]() {
+        smatchet::sync::HeldRowSendResult result = smatchet::sync::HeldRowSendResult::Failed;
+        try {
+            const std::shared_ptr<ISyncCache> cache = SyncCacheShared();
+            if (cache) {
+                result = smatchet::sync::ApplyHeldRowSend(*cache, ConfigManager::Load(), send);
+                const char* const queue = send.Queue == SyncQueue::Creates      ? "pending_creates"
+                                          : send.Queue == SyncQueue::FieldEdits ? "pending_field_edits"
+                                                                                : "pending_actions";
+                BackendAuditTrail::AppendResult("offline_queue_send_with_current_key", "ui", std::string(),
+                                                std::to_string(send.Id),
+                                                result == smatchet::sync::HeldRowSendResult::Queued, std::string(),
+                                                nlohmann::json{{"queue", queue}});
+                impl_->RepublishQueueViews(*cache);
+            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("Offline queue: row %lld may not have been handed over: %s", static_cast<long long>(send.Id),
+                     ex.what());
+        }
+        mainThreadDispatcher.PostCompletionToMainThread([this, result, onDone]() {
+            if (result == smatchet::sync::HeldRowSendResult::Queued) {
+                RetryOfflineQueuesNow();
+            }
+            if (onDone) {
+                onDone(result);
+            }
+        });
+    });
 }
 
 void AppController::RetryOfflineQueuesNow() {

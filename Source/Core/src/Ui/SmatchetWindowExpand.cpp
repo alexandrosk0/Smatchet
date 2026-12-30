@@ -349,9 +349,9 @@ bool ServiceDockedFocusRequest(UiDrawSession& d, const char* windowName, bool wa
     if (!wantFocus) {
         return false;
     }
-    // A window docked behind a sibling tab is only raised by selecting its tab: SetNextWindowFocus and
-    // a post-Begin SetWindowFocus leave the tab bar alone (imgui#2304), and Begin returns false for a
-    // hidden tab, so a post-Begin focus never even runs (#2274). On a window's first-ever open it does
+    // A window docked behind a sibling tab is raised by selecting its tab: SetNextWindowFocus can lose to
+    // the tab bar's own selection (imgui#2304), and Begin returns false for a hidden tab, so a post-Begin
+    // focus never even runs (#2274). On a window's first-ever open it does
     // not exist yet and the selection cannot resolve, so the request stays armed for a bounded few
     // frames instead of being dropped.
     const bool resolved = SmatchetUI::selectDockedTab(windowName);

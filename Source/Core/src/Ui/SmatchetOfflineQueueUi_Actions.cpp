@@ -1,4 +1,5 @@
 #include "Ui/GestureKeys.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 
 #include "AiChatTimestamp.h"
@@ -13,6 +14,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -167,6 +169,9 @@ void DrawRowActions(IAppPendingActions& app, const ActionRowView& v) {
         }
         return;
     }
+    if (SmatchetOfflineQueueAccountUi::DrawSendButton(SyncQueue::Actions, v.Id)) {
+        ImGui::SameLine();
+    }
     if (v.NeedsReview) {
         if (ImGui::SmallButton("Send again")) {
             app.SendPendingActionAgain(v.Id);
@@ -190,7 +195,15 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
     ImGui::TableNextColumn();
     ImGui::TextUnformatted(v.IssueKey.c_str());
     ImGui::TableNextColumn();
-    if (held) {
+    const smatchet::cache_keys::QueuedHold hold = v.Dead
+                                                      ? smatchet::cache_keys::QueuedHold::None
+                                                      : SmatchetOfflineQueueAccountUi::HoldOf(SyncQueue::Actions, v.Id);
+    if (hold != smatchet::cache_keys::QueuedHold::None) {
+        ImGui::TextDisabled("%s", SmatchetOfflineQueueAccountUi::StateLabel(hold));
+        if (ImGui::IsItemHovered()) {
+            SmatchetOfflineQueueAccountUi::ShowTooltip(hold);
+        }
+    } else if (held) {
         ImGui::TextDisabled("%s", SmatchetOfflineQueueActionsUi::HeldStateLabel());
         if (ImGui::IsItemHovered()) {
             SmatchetOfflineQueueActionsUi::ShowHeldTooltip(v.BackendKey);
@@ -222,7 +235,7 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
 
 namespace SmatchetOfflineQueueActionsUi {
 
-const char* HeldStateLabel() { return "Held"; }
+const char* HeldStateLabel() { return SmatchetLocalization::T("offline.hold.held", "Held"); }
 
 void ShowHeldTooltip(const std::string& backendKey) {
     const std::string site = smatchet::cache_keys::DescribeCacheBackendKey(backendKey);
@@ -247,6 +260,14 @@ bool HasRows(const IAppPendingActions& app) {
     return !snap->Pending.empty() || !snap->Dead.empty();
 }
 
+float TableOuterHeight(std::size_t rowCount) {
+    const int visibleDataRows = static_cast<int>((std::min)(rowCount, std::size_t(10)));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float headerH = ImGui::GetFrameHeightWithSpacing();
+    const float rowH = ImGui::GetTextLineHeightWithSpacing();
+    return headerH + static_cast<float>(visibleDataRows) * rowH + st.CellPadding.y * 2.0f + 2.0f;
+}
+
 void Draw(IAppPendingActions& app) {
     const std::shared_ptr<const PendingActionsSnapshot> snap = app.GetPendingActionsSnapshot();
     if (snap != s_viewSource) {
@@ -268,7 +289,8 @@ void Draw(IAppPendingActions& app) {
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("pendingActionsTbl", columnCount,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings)) {
+                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoSavedSettings,
+                          ImVec2(0.0f, TableOuterHeight(s_views.size())))) {
         for (const ColumnSpec& column : kColumns) {
             ImGui::TableSetupColumn(column.Name,
                                     column.Width > 0.0f ? ImGuiTableColumnFlags_WidthFixed
@@ -282,9 +304,12 @@ void Draw(IAppPendingActions& app) {
         for (size_t i = 0; i < s_views.size(); ++i) {
             const ActionRowView& v = s_views[i];
             const bool held = !v.Dead && smatchet::cache_keys::IsHeldCacheKey(v.BackendKey, liveKeys);
-            ImGui::PushID(static_cast<int>(i));
+            // The row, not its place: a popup or a held button must not move to another action.
+            ImGui::PushID(v.Dead ? "dead" : "queued");
+            ImGui::PushID(reinterpret_cast<const void*>(static_cast<std::intptr_t>(v.Dead ? v.DeadId : v.Id)));
             ImGui::TableNextRow();
             DrawRow(app, v, held, nowMs);
+            ImGui::PopID();
             ImGui::PopID();
         }
         ImGui::EndTable();

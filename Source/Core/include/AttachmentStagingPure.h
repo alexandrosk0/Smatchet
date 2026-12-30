@@ -75,6 +75,8 @@ struct StagedMeta {
     std::string Sha256; ///< 64 lowercase hex digits
     std::string Origin; ///< StageOriginName of the origin (diagnostics only)
     std::int64_t CreatedAtSec = 0;
+    /// The database whose queue may name this copy (AttachmentStagingStore::SetOwner); "" for the default one.
+    std::string Owner;
 };
 
 /// "" when the metadata cannot be serialized.
@@ -91,8 +93,11 @@ struct StagedEntryInfo {
     bool HasMeta = false;          ///< staged.json present and parsed
     std::int64_t CreatedAtSec = 0; ///< from staged.json, or the directory's write time when it has none
     std::uint64_t SizeBytes = 0;
+    bool OtherOwner = false; ///< another database's copy: only that one knows whether it still needs it
 };
 
+// SMATCHET_DEVIATION(rule=duplication; reason=the two orphan sweeps share the shape of their declarations only; owner=att-core; revisit=never)
+/// Neither function below ever returns an entry with OtherOwner set.
 /// Ids to delete: entries not in `referencedIds` whose CreatedAtSec is at least `graceSec` before `nowSec` (or
 /// more than kFutureCreatedSlackSec after it),
 /// including an entry without metadata (an interrupted copy). An id that is not IsStagedId is never

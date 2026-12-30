@@ -18,6 +18,7 @@
 #include "PendingActionTypes.h"
 #include "ScopeExit.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetUiSession.h"
 #include "Tracker/CommentBlobFormatPure.h"
 #include "Tracker/IssueDraft.h"
 #include "Ui/PendingActionSubmitAsync.h"
@@ -76,6 +77,8 @@ struct CommentsModalState {
     float BodyHeightsWidth = 0.0f;
     bool FetchInFlight = false;
     bool PostInFlight = false;
+    /// The user's comment went through and no load has finished since: the next one brings it.
+    bool PostedSinceLoad = false;
     /// `Comments` came from the copy saved with the ticket, not from a live fetch in this open.
     bool Seeded = false;
     /// The saved copy is the tooltip summary (latest 20 comments, dates to the day).
@@ -117,6 +120,7 @@ struct CommentsModalState {
     bool PostEnabled = false;
     /// The draft store scope of this open: tracker site and issue. Empty = no draft is kept.
     std::string DraftScope;
+    std::string PaneKey; ///< the cache key of the pane the window was opened from
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.
     bool DraftRestored = false;
     /// The post box text as of the last draft hand-over (or as filled at open / cleared by a post).
@@ -247,7 +251,8 @@ void ApplyCommentsLoadUpdate(AppController& app, const std::string& issueId, Com
         // post-success re-fetch. Pushes the observed thread into the cached ticket (count, tooltip
         // blob and the structured thread shown offline) so the grid Comments cell and its tooltip
         // reflect a just-posted comment without a full re-sync. UI thread (post-back).
-        app.UpdateCachedCommentsFromThread(issueId, st.Comments);
+        app.UpdateCachedCommentsFromThread(st.PaneKey, issueId, st.Comments, st.PostedSinceLoad);
+        st.PostedSinceLoad = false;
         return;
     case CommentsLoadUpdate::Kind::Failed:
         st.FetchInFlight = false;
@@ -405,10 +410,16 @@ void SyncPendingComments(AppController& app) {
     const bool firstSync = !st.PendingSource;
     const std::string commentKind = PendingActionKindWire(PendingActionKind::CommentAdd);
     std::vector<PendingCommentView> views;
+    // The same issue key can be another issue on another site, and another user's comment is theirs to see.
+    const auto isOfThisPane = [&](const std::string& key) {
+        return key == st.PaneKey ||
+               smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, st.PaneKey, key) || // known since the open
+               smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, key, st.PaneKey);
+    };
     const auto addIfThisIssue = [&](const PendingActionRecord& row, bool failed) {
         PendingCommentView view;
         std::int64_t queuedAt = 0;
-        if (row.Kind == commentKind && row.IssueKey == st.IssueId &&
+        if (row.Kind == commentKind && row.IssueKey == st.IssueId && isOfThisPane(row.BackendKey) &&
             smatchet::pendingaction::ParseCommentActionPayload(row.PayloadJson, view.Body, queuedAt)) {
             view.QueueId = row.Id;
             view.Failed = failed;
@@ -763,7 +774,7 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
                 result,
                 SmatchetLocalization::T("comments.queued_body", "Saved offline; it will be posted when the tracker is "
                                                                 "reachable.")),
-            result.HeldForAccount ? ToastType::Warning : ToastType::Info);
+            result.HeldForAccount || result.HeldForSite ? ToastType::Warning : ToastType::Info);
         break;
     case PendingActionSubmitResult::Kind::Failed:
         SmatchetToastManager::Instance().Push(
@@ -806,6 +817,7 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
         s_CommentsState.Chips.Failures.clear();
     }
     if (result.K == PendingActionSubmitResult::Kind::Sent) {
+        s_CommentsState.PostedSinceLoad = true;
         ReloadComments(app, /*forceNetwork=*/false);
     }
 }
@@ -1132,6 +1144,7 @@ void OpenCommentsModal(AppController& app, const std::string& issueId, const std
     s_CommentsState.OpenGen = s_CommentsState.Gen;
     s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
     const std::string paneKey = app.FocusedCacheBackendKey();
+    s_CommentsState.PaneKey = paneKey;
     s_CommentsState.DraftScope = CommentsDraftScope(paneKey, issueId);
     // The people popup lists this pane's people. The kept draft is scoped to the same pane, so its mentions stay.
     // With no pane key (no tracker yet) nothing latches here; the popup then latches the first pane it is drawn for.

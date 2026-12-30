@@ -10,6 +10,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "IssueDraft.h"
@@ -20,7 +21,9 @@
 #include "SmatchetInputModifierBridge.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GridPaneRows.h"
 #include "SmatchetWindowExpand.h"
+#include "Sync/PaneQueryPure.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
@@ -367,6 +370,9 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // Banner resolved once per frame by the pane-window host and passed in.
     if (pane.focused) {
         MaybeToastTrackerConnectivityBanner(app, d, TrackerBanner);
+        // Here and not only in the draft row: a queued create opens the offline-queue panel above the grid, which in a
+        // short pane pushes the row out of view, and a row that is not drawn never picked up its own result.
+        PollNewIssueCreateResult(d);
     }
     const bool readOnlyMode =
         d.cfg.ReadOnlyMode || (TrackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error);
@@ -376,11 +382,8 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // tab returns false and skips it, so its lastVisibleAt stops advancing and the context
     // retires after the grace window in TickAllContexts). EnsurePaneContextLive is an O(map
     // lookup) stamp per visible pane per frame — not per cell.
-    app.EnsurePaneContextLive(pane.id, pane.backendKey);
-    TrackerConfig paneCfg = d.cfg;
-    if (!pane.backendKey.empty()) {
-        paneCfg.TrackerType = pane.backendKey;
-    }
+    app.EnsurePaneContextLive(pane.id, pane.backendKey, d.cfg);
+    const TrackerConfig paneCfg = smatchet::sync::PaneSyncConfig(d.cfg, pane.backendKey);
     if (!pane.focused) {
         // Non-focused visible pane is LIVE too: kick its first sync against its own
         // (config, views) pair (one-shot per context generation; views-bucket load runs on
@@ -394,22 +397,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
         }
     }
 
-    // Snapshot policy (Slice 3): the focused pane tracks the focused live context every
-    // frame (cheap shared_ptr copy); a non-focused VISIBLE pane tracks its OWN context's
-    // published snapshot, falling back to its cached snapshot until the first sync lands.
-    if (pane.focused) {
-        pane.ticketsSnapshot = app.GetActiveTicketsSnapshot();
-        pane.snapshotRevision = app.GetActiveTicketsRevision();
-    } else {
-        std::shared_ptr<const std::vector<CachedTicket>> live = app.GetPaneTicketsSnapshot(pane.id);
-        if (live) {
-            pane.ticketsSnapshot = live;
-            pane.snapshotRevision = app.GetPaneTicketsRevision(pane.id);
-        } else if (!pane.ticketsSnapshot) {
-            pane.ticketsSnapshot = app.GetActiveTicketsSnapshot();
-            pane.snapshotRevision = app.GetActiveTicketsRevision();
-        }
-    }
+    smatchet::ui::TakePaneRows(app, d.shownLinearRows, pane);
     const auto ticketsSnap = pane.ticketsSnapshot; // keep alive across the draw
     const auto& tickets = *ticketsSnap;
 
@@ -503,15 +491,19 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
 // (per-pane column isolation — the frozen bind-time capture wins). Returns null only
 // when the loaded bucket has no views at all.
 ViewDefinition* SmatchetUI::resolvePaneView(UiDrawSession& d, GridPane& pane) {
-    ViewsStore& store = ViewState.GetStoreMutable();
-    for (auto& view : store.Views) {
-        if (view.Id == pane.viewId) {
-            return &view;
+    // Two trackers' buckets can hold the same id ("New View" is new_view in each), so an id match counts only in the
+    // pane's own bucket; elsewhere the active view is returned as the fallback and PaneOwnsView says it is not owned.
+    pane.viewBucketIsOwn = SmatchetGridPaneWindows::detail::PaneViewSelfRepairAllowed(
+        pane.backendKey, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType));
+    if (pane.viewBucketIsOwn) {
+        for (auto& view : ViewState.GetStoreMutable().Views) {
+            if (view.Id == pane.viewId) {
+                return &view;
+            }
         }
     }
     ViewDefinition* active = ViewState.GetActiveViewMutable();
-    if (SmatchetGridPaneWindows::detail::PaneViewSelfRepairAllowed(
-            pane.backendKey, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType))) {
+    if (pane.viewBucketIsOwn) {
         pane.viewId = active ? active->Id : std::string();
     }
     return active;
@@ -579,6 +571,17 @@ SmatchetUI::resolvePaneCatalogAndColumns_(AppController& app, GridPane& pane, Vi
     return resolvePaneColumns(pane, catalogIndex, activeView, paneOwnResolvedView.get(), effectiveCatalogRevision);
 }
 
+// Stores `columns`, built from `view` with the catalog the pane reads this frame, as the pane's own column set.
+static void CapturePaneColumns(GridPane& pane, std::vector<TicketGridColumn> columns, const ViewDefinition& view,
+                               std::uint64_t catalogRevision, std::uint64_t viewsRevision) {
+    pane.cachedColumns = std::move(columns);
+    pane.cachedColumnsCatalogRevision = catalogRevision;
+    pane.cachedColumnsViewsRevision = viewsRevision;
+    pane.cachedColumnsViewId = view.Id;
+    pane.cachedColumnsValid = true;
+    pane.cachedColumnsFromOwnCatalog = pane.cachedPaneCatalogValid;
+}
+
 // Column set for a pane (per-pane column isolation — the unfocused pane must keep ITS
 // OWN view's field set across focus switches). Source policy is the pure
 // ChoosePaneColumnsSource core (bucket-A covered): the shared per-frame GridFrameContext
@@ -600,8 +603,22 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // shared-index pane it equals gridFrameCtx_.catalogRevision, so behaviour is preserved.
     typedef SmatchetGridPaneWindows::detail::PaneColumnsSource PaneColumnsSource;
     const PaneColumnsSource source = SmatchetGridPaneWindows::detail::ChoosePaneColumnsSource(
-        pane.viewId, paneView ? paneView->Id : std::string(), gridFrameCtx_.activeViewId, pane.cachedColumnsValid,
-        pane.cachedColumnsViewId);
+        pane.viewId, PaneOwnsView(pane, paneView) ? paneView->Id : std::string(), gridFrameCtx_.activeViewId,
+        pane.cachedColumnsValid, pane.cachedColumnsViewId);
+    // A capture whose own tracker's catalog lands or changes later is rebuilt once from the pane's own view, or its
+    // headers would keep the raw ids it was built with (#3222). Without its own catalog the capture stays as it is.
+    if (source == PaneColumnsSource::CachedFrozen && pane.cachedPaneCatalogValid &&
+        (!pane.cachedColumnsFromOwnCatalog || pane.cachedColumnsCatalogRevision != effectiveCatalogRevision)) {
+        const ViewDefinition* ownView = ViewState.FindInBucket(pane.backendKey, pane.viewId);
+        if (ownView == nullptr && paneOwnResolvedView != nullptr && paneOwnResolvedView->Id == pane.viewId) {
+            ownView = paneOwnResolvedView;
+        }
+        if (ownView != nullptr) {
+            CapturePaneColumns(pane, TicketGridColumnsBuilder::Build(*ownView, catalogIndex), *ownView,
+                               effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
+        }
+        return pane.cachedColumns;
+    }
     // Cold-start frozen-capture hole (Slice 4): a cross-backend pane with no session capture
     // would render the focused view's column set (SharedFallback). Its OWN view, resolved by
     // its context sync (paneOwnResolvedView, matched on viewId), builds the pane's real
@@ -609,15 +626,8 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // result is captured below so subsequent frames hit CachedFrozen — never per cell.
     if (paneOwnResolvedView != nullptr && SmatchetGridPaneWindows::detail::ShouldBuildColumnsFromOwnResolvedView(
                                               source, pane.viewId, paneOwnResolvedView->Id)) {
-        if (!pane.cachedColumnsValid || pane.cachedColumnsViewId != paneOwnResolvedView->Id ||
-            pane.cachedColumnsCatalogRevision != effectiveCatalogRevision ||
-            pane.cachedColumnsViewsRevision != gridFrameCtx_.viewsRevision) {
-            pane.cachedColumns = TicketGridColumnsBuilder::Build(*paneOwnResolvedView, catalogIndex);
-            pane.cachedColumnsCatalogRevision = effectiveCatalogRevision;
-            pane.cachedColumnsViewsRevision = gridFrameCtx_.viewsRevision;
-            pane.cachedColumnsViewId = paneOwnResolvedView->Id;
-            pane.cachedColumnsValid = true;
-        }
+        CapturePaneColumns(pane, TicketGridColumnsBuilder::Build(*paneOwnResolvedView, catalogIndex),
+                           *paneOwnResolvedView, effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
         return pane.cachedColumns;
     }
     if (source == PaneColumnsSource::SharedFallback) {
@@ -631,13 +641,11 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // later cross-backend focus switch still finds this pane's own column set cached.
     if (!pane.cachedColumnsValid || pane.cachedColumnsCatalogRevision != effectiveCatalogRevision ||
         pane.cachedColumnsViewsRevision != gridFrameCtx_.viewsRevision || pane.cachedColumnsViewId != paneView->Id) {
-        pane.cachedColumns = (source == PaneColumnsSource::SharedActive)
-                                 ? gridFrameCtx_.columns
-                                 : TicketGridColumnsBuilder::Build(*paneView, catalogIndex);
-        pane.cachedColumnsCatalogRevision = effectiveCatalogRevision;
-        pane.cachedColumnsViewsRevision = gridFrameCtx_.viewsRevision;
-        pane.cachedColumnsViewId = paneView->Id;
-        pane.cachedColumnsValid = true;
+        CapturePaneColumns(pane,
+                           (source == PaneColumnsSource::SharedActive)
+                               ? gridFrameCtx_.columns
+                               : TicketGridColumnsBuilder::Build(*paneView, catalogIndex),
+                           *paneView, effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
     }
     return (source == PaneColumnsSource::SharedActive) ? gridFrameCtx_.columns : pane.cachedColumns;
 }
@@ -656,7 +664,7 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     // id in lastGridActiveViewId flipped viewChanged on every focus switch, which reset
     // the pane's sort and applied the FOCUSED view's SortSpecs onto it. A non-owned
     // resolution leaves the pane's view-change tracking and sort environment untouched.
-    const bool viewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
+    const bool viewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
     const bool viewChanged = viewIsPanesOwn && (activeViewForGrid->Id != pane.lastGridActiveViewId);
     if (viewChanged) {
         pane.lastGridActiveViewId = activeViewForGrid->Id;
@@ -694,7 +702,12 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
-    if (gridContextChanged && pane.focused) {
+    // The draft belongs to the view and its query. A column moved, added or removed changes the signature too (the
+    // sort cache needs that) but leaves the draft open.
+    static const std::string kNoQuery;
+    const std::string& draftQuery =
+        !viewIsPanesOwn ? kNoQuery : (pane.focused ? d.cfg.JqlQuery : activeViewForGrid->Jql);
+    if (UpdateDraftContext(pane, draftQuery) && pane.focused) {
         CancelUnfinishedNewIssueForGridChange(d);
     }
     pane.lastGridContextSignature = gridContextSignature;
@@ -712,12 +725,10 @@ void SmatchetUI::drawActiveProjectHeader(ActiveProjectDrawCtx& ctx) {
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
     ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
-    const bool readOnlyMode = ctx.readOnlyMode;
     const TrackerConnectivityBannerForUi& TrackerBanner = ctx.trackerBanner;
 
     SMATCHET_UI_PERF_SCOPE("activeProject:header");
-    DrawGridHeaderToolbar(app, d, activeViewForGrid, columns, tickets, readOnlyMode, ViewState, TrackerBanner,
-                          ctx.embedded);
+    DrawGridHeaderToolbar(app, d, activeViewForGrid, columns, tickets, ViewState, TrackerBanner, ctx.embedded);
 }
 
 void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
@@ -808,6 +819,8 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         drawActiveProjectSaveAsNewModal(ctx);
     }
 
+    SmatchetOfflineQueueAccountUi::DrawAccountNotice(d.cfg, app.FocusedCacheBackendKey(),
+                                                     app.GetLastTrackerConnectivityState());
     const bool drewOfflineSection = DrawUnifiedOfflineQueuesPanel(app, d);
     if (drewOfflineSection) {
         ImGui::Spacing();

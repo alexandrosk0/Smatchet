@@ -8,14 +8,11 @@
 #include "LinearGraphQl.h"
 #include "LinearMutationPure.h"
 #include "Logger.h"
-#include "StringUtil.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
-#include "UuidPure.h"
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,34 +30,7 @@
 // needs the issue UUID. Each write first RESOLVES the UUID via a lightweight
 // `query($id:String!){ issue(id:$id){ id } }` — Linear's `issue(id)` accepts the
 // identifier and returns the canonical UUID — then issues the mutation against
-// that UUID (ResolveIssueUuid below).
-
-namespace {
-
-// The issue UUID behind a Linear identifier ("ENG-123"), which the grid carries (CachedTicket.id) and a write needs.
-// An Err keeps its kind and has RequestNotSent, since the write it is for was not sent.
-Result<std::string, TrackerError> ResolveIssueUuid(const smatchet::linear::LinearRequestAuth& auth,
-                                                   const std::string& identifier) {
-    nlohmann::json variables = nlohmann::json::object();
-    variables["id"] = identifier;
-    const Result<nlohmann::json, TrackerError> answer =
-        smatchet::linear::PostLinearQuery(auth, smatchet::linear::ResolveIssueQueryDocument(), variables);
-    TrackerError error;
-    if (answer) {
-        std::string uuid = smatchet::linear::ParseResolvedIssueUuid(nlohmann::json{{"data", answer.value()}},
-                                                                    identifier, error.Detail);
-        if (!uuid.empty()) {
-            return Result<std::string, TrackerError>::Ok(std::move(uuid));
-        }
-        error.Kind = TrackerErrorKind::InvalidRequest;
-    } else {
-        error = answer.error();
-    }
-    error.RequestNotSent = true;
-    return Result<std::string, TrackerError>::Err(std::move(error));
-}
-
-} // namespace
+// that UUID (ResolveIssueUuid).
 
 // === ITrackerIssueMutations ===
 
@@ -85,7 +55,7 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     if (!mentions.IsOk()) {
         return mentions;
     }
-    const Result<std::string, TrackerError> uuid = ResolveIssueUuid(auth, issueId);
+    const Result<std::string, TrackerError> uuid = smatchet::linear::ResolveIssueUuid(auth, issueId);
     if (!uuid) {
         LOG_ERROR("LinearClient::UpdateIssueFields: resolve %s failed — %s", issueId.c_str(),
                   uuid.error().Detail.c_str());
@@ -105,24 +75,6 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     LOG_INFO("LinearClient::UpdateIssueFields: updated %s (uuid=%s)", issueId.c_str(), uuid.value().c_str());
     return TrackerError::Ok();
 }
-
-namespace {
-
-// True when `scope` is the name of a project in `catalog` and cannot be a team key (capitals and digits): the Project
-// column of an imported row holds either.
-bool NamesListedProject(const std::vector<TrackerField>& catalog, const std::string& scope) {
-    const auto inTeamKey = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
-    if (std::all_of(scope.begin(), scope.end(), inTeamKey)) {
-        return false;
-    }
-    return std::any_of(catalog.begin(), catalog.end(), [&scope](const TrackerField& field) {
-        return field.Id == "project" &&
-               std::any_of(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
-                           [&scope](const TrackerFieldOption& option) { return option.Value == scope; });
-    });
-}
-
-} // namespace
 
 Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const TrackerField& field,
                                                                      const std::vector<std::string>& values) {
@@ -148,18 +100,8 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const Issu
         ownId = cfg.LinearTeamId;
         ownKey = cfg.LinearTeamKey;
     }
-    const std::string& asked = draft.ProjectKey;
-    const bool ownTeam = asked.empty() || asked == ownId || EqualsIgnoreCaseAscii(asked, ownKey);
-    if (ownTeam) {
-        return smatchet::linear::BuildIssueCreateInput(draft, catalog, ownId, ownKey);
-    }
-    if (NamesListedProject(catalog, asked)) {
-        IssueDraft inProject = draft;
-        inProject.ProjectKey.clear();
-        inProject.FieldValues.emplace("project", asked); // a project the row sets itself wins
-        return smatchet::linear::BuildIssueCreateInput(inProject, catalog, ownId, ownKey);
-    }
-    return smatchet::linear::BuildIssueCreateInput(draft, catalog, IsUuid(asked) ? asked : std::string(), asked);
+    const smatchet::linear::CreateTarget target = smatchet::linear::ResolveCreateTarget(draft, catalog, ownId, ownKey);
+    return smatchet::linear::BuildIssueCreateInput(target.Draft, catalog, target.TeamId, target.TeamKey);
 }
 
 Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json& fields) {
@@ -248,7 +190,7 @@ TrackerError LinearClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
     }
     const smatchet::linear::LinearRequestAuth& auth = site.value();
 
-    const Result<std::string, TrackerError> uuid = ResolveIssueUuid(auth, issueKey);
+    const Result<std::string, TrackerError> uuid = smatchet::linear::ResolveIssueUuid(auth, issueKey);
     if (!uuid) {
         LOG_ERROR("LinearClient::AddIssueCommentPlain: resolve %s failed — %s", issueKey.c_str(),
                   uuid.error().Detail.c_str());
@@ -284,27 +226,16 @@ Result<std::vector<TrackerIssueComment>, TrackerError> LinearClient::FetchIssueC
         return CommentsResult::Err(auth.error());
     }
     std::vector<TrackerIssueComment> comments;
-    nlohmann::json variables = nlohmann::json::object();
-    variables["id"] = issueKey;
-    for (int page = 0; page < kMaxPages; ++page) {
-        const Result<nlohmann::json, TrackerError> answer =
-            smatchet::linear::PostLinearQuery(auth.value(), smatchet::linear::IssueCommentsQueryDocument(), variables);
-        if (!answer) {
-            LOG_ERROR("LinearClient::FetchIssueComments: %s failed — %s", issueKey.c_str(),
-                      answer.error().Detail.c_str());
-            return CommentsResult::Err(answer.error());
-        }
-        std::string cursor;
-        if (!smatchet::linear::AppendLinearCommentsPage(nlohmann::json{{"data", answer.value()}}, comments, cursor)) {
-            return CommentsResult::Err(TrackerErrorParse("Linear's comment list of " + issueKey + " is unreadable."));
-        }
-        if (cursor.empty()) {
-            smatchet::linear::SortCommentsOldestFirst(comments);
-            LOG_INFO("LinearClient::FetchIssueComments: %s → %zu comments", issueKey.c_str(), comments.size());
-            return CommentsResult::Ok(std::move(comments));
-        }
-        variables["after"] = cursor;
-    }
     // A cut list would tell the offline queue that a comment is missing, and it would be posted twice.
-    return CommentsResult::Err(TrackerErrorParse(issueKey + " has more comments than can be read."));
+    const TrackerError error = smatchet::linear::ReadIssuePages(
+        auth.value(), smatchet::linear::IssueCommentsQueryDocument(), issueKey, "comments", kMaxPages,
+        [&comments](const nlohmann::json& data, std::string& cursor) {
+            return smatchet::linear::AppendLinearCommentsPage(nlohmann::json{{"data", data}}, comments, cursor);
+        });
+    if (!error.IsOk()) {
+        return CommentsResult::Err(error);
+    }
+    smatchet::linear::SortCommentsOldestFirst(comments);
+    LOG_INFO("LinearClient::FetchIssueComments: %s → %zu comments", issueKey.c_str(), comments.size());
+    return CommentsResult::Ok(std::move(comments));
 }

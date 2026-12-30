@@ -27,6 +27,7 @@ Subcommands:
   baseline                   Print the baseline tag of the approved-changes file.
   compare                    Compare a candidate with the previous release's package.
   fetch                      Download a release's packages through `gh api`.
+  releases                   Print the newest published release tags, newest first.
 
 Exit codes: 0 equal apart from approved changes; 1 they differ, or an input is
 wrong; 2 usage error.
@@ -177,18 +178,39 @@ def _gh(args, binary=False):
     return result.stdout if binary else result.stdout.decode("utf-8", "replace")
 
 
-def latest_published_tag(repo, candidate_tag):
-    """The most recently published release that is not a draft and not the candidate."""
+def published_tags(repo, candidate_tag):
+    """Tags of the published releases other than the candidate, newest first. Drafts are left out; a prerelease
+    is a release users can install, so it stays."""
     try:
         releases = json.loads(_gh(["repos/%s/releases?per_page=100" % repo]))
     except ValueError:
         raise ContentsError("the release list is not JSON")
+    if not isinstance(releases, list):
+        raise ContentsError("the release list is not a list")
     published = [release for release in releases
                  if isinstance(release, dict) and not release.get("draft") and release.get("published_at")
-                 and release.get("tag_name") != candidate_tag]
-    if not published:
+                 and isinstance(release.get("tag_name"), str) and release["tag_name"] != candidate_tag]
+    published.sort(key=lambda release: release["published_at"], reverse=True)
+    return [release["tag_name"] for release in published]
+
+
+def latest_published_tag(repo, candidate_tag):
+    """The most recently published release that is not a draft and not the candidate."""
+    tags = published_tags(repo, candidate_tag)
+    if not tags:
         raise ContentsError("no published release to compare with")
-    return max(published, key=lambda release: release["published_at"])["tag_name"]
+    return tags[0]
+
+
+def cmd_releases(options):
+    if options.count < 1:
+        raise ContentsError("--count must be at least 1")
+    tags = published_tags(options.repo, options.candidate_tag)
+    if not tags:
+        raise ContentsError("no published release other than %r" % options.candidate_tag)
+    for tag in tags[:options.count]:
+        print(tag)
+    return 0
 
 
 def cmd_fetch(options):
@@ -262,6 +284,12 @@ def main(argv):
                               help="fail unless --tag is the latest published release other than --candidate-tag")
     fetch_parser.add_argument("--candidate-tag", default="")
     fetch_parser.set_defaults(handler=cmd_fetch)
+
+    releases_parser = commands.add_parser("releases")
+    releases_parser.add_argument("--repo", required=True)
+    releases_parser.add_argument("--count", required=True, type=int, help="how many releases to print, newest first")
+    releases_parser.add_argument("--candidate-tag", default="", help="a tag to leave out (the one being released)")
+    releases_parser.set_defaults(handler=cmd_releases)
 
     options = parser.parse_args(argv)
     try:

@@ -12,6 +12,7 @@
 // clang-format off
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of AppController.cpp, a companion TU defining AppController pane-context methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
+#include "AppActivity.h"
 #include "CacheBackendKeyPure.h"
 // clang-format on
 
@@ -22,6 +23,7 @@
 #include "ITrackerBackend.h" // change probe: backend->Reader()
 #include "LocalCacheManager.h"
 #include "PaneSyncKickPolicy.h"
+#include "Sync/PaneQueryPure.h"
 #include "SalientRosterResolve.h"
 #include "TicketSyncService.h"
 #include "TimeNowPure.h"
@@ -88,8 +90,13 @@ std::vector<std::string> ResolveSalientFieldIds(GridLiveContext& ctx) {
 // baseline - the view's key list never names them - and returned in `walkOwned` for the roster path.
 void SnapshotResidentForProbe(GridLiveContext& ctx, bool& useRoster, std::vector<std::string>& cachedKeys,
                               std::unordered_map<std::string, std::string>& residentUpdated,
-                              std::unordered_set<std::string>& walkOwned) {
+                              std::unordered_set<std::string>& walkOwned, std::uint64_t& editMark) {
     std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+    // An edit made from here on is newer than what the probe brings back. Edits older than the previous probe's mark
+    // are of no interest to a probe that may still be on its way.
+    editMark = ctx.localRefreshGate_.Begin();
+    ctx.localRefreshGate_.ForgetEditsBefore(ctx.monitorState.LastProbeEditMark);
+    ctx.monitorState.LastProbeEditMark = editMark;
     walkOwned = smatchet::sync::WalkOwnedKeys(ctx.ActiveTickets,
                                               ctx.monitorState.ViewListedKnown ? &ctx.monitorState.ViewListed : nullptr,
                                               &ParentHierarchyPure::ParentKeyOf);
@@ -142,17 +149,19 @@ struct MonitorProbeResult {
 
 // The config and views a pane is probed with (UI thread): those of the pane's latest sync session - its query, its
 // repository / project, its fields and its active view - with the monitor's own settings from the global `cfg`.
-// A pane whose service has not started a session keeps the focused config, its query replaced by the kick stamp.
+// The caller has checked that a session started (PaneHasSyncSession).
 void ResolveMonitorProbeConfig(const GridLiveContext& ctx, const TrackerConfig& cfg, MonitorProbeJob& job) {
     TrackerConfig sessionCfg;
-    const bool sessionStarted = ctx.ticketSync_ && ctx.ticketSync_->LastSessionConfig(sessionCfg, job.Views);
-    job.Cfg = smatchet::sync::ChooseMonitorProbeConfig(cfg, sessionStarted, std::move(sessionCfg), ctx.lastSyncedJql);
+    (void)ctx.ticketSync_->LastSessionConfig(sessionCfg, job.Views);
+    job.Cfg = smatchet::sync::ChooseMonitorProbeConfig(cfg, std::move(sessionCfg));
 }
+
+bool PaneHasSyncSession(const GridLiveContext& ctx) { return ctx.ticketSync_ && ctx.ticketSync_->SessionEpoch() != 0; }
 
 // Worker half of one monitor cycle. False = soft failure (logged by the cycle): the caller skips the apply.
 bool RunMonitorProbe(MonitorProbeJob& job, MonitorProbeResult& result) {
-    // A pane with a session probes with the views that session ran (the bucket's active view can name another
-    // pane's view); only a pane that has not synced yet falls back to its config's saved bucket.
+    // The views the pane's session ran (the bucket's active view can name another pane's view); its config's saved
+    // bucket when the session recorded none.
     ViewsStore loadedViews;
     if (!job.Views) {
         loadedViews = ConfigManager::LoadViewsOrBootstrap(job.Cfg);
@@ -174,6 +183,8 @@ struct ProbeMergeResult {
     std::vector<CachedTicket> updatedTickets; // rows to persist
     std::vector<std::string> movedKeys;       // resident rows whose tracker version moved
     std::vector<std::string> addedKeys;       // rows the roster path added to the grid
+    std::set<std::string> rejectedKeys;       // fetched rows older than what the grid shows: not merged, not announced
+    bool skippedLocalEdit = false;            // the tracker's version with an edit made here is still to be read
 };
 
 // Merges one fetched row over its resident twin. Never replaces a resident row with one the tracker stamped OLDER
@@ -181,6 +192,7 @@ struct ProbeMergeResult {
 void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResult& out) {
     if (smatchet::sync::IsIncomingRowStale(t.GetFieldValueRef("updated"), resident.GetFieldValueRef("updated"),
                                            TimeNowPure::NowUnixMs())) {
+        out.rejectedKeys.insert(t.id);
         return;
     }
     // A poll row carries no lazily fetched comment thread / tooltip blob; keep the resident
@@ -209,8 +221,12 @@ void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResu
 // Applies a change probe to ctx.ActiveTickets under its mutex: membership removals first (so removed ids cannot
 // be found and re-added by the merge loop - prevents orphan cache entries), then the fetched rows, then ONE
 // republish + revision bump when anything changed. Mirrors TicketSyncService::DrainPendingStreamingBatches.
-ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::vector<CachedTicket>& fetched,
-                                             const smatchet::MembershipReconcilePlan& plan, bool addNewRows) {
+// A row edited here after `editMark` (taken when the probe was issued) keeps the edit: the probe's copy may be the row
+// as it was before it, under the same tracker stamp (#3151). One edited shortly before it may be answered from a search
+// that lags behind: such a copy in `fetched` gets the edited fields back (#3497).
+ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, std::vector<CachedTicket>& fetched,
+                                             const smatchet::MembershipReconcilePlan& plan, bool addNewRows,
+                                             std::uint64_t editMark) {
     ProbeMergeResult out;
     std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
     for (std::size_t i = 0; i < plan.residentRemovals.size(); ++i) {
@@ -219,7 +235,13 @@ ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::ve
                                                [&key](const CachedTicket& t) { return t.id == key; }),
                                 ctx.ActiveTickets.end());
     }
-    for (const auto& t : fetched) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    for (CachedTicket& t : fetched) {
+        if (ctx.localRefreshGate_.EditedSince(t.id, editMark)) {
+            out.rejectedKeys.insert(t.id);
+            out.skippedLocalEdit = true;
+            continue;
+        }
         auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                [&](const CachedTicket& existing) { return existing.id == t.id; });
         if (it == ctx.ActiveTickets.end()) {
@@ -231,6 +253,10 @@ ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::ve
                 out.anyFieldUpdated = true;
             }
             continue;
+        }
+        if (ctx.localRefreshGate_.KeepRecentEdit(*it, t, now)) {
+            LOG_DEBUG("Change check: '%s' is the version from before a recent edit; the edit is kept", t.id.c_str());
+            out.skippedLocalEdit = true; // the version with the edit is still to be read
         }
         MergeProbeRow(t, *it, out);
     }
@@ -274,6 +300,25 @@ bool PublishKickSeedIfRosterEmpty(GridLiveContext& ctx, std::vector<CachedTicket
     return true;
 }
 
+/// True when a session of the pane finished cleanly after `sessionBefore` (the last finished one at the time): its
+/// answer, an empty one included, is newer than rows read from the cache meanwhile. UI thread.
+bool SessionAnsweredSince(const GridLiveContext& ctx, std::uint64_t sessionBefore) {
+    if (!ctx.ticketSync_) {
+        return false;
+    }
+    const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
+    return last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionBefore;
+}
+
+/// Names the pane whose kick is applying for the length of a scope.
+struct ScopedPaneKickSeeding {
+    std::string& Slot;
+    ScopedPaneKickSeeding(std::string& slot, const std::string& paneId) : Slot(slot) { Slot = paneId; }
+    ~ScopedPaneKickSeeding() { Slot.clear(); }
+    ScopedPaneKickSeeding(const ScopedPaneKickSeeding&) = delete;
+    ScopedPaneKickSeeding& operator=(const ScopedPaneKickSeeding&) = delete;
+};
+
 /// A sync kick dropped because the pane's backend generation moved while it was prepared: re-arms the one-shot
 /// latch, and keeps the kick's cache seed when the move was made by a sync of the SAME site that has not answered.
 ///
@@ -296,11 +341,8 @@ bool RearmDiscardedKick(GridLiveContext& ctx, const TrackerConfig& kickCfg, std:
     if (seedKey.empty() || ctx.CacheBackendKeyCopy() != seedKey) {
         return false;
     }
-    if (ctx.ticketSync_) {
-        const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
-        if (last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionAtKick) {
-            return false;
-        }
+    if (SessionAnsweredSince(ctx, sessionAtKick)) {
+        return false;
     }
     return PublishKickSeedIfRosterEmpty(ctx, std::move(seedTickets));
 }
@@ -314,15 +356,58 @@ void AppController::refreshFocusedContextPtr_() {
     focusedContextPtr_ = it->second.get();
 }
 
+namespace {
+
+bool RosterHasUsers(GridLiveContext& ctx) {
+    std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
+    return !ctx.fieldCatalog.AvailableUsers.empty();
+}
+
+} // namespace
+
+bool AppController::CopyUsersFromSiblingPane_(GridLiveContext& ctx) {
+    const std::string siteKey = ctx.CacheBackendKeyCopy();
+    if (siteKey.empty()) {
+        return false;
+    }
+    std::vector<TrackerUser> users;
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end() && users.empty(); ++it) {
+        GridLiveContext& other = *it->second;
+        if (&other != &ctx && other.CacheBackendKeyCopy() == siteKey) {
+            std::lock_guard<std::mutex> lk(other.fieldCatalog.availableFieldsMutex_); // one catalog lock at a time
+            users = other.fieldCatalog.AvailableUsers;
+        }
+    }
+    if (users.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
+    ctx.fieldCatalog.AvailableUsers = std::move(users);
+    return true;
+}
+
 void AppController::SetFocusedPane(const std::string& paneId) {
     if (paneId == focusedPaneId_) {
         return;
     }
     focusedPaneId_ = paneId;
     refreshFocusedContextPtr_();
+    NotifyLuaTicketDataChanged(); // a cached Lua window lists the focused pane's tickets (#3144)
+    GridLiveContext& ctx = focusedContext();
+    if (!RosterHasUsers(ctx) && !CopyUsersFromSiblingPane_(ctx)) {
+        SeedUsersFromStore_(ctx); // no pane of this site holds a roster: the saved one (#3148)
+    }
 }
 
 GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey) {
+    // This thread is the map's only writer, so the lookup needs no lock.
+    const bool isNew = gridContexts_.find(paneId) == gridContexts_.end();
+    return EnsurePaneContextLive(paneId, backendKey, isNew ? ConfigManager::Load() : TrackerConfig());
+}
+
+GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey,
+                                                      const TrackerConfig& cfg) {
     // Issue #1457: hold the map mutex across the resolve-or-emplace so the User Info worker's
     // snapshot-find cannot observe a half-rebalanced tree. UI thread only, so the body is the
     // sole writer; the lock only excludes the worker's brief snapshot read. O(log n) map ops plus
@@ -342,7 +427,7 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
         }
         // Stamp the site key (#2268) before the first sync re-stamps it, so cache writes made in between
         // land in the site's namespace, never in the bare tracker kind's.
-        const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(ConfigManager::Load(), backendKey);
+        const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(cfg, backendKey);
         if (!siteKey.empty()) {
             ctx->SetCacheBackendKey(siteKey);
         }
@@ -362,12 +447,18 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
             ctx->fieldCatalog.currentCatalogProjectKey_ = defaultCtx.fieldCatalog.currentCatalogProjectKey_;
             ctx->fieldCatalog.TrackerFieldCatalogRevision.fetch_add(1);
         }
+        if (ctx->fieldCatalog.AvailableUsers.empty()) {
+            (void)CopyUsersFromSiblingPane_(*ctx); // another pane than the default one may hold the site's roster
+        }
         paneAdapters_[paneId] = std::move(adapter);
         it = gridContexts_.emplace(paneId, std::move(ctx)).first;
         LOG_INFO("AppController: spun up GridLiveContext for pane '%s' backendKey='%s' (%zu live)", paneId.c_str(),
                  backendKey.c_str(), gridContexts_.size());
         if (paneId == focusedPaneId_) {
             refreshFocusedContextPtr_();
+        }
+        if (!RosterHasUsers(*it->second)) {
+            SeedUsersFromStore_(*it->second); // the saved roster, read on a worker (#3148)
         }
     }
     it->second->lastVisibleAt = std::chrono::steady_clock::now();
@@ -390,13 +481,22 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     // Storm damping (issue #1081): a fast-failing backend re-armed initialSyncKicked every
     // failed session, and this per-frame kick site re-launched a full sync at frame rate.
     // The deps session-end hook opens a 30 s retry window (syncRetryAfter) — bail inside it.
-    if (!smatchet::ShouldKickInitialSync(std::chrono::steady_clock::now(), it->second->initialSyncKicked,
-                                         it->second->syncRetryAfter)) {
+    // A refused request waits much longer, but a changed one does not wait at all (#3008).
+    if (it->second->lastSyncFailure == smatchet::PaneSyncFailure::Refused &&
+        smatchet::RefusedSyncRequestChanged(
+            it->second->lastSyncRequest, smatchet::sync::TrackerConnectionFingerprint(paneCfg),
+            smatchet::sync::TrackerSignInSet(paneCfg), viewId, paneCfg.JqlQuery, paneId == focusedPaneId_)) {
+        it->second->syncRetryAfter = std::chrono::steady_clock::time_point();
+    }
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (!smatchet::ShouldKickInitialSync(now, it->second->initialSyncKicked, it->second->syncRetryAfter,
+                                         smatchet::activity::IsBackgroundIdle(now))) {
         return;
     }
     it->second->initialSyncKicked = true;
+    noteSyncRequest_(*it->second, paneCfg, viewId);
     // The site this kick syncs: a Jira site switch re-arms a pane whose last kick named another site even while its
-    // stamp still names the active one (ResyncPanesOffActiveJiraSite).
+    // stamp still names the active one (ResyncPanesOffActiveSite).
     noteRequestedSyncSite_(*it->second, &paneCfg);
     // Capture-then-check token (issue #1081): the kick's main-thread post applies against
     // whatever context state exists at COMPLETION time — a backend swap or context
@@ -410,24 +510,18 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         captured.LastSessionRequestId = it->second->ticketSync_->LastSessionStats().RequestId;
     }
     TrackerConfig cfgCopy = paneCfg;
-    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, captured]() mutable {
+    const bool isFocusedPane = paneId == focusedPaneId_;
+    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, isFocusedPane, captured]() mutable {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms — smatchet_views.json bucket + cached-ticket seed off the UI
                                   // thread
         ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfgCopy);
-        if (!viewId.empty()) {
-            for (size_t i = 0; i < views.Views.size(); ++i) {
-                if (views.Views[i].Id == viewId) {
-                    views.ActiveViewId = viewId;
-                    // Adopt the pane's OWN view query + field set (review HIGH-1): the caller's
-                    // cfg snapshot carries the FOCUSED view's JqlQuery/SelectedFields, and all
-                    // three fetchers consume cfg.JqlQuery for the actual query (the viewsOverride
-                    // re-point only fixes the field list) — without this the unfocused pane's
-                    // first sync fetched the focused view's result set.
-                    cfgCopy.JqlQuery = views.Views[i].Jql;
-                    cfgCopy.SelectedFields = views.Views[i].Fields;
-                    break;
-                }
-            }
+        // Adopt the pane's OWN view query + field set (review HIGH-1): the caller's cfg snapshot carries the FOCUSED
+        // view's JqlQuery/SelectedFields, and all three fetchers consume cfg.JqlQuery for the actual query (the
+        // viewsOverride re-point only fixes the field list).
+        const std::string ownViewId = smatchet::sync::AdoptPaneViewQuery(views, viewId, isFocusedPane, cfgCopy);
+        if (!viewId.empty() && !ownViewId.empty() && ownViewId != viewId) {
+            LOG_WARN("AppController::EnsurePaneLiveSyncStarted pane='%s': its view '%s' is gone; showing view '%s'",
+                     paneId.c_str(), viewId.c_str(), ownViewId.c_str());
         }
         // Durable cross-restart pane snapshot (multi-grid Slice 5a, plan item 21, Deliverable 1):
         // read this pane's LAST-synced rows from tickets_v2 off the UI thread, namespaced by the
@@ -441,9 +535,9 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         // the grid, or a revived pane renders its siblings' tickets until its own sync lands —
         // which is the leak #2063 reports. Three cases, and the distinction matters:
         //   * recorded, non-empty  -> seed exactly those ids (the pane's last-synced rows).
-        //   * recorded, EMPTY      -> a retirement tombstone: seed nothing, render empty.
-        //   * NOT recorded         -> never synced: the namespace read IS the best cold-start
-        //                             seed available, which is the documented bootstrap fallback.
+        //   * recorded, EMPTY      -> a retired pane: seed what it held then (#2980), else nothing.
+        //   * NOT recorded         -> never synced: what the other panes of the site hold, and the whole
+        //                             namespace only when none has a recorded set.
         // Fixing only the refresh path (AppController_CatalogAndFieldEdit.cpp) left this one
         // unfiltered, so the pane still showed the union and then collapsed to one row on the
         // first edit, when the refresh finally applied the filter.
@@ -456,8 +550,8 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
             if (!seedKey.empty()) {
                 try {
                     EnsurePaneOwnedIdsRestored_(); // worker: the saved owned id sets first (RP-4 blocking gate)
-                    // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads the
-                    // whole namespace, the documented cold-start seed).
+                    // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads what
+                    // the other panes of the site hold).
                     seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string()).Rows;
                     if (paneSeedReadForTest_) {
                         paneSeedReadForTest_(paneId, seedTickets);
@@ -470,10 +564,11 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                 }
             }
         }
-        mainThreadDispatcher.PostToMainThread([this, paneId, cfgCopy, views, viewId, captured,
-                                               seedTickets = std::move(seedTickets)]() mutable {
-            applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, captured, std::move(seedTickets));
-        });
+        mainThreadDispatcher.PostToMainThread(
+            [this, paneId, cfgCopy, views, ownViewId, captured, seedTickets = std::move(seedTickets)]() mutable {
+                applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, ownViewId, captured,
+                                               std::move(seedTickets));
+            });
     });
 }
 
@@ -542,15 +637,18 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // Kick the live fetch FIRST: for a fresh context SyncPaneWithBackend →
     // SwapBackendIfTrackerChanged creates the backend (backendSwapped) and CLEARS
     // ActiveTickets. Seeding before this would be wiped — so seed AFTER the swap.
-    SyncPaneWithBackend(paneId, &cfgCopy, &views);
+    {
+        const ScopedPaneKickSeeding seeding(paneKickSeeding_, paneId); // the swap's own seed would read the same rows
+        SyncPaneWithBackend(paneId, &cfgCopy, &views);
+    }
     // Seed the just-cleared ActiveTickets with the durable cache rows so the grid shows
     // the last snapshot immediately; the streaming fetch then UPSERTS by id (no double
     // count — DrainPendingStreamingBatches updates-or-pushes per id) and the empty-fetch
     // guard never wipes these rows before a real refresh confirms. Only seed an empty
     // ActiveTickets (a fresh / re-shown husk) so we never clobber rows already applied.
     // The seed is the kick's site's saved rows: publish it only when that site's backend is installed. A sync queued
-    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync's
-    // fetch fills the grid with the new site's rows once it starts.
+    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync reads
+    // the new site's saved rows itself once it installs the backend (seedRosterAfterBackendSwap_).
     if (!seedTickets.empty()) {
         std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator seedIt = gridContexts_.find(paneId);
         if (seedIt != gridContexts_.end() &&
@@ -570,6 +668,46 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // this thread, so the kick's capturedGeneration is already stale here, and an apply checked
     // against it was dropped every time (the pane then rendered every cell read-only).
     kickPaneCatalogFetch_(paneId, cfgCopy, kickOwnView ? kickOwnView->Jql : std::string());
+}
+
+void AppController::seedRosterAfterBackendSwap_(GridLiveContext& ctx) {
+    if (!std::atomic_load(&Cache) || ctx.CacheBackendKeyCopy().empty()) {
+        return;
+    }
+    if (!paneKickSeeding_.empty() && paneKickSeeding_ == ctx.PaneId) {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        if (ctx.ActiveTickets.empty()) {
+            return;
+        }
+    }
+    const std::uint64_t generation = ctx.backendGeneration_.load();
+    // A context is never freed while the app runs (retired ones become husks), so the pointer stays valid; a husk's
+    // generation has moved, which drops the rows.
+    GridLiveContext* const pane = &ctx;
+    const auto readRows = [this, pane, generation]() {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - the pane's cached rows, off the UI thread
+        try {
+            bool landed = false;
+            // A sync that ends during a read makes it stale. One end is what to expect; the bound is for safety.
+            for (int attempt = 0; attempt < 3 && !landed; ++attempt) {
+                std::uint64_t rosters = 0;
+                {
+                    std::lock_guard<std::mutex> lock(pane->activeTicketsMutex_);
+                    rosters = pane->syncRostersRecorded_;
+                }
+                landed = RefreshLocalDataCheckedImpl_(*pane, &generation, std::string(), &rosters);
+            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("AppController: the saved rows of pane '%s' could not be read after a site switch: %s",
+                     pane->PaneId.c_str(), ex.what());
+        }
+    };
+    try {
+        LaunchBackgroundTask(readRows);
+    } catch (const std::exception& ex) {
+        // The seed is optional; the sync this swap belongs to must still start.
+        LOG_WARN("AppController: the saved rows of pane '%s' are not shown: %s", ctx.PaneId.c_str(), ex.what());
+    }
 }
 
 GridLiveContext& AppController::paneContextOrFocused_(const std::string& paneId) {
@@ -593,8 +731,14 @@ void AppController::noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerCo
     }
 }
 
-std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused) {
-    const std::string activeKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
+void AppController::noteSyncRequest_(GridLiveContext& ctx, const TrackerConfig& cfg, const std::string& viewId) {
+    ctx.lastSyncFailure = smatchet::PaneSyncFailure::None;
+    ctx.lastSyncRequest.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    ctx.lastSyncRequest.ViewId = viewId;
+    ctx.lastSyncRequest.Query = cfg.JqlQuery;
+}
+
+std::size_t AppController::ResyncPanesOffActiveSite(const TrackerConfig& cfg, bool skipFocused) {
     const GridLiveContext* const focused = &focusedContext();
     std::size_t rearmed = 0;
     for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
@@ -604,31 +748,38 @@ std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg
         }
         GridLiveContext& ctx = *it->second;
         const bool isFocused = &ctx == focused;
-        if (resyncPaneForActiveJiraSite_(ctx, activeKey, isFocused, skipFocused)) {
+        if (resyncPaneForActiveSite_(ctx, cfg, isFocused, skipFocused)) {
             ++rearmed;
-            LOG_INFO("AppController::ResyncPanesOffActiveJiraSite pane='%s' re-armed; it syncs again on '%s' (#2446)",
-                     it->first.c_str(), smatchet::cache_keys::DescribeCacheBackendKey(activeKey).c_str());
+            LOG_INFO("AppController::ResyncPanesOffActiveSite pane='%s' re-armed; it syncs again on its tracker's "
+                     "current site (#2446)",
+                     it->first.c_str());
         }
     }
     return rearmed;
 }
 
-bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
-                                                 bool skipFocused) {
-    using smatchet::cache_keys::IsOffActiveJiraSite;
-    const bool offSite = IsOffActiveJiraSite(ctx.CacheBackendKeyCopy(), activeKey);
+bool AppController::resyncPaneForActiveSite_(GridLiveContext& ctx, const TrackerConfig& cfg, bool isFocused,
+                                             bool skipFocused) {
+    using smatchet::cache_keys::IsOffActiveSite;
+    // A Linear workspace that became known is the same site under its full key: the pane syncs to take that key, but
+    // its catalog and a sync already requested stay valid.
+    const auto isAnotherSite = [&cfg](const std::string& key) {
+        return IsOffActiveSite(cfg, key) && !smatchet::cache_keys::IsSameLinearSiteIdentified(
+                                                cfg, key, smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear"));
+    };
+    const std::string paneKey = ctx.CacheBackendKeyCopy();
+    const bool offSite = isAnotherSite(paneKey);
     // The pane's stamp moves only when a sync installs a backend. A sync requested for another site is therefore
     // caught by the site it named, as with a fresh pane that has no stamp yet, or a switch from A to B and back while
     // the pane still runs A with the B sync queued.
-    const bool kickOffSite = IsOffActiveJiraSite(ctx.lastKickSiteKey, activeKey);
+    const bool kickOffSite = isAnotherSite(ctx.lastKickSiteKey);
     if (!isFocused) {
         // The focused pane's catalog is the global one, which its own site-switch path resets and re-fetches.
         GridLiveContext::PaneCatalogFetchState& fetch = ctx.paneCatalogFetch;
         const std::string storedRequestKey =
             fetch.Config != nullptr ? smatchet::cache_keys::TrackerCacheBackendKey(*fetch.Config) : std::string();
         const std::string inFlightKey = fetch.InFlight ? fetch.InFlightSiteKey : std::string();
-        const bool requestOffSite =
-            IsOffActiveJiraSite(storedRequestKey, activeKey) || IsOffActiveJiraSite(inFlightKey, activeKey);
+        const bool requestOffSite = isAnotherSite(storedRequestKey) || isAnotherSite(inFlightKey);
         if (offSite) {
             // The other site's catalog must not answer for the active one: an unscoped view would otherwise keep it
             // as "loaded" and skip the active site's fetch. The same reset the focused pane gets on a site switch
@@ -650,22 +801,31 @@ bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std
             fetch.LastError.clear();
         }
     }
-    if ((isFocused && skipFocused) || !(offSite || kickOffSite)) {
+    if ((isFocused && skipFocused) || !(IsOffActiveSite(cfg, paneKey) || kickOffSite)) {
         return false;
     }
     // Re-armed like a dropped kick (UI thread, the latch's only thread): a visible pane runs EnsurePaneLiveSyncStarted
     // each frame and kicks next frame with the configuration that now names the active site. The retry window is
     // cleared too: it was opened for the other site's failures. A kick prepared for the other site is superseded.
     ++ctx.syncKickEpoch;
-    ctx.initialSyncKicked = false;
-    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
-    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    ctx.RearmFirstSync();
     return true;
 }
 
 std::string AppController::GetPaneLastSyncedJql(const std::string& paneId) const {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
     return (it == gridContexts_.end()) ? std::string() : it->second->lastSyncedJql;
+}
+
+bool AppController::PaneRanAnotherQuery(const std::string& paneId, const std::string& jql) const {
+    const std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
+    if (it == gridContexts_.end() || !it->second->initialSyncKicked || it->second->lastSyncedJql == jql) {
+        return false;
+    }
+    // A first kick that is still being prepared has recorded no query yet; it reads the view itself.
+    TrackerConfig cfg;
+    std::shared_ptr<const ViewsStore> views;
+    return it->second->ticketSync_ && it->second->ticketSync_->LastSessionConfig(cfg, views);
 }
 
 void AppController::RecordPaneSyncKick(const std::string& paneId, const std::string& jql) {
@@ -681,6 +841,9 @@ AppController::GetPaneTicketsSnapshot(const std::string& paneId) const {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
     if (it == gridContexts_.end()) {
         return nullptr;
+    }
+    if (!ShowsRowsOf_(it->second->CacheBackendKeyCopy())) {
+        return std::make_shared<const std::vector<CachedTicket>>();
     }
     std::lock_guard<std::mutex> lock(it->second->activeTicketsMutex_);
     return it->second->activeTicketsPublished_;
@@ -781,6 +944,14 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
                                             paneRecentlyVisible, syncActive, ctx.nextChangePollAt)) {
             continue;
         }
+        // No session yet: the pane has no query of its own to probe with (#3023). Polled once its first sync has run.
+        if (!PaneHasSyncSession(ctx)) {
+            continue;
+        }
+        // The probe sends the pane's query too: a refused one waits for the pane's own retry (#3008).
+        if (ctx.lastSyncFailure == smatchet::PaneSyncFailure::Refused) {
+            continue;
+        }
         // First poll per context: establish a SILENT baseline (seed the anchor + next-poll time,
         // no fetch, no toast) so enabling the monitor on an already-populated pane does not
         // replay the whole view as "changes".
@@ -808,7 +979,7 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
         const std::uint64_t capturedGeneration = ctx.backendGeneration_.load();
         // Sync epoch at issue time: a streaming sync that starts while the probe is in flight writes
         // rows newer than the probe saw, so the apply drops the probe when this moved.
-        const std::uint64_t capturedSyncEpoch = ctx.ticketSync_ ? ctx.ticketSync_->SessionEpoch() : 0;
+        const std::uint64_t capturedSyncEpoch = ctx.ticketSync_->SessionEpoch();
         const std::chrono::system_clock::time_point sinceAnchor = ctx.changeSinceAnchor;
         // polledAt = the instant we ISSUE this poll; the next poll's anchor advances to it so a
         // change landing DURING the fetch is caught next round (no gap).
@@ -833,21 +1004,23 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
             ctx.monitorState.ShouldTryRoster(cfg.DeltaSyncEnabled, backend->Reader().SupportsVersionedRoster());
         // Snapshot the pane's CURRENT cached keys ON THE UI THREAD - the membership reconcile's baseline (item 10).
         // ctx must not be touched off-thread, so the worker gets everything by value.
-        SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned);
+        std::uint64_t editMark = 0;
+        SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned, editMark);
         job.RefusedKeys = ctx.monitorState.RefusedKeys;
-        LaunchBackgroundTask([this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch]() mutable {
-            /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
-            MonitorProbeResult result;
-            if (!RunMonitorProbe(job, result)) {
-                return; // soft failure: logged, the anchor is untouched and the next interval retries
-            }
-            mainThreadDispatcher.PostToMainThread([this, paneId = job.PaneId, result = std::move(result), polledAt,
-                                                   capturedGeneration, capturedSyncEpoch]() mutable {
-                applyChangeProbeOnMainThread_(paneId, std::move(result.Fetched), std::move(result.Verdicts), polledAt,
-                                              capturedGeneration, capturedSyncEpoch, result.AddNewRows, result.Notes,
-                                              result.ProbedCfg);
+        LaunchBackgroundTask(
+            [this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch, editMark]() mutable {
+                /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
+                MonitorProbeResult result;
+                if (!RunMonitorProbe(job, result)) {
+                    return; // soft failure: logged, the anchor is untouched and the next interval retries
+                }
+                mainThreadDispatcher.PostToMainThread([this, paneId = job.PaneId, result = std::move(result), polledAt,
+                                                       capturedGeneration, capturedSyncEpoch, editMark]() mutable {
+                    applyChangeProbeOnMainThread_(paneId, std::move(result.Fetched), std::move(result.Verdicts),
+                                                  polledAt, capturedGeneration, capturedSyncEpoch, editMark,
+                                                  result.AddNewRows, result.Notes, result.ProbedCfg);
+                });
             });
-        });
     }
 }
 
@@ -856,15 +1029,13 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
 // under a pane that is still displaying it, and that pane has no way to notice). The sibling reaches the same
 // 404 on its own change poll and purges then, so the row still converges away.
 void AppController::dropUnheldCacheRows_(const GridLiveContext& ctx, const std::string& paneId,
-                                         const std::string& backendKey, const smatchet::MembershipReconcilePlan& plan) {
-    // Latched once: a cache recreate withdraws the cache from the UI thread's view between two loads.
-    const std::shared_ptr<LocalCacheManager> deleteCache = std::atomic_load(&Cache);
-    if (deleteCache && !plan.cacheDeleteKeys.empty()) {
+                                         const std::string& backendKey, const std::vector<std::string>& goneKeys) {
+    if (std::atomic_load(&Cache) && !goneKeys.empty()) {
         const std::vector<std::string> siblingRetained = CollectTicketIdsRetainedByOtherContexts(ctx);
         const std::set<std::string> retained(siblingRetained.begin(), siblingRetained.end());
         std::vector<std::string> keysToDrop;
-        for (std::size_t i = 0; i < plan.cacheDeleteKeys.size(); ++i) {
-            const std::string& key = plan.cacheDeleteKeys[i];
+        for (std::size_t i = 0; i < goneKeys.size(); ++i) {
+            const std::string& key = goneKeys[i];
             if (retained.find(key) != retained.end()) {
                 LOG_DEBUG("AppController::dropUnheldCacheRows_ kept cache row '%s' — a sibling pane still holds it.",
                           key.c_str());
@@ -872,25 +1043,41 @@ void AppController::dropUnheldCacheRows_(const GridLiveContext& ctx, const std::
             }
             keysToDrop.push_back(key); // 404, nobody else holds it → drop the shared cache row
         }
-        if (!keysToDrop.empty()) {
-            // SQLite stays off the UI thread (Pillar 2): the deletes run on a worker with a latched handle.
-            LaunchBackgroundTask([deleteCache, backendKey, keysToDrop]() {
-                /* PILLAR2_WORKER_ONLY */ // est-latency: <=25 small transactions - off the UI thread
-                for (std::size_t i = 0; i < keysToDrop.size(); ++i) {
-                    try {
-                        deleteCache->DeleteTicket(backendKey, keysToDrop[i]);
-                    } catch (const std::exception& ex) {
-                        LOG_ERROR("AppController::dropUnheldCacheRows_ cache delete of '%s' failed: %s",
-                                  keysToDrop[i].c_str(), ex.what());
-                    }
-                }
-            });
-        }
+        deleteGoneCacheRows_(backendKey, std::move(keysToDrop));
         // This pane's recorded owned-id set must lose the purged ids too, or the next
         // RefreshLocalData would keep whitelisting rows that no longer exist and, worse, keep
-        // pinning them against a sibling's stale sweep.
-        DropPaneOwnedTicketIds(backendKey, paneId, plan.cacheDeleteKeys);
+        // counting them as in use for the clean-up of old rows.
+        DropPaneOwnedTicketIds(backendKey, paneId, goneKeys);
     }
+}
+
+void AppController::dropGoneIssueRow_(const std::string& backendKey, const std::string& issueKey) {
+    const std::vector<std::string> held = CollectTicketIdsHeld_(backendKey, nullptr);
+    if (std::find(held.begin(), held.end(), issueKey) == held.end()) {
+        deleteGoneCacheRows_(backendKey, std::vector<std::string>(1, issueKey));
+    }
+}
+
+void AppController::deleteGoneCacheRows_(const std::string& backendKey, std::vector<std::string> goneKeys) {
+    // Latched once: a cache recreate withdraws the cache from the UI thread's view between two loads.
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache || goneKeys.empty()) {
+        return;
+    }
+    // SQLite stays off the UI thread (Pillar 2): the deletes run on a worker with a latched handle.
+    LaunchBackgroundTask([cache, backendKey, goneKeys = std::move(goneKeys)]() {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: one small transaction - off the UI thread
+        try {
+            const std::size_t kept = cache->DeleteTicketsGoneFromTracker(backendKey, goneKeys);
+            if (kept > 0) {
+                LOG_INFO("AppController: kept %zu row(s) of deleted issues that still have a queued offline write.",
+                         kept);
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR("AppController::deleteGoneCacheRows_ delete of %zu row(s) failed: %s", goneKeys.size(),
+                      ex.what());
+        }
+    });
 }
 
 // Persists the rows a change probe updated to the durable cache.
@@ -923,7 +1110,8 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
                                                   std::vector<smatchet::MembershipRemovalVerdict> verdicts,
                                                   std::chrono::system_clock::time_point polledAt,
                                                   std::uint64_t capturedGeneration, std::uint64_t capturedSyncEpoch,
-                                                  bool addNewRows, const smatchet::sync::ChangeProbeCycleNotes& notes,
+                                                  std::uint64_t editMark, bool addNewRows,
+                                                  const smatchet::sync::ChangeProbeCycleNotes& notes,
                                                   const TrackerConfig& probedCfg) {
     // UI thread. Re-find the context (retired mid-flight → drop) and re-check the backend
     // generation (swapped mid-flight → drop): a stale apply would diff new-backend rows against
@@ -953,8 +1141,6 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
         prev = ctx.ActiveTickets;
     }
-    std::vector<smatchet::TicketChangeSummary> changes = smatchet::DiffChangedTickets(prev, fetched, roster);
-
     // Fold in the membership reconcile (item 10). Classify the probe verdicts against the pane's
     // roster at apply time (residentIds = `prev`'s ids; UI thread, no mutation since the snapshot):
     // resident keys are erased + toasted (LeftView/Deleted); a 404 verdict purges the shared
@@ -970,11 +1156,19 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
     }
     const smatchet::MembershipReconcilePlan plan = smatchet::ClassifyMembershipRemovals(residentIds, verdicts);
     const std::string backendKey = ctx.CacheBackendKeyCopy();
-    dropUnheldCacheRows_(ctx, paneId, backendKey, plan);
+    dropUnheldCacheRows_(ctx, paneId, backendKey, plan.cacheDeleteKeys);
 
     // Merge fetched ticket data into ctx.ActiveTickets for tickets that still exist (Modified case) and, on the
     // roster path, add the ones that entered the view.
-    ProbeMergeResult merged = MergeProbeIntoActiveTickets(ctx, fetched, plan, addNewRows);
+    ProbeMergeResult merged = MergeProbeIntoActiveTickets(ctx, fetched, plan, addNewRows, editMark);
+    // Only what the merge took is announced: a row it turned down did not change on screen.
+    if (!merged.rejectedKeys.empty()) {
+        const std::set<std::string>& rejected = merged.rejectedKeys;
+        fetched.erase(std::remove_if(fetched.begin(), fetched.end(),
+                                     [&rejected](const CachedTicket& t) { return rejected.count(t.id) != 0; }),
+                      fetched.end());
+    }
+    std::vector<smatchet::TicketChangeSummary> changes = smatchet::DiffChangedTickets(prev, fetched, roster);
     const bool anyFieldUpdated = merged.anyFieldUpdated;
     const std::vector<std::string>& movedKeys = merged.movedKeys;
     const std::vector<std::string>& addedKeys = merged.addedKeys;
@@ -1004,14 +1198,15 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
     if (anyFieldUpdated || !plan.residentRemovals.empty()) {
         NotifyLuaTicketDataChanged();
     }
-    if (!changes.empty()) {
+    if (!changes.empty() && ShowsRowsOf_(backendKey)) { // a probe of the previous Linear user may still answer
         NotifyTicketChanges(changes, paneId);
     }
     ctx.monitorState.Absorb(notes);
-    // Advance the anchor to the poll-issue instant (no gap) - unless the cycle left changed rows undownloaded: a
-    // later fall-back to the changed-since window must still reach them. nextChangePollAt was already pushed
-    // out at dispatch, so this slice does not re-stamp it here.
-    if (smatchet::sync::ChangeMonitorPaneState::AnchorMayAdvance(notes)) {
+    // Advance the anchor to the poll-issue instant (no gap) - unless the cycle left changed rows undownloaded, or a row
+    // was skipped for an edit made here (someone else's change to it is then still to be read): a later fall-back to
+    // the changed-since window must still reach them. nextChangePollAt was already pushed out at dispatch, so this
+    // slice does not re-stamp it here.
+    if (!merged.skippedLocalEdit && smatchet::sync::ChangeMonitorPaneState::AnchorMayAdvance(notes)) {
         ctx.changeSinceAnchor = polledAt;
     }
 }
@@ -1064,7 +1259,7 @@ void AppController::evictHiddenPanesOverCap_() {
             // EnsurePaneLiveSyncStarted re-seeds from tickets_v2 + re-syncs (the cap dropped the
             // in-memory snapshot, not the durable rows). Idle-only (busy panes are excluded by
             // the policy), so no worker is racing this flag.
-            ctx.initialSyncKicked = false;
+            ctx.RearmFirstSync(); // a refused pane too: its rows must be read again
             LOG_INFO("AppController: LRU-evicted hidden pane '%s' in-memory tickets (cap=%zu)", victimId.c_str(),
                      hiddenPaneResidentCap_);
         }
@@ -1131,12 +1326,11 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
             std::vector<TrackerUser>().swap(ctx.fieldCatalog.AvailableUsers);
         }
         // Deliberate: retirement (unlike LRU eviction) means this pane is gone for good as far as
-        // the retention sweep of THIS session is concerned, so its in-memory owned-id set is emptied
-        // and its rows become eligible for a sibling's stale deletion again. The exception is a
-        // restart (cache-hardening RP-4, accepted as Q8): retirement keeps the pane's last non-empty
-        // set in the saved `pane_owned_ids` rows, the next launch restores it, and it pins those rows
-        // in CollectRetainedByOtherPanes until the pane re-syncs or its id is recycled for a new pane
-        // (Erase, which deletes the saved rows).
+        // the retention sweep of THIS session is concerned, so its in-memory owned-id set is emptied.
+        // While the tab exists its rows do not age out of the cache: the store remembers what it last
+        // showed, and the saved `pane_owned_ids` row keeps its last non-empty set for the next launch.
+        // Once the tab is closed they no longer count (ExpireOldCachedRows_), the next launch deletes
+        // the saved row, and so does a new pane that gets the same id (Erase).
         // Keyed on the pane id ALONE (issue #2049): a pane whose backend was swapped mid-session
         // filed its set under the key that was live when its sync published, so keying the retire
         // on the key live NOW would leave that orphan pinning rows for the rest of the process.
@@ -1180,7 +1374,26 @@ std::vector<std::string> AppController::LiveCacheBackendKeys() const {
 }
 
 std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const {
-    const std::string selfKey = self.CacheBackendKeyCopy();
+    return CollectTicketIdsHeld_(self.CacheBackendKeyCopy(), &self);
+}
+
+std::vector<std::string> AppController::CollectTicketIdsHeld_(const std::string& backendKey,
+                                                              const GridLiveContext* except) const {
+    std::vector<std::string> ids = CollectTicketIdsShown_(backendKey, except);
+
+    // A live context's ActiveTickets is not the whole story: the hidden-pane LRU cap
+    // (evictHiddenPanesOverCap_) swaps a hidden pane's rows away while its cache rows stay in
+    // tickets_v2, and that pane is about to re-seed from them. The recorded owned-id set
+    // survives eviction, and is dropped only when the context is genuinely retired.
+    const std::vector<std::string> recorded =
+        paneOwnedTicketIds_.CollectRetainedByOtherPanes(backendKey, except != nullptr ? except->PaneId : std::string());
+    ids.insert(ids.end(), recorded.begin(), recorded.end());
+    return ids;
+}
+
+std::vector<std::string> AppController::CollectTicketIdsShown_(const std::string& backendKey,
+                                                               const GridLiveContext* except,
+                                                               const std::set<std::string>& existing) const {
     std::vector<GridLiveContext*> others;
     {
         // Issue #1457 lock order: map mutex OUTERMOST, snapshot the pointers, release it BEFORE
@@ -1193,7 +1406,10 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
         for (std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.begin();
              it != gridContexts_.end(); ++it) {
             GridLiveContext* ctx = it->second.get();
-            if (ctx != nullptr && ctx != &self) {
+            // The default context is filled at start-up even when no tab shows it, and then nothing refreshes it.
+            const bool hasTab = (it->first != kDefaultPaneId || (ctx != nullptr && ctx->everVisible.load())) &&
+                                (existing.empty() || existing.count(it->first) != 0u);
+            if (ctx != nullptr && ctx != except && hasTab) {
                 others.push_back(ctx);
             }
         }
@@ -1202,9 +1418,9 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
     std::vector<std::string> ids;
     for (std::size_t i = 0; i < others.size(); ++i) {
         GridLiveContext& ctx = *others[i];
-        // Only contexts in the same cache namespace can collide: stale-deletion is scoped by
+        // Only contexts in the same cache namespace can collide: a cached row is scoped by
         // backend key, so a Plane pane's rows are invisible to a Jira pane's sweep either way.
-        if (ctx.CacheBackendKeyCopy() != selfKey) {
+        if (ctx.CacheBackendKeyCopy() != backendKey) {
             continue;
         }
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
@@ -1213,14 +1429,6 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
             ids.push_back(ctx.ActiveTickets[t].id);
         }
     }
-
-    // A live context's ActiveTickets is not the whole story: the hidden-pane LRU cap
-    // (evictHiddenPanesOverCap_) swaps a hidden pane's rows away while its cache rows stay in
-    // tickets_v2, so relying on ActiveTickets alone would let the next focused-pane full sync
-    // delete exactly the rows that pane is about to re-seed from. The recorded owned-id set
-    // survives eviction, and is dropped only when the context is genuinely retired.
-    const std::vector<std::string> recorded = paneOwnedTicketIds_.CollectRetainedByOtherPanes(selfKey, self.PaneId);
-    ids.insert(ids.end(), recorded.begin(), recorded.end());
     return ids;
 }
 
@@ -1264,6 +1472,19 @@ void AppController::SetPaneOwnedTicketIds(const std::string& backendKey, const s
         paneOwnedTicketIds_.Set(backendKey, paneId, ids, &emptied);
         NotePaneOwnedLiveKeyLocked_(paneId, backendKey);
         NotePaneOwnedChangedLocked_(paneId, backendKey, std::move(emptied));
+    }
+    PostPaneOwnedPersistDrain_();
+}
+
+void AppController::RecordPaneOwnsNothing_(const std::string& backendKey, const std::string& paneId) {
+    if (paneId.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        paneOwnedTicketIds_.Set(backendKey, paneId, std::vector<std::string>());
+        NotePaneOwnedLiveKeyLocked_(paneId, backendKey);
+        NotePaneOwnedDroppedLocked_(paneId, backendKey, std::vector<std::string>(), /*emptiedStore=*/true);
     }
     PostPaneOwnedPersistDrain_();
 }
@@ -1361,9 +1582,7 @@ void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
     }
     NotifyLuaTicketDataChanged();
     ++ctx.syncKickEpoch;
-    ctx.initialSyncKicked = false;
-    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
-    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    ctx.RearmFirstSync();
     ctx.resolvedOwnView.reset();
     LOG_INFO("AppController: pane '%s' reuses a closed pane's context; its rows and sync latch were reset",
              paneId.c_str());

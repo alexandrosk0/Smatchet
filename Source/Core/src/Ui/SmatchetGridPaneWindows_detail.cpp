@@ -195,6 +195,7 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
             if (dup.viewId == src->viewId && addRequest.targetJiraDomain.empty()) {
                 dup.ticketsSnapshot = src->ticketsSnapshot;
                 dup.snapshotRevision = src->snapshotRevision;
+                dup.snapshotCacheKey = src->snapshotCacheKey;
             }
         }
         if (!addRequest.targetTitle.empty()) {

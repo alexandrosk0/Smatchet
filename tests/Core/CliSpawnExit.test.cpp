@@ -131,3 +131,36 @@ TEST_CASE("MakeResultEnvelope wraps the data of a finished command") {
     CHECK(env.at("command") == "app.version");
     CHECK(env.at("data").at("version") == "1");
 }
+
+TEST_CASE("AppQuitRefusal: only an answer that says no is a refusal") {
+    using smatchet::cli::detail::AppQuitRefusal;
+    const nlohmann::json none;
+    // The command changed the MCP token, so the app answers the parent's one-time token with 401 (#3479).
+    CHECK(AppQuitRefusal(401, none) == "HTTP 401");
+    CHECK(AppQuitRefusal(429, none) == "HTTP 429");
+    CHECK(AppQuitRefusal(200, {{"ok", false}, {"error", {{"code", "rate-limited"}}}}) == "rate-limited");
+    CHECK(AppQuitRefusal(200, {{"ok", false}}) == "error");
+    CHECK(AppQuitRefusal(200, {{"ok", false}, {"error", "text"}}) == "error");
+
+    CHECK(AppQuitRefusal(200, {{"ok", true}}).empty());
+    // No answer is no refusal: a child that hangs while it is asked must still be reported as not exiting.
+    CHECK(AppQuitRefusal(0, none).empty());
+    CHECK(AppQuitRefusal(200, none).empty());
+    CHECK(AppQuitRefusal(200, {{"ok", "yes"}}).empty());
+}
+
+TEST_CASE("NextSpawnQuitStep: a refusal ends the child, a rate limit gets one more try") {
+    using smatchet::cli::detail::NextSpawnQuitStep;
+    using smatchet::cli::detail::SpawnQuitStep;
+    CHECK(NextSpawnQuitStep("HTTP 401", false, false) == SpawnQuitStep::Stop);
+    CHECK(NextSpawnQuitStep("rate-limited", false, false) == SpawnQuitStep::AskAgain);
+    CHECK(NextSpawnQuitStep("rate-limited", true, false) == SpawnQuitStep::Stop); // never a second wait
+    CHECK(NextSpawnQuitStep("HTTP 401", true, false) == SpawnQuitStep::Stop);
+
+    // It took the request or did not answer: a child that hangs must still be reported as not exiting.
+    CHECK(NextSpawnQuitStep("", false, false) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("", true, false) == SpawnQuitStep::Leave);
+    // One that ended by itself may have crashed: its exit code has to be looked at.
+    CHECK(NextSpawnQuitStep("HTTP 401", false, true) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("rate-limited", false, true) == SpawnQuitStep::Leave);
+}

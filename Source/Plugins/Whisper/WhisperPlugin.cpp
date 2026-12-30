@@ -12,6 +12,7 @@
 #include "AppController.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/ParamBoundsPure.h"
 #include "Commands/PathConfinement.h"
 #include "ConfigManager.h"
 #include "DictationInsertionRouter.h"
@@ -693,7 +694,7 @@ smatchet::cmd::Command BuildTranscribeOnceCommand() {
     modeParam.Description = "Backend selection. Phase B only honours 'cloud'; 'local' is rejected.";
     modeParam.Default = std::make_shared<nlohmann::json>("cloud");
     modeParam.Enum = {"cloud", "auto", "local"};
-    c.Params = {std::move(fileParam), std::move(secondsParam), std::move(modeParam)};
+    c.Params = {std::move(fileParam), smatchet::cmd::BoundedToInt(std::move(secondsParam)), std::move(modeParam)};
 
     c.Handler = [](const nlohmann::json& args, const CommandContext& ctx) -> CommandResult {
         // CPP_CODE_AUDIT.md #15: consent::CanCaptureMic only checks Whisper is enabled +

@@ -16,7 +16,7 @@ _Avoid_: ILocalCache (the renamed working title — it overclaimed the whole loc
 The local copy of one tracker issue's field values, namespaced by backend key.
 
 **Backend key**:
-The namespace string that partitions cached rows per tracker site and account (`Jira@<host>#<account hash>`, `Plane@<host>/<workspace>`, …), so a Jira row can never serve a GitHub view or another Jira site.
+The namespace string that partitions cached rows per tracker site and account (`Jira@<host>#<account hash>`, `Plane@<host>/<workspace>`, `Linear@<host>/<team>#<workspace hash>.<user hash>`, …), so a Jira row can never serve a GitHub view or another Jira site.
 _Avoid_: "tracker type" (a config concept; the key is the cache-side namespace)
 
 **Format version**:
@@ -50,7 +50,7 @@ A mutable named value in `cache_meta` (JSON in `value`), unlike a **meta flag** 
 _Avoid_: calling it a flag (a flag is set-once and tested for presence only)
 
 **Owned id set**:
-The ticket ids one grid pane's own syncs admitted under one **backend key** (`PaneOwnedTicketIdStore`). It scopes the pane's read of the shared namespace and keeps its rows out of a sibling pane's stale delete. Saved in `lookup_cache` as kind `pane_owned_ids` (cache key = pane id), it keeps the pane's last non-empty set under the backend key the pane last synced under (ids a drop removed are not kept, and a drop that empties the set keeps nothing) and is restored once per launch, after the cache opens; until that restore has read the table (a failed read is retried, never taken as an empty result), stale deletes and its writes wait.
+The ticket ids one grid pane's own syncs admitted under one **backend key** (`PaneOwnedTicketIdStore`). It scopes the pane's read of the shared namespace and keeps its rows from ageing out of the cache. Saved in `lookup_cache` as kind `pane_owned_ids` (cache key = pane id), it keeps the pane's last non-empty set under the backend key the pane last synced under (ids a drop removed are not kept, and a drop that empties the set saves an empty one) and is restored once per launch unless the tab was closed, after the cache opens; until that restore has read the table (a failed read is retried, never taken as an empty result), the clean-up of old rows and its writes wait.
 _Avoid_: tracked set (that is the change monitor's in-memory `ActiveTickets` keys, Tracker `CONTEXT.md`, never persisted)
 
 **Staging store**:
