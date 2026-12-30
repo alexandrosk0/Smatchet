@@ -19,8 +19,12 @@ setup() {
     mkdir -p "$T/.github" "$T/scripts/publish"
     cp -R "$REPO_ROOT/.github/workflows" "$T/.github/workflows"
     cp "$REPO_ROOT/scripts/publish/release-gate.json" "$T/scripts/publish/"
+    # R8: the lint also reads the publish scripts (none may delete a release or replace public files).
+    cp "$REPO_ROOT"/scripts/publish/*.sh "$REPO_ROOT"/scripts/publish/*.py "$T/scripts/publish/"
     cp "$REPO_ROOT/CMakePresets.json" "$T/"
     RELEASE="$T/.github/workflows/release.yml"
+    PROMOTE="$T/.github/workflows/release-promote.yml"
+    RELEASE_SCRIPT="$T/scripts/publish/release-github.sh"
 }
 
 # _swap <file> <old> <new>: replace literal text; fails the test when <old> is not there exactly
@@ -373,7 +377,8 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-old = "    timeout-minutes: 15\n    permissions:\n      contents: write\n"
+old = ("    timeout-minutes: 15\n    permissions:\n      contents: write\n"
+       "      # R8: reads the release workflow's earlier runs for this tag.\n      actions: read\n")
 assert text.count(old) == 1
 open(path, "w", encoding="utf-8").write(text.replace(old, "    timeout-minutes: 15\n"))
 PY
@@ -1101,4 +1106,170 @@ PY
 @test "a step before the comparison, which could rewrite the script or the approved file, is refused (R5)" {
     _swap_refused "      - name: Compare the candidate with the newest published release" "      - run: cp other.json scripts/publish/differential-approved.json
       - name: Compare the candidate with the newest published release" 'job `verify-differential`'
+}
+
+# ---- R8: staged exposure ----
+
+@test "a publish job that makes a full release without asking the gate script is refused (R8)" {
+    _swap "$RELEASE" '          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          gh api -X PATCH' '          prerelease=false
+          gh api -X PATCH'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` is not the reviewed one'* ]]
+}
+
+@test "a publish job that no longer asks for the exposure again is refused (R8)" {
+    _swap "$RELEASE" '--summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"' '--summary-file "$GITHUB_STEP_SUMMARY" || true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` is not the reviewed one'* ]]
+}
+
+@test "a commit proof whose exposure step defaults to a full release is refused (R8)" {
+    _swap "$RELEASE" '          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"' '          echo "prerelease=false" >> "$GITHUB_OUTPUT"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` is not the reviewed one'* ]]
+}
+
+@test "a missing promotion workflow is refused (R8)" {
+    rm "$PROMOTE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"release-promote.yml: the file is missing"* ]]
+}
+
+@test "a promotion that also starts on a schedule is refused (R8)" {
+    _swap "$PROMOTE" $'on:\n  workflow_dispatch:' $'on:\n  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"it must start by hand only"* ]]
+}
+
+@test "a promotion that applies unless told otherwise is refused (R8)" {
+    _swap "$PROMOTE" 'if [ "$INPUT_DRY_RUN" = "false" ]; then promote_args+=(--apply); fi' 'if [ "$INPUT_DRY_RUN" != "true" ]; then promote_args+=(--apply); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the workflow is not the reviewed one"* ]]
+    [[ "$output" == *'job `promote` no longer has the line `if [ "$INPUT_DRY_RUN" = "false" ]'* ]]
+}
+
+@test "a promotion started from any ref is refused (R8)" {
+    _swap "$PROMOTE" 'if [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then' 'if false; then'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `promote` no longer has the line `if [ "$GITHUB_REF"'* ]]
+}
+
+@test "a promotion with a second write scope, or a comment-only change, is refused (R8)" {
+    _swap "$PROMOTE" "      issues: read" "      issues: write"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'may write `contents` and nothing else (found contents, issues)'* ]]
+}
+
+@test "a promotion that edits the release itself instead of asking the gate script is refused (R8)" {
+    _swap "$PROMOTE" '          python3 scripts/publish/release-gate.py "${promote_args[@]}"' '          gh release edit "$INPUT_TAG" --prerelease=false'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `promote` no longer has the line `python3 scripts/publish/release-gate.py'* ]]
+}
+
+@test "a workflow that deletes a release or one of its files is refused, in each spelling (R8)" {
+    for command in 'gh release delete "$PARAM_TAG" --yes' 'gh release delete-asset "$PARAM_TAG" old.exe' \
+        'gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/123"' \
+        'gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/5"' \
+        'gh api "repos/${GITHUB_REPOSITORY}/releases/123" -XDELETE' \
+        'gh -R o/r release delete v0.7.0 --yes' 'gh api -X "DELETE" "repos/o/r/releases/123"' \
+        'gh api -X DELETE \
+            "repos/${GITHUB_REPOSITORY}/releases/123"'; do
+        cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+        _swap "$RELEASE" '          gh release upload "$PARAM_TAG" \' "          $command
+          gh release upload \"\$PARAM_TAG\" \\"
+        _lint
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"deletes a release or one of its files"* ]]
+    done
+}
+
+@test "a sentence about deleting, in a comment, is not a deletion (R8)" {
+    _swap "$T/.github/workflows/lock-cleanup.yml" '          # make this check always fail' '          # gh release delete is never used here
+          # make this check always fail'
+    _lint
+    [ "$status" -eq 0 ]
+}
+
+@test "another workflow that changes a release is refused (R8)" {
+    _swap "$T/.github/workflows/lock-cleanup.yml" '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"' '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"
+            gh release edit v0.7.0 --prerelease=false'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lock-cleanup.yml"*"changes a release. Only release.yml and release-promote.yml may"* ]]
+}
+
+@test "another workflow that changes a release across two lines, or without naming a method, is refused (R8)" {
+    for command in 'gh api -X PATCH \
+              "repos/o/r/releases/123" -F prerelease=false' 'gh api "repos/o/r/releases/123" -F prerelease=false' \
+        'gh api repos/o/r/releases --input body.json' 'gh --repo o/r release edit v0.7.0 --prerelease=false'; do
+        cp "$REPO_ROOT/.github/workflows/lock-cleanup.yml" "$T/.github/workflows/lock-cleanup.yml"
+        _swap "$T/.github/workflows/lock-cleanup.yml" '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"' "            gh api -X DELETE \"repos/\${{ github.repository }}/git/refs/\${ref}\"
+            $command"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$command: $output"; false; }
+        [[ "$output" == *"lock-cleanup.yml"*"changes a release."* ]]
+    done
+}
+
+@test "a publish script in a subfolder that deletes a release is refused (R8)" {
+    mkdir -p "$T/scripts/publish/lib"
+    printf '%s\n' '_gh_plain(["release", "delete", tag, "--yes"], 60)' > "$T/scripts/publish/lib/tidy.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/lib/tidy.py: deletes a release"* ]]
+}
+
+@test "a publish script in Python that replaces release files is refused (R8)" {
+    printf '%s\n' 'run(["gh", "release", "upload", tag,' '     path, "--clobber"])' > "$T/scripts/publish/again.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/again.py: replaces release files"* ]]
+}
+
+@test "one more place that replaces release files is refused (R8)" {
+    _swap "$RELEASE" '            "out/release/assets/SHA256SUMS.txt" \' '            "out/release/assets/SHA256SUMS.txt" --clobber \'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `release` uses `--clobber` 3 time(s), 2 reviewed'* ]]
+}
+
+@test "a release script that replaces the files of a public release is refused (R8)" {
+    _swap "$RELEASE_SCRIPT" '[ "$is_draft" = "true" ] || die' '[ "$is_draft" = "true" ] || echo'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"release-github.sh: no longer has the line"* ]]
+}
+
+@test "a publish script that deletes a release is refused (R8)" {
+    printf '%s\n' '#!/usr/bin/env bash' 'gh release delete "$1" --yes --cleanup-tag' > "$T/scripts/publish/tidy.sh"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/tidy.sh: deletes a release"* ]]
+    # The argument list of a Python call, and the repository named after `release`.
+    for line in 'subprocess.run(["gh", "release", "delete", tag, "--yes"])' \
+        'gh_api(["-X", "DELETE", "repos/o/r/releases/1"])' 'gh_api(["--method=DELETE", "repos/o/r/releases/assets/1"])' \
+        'os.system("gh release -R o/r delete-asset v1 a.exe")' \
+        '_gh_plain(["release", "delete", tag, "--yes"], 60)' \
+        'gh_api(["-X", "DELETE",
+        "repos/o/r/releases/1"])' \
+        'gh_api(["repos/%s/releases/%d" % (repo, release_id),
+                 "--method", "DELETE"])'; do
+        rm -f "$T/scripts/publish/tidy.sh"
+        printf '%s\n' 'import os, subprocess' "$line" > "$T/scripts/publish/tidy.py"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$line: $output"; false; }
+        [[ "$output" == *"scripts/publish/tidy.py: deletes a release"* ]]
+    done
 }

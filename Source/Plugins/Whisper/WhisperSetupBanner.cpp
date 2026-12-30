@@ -1,10 +1,9 @@
 // WhisperSetupBanner — see header for design pointers.
 //
-// Renders an ImGui window pinned to the top of the main viewport. Three
-// collapsed-state heights:
-//   - 52 px  three-button row,
-//   - 120 px model-size picker expanded,
-//   - 70 px  active download (progress bar + cancel).
+// Renders an ImGui window pinned to the top of the main viewport: the question
+// with three buttons, the model-size picker, or a running download (progress
+// bar + cancel). It is as tall as its content, and never lower than
+// MinBannerHeight.
 //
 // All strings flow through SmatchetLocalization::T so future locale work
 // only touches SmatchetLocalization.cpp. The TU belongs to SmatchetPlugin_Whisper,
@@ -42,7 +41,7 @@ struct BannerState {
     // rest of this process so the user isn't blocked while they think
     // about it. WhisperSetupCompleted stays false so the banner returns
     // on next launch (the documented "decide later" contract). Cleared
-    // when Preferences "Re-run setup banner" toggles the cfg flag.
+    // by Reset (Preferences "Re-run setup banner").
     bool dismissedThisSession = false;
     int selectedIndex = 1; // default to "Recommended" (ggml-base.en, index 1)
     std::string lastError; // why the last click was refused or its download failed
@@ -53,10 +52,6 @@ struct BannerState {
     // frame after "Re-run setup banner" flips WhisperSetupCompleted back
     // to false.
     bool sawActiveDownloadThisSession = false;
-    // Sticky observation of cfg.WhisperSetupCompleted — flipping it from
-    // true -> false (the Preferences "Re-run setup banner" path) resets the
-    // session-scoped flags so a fresh banner cycle starts clean.
-    bool lastCfgSetupCompleted = false;
 };
 
 BannerState& Bs() {
@@ -135,26 +130,12 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     return OwnedDownloader().Start(app, cfg, modelId, destDir, outError);
 }
 
-// Banner height by phase, scaled by the user's font zoom (clamped to >=1.0).
-// `errorHeight` is the room the error line needs under the picker (0 without one).
-float ComputeBannerHeight(bool downloading, bool pickerExpanded, float uiScale, float errorHeight) {
-    float bannerHeight = 64.0f * uiScale;
+// Least banner height by phase, scaled by the user's font zoom (clamped to >=1.0). Taller content grows the banner.
+float MinBannerHeight(bool downloading, bool pickerExpanded, float uiScale) {
     if (downloading) {
-        bannerHeight = 84.0f * uiScale;
-    } else if (pickerExpanded) {
-        bannerHeight = 140.0f * uiScale + errorHeight;
+        return 84.0f * uiScale;
     }
-    return bannerHeight;
-}
-
-ImVec2 BannerPadding(float uiScale) { return ImVec2(14.0f * uiScale, 8.0f * uiScale); }
-
-float ErrorHeight(const std::string& error, float bannerWidth, float uiScale) {
-    if (error.empty()) {
-        return 0.0f;
-    }
-    const float wrapWidth = (std::max)(1.0f, bannerWidth - 2.0f * BannerPadding(uiScale).x);
-    return ::ImGui::CalcTextSize(error.c_str(), nullptr, false, wrapWidth).y + ::ImGui::GetStyle().ItemSpacing.y;
+    return (pickerExpanded ? 140.0f : 64.0f) * uiScale;
 }
 
 // Push the banner's accent-blue background, amber border, white text, and padding style.
@@ -176,7 +157,7 @@ void PushBannerStyles(float uiScale) {
     ImGui::PushStyleColor(ImGuiCol_Text, textColor);
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, textDisabledColor);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, BannerPadding(uiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * uiScale, 8.0f * uiScale));
 }
 
 // Active-download phase: progress text + bar + cancel button.
@@ -274,22 +255,16 @@ void RenderPromptBody(TrackerConfig& cfg, BannerState& s, bool& cfgChanged) {
 
 ModelDownloader& BannerOwnedDownloader() { return OwnedDownloader(); }
 
+void Reset() {
+    BannerState& s = Bs();
+    s.sawActiveDownloadThisSession = false; // a leftover State::Complete must not answer the new banner
+    s.pickerExpanded = false;
+    s.lastError.clear();
+    s.dismissedThisSession = false;
+}
+
 bool Render(IAppThreading& app, TrackerConfig& cfg) {
     BannerState& s = Bs();
-
-    // Detect "Preferences re-run setup banner just flipped Completed false".
-    // Reset session-scoped flags so a leftover ModelDownloader::State::Complete
-    // from a prior successful download in the same process can't auto-dismiss
-    // the new banner on its first frame (the flicker bug).
-    if (s.lastCfgSetupCompleted && !cfg.WhisperSetupCompleted) {
-        s.sawActiveDownloadThisSession = false;
-        s.pickerExpanded = false;
-        s.lastError.clear();
-        // Re-run banner also clears the session dismiss so the user sees
-        // the banner again in the same process.
-        s.dismissedThisSession = false;
-    }
-    s.lastCfgSetupCompleted = cfg.WhisperSetupCompleted;
 
     if (cfg.WhisperSetupCompleted || s.dismissedThisSession) {
         return false;
@@ -324,11 +299,13 @@ bool Render(IAppThreading& app, TrackerConfig& cfg) {
     // project's font-zoom guideline). Clamped to >=1.0 so a user with
     // FontGlobalScale<1.0 doesn't get an unreadable squashed banner.
     const float uiScale = (std::max)(1.0f, ::ImGui::GetIO().FontGlobalScale);
-    const float bannerHeight =
-        ComputeBannerHeight(downloading, s.pickerExpanded, uiScale, ErrorHeight(s.lastError, workSize.x, uiScale));
+    const float minHeight = MinBannerHeight(downloading, s.pickerExpanded, uiScale);
 
     ::ImGui::SetNextWindowPos(workPos);
-    ::ImGui::SetNextWindowSize(ImVec2(workSize.x, bannerHeight));
+    // Height 0 fits the content: how tall the rows are depends on the font and the style, and nothing scrolls here.
+    ::ImGui::SetNextWindowSize(ImVec2(workSize.x, 0.0f));
+    ::ImGui::SetNextWindowSizeConstraints(ImVec2(workSize.x, minHeight),
+                                          ImVec2(workSize.x, (std::max)(minHeight, workSize.y)));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;

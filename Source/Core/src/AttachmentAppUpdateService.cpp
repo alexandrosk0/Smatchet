@@ -1,5 +1,6 @@
 #include "AttachmentAppUpdateService.h"
 
+#include "AppUpdateInternal.h"
 #include "IAttachmentAppUpdateDeps.h"
 #include "Types/HostCallbacks.h"
 
@@ -31,6 +32,7 @@
 #include "FileIo.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
+#include "JsonParseUtil.h"
 #include "Logger.h"
 #include "SemanticVersionPure.h"
 #include "SmatchetLocalization.h"
@@ -322,8 +324,11 @@ std::string RunningAppSignerSubject(bool& outSigned) {
 
 // Downloads the installer to `localPath`. Stops at the size cap, on cancel, and when the download ends
 // anywhere but GitHub's release hosts. On failure the partial file is removed and the reason returned.
-VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstring& localPath,
-                                 const std::string& appVersion, const std::function<bool()>& cancelled) {
+// `maxBytes` can lower the cap, never raise it.
+VoidResult DownloadInstallerFileImpl(const std::string& downloadUrl, const std::wstring& localPath,
+                                     const std::string& appVersion, const std::function<bool()>& cancelled,
+                                     std::size_t maxBytes) {
+    const std::size_t sizeCap = (std::min)(maxBytes, smatchet::app_update::kMaxInstallerBytes);
     ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
         return VoidResult::Err("Failed to create installer download file: " +
@@ -343,7 +348,7 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
         if (cancelled()) {
             return false;
         }
-        if (data.size() > smatchet::app_update::kMaxInstallerBytes - received) {
+        if (data.size() > sizeCap - received) {
             tooLarge = true;
             return false;
         }
@@ -383,8 +388,10 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
 // Verifies the downloaded installer and starts it. The file is held open, shared for reading only,
 // from before the verification until after the launch, so the bytes that were verified are the bytes
 // that run: nothing can rewrite or replace the file in between. A file that fails is removed.
-VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog,
-                                    const std::function<bool()>& cancelled) {
+// `launch` starts the file and is reached only when every check passed.
+VoidResult VerifyAndLaunchInstallerImpl(const std::wstring& localPath, const std::string& filenameForLog,
+                                        const std::function<bool()>& cancelled,
+                                        const smatchet::app_update::internal::InstallerLauncher& launch) {
     std::string refusal;
     bool launched = false;
     {
@@ -420,9 +427,7 @@ VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::st
             if (stopped) {
                 refusal = "Download cancelled.";
             } else if (refusal.empty()) {
-                const HINSTANCE openResult =
-                    ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                launched = reinterpret_cast<intptr_t>(openResult) > 32;
+                launched = launch && launch(localPath);
             } else {
                 LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx asset=%s",
                           static_cast<unsigned long>(verified.Status), TruncateForLog(filenameForLog, 200).c_str());
@@ -437,6 +442,12 @@ VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::st
         return VoidResult::Err("Failed to launch downloaded installer.");
     }
     return VoidOk();
+}
+
+// The production launch: the installer opens through the shell, as if the user had started it.
+bool LaunchInstallerThroughShell(const std::wstring& localPath) {
+    const HINSTANCE openResult = ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(openResult) > 32;
 }
 
 bool IsUpdateUnsignedOverrideSet() {
@@ -767,49 +778,34 @@ std::string AttachmentAppUpdateService::GetGitHubReleaseRepo() const {
 #endif
 }
 
-AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelease) const {
+namespace smatchet {
+namespace app_update {
+namespace internal {
+
+namespace {
+
+// Reads the boolean `object[key]` into `out`. False when the key is missing or is not a boolean.
+bool JsonBool(const nlohmann::json& object, const char* key, bool& out) {
+    const nlohmann::json::const_iterator found = object.find(key);
+    if (found == object.end() || !found->is_boolean()) {
+        return false;
+    }
+    out = found->get<bool>();
+    return true;
+}
+
+} // namespace
+
+AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const std::string& currentVersion,
+                                             const std::string& repo, bool includePrerelease) {
     AppUpdateInfo out;
-    out.CurrentVersion = GetAppVersion();
-
-    const TrackerConfig cfg = ConfigManager::Load();
-    const std::string repo = cfg.UpdateGithubRepo.empty() ? GetGitHubReleaseRepo() : cfg.UpdateGithubRepo;
-    if (repo.empty()) {
-        out.Error = "No GitHub release repository configured.";
-        return out;
-    }
-
-    const std::string url = "https://api.github.com/repos/" + repo + "/releases?per_page=10";
-    cpr::Header headers{{"Accept", "application/vnd.github+json"},
-                        {"User-Agent", "SmatchetUpdater/" + out.CurrentVersion}};
-
-    // Bound the response body before it is buffered: a hostile / misconfigured endpoint could
-    // otherwise stream an unbounded body straight into memory (OOM) before ParseBounded ever
-    // runs. The transfer aborts once the cap would be crossed (same accumulator as the attachment
-    // download in TrackerDownloadLogged).
-    constexpr size_t kMaxUpdateCheckBytes = 8u * 1024u * 1024u;
-    CappedBodyAccumulator body(kMaxUpdateCheckBytes);
-    cpr::WriteCallback writeCb{[&body](const std::string& data, intptr_t) { return body.Append(data); }};
-
-    cpr::Response response = cpr::Get(cpr::Url{url}, headers, cpr::Redirect{true, false}, writeCb,
-                                      cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
-    if (body.Exceeded()) {
-        out.Error = "Update check failed: GitHub response exceeds the maximum allowed size.";
-        return out;
-    }
-    if (response.error.code != cpr::ErrorCode::OK) {
-        out.Error = "Update check failed: " + response.error.message;
-        return out;
-    }
-    if (response.status_code < 200 || response.status_code >= 300) {
-        out.Error = "Update check failed: GitHub returned HTTP " + std::to_string(response.status_code);
-        return out;
-    }
+    out.CurrentVersion = currentVersion;
 
     // The GitHub release listing is a remote response; parse it through the
     // depth/node-bounded helper so a hostile / oversized body can't crash the process.
     // ParseBounded never throws; failure is a non-empty parseErr (stable, input-free).
     std::string parseErr;
-    nlohmann::json releases = smatchet::json_safe::ParseBounded(body.Body(), parseErr);
+    const nlohmann::json releases = smatchet::json_safe::ParseBounded(listing, parseErr);
     if (!parseErr.empty()) {
         out.Error = std::string("Update check failed to parse GitHub response: ") + parseErr;
         return out;
@@ -820,18 +816,34 @@ AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelea
     }
 
     const SemanticVersion current = ParseSemanticVersion(out.CurrentVersion);
+    std::size_t unreadable = 0;
     for (const auto& release : releases) {
         if (!release.is_object()) {
+            ++unreadable;
             continue;
         }
-        if (release.value("draft", false)) {
+        // Every field is read by its type: a value of another type (GitHub answers `"body": null`
+        // for a release without notes) is never an exception. An entry that is not an object, whose
+        // draft or prerelease flag is missing or not a boolean, or whose tag is missing or not text
+        // is passed over and counted: it is not offered, and it is not evidence of "up to date".
+        bool draft = true;
+        bool prerelease = true;
+        if (!JsonBool(release, "draft", draft) || !JsonBool(release, "prerelease", prerelease)) {
+            ++unreadable;
             continue;
         }
-        if (!includePrerelease && release.value("prerelease", false)) {
+        if (draft || (prerelease && !includePrerelease)) {
             continue;
         }
 
-        const std::string tag = release.value("tag_name", std::string());
+        const nlohmann::json::const_iterator tagField = release.find("tag_name");
+        if (tagField == release.end() || !tagField->is_string()) {
+            ++unreadable;
+            continue;
+        }
+        // A tag that is text but no version (a nightly build's) is a release this check does not
+        // offer, not an entry it cannot read.
+        const std::string tag = tagField->get<std::string>();
         const SemanticVersion candidate = ParseSemanticVersion(tag);
         if (!candidate.Valid) {
             continue;
@@ -840,17 +852,17 @@ AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelea
         out.Ok = true;
         out.ReleaseTag = tag;
         out.LatestVersion = !tag.empty() && tag.front() == 'v' ? tag.substr(1) : tag;
-        out.ReleaseUrl = release.value("html_url", std::string());
-        out.ReleaseNotes = TrimCopyAsciiWhitespace(release.value("body", std::string()));
+        out.ReleaseUrl = JsonStringFieldOr(release, "html_url");
+        out.ReleaseNotes = TrimCopyAsciiWhitespace(JsonStringFieldOr(release, "body"));
 
         if (release.contains("assets") && release["assets"].is_array()) {
             for (const auto& asset : release["assets"]) {
                 if (!asset.is_object()) {
                     continue;
                 }
-                const std::string assetName = asset.value("name", std::string());
+                const std::string assetName = JsonStringFieldOr(asset, "name");
                 if (assetName.find("-windows-setup.exe") != std::string::npos) {
-                    const std::string assetUrl = asset.value("browser_download_url", std::string());
+                    const std::string assetUrl = JsonStringFieldOr(asset, "browser_download_url");
                     // Only a release file of this repository on github.com is offered as an update.
                     if (!smatchet::app_update::IsTrustedInstallerDownloadUrl(assetUrl, repo)) {
                         LOG_WARN("CheckForAppUpdate: ignoring an installer asset whose address is outside the "
@@ -876,9 +888,79 @@ AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelea
         return out;
     }
 
+    if (unreadable > 0) {
+        // No entry could be judged and some were not releases as GitHub lists them: saying "up to
+        // date" would hide a listing this build can no longer read.
+        LOG_WARN("SelectUpdateFromReleaseListing: %zu listing entries could not be read as releases.", unreadable);
+        out.Error = "Update check failed: unexpected GitHub response shape.";
+        return out;
+    }
     out.Ok = true;
     out.UpdateAvailable = false;
     return out;
+}
+
+AppUpdateInfo CheckForAppUpdateAt(const std::string& listingUrl, const std::string& repo,
+                                  const std::string& currentVersion, bool includePrerelease) {
+    AppUpdateInfo out;
+    out.CurrentVersion = currentVersion;
+
+    cpr::Header headers{{"Accept", "application/vnd.github+json"}, {"User-Agent", "SmatchetUpdater/" + currentVersion}};
+
+    // Bound the response body before it is buffered: a hostile / misconfigured endpoint could
+    // otherwise stream an unbounded body straight into memory (OOM) before ParseBounded ever
+    // runs. The transfer aborts once the cap would be crossed (same accumulator as the attachment
+    // download in TrackerDownloadLogged).
+    CappedBodyAccumulator body(kMaxReleaseListingBytes);
+    cpr::WriteCallback writeCb{[&body](const std::string& data, intptr_t) { return body.Append(data); }};
+
+    cpr::Response response = cpr::Get(cpr::Url{listingUrl}, headers, cpr::Redirect{true, false}, writeCb,
+                                      cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
+    if (body.Exceeded()) {
+        out.Error = "Update check failed: GitHub response exceeds the maximum allowed size.";
+        return out;
+    }
+    if (response.error.code != cpr::ErrorCode::OK) {
+        out.Error = "Update check failed: " + response.error.message;
+        return out;
+    }
+    if (response.status_code < 200 || response.status_code >= 300) {
+        out.Error = "Update check failed: GitHub returned HTTP " + std::to_string(response.status_code);
+        return out;
+    }
+    return SelectUpdateFromReleaseListing(body.Body(), currentVersion, repo, includePrerelease);
+}
+
+#if defined(_WIN32)
+VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstring& localPath,
+                                 const std::string& appVersion, const std::function<bool()>& cancelled,
+                                 std::size_t maxBytes) {
+    return DownloadInstallerFileImpl(downloadUrl, localPath, appVersion, cancelled, maxBytes);
+}
+
+VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog,
+                                    const std::function<bool()>& cancelled, const InstallerLauncher& launch) {
+    return VerifyAndLaunchInstallerImpl(localPath, filenameForLog, cancelled, launch);
+}
+#endif
+
+} // namespace internal
+} // namespace app_update
+} // namespace smatchet
+
+AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelease) const {
+    const std::string currentVersion = GetAppVersion();
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::string repo = cfg.UpdateGithubRepo.empty() ? GetGitHubReleaseRepo() : cfg.UpdateGithubRepo;
+    if (repo.empty()) {
+        AppUpdateInfo out;
+        out.CurrentVersion = currentVersion;
+        out.Error = "No GitHub release repository configured.";
+        return out;
+    }
+    // The one address the application asks: GitHub's release list of the configured repository.
+    return smatchet::app_update::internal::CheckForAppUpdateAt(
+        "https://api.github.com/repos/" + repo + "/releases?per_page=10", repo, currentVersion, includePrerelease);
 }
 
 VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
@@ -918,11 +1000,13 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     const std::string filename = smatchet::app_update::SanitizeInstallerFilename(rawFilename);
     const std::wstring localPath = std::wstring(tempPathBuf, tempPathLen) + smatchet::fileio::Utf8ToWide(filename);
 
-    const VoidResult downloaded = DownloadInstallerFile(downloadUrl, localPath, GetAppVersion(), cancelled);
+    const VoidResult downloaded = DownloadInstallerFileImpl(downloadUrl, localPath, GetAppVersion(), cancelled,
+                                                            smatchet::app_update::kMaxInstallerBytes);
     if (!downloaded.has_value()) {
         return downloaded;
     }
-    const VoidResult launched = VerifyAndLaunchInstaller(localPath, filename, cancelled);
+    const VoidResult launched =
+        VerifyAndLaunchInstallerImpl(localPath, filename, cancelled, LaunchInstallerThroughShell);
     if (!launched.has_value()) {
         return launched;
     }

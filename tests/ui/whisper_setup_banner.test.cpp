@@ -20,10 +20,13 @@
 #include "Commands/IAppThreading.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
+#include "IconsFontAwesome6.h"
 #include "PluginHost.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "ModelDownloader.h"
+#include "Ui/SmatchetIconButtonLabel.h"
+#include "Ui/SmatchetImGuiFonts.h"
 #include "WhisperConsentGate.h"
 #include "WhisperSetupBanner.h"
 
@@ -33,6 +36,7 @@
 #include "imgui_te_engine.h"
 
 #include <ghc/filesystem.hpp>
+#include <nlohmann/json.hpp> // UiDrawSession has vector<json> members
 
 #include <cstdint>
 #include <functional>
@@ -44,6 +48,7 @@
 namespace {
 
 const char* const kBannerWindow = "##WhisperSetupBanner";
+const char* const kPrefsReplica = "SmatchetTest::WhisperBannerPrefs";
 
 bool BannerIsLive() {
     const ImGuiWindow* win = ImGui::FindWindowByName(kBannerWindow);
@@ -205,6 +210,8 @@ struct OwnBanner {
     TrackerConfig Cfg;
     bool WantsSave = false;
     std::string Text; ///< all it wrote in the last frame
+    UiDrawSession PrefsSession;
+    bool ShowPrefs = false; ///< draw the plugin's Preferences page too, on PrefsSession
 };
 OwnBanner* s_ownBanner = nullptr;
 
@@ -217,7 +224,30 @@ void DrawOwnBanner(ImGuiTestContext* /*ctx*/) {
             s_ownBanner->WantsSave;
         s_ownBanner->Text = ImGui::GetCurrentContext()->LogBuffer.c_str();
         ImGui::LogFinish();
+        if (s_ownBanner->ShowPrefs) {
+            ImGui::SetNextWindowPos(ImVec2(40.0f, 120.0f));
+            ImGui::SetNextWindowSize(ImVec2(760.0f, 500.0f));
+            if (ImGui::Begin(kPrefsReplica, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+                app->RuntimePluginHost()->DrawPreferencesPages(s_ownBanner->Threading, s_ownBanner->PrefsSession,
+                                                               "ai_voice");
+            }
+            ImGui::End();
+        }
     }
+}
+
+// Clicks "Re-run setup banner" on the real page, drawn in a window of its own.
+void ClickRerunSetup(ImGuiTestContext* ctx, OwnBanner& own) {
+    own.PrefsSession.cfg.WhisperSetupCompleted = true;
+    own.ShowPrefs = true;
+    ctx->Yield(3);
+    ctx->SetRef(kPrefsReplica);
+    const std::string button =
+        "**/" + SmatchetIconButtonImGuiLabel(SmatchetAreFaIconsLoaded(), ICON_FA_ARROWS_ROTATE, "Re-run setup banner");
+    ctx->ItemClick(button.c_str());
+    IM_CHECK_NO_RET(!own.PrefsSession.cfg.WhisperSetupCompleted);
+    own.ShowPrefs = false;
+    ctx->SetRef(kBannerWindow);
 }
 
 // Clicks through "Enable" and "Download + enable" and checks what the click left behind.
@@ -272,14 +302,27 @@ void RunOtherDownload(ImGuiTestContext* ctx, smatchet::whisper::ModelDownloader:
     ctx->Yield(2);
 }
 
+// The banner has no scroll bar, so it must be as tall as its content, also with a font and spacing that need more room.
+void CheckNothingIsCutOff(ImGuiTestContext* ctx) {
+    const ImGuiWindow* const banner = ImGui::FindWindowByName(kBannerWindow);
+    IM_CHECK(banner != nullptr);
+    IM_CHECK_LE(banner->ScrollMax.y, 0.0f);
+    ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 spacing = style.ItemSpacing;
+    style.ItemSpacing.y += 12.0f;
+    ctx->Yield(3);
+    const float cutOff = banner->ScrollMax.y;
+    style.ItemSpacing = spacing;
+    ctx->Yield(3);
+    IM_CHECK_LE(cutOff, 0.0f);
+}
+
 // The failure stays under the buttons, inside the banner, until the next click (#3353).
 void CheckFailureIsShown(ImGuiTestContext* ctx, OwnBanner& own, const char* download) {
     IM_CHECK(YieldUntil(ctx, [&own] { return SaysWhyItFailed(own); }));
     ctx->Yield(3);
     IM_CHECK(SaysWhyItFailed(own));
-    const ImGuiWindow* const banner = ImGui::FindWindowByName(kBannerWindow);
-    IM_CHECK(banner != nullptr);
-    IM_CHECK_LE(banner->ScrollMax.y, 0.0f); // nothing is cut off below
+    CheckNothingIsCutOff(ctx);
 
     // Another download makes it old news, and one that fails shows its own reason.
     RunOtherDownload(ctx, smatchet::whisper::ModelDownloader::State::Cancelled, "download cancelled");
@@ -291,7 +334,9 @@ void CheckFailureIsShown(ImGuiTestContext* ctx, OwnBanner& own, const char* down
     ctx->ItemClick(download);
     IM_CHECK_EQ(own.Threading.Tasks.size(), started + 1);
     IM_CHECK(!SaysWhyItFailed(own));
-    own.Threading.Tasks.back()(); // ends between two frames: the banner never sees this one run
+    const std::function<void()> task = std::move(own.Threading.Tasks.back());
+    own.Threading.Tasks.pop_back();
+    task(); // ends between two frames: the banner never sees this one run
     IM_CHECK(YieldUntil(ctx, [&own] { return SaysWhyItFailed(own); }));
 }
 
@@ -330,9 +375,22 @@ void RegisterBannerDownload(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists(download); })); // it can be tried again
         if (shown) {
             CheckFailureIsShown(ctx, own, download);
+            for (const std::function<void()>& task : own.Threading.Tasks) {
+                task(); // still held only when a check in there failed
+            }
         }
         IM_CHECK_NO_RET(!own.Cfg.WhisperSetupCompleted);
-        ctx->ItemClick(SmatchetLocalization::T("whisper.modelPicker.cancel", "Cancel")); // the picker is remembered too
+
+        // The picker, the error line and "Decide later" outlive the case. Start the banner over without a click: the
+        // engine does none after a failed check, and an open picker would lie over the windows of later cases.
+        smatchet::whisper::banner::Reset();
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !ctx->ItemExists(download); }));
+        ctx->ItemClick(SmatchetLocalization::T("whisper.banner.later", "Decide later"));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !BannerIsLive(); }));
+        ClickRerunSetup(ctx, own);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return BannerIsLive(); }));
+        smatchet::whisper::banner::Reset(); // also when a click above was skipped
 
         own.Cfg.WhisperSetupCompleted = true;
         ctx->Yield(2);
