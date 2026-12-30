@@ -50,6 +50,7 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
                     out["mode"] = "direct";
                     out["owner"] = target.Owner;
                     out["repo"] = target.Repo;
+                    out["baseUrl"] = target.BaseUrl;
                     out["patPresent"] = !target.Pat.empty();
                 } else {
                     out["error"] = target.Error;

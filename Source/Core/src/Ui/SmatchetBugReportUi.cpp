@@ -167,9 +167,12 @@ void DrawDestination(UiDrawSession& d) {
     if (target.Ok && target.UseRelay) {
         ImGui::TextDisabled("Destination: relay (%s)", target.RelayUrl.c_str());
     } else if (target.Ok) {
-        ImGui::TextDisabled("Destination: %s/%s", target.Owner.c_str(), target.Repo.c_str());
+        ImGui::TextDisabled("Destination: %s/%s (%s)", target.Owner.c_str(), target.Repo.c_str(),
+                            target.BaseUrl.c_str());
     } else {
-        ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.2f, 1.0f), "Not configured: %s", target.Error.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.9f, 0.5f, 0.2f, 1.0f));
+        ImGui::TextWrapped("Not configured: %s", target.Error.c_str());
+        ImGui::PopStyleColor();
     }
     ImGui::Separator();
 }

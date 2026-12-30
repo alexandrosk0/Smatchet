@@ -79,6 +79,22 @@ TEST_CASE("IsValidGitHubBaseUrl — strict: only api.github.com or <host>/api/v3
     CHECK_FALSE(IsValidGitHubBaseUrl("https:///api/v3")); // empty host
 }
 
+TEST_CASE("IsValidGitHubBaseUrl — an address that could be read as another host is refused (#3452)") {
+    for (const char* url : {"https://api.github.com@evil.example/api/v3", "https://github.com:x@evil.example/api/v3",
+                            "https://evil.example\\.github.com/api/v3", "https://evil.example?.github.com/api/v3",
+                            "https://evil.example#/api/v3", "https://ghe.example%2f/api/v3",
+                            "https://ghe. example/api/v3", "https://ghe.example:80a/api/v3"}) {
+        CAPTURE(url);
+        const auto result = IsValidGitHubBaseUrl(url);
+        CHECK_FALSE(result);
+        CHECK(result.error().find("evil") == std::string::npos); // it may hold a password
+    }
+    CHECK(IsValidGitHubBaseUrl("https://ghe.example:8443/api/v3"));
+    const auto noSuffix = IsValidGitHubBaseUrl("https://user:secret@ghe.example");
+    CHECK_FALSE(noSuffix);
+    CHECK(noSuffix.error().find("secret") == std::string::npos);
+}
+
 // github-commit-tracker-rows — commit key parser + commit URL helpers.
 
 TEST_CASE("ParseGitHubCommitKey — canonical owner/repo@<full-sha>") {

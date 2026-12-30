@@ -102,6 +102,7 @@ smatchet_add_fuzz_target(fuzz_markdown_adf
         "${_fuzz_core}/src/MarkdownToAdf.cpp"
         "${_fuzz_core}/src/MarkdownToHtml.cpp"
         "${_fuzz_core}/src/AdfToMarkdown.cpp"
+        "${_fuzz_core}/src/MarkdownLostFormatting.cpp"
         ${_fuzz_logger_srcs}
     INCLUDES
         "${_fuzz_core}/include"
@@ -232,6 +233,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/MarkdownToAdf.cpp"
     "${_fuzz_core}/src/MarkdownToHtml.cpp"
     "${_fuzz_core}/src/AdfToMarkdown.cpp"
+    "${_fuzz_core}/src/MarkdownLostFormatting.cpp"
     "${_fuzz_core}/src/Config/ConfigManager.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Save.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Load.cpp"

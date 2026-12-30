@@ -72,9 +72,10 @@ struct SubmitResult {
 /// caller-supplied value of $SMATCHET_BUGREPORT_GITHUB_TOKEN (empty if unset) —
 /// passed in (not read here) so the resolver stays pure/testable. PAT order:
 /// envToken -> cfg.BugReportGitHubPat (a DEDICATED bug-report token only). The
-/// tracker GitHub PAT (cfg.GitHubPat) is intentionally NEVER used. baseUrl order:
-/// BugReportGitHubBaseUrl -> GitHubBaseUrl -> https://api.github.com, then
-/// validated with IsValidGitHubBaseUrl. Relay mode (BugReportRelayUrl set) needs
+/// tracker GitHub PAT (cfg.GitHubPat) is intentionally NEVER used. baseUrl:
+/// BugReportGitHubBaseUrl, validated with IsValidGitHubBaseUrl, or
+/// https://api.github.com when it is empty. The tracker's own server is never
+/// used: with one that is not github.com the address must be set. Relay mode (BugReportRelayUrl set) needs
 /// no client token, but its URL must be https (http only to this machine) with an
 /// unambiguous host. Missing owner/repo, no PAT, or an invalid URL -> Ok=false.
 ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::string& envToken);

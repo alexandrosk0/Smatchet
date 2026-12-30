@@ -1292,6 +1292,15 @@ static void RegisterLongTextDraftKeepsItsMode(ImGuiTestEngine* engine) {
         CloseLongTextForTest(ctx);
         IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext_html", scope, stored));
 
+        // Underline is lost when Markdown is saved, and Save waits for the user. HTML keeps it: nothing to confirm.
+        IM_CHECK_NO_RET(openWith("<p><u>new</u></p>").NeedsLossAck);
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext_html", scope, "<p><u>mine</u></p>", "<video></video>"));
+        snap = openWith("<p><u>new</u></p>");
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_NO_RET(!snap.NeedsLossAck);
+        CloseLongTextForTest(ctx);
+
         // Markdown that shows markup as text looks like HTML. It stays Markdown.
         const char* literal = "<img src=x> see </b>";
         IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, (std::string("Hello ") + literal).c_str(), literal));

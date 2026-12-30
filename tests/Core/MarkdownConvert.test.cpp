@@ -527,3 +527,64 @@ TEST_CASE("HtmlToMarkdown: a huge code block in a deep list is written without t
     html += "</pre>";
     CHECK(Md(html).size() < 4 * lines);
 }
+
+TEST_CASE("A | in a table cell comes back as it was, save after save") {
+    const auto table = [](const std::string& first, const std::string& body) {
+        return "<table><thead><tr><th>" + first + "</th><th>last</th></tr></thead><tbody><tr><td>" + body +
+               "</td><td>end</td></tr></tbody></table>";
+    };
+    for (const char* cell : {"<code>a|b</code>", "<code>a\\|b</code>", "<code>a\\\\|b|</code>", "c\\|d", "a|b||c",
+                             "\\|", "<strong>x\\|</strong>|y", "<code>p|q</code> \\| <code>|</code>",
+                             "<a href=\"http://h/x|y\">l|m</a>", "one ` tick | pipe"}) {
+        CAPTURE(cell);
+        const std::string html = table(cell, cell);
+        std::string saved = html;
+        for (int save = 0; save < 3; ++save) {
+            saved = SavedHtml(saved);
+            CHECK(saved == html);
+        }
+    }
+    // GitHub's reading of a typed cell.
+    CHECK(MarkdownConvert::MarkdownToHtml("| `a\\|b` | c\\|d |\n| --- | --- |") ==
+          "<table><thead><tr><th><code>a|b</code></th><th>c|d</th></tr></thead></table>");
+    // Outside a table the backslash is part of the code.
+    CHECK(MarkdownConvert::MarkdownToHtml("`a\\|b`") == "<p><code>a\\|b</code></p>");
+}
+
+TEST_CASE("HtmlSubsetToMarkdown reports the formatting it leaves out (#3313)") {
+    using Names = std::vector<std::string>;
+    const auto lost = [](const std::string& html) {
+        Names names = {"stale"};
+        bool fellBack = false;
+        (void)HtmlSubsetToMarkdown(html, &fellBack, &names);
+        CHECK_FALSE(fellBack);
+        return names;
+    };
+    CHECK(lost("<p><u>a</u> <u>b</u></p>") == Names{"underline"});
+    CHECK(lost("<p><span style=\"COLOR: red; background-color:#fff\">a</span></p>") ==
+          Names{"textColor", "backgroundColor"});
+    CHECK(lost("<p><span data-text-color=\"peach\" data-background-color='green'>a</span></p>") ==
+          Names{"textColor", "backgroundColor"});
+    CHECK(lost("<p style=\"text-align: center\">a</p>") == Names{"alignment"});
+    CHECK(lost("<h2 align=right>a</h2>") == Names{"alignment"});
+    CHECK(lost("<p><span style='text-decoration: underline'>a</span></p>") == Names{"underline"});
+    CHECK(lost("<p><span style='text-decoration: line-through; font-size: 20px'>a</span></p>") ==
+          Names{"strike", "font"});
+    CHECK(lost("<table><tr><td colspan=\"2\">a</td></tr><tr><td>b</td><td>c</td></tr></table>") ==
+          Names{"mergedCells"});
+
+    CHECK(lost("<table><tr><th>a</th></tr><tr><th>b</th></tr></table>") == Names{"headerCells"});
+
+    // What the tag does by itself.
+    CHECK(lost("<p><strong style='font-weight: bold'>a</strong><s style='text-decoration:line-through'>b</s>"
+               "<em style='font-style:italic; color: inherit !important'>c</em></p>")
+              .empty());
+    // What Plane writes everywhere, and values that change nothing.
+    CHECK(
+        lost(
+            "<p class=\"editor-paragraph-block\" style=\"text-align: left\"><span style=\"color: inherit; "
+            "background-color: transparent; font-weight: normal; width: 5px\">a</span> <strong>b</strong> "
+            "<a target=\"_blank\" rel=\"noopener\" href=\"http://h/\">c</a></p><table><tr><td colspan=\"1\" "
+            "rowspan=\"x\">d</td></tr></table><p><span style=\"junk;:;color\" data-text-color=\"default\">e</span></p>")
+            .empty());
+}

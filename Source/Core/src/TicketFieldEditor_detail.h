@@ -83,6 +83,8 @@ struct LongTextEditorTestSnapshot {
     /// That kept edit started from text other than this open's seed.
     bool DraftBaseChanged = false;
     bool RawMode = false;
+    /// Save waits for "I understand": it would remove something the editor does not show.
+    bool NeedsLossAck = false;
     std::string Buffer;
     /// The draft-store scope of this open (empty: nothing is kept).
     std::string DraftScope;
