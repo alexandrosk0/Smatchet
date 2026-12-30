@@ -61,6 +61,9 @@ bool IsMissing(const std::string& path);
 bool IsBusy(const SQLite::Exception& ex);
 /// The other database is only touched when it is a regular file of the current user.
 bool IsOwnRegularFile(const std::string& path);
+/// Why the database `path`, which is not the caller's own, must not be opened, not even to read it: SQLite would act on
+/// a side file that is not its own, or delete a WAL that may hold the queue of another database. Null when it may be.
+const char* WhyNotOpened(const std::string& path);
 const CopiedQueueRows* RowsOf(const QueueCopyRecord& record, const char* table);
 /// The failed rows go with the live ones: left here too, the user could send both.
 void DropFailedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows* rows, std::int64_t shift,

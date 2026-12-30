@@ -95,7 +95,14 @@ case "$how" in
     nomatch) echo '{"ok":true,"data":{"tested":0,"passed":0,"failed":0}}' ;;
     failed) echo "[9000] ui-monkey: completed 2500 steps without a crash"
             echo '{"ok":true,"data":{"tested":1,"passed":0,"failed":1}}' ;;
+    killed*) echo "[0500] ui-monkey: still walking"; exit "${how#killed}" ;;
     timeout) echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' ;;
+    timeoutrefused) echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}'
+                    if [ "${SMATCHET_SPAWN_KEEP_REFUSING_APP:-}" = 1 ]; then
+                        echo "[spawn] WARN: the app does not take app.quit (HTTP 401) and is left running (pid 520)"
+                    else
+                        echo "[spawn] WARN: app.quit was refused (HTTP 401); stopping the ephemeral instance"
+                    fi ;;
     died) echo "[0500] ui-monkey: completed 2500 steps without a crash"; echo "$pass"; exit 139 ;;
     foreign) echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     asan) echo "[9000] ui-monkey: completed 2500 steps without a crash"
@@ -325,7 +332,12 @@ SH
 #!/usr/bin/env bash
 n=$(( $(cat "$BATS_TEST_TMPDIR/ps.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$BATS_TEST_TMPDIR/ps.count"
-[ "$n" -eq 1 ] || echo "520"
+[ "$n" -eq 1 ] && exit 0
+case "${STUB_LIST:-ok}" in
+    broken) exit 1 ;;
+    once) [ "$n" -gt 2 ] || exit 1; exit 0 ;; # one listing fails, then the app is gone
+esac
+echo "520"
 SH
     # Stands in for the Python that runs write-minidump.py <script> --pid <id> --out <file>.
     cat > "$BATS_TEST_TMPDIR/winbin/fakepython" <<'SH'
@@ -388,7 +400,27 @@ SH
     local cli="$REPO_ROOT/Source/Standalone"
     grep -q '\[spawn\] WARN: app.quit was refused (' "$cli/CliSpawn.cpp"
     grep -q '\[spawn\] WARN: could not stop the ephemeral instance' "$cli/CliSpawn.cpp"
+    grep -q '"SMATCHET_SPAWN_KEEP_REFUSING_APP"' "$cli/CliSpawn.cpp"
     grep -q 'still shutting down after' "$cli/CliDispatch.cpp"
+    # Both ways a walk can time out (no answer to the call, no result in time) leave a refusing app to the script.
+    [ "$(grep -c 'QuitTimedOutChild(cli, child);' "$cli/CliDispatch.cpp")" -eq 2 ]
+}
+
+@test "UI monkey: where the script cannot end the app itself, the CLI still stops one that refuses to quit" {
+    # No process list on this machine at all.
+    if ! command -v cygpath >/dev/null 2>&1; then
+        STUB_UI=timeoutrefused run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"app.quit was refused (HTTP 401); stopping the ephemeral instance"* ]]
+        [[ "$output" != *"is left running"* ]]
+    fi
+    # Windows, and the list cannot be read before the walk.
+    _app_never_exits
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$BATS_TEST_TMPDIR/winbin/powershell.exe"
+    STUB_UI=timeoutrefused run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"app.quit was refused (HTTP 401); stopping the ephemeral instance"* ]]
+    [[ "$output" != *"is left running"* ]]
 }
 
 @test "UI monkey: the stacks of a hang dump are printed, and neither they nor a failing debugger change the verdict" {
@@ -454,6 +486,52 @@ SH
     [[ "$output" == *"the walk timed out and the app (pid 520) is still running"* ]]
     [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
     [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
+}
+
+@test "UI monkey: an app that hangs and refuses to quit is left to the script, which dumps it at once" {
+    _app_never_exits
+    STUB_DUMP=ok STUB_UI=timeoutrefused run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "crash" ]
+    [[ "$output" == *"is left running (pid 520)"* ]]
+    [[ "$output" == *"the walk timed out and the app (pid 520) is still running"* ]] # not after the wait for an exit
+    [ "$(_out refused_quits)" = "0" ] # that counts the ones the CLI stopped
+    [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+}
+
+@test "UI monkey: a walk whose parent was ended by the time bound (124, 137) also leaves a minidump of the app" {
+    _app_never_exits
+    for code in 124 137; do
+        : > "$GITHUB_OUTPUT"; rm -rf "$BATS_TEST_TMPDIR/ps.count" "$BATS_TEST_TMPDIR/dumps"
+        STUB_DUMP=ok STUB_UI="killed$code" run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [ "$(_out kind)" = "crash" ]
+        [ "$(_out rc)" = "$code" ]
+        [[ "$output" == *"the walk timed out and the app (pid 520) is still running"* ]]
+        [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+        [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
+    done
+}
+
+@test "UI monkey: when the process list cannot be read, the log and the outputs say why there is no dump" {
+    _app_never_exits
+    for how in timeout slowexit; do
+        : > "$GITHUB_OUTPUT"; rm -f "$BATS_TEST_TMPDIR/ps.count"
+        STUB_LIST=broken STUB_DUMP=ok STUB_UI="$how" run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"could not be listed"* ]]
+        [ "$(_out dump_note)" = "no dump: the processes started from this exe could not be listed" ]
+        [ -z "$(_out dump)" ]
+        if [ "$how" = timeout ]; then [ "$(_out kind)" = "crash" ]; else [ "$(_out kind)" = "hung" ]; fi
+    done
+}
+
+@test "UI monkey: one listing that fails while the app exits is not a finding" {
+    _app_never_exits
+    UI_MONKEY_EXIT_SECS=30 STUB_LIST=once STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out finding)" = "0" ]
+    [ "$(cat "$BATS_TEST_TMPDIR/ps.count")" -ge 3 ]
 }
 
 @test "UI monkey: a failed walk or a sanitizer report keeps kind crash when the app also does not exit" {

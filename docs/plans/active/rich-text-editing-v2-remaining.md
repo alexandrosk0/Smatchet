@@ -8,6 +8,7 @@ Tracks gaps in the rich-text-editing v2 work after the core grid pipeline landed
 ## Testing and quality
 
 - **Converter goldens — PARTIAL.** Inline golden/snapshot tests exist for `HtmlSubsetToMarkdown` and `MarkdownToHtml` ([`tests/Core/MarkdownConvert.test.cpp`](../../../tests/Core/MarkdownConvert.test.cpp)) and for `MarkdownToAdf` / `AdfToMarkdown` ([`tests/Core/MarkdownConvertAdf.test.cpp`](../../../tests/Core/MarkdownConvertAdf.test.cpp)). **Still open:** capture real Jira ADF and Plane `description_html` samples as external **fixture documents** (today's goldens are inline string literals, not captured real-world payloads).
+- **Table cells — DONE.** A cell is one line, so `<br>` separates its paragraphs and list items and `<br/>` breaks a line inside one ([`MarkdownTableCellPure.h`](../../../Source/Core/include/MarkdownTableCellPure.h)); both converters and the preview read them back. A cell that holds a code block or a nested table is reported as dropped (Jira), and a Plane cell with a list, heading, quote or code block opens in raw mode.
 - **Regression:** Re-run or extend tests after md4c bumps or flag changes (`Md4cParserFlags()`).
 
 ## Raw-mode and fidelity UX (plan §103–113) — DONE

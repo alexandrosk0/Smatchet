@@ -216,17 +216,24 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         // a cancel that landed while the create was in flight skips touching `this`
         // again, so a signalled shutdown drains fast (the result is still reported).
         if (result.Ok && !cancel.IsCancelled()) {
-            // In the pane the create was started from, wherever the focus is by now (#2982).
-            // An issue that was only updated is not new to it, and may be outside its view.
-            const bool isNew = IssueDraftHelpers::UpdatedIssueKey(draftCopy).empty();
-            ShowSavedTicketsInPane_(target,
-                                    isNew ? std::vector<std::string>{result.IssueKey} : std::vector<std::string>());
-            requestDeferredLiveTrackerBackendSuccessNotify_();
-            // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
-            // tracker that created the issue: the focused pane may have moved to another one meanwhile.
-            const std::string key = result.IssueKey;
-            if (!key.empty()) {
-                PrefetchIssueTicketsFrom(target, {key}, isNew ? PrefetchPurpose::FillMissing : PrefetchPurpose::Reread);
+            // The issue exists: a refresh that throws must not turn "Created" into "may have been created" (#2900).
+            try {
+                // In the pane the create was started from, wherever the focus is by now (#2982).
+                // An issue that was only updated is not new to it, and may be outside its view.
+                const bool isNew = IssueDraftHelpers::UpdatedIssueKey(draftCopy).empty();
+                ShowSavedTicketsInPane_(target,
+                                        isNew ? std::vector<std::string>{result.IssueKey} : std::vector<std::string>());
+                requestDeferredLiveTrackerBackendSuccessNotify_();
+                // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
+                // tracker that created the issue: the focused pane may have moved to another one meanwhile.
+                const std::string key = result.IssueKey;
+                if (!key.empty()) {
+                    PrefetchIssueTicketsFrom(target, {key},
+                                             isNew ? PrefetchPurpose::FillMissing : PrefetchPurpose::Reread);
+                }
+            } catch (const std::exception& ex) {
+                LOG_ERROR("AppController: %s was created, but showing it failed: %s", result.IssueKey.c_str(),
+                          ex.what());
             }
         }
         promise->set_value(std::move(result));

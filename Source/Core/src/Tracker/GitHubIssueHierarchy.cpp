@@ -1,4 +1,5 @@
 #include "GitHubIssueHierarchy.h"
+#include "StringUtil.h"
 
 #include "GitHubHistoryPure.h"
 #include "GitHubIssueSearch.h" // GitHubIssueSelection
@@ -344,8 +345,9 @@ Result<KeyedIssues, TrackerError> FetchIssuesTogether(const GitHubRequestAuth& a
                 MapGraphQlNodesToTickets(std::vector<nlohmann::json>(1, std::move(answer.value().Issues[i])),
                                          std::string(), std::string(), /*includePullRequests=*/false);
             const ParsedIssueKey& key = keys[begin + i];
-            if (row.size() == 1 && row[0].id == FormatGitHubIssueKey(key.Owner, key.Repo, key.Number)) {
-                read.insert(row[0].id);
+            if (row.size() == 1 &&
+                EqualsIgnoreCaseAscii(row[0].id, FormatGitHubIssueKey(key.Owner, key.Repo, key.Number))) {
+                read.insert(ToLowerAsciiCopy(row[0].id)); // GitHub names are the same in any case
                 out.Rows.push_back(std::move(row[0]));
             }
         }
@@ -354,7 +356,7 @@ Result<KeyedIssues, TrackerError> FetchIssuesTogether(const GitHubRequestAuth& a
         }
     }
     std::copy_if(issueKeys.begin(), issueKeys.end(), std::back_inserter(out.Unread),
-                 [&read](const std::string& key) { return read.count(key) == 0; });
+                 [&read](const std::string& key) { return read.count(ToLowerAsciiCopy(key)) == 0; });
     return KeyedResult::Ok(std::move(out));
 }
 

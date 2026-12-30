@@ -223,6 +223,7 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         // What a second window kept, which no longer runs.
         const auto leaveBehind = [&waitReally] {
             smatchet::drafts::Put("quickcreate.summary", "popup.2", "Left behind");
+            smatchet::drafts::Put("quickcreate.maybe_created", "popup.2", "1"); // it ended during a create
             // Until the store has written it: another window's is read from the file.
             waitReally(std::chrono::milliseconds(2500));
         };
@@ -260,9 +261,11 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(OpenQuickCreate(ctx));
         IM_CHECK_NO_RET(comesUp());
         IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Left behind");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1"); // so the window warns
         IM_CHECK_NO_RET(!stillThere());
         CloseQuickCreate(ctx);
         smatchet::drafts::Erase("quickcreate.summary", "popup.2");
+        smatchet::drafts::Erase("quickcreate.maybe_created", "popup.2");
     };
 
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_LateDraftShowsInTheOpenWindow");
@@ -928,6 +931,34 @@ void RegisterPeopleSend(ImGuiTestEngine* engine) {
     };
 }
 
+// Quick Create closes on success, so its toast is the only place that says the status was refused (#2939).
+void RegisterRefusedStatusToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_ToastNamesRefusedStatus");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        SmatchetToastManager::Instance().DismissAllLive();
+        TypeInQuickCreateDescription(ctx, "text");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("With a status");
+        g_ui.quickCreateDraft.ProjectKey = "OFF";
+        g_ui.quickCreateDraft.FieldValues["status"] = "Done";
+        people.Fake().ClearIssueReplies();
+        people.Fake().EnqueueCreateIssueSuccess("OFF-77");
+        people.Fake().EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            "Quick create", "Created OFF-77, but 1 field(s) not set: Status (Done): no such transition"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseQuickCreate(ctx);
+    };
+}
+
 // The New Issue row in a table of its own. The test sets read-only while it runs, so the live grid does not draw the
 // same row (one draft, one composer) a second time.
 bool s_drawRowHost = false;
@@ -1311,9 +1342,11 @@ const char* const kRowHost = "Composer row host";
 
 // Queues a create whose description mentions Bob for the site `backendKey`, then opens it with the queue row's menu
 // item. The tracker is down meanwhile, so the row is not replayed; it is deleted again before the tracker is back.
+// With `updates` the entry changes that issue instead: true when it was refused as a new issue.
 // `beforeClick` runs while the mouse button is down on the menu item, so what it does is new to the frame that opens.
 bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey,
-                             const std::function<void()>& beforeClick = std::function<void()>()) {
+                             const std::function<void()>& beforeClick = std::function<void()>(),
+                             const std::string& updates = std::string()) {
     smatchet_tests::ScopedFakeNetworkReset reset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     IM_CHECK_RETV(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown), false);
@@ -1322,6 +1355,7 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     queued.IssueTypeName = "Task";
     queued.FieldValues["summary"] = "Queued for Bob";
     queued.FieldValues["description"] = kBobToken;
+    queued.ExistingIssueKey = updates;
     std::string error;
     const std::int64_t id = people.App().QueueCreateOffline(queued, backendKey, error);
     if (id <= 0) {
@@ -1354,10 +1388,20 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
         ctx->Yield(2);
     }
     const std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = g_ui.newIssueDraft.ReplacesPending;
-    IM_CHECK_NO_RET(hold != nullptr && hold->PendingId() == id); // the draft keeps the row from being sent too (#3256)
+    if (updates.empty()) {
+        // The draft keeps the row from being sent too (#3256).
+        IM_CHECK_NO_RET(hold != nullptr && hold->PendingId() == id);
+    } else {
+        IM_CHECK_NO_RET(hold == nullptr); // not opened, so its row is still sent
+    }
     people.App().DeletePendingCreates({id});
     IM_CHECK_RETV(row != nullptr, false);
-    IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    if (updates.empty()) {
+        IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    } else {
+        IM_CHECK_RETV(!g_ui.newIssueDraftActive, false);
+        IM_CHECK_RETV(g_ui.offlineQueuePanelStatus.find(updates) != std::string::npos, false);
+    }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     return people.WaitForConnectivity(ctx, TrackerConnectivityState::AuthenticatedReachable);
 }
@@ -1437,6 +1481,11 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
         if (OpenQueuedCreateAsDraft(ctx, people, "Jira@other.example#1")) {
             IM_CHECK_STR_EQ_NO_RET(SendRow(ctx, people, kGridHost).c_str(), "Ask @Bob Offline");
         }
+
+        // #2938: a queued change of an existing issue is not opened as a new one.
+        ClearRow(people.App());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(OpenQueuedCreateAsDraft(ctx, people, here, std::function<void()>(), "OFF-9"));
 
         // A row is open, latched while the tracker had mentions. The queued create replaces it without a closed frame
         // in between; what that row had latched must not vouch for this one.
@@ -1845,6 +1894,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleLiveSearch(engine);
     RegisterPeopleOffline(engine);
     RegisterPeopleOffWithoutMentions(engine);
+    RegisterRefusedStatusToast(engine);
     RegisterPeopleSend(engine);
     RegisterPeopleInNewIssueRow(engine);
     RegisterRowTemplateAndPreviewKeys(engine);

@@ -28,6 +28,7 @@
 #include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
@@ -44,6 +45,8 @@
 #include <iterator>
 #include <map>
 #include <sstream>
+
+namespace named_view = smatchet::named_view;
 
 namespace {
 
@@ -422,6 +425,10 @@ std::vector<CachedTicket> GitHubClient::FetchIssues(bool* outFullSyncCompleted, 
     // TicketSyncService::SyncWithBackend on a worker thread (never the UI
     // thread, per Pillar 2).
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
+    if (named_view::ReadNamedView("GitHub", cfg.JqlQuery).Kind != named_view::NamedViewKind::NotNamed) {
+        return smatchet::tracker::FetchThroughStream(*this, outFullSyncCompleted, &cfg, nullptr, outFetchError,
+                                                     outWarning, outFetchErrorStructured);
+    }
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg); // issue #979 — live-cfg credentials
     std::vector<CachedTicket> tickets = smatchet::github::FetchIssuesViaRestApi(
         auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, outFullSyncCompleted, outFetchError,
@@ -451,6 +458,11 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
     // progressively instead of waiting for all 4 pages (~6s wall-clock).
     TrackerIssueFetchSummary summary;
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
+    const named_view::NamedView named = named_view::ReadNamedView("GitHub", cfg.JqlQuery);
+    if (named.Kind != named_view::NamedViewKind::NotNamed) {
+        named_view::PublishNamedIssues(named.Keys, ReadNamedIssues(cfg, named, shouldCancel), onBatch, summary);
+        return summary;
+    }
 
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg); // issue #979 — live-cfg credentials
 
@@ -490,42 +502,13 @@ GitHubClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
 Result<std::vector<CachedTicket>, TrackerError>
 GitHubClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
                                             const ViewsStore& /*views*/, const CancelCallback& shouldCancel) {
-    using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
     // Credentials resolve from the live cfg (issue #979); owner/repo aren't consulted because the canonical owner/repo
     // is already embedded in each key (`owner/repo#N`).
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
-        return KeysResult::Err(TrackerErrorAuth(kPatMissingError));
+        return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
     }
-    // Several issues (the parents a view does not hold) are read together, a single one by its own address.
-    smatchet::github::KeyedIssues issues;
-    issues.Unread = issueKeys;
-    if (issueKeys.size() > 1) {
-        auto together = smatchet::github::FetchIssuesTogether(auth, issueKeys, shouldCancel);
-        if (!together) {
-            return KeysResult::Err(together.error());
-        }
-        issues = std::move(together.value());
-    }
-    std::vector<CachedTicket>& rows = issues.Rows;
-    TrackerError skipped = TrackerError::Ok();
-    auto single =
-        smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issues.Unread, shouldCancel, &skipped);
-    if (!single) {
-        // The look-up stopped at one key. The ones after it would look gone, so the rows already read are no answer.
-        return KeysResult::Err(single.error());
-    }
-    smatchet::github::AddParentTitles(auth, single.value(), shouldCancel);
-    rows.insert(rows.end(), std::make_move_iterator(single.value().begin()),
-                std::make_move_iterator(single.value().end()));
-    if (rows.empty() && !skipped.IsOk()) {
-        return KeysResult::Err(std::move(skipped));
-    }
-    // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
-    // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
-    // which keeps the cached values and makes the offline queue wait.
-    (void)AddProjectV2Values(auth, cfg, rows, shouldCancel);
-    return KeysResult::Ok(std::move(rows));
+    return ReadIssuesByKey(auth, cfg, issueKeys, shouldCancel, nullptr);
 }
 
 Result<std::vector<CachedTicket>, TrackerError> GitHubClient::FetchChildrenOfKeysReportingTruncation(
@@ -549,6 +532,10 @@ Result<std::vector<CachedTicket>, TrackerError>
 GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& /*views*/,
                                       std::chrono::seconds window, const std::vector<std::string>& /*salientFields*/) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
+    const named_view::NamedView named = named_view::ReadNamedView("GitHub", cfg.JqlQuery);
+    if (named.Kind != named_view::NamedViewKind::NotNamed) {
+        return named_view::RowsForMonitor(ReadNamedIssues(cfg, named, nullptr));
+    }
     // Lightweight change probe: append a native `updated:>=<ISO>` qualifier to the translated
     // GraphQL search so GitHub filters server-side — an idle poll returns a near-empty page instead
     // of the whole view. The `since` lower bound is now minus the caller's window (anchor + margin).
@@ -572,6 +559,10 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
 
 Result<std::vector<std::string>, TrackerError> GitHubClient::FetchIssueKeysForView(const TrackerConfig& cfg,
                                                                                    const ViewsStore& /*views*/) {
+    const named_view::NamedView named = named_view::ReadNamedView("GitHub", cfg.JqlQuery);
+    if (named.Kind != named_view::NamedViewKind::NotNamed) {
+        return Result<std::vector<std::string>, TrackerError>::Err(named_view::FixedListError());
+    }
     return smatchet::tracker::KeysOfRows(
         smatchet::github::FetchWholeView(ResolveAuth(&cfg), cfg, std::string(), /*keysOnly=*/true));
 }

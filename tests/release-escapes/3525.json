@@ -5,10 +5,29 @@
     "0.6.9",
     "0.7.0"
   ],
-  "state": "open",
+  "state": "closed",
   "what_escaped": "A view created or selected right after pane.new is sometimes dropped: the new pane and the active view go back to the pane's first view, while view.create still reports success. Seen in the upgrade matrix on both releases, in two of three runs.",
-  "root_cause": "not established",
+  "root_cause": "A view command sent right after pane.new, pane.reopen or pane.focus went to the pane that still had the focus, because the host moves the focus one frame later. Read in #3536, which sends the view to the pane that is about to have the focus; the two tags were not traced end to end.",
   "gate": "R3",
   "gate_existed": false,
-  "reason": "The Issue is open, there is no fix, and it was not reproduced on develop. No test covers it; the upgrade matrix works around it. Owed with the fix: a test that creates a view right after pane.new and reads it back."
+  "fixed_by": [
+    3536
+  ],
+  "tests": [
+    {
+      "kind": "ui",
+      "path": "tests/ui/grid_pane_windows.test.cpp",
+      "name": "GridPanes/ViewPickedBeforeThePaneHasTheFocus"
+    },
+    {
+      "kind": "ui",
+      "path": "tests/ui/grid_pane_windows.test.cpp",
+      "name": "GridPanes/ViewPickedBeforeThePaneExists_UnsavedQueryEnds"
+    },
+    {
+      "kind": "doctest",
+      "path": "tests/Core/GridPaneRequests.test.cpp",
+      "name": "A view picked before a requested pane exists goes to that pane (#3525)"
+    }
+  ]
 }

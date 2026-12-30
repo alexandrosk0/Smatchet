@@ -817,6 +817,9 @@ _with_issue() { # <title> [author]
 }
 
 @test "findings: an issue list the gate cannot read is an error, never a pass" {
+    jq 'del(.open_issues)' "$W/green.json" > "$W/case.json" # not the same as "none open"
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
     jq '.open_issues = "none"' "$W/green.json" > "$W/case.json"
     _eval "$W/case.json"
     [ "$status" -eq 3 ]
@@ -861,18 +864,36 @@ _with_issue() { # <title> [author]
     _with_issue "TSan Linux nightly failed (race, test or build break on develop)" > "$W/p1.json"
     export FAKE_GH_PHASES="$W/p1.json"
     _gate_run --dispatch --wait-minutes 5 --actor some-owner --summary-file "$W/summary.md" \
-        --allow-open-findings 'fixed in #3500; the issue is kept open to watch one more `nightly`'
+        --allow-open-findings 'fixed in #3500; #3400 is kept open to watch one more `nightly`'
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -q 'allow_open_findings' "$W/summary.md"
     grep -q 'some-owner' "$W/summary.md"
     grep -q '#3400' "$W/summary.md"
-    grep -qF "the issue is kept open to watch one more 'nightly'" "$W/summary.md"
+    grep -qF "#3400 is kept open to watch one more 'nightly'" "$W/summary.md"
     # Everything else is still enforced.
     jq '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' "$W/p1.json" > "$W/p2.json"
     export FAKE_GH_PHASES="$W/p2.json"
-    _gate_run --dispatch --wait-minutes 5 --allow-open-findings 'fixed in #3500, the issue stays open for a week'
+    _gate_run --dispatch --wait-minutes 5 --allow-open-findings 'fixed in #3500, #3400 stays open for a week'
     [ "$status" -eq 1 ]
     [[ "$output" == *"perf-full.yml"* ]]
+}
+
+@test "run: allow_open_findings waives only the issues its reason names" {
+    _with_issue "Monkey nightly found a defect" | jq '.open_issues += [.open_issues[0] + {number: 34000}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    # Neither: `#340` and `#34000` are other issues than #3400.
+    _gate_run --allow-open-findings 'the crash is in the test harness, see #340'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"WAIVED"* ]]
+    [[ "$output" == *"names the issue as #3400"* ]] || { echo "$output"; false; }
+    # One of the two: the other still refuses.
+    _gate_run --allow-open-findings 'the crash of #3400 is in the test harness'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"WAIVED"* ]]
+    [[ "$output" == *"names the issue as #34000"* ]]
+    [[ "$output" != *"names the issue as #3400"[!0]* ]]
+    _gate_run --allow-open-findings 'the crash of #3400 and #34000 is in the test harness'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "run: allow_open_findings needs a sentence, like the other override" {
@@ -973,7 +994,7 @@ PY
 @test "run: report and override modes read the findings waiver and still never refuse" {
     _with_issue "TSan Linux nightly failed" > "$W/p1.json"
     export FAKE_GH_PHASES="$W/p1.json"
-    _gate_run --mode report --allow-open-findings 'the finding is fixed and the issue stays open'
+    _gate_run --mode report --allow-open-findings 'the finding #3400 is fixed and the issue stays open'
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"waived"*"#3400"* ]] || { echo "$output"; false; }
     _gate_run --mode override --reason 'the release cannot wait for the proof today'
@@ -1170,6 +1191,36 @@ _tree_test() {
     _gate_run
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"private-1: private (GHSA-abcd-1234-efgh), closed. some-owner vouched for its test on 2026-12-30"* ]] || { echo "$output"; false; }
+}
+
+@test "escapes: the findings waiver and the escapes waiver each cover their own, and neither stands in for the other" {
+    # Two owed escapes (#41, #42) and two open findings of the lanes (#3400, #3401).
+    _escapes '.open_issues += [{number: 3400, title: "Sanitizer nightly failed (ASan)", body: "", labels: [], author: "github-actions[bot]"},
+                               {number: 3401, title: "Sanitizer nightly failed (UBSan)", body: "", labels: [], author: "github-actions[bot]"}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    local findings='Both sanitizer findings #3400 and #3401 are fixed on this commit.'
+    local escapes='The fix release cannot wait: #41 and #42 are fixed in it.'
+    _gate_run --allow-open-findings "$findings" --allow-owed-escapes "$escapes"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # The findings waiver leaves one out, the escapes waiver is whole: refused for that finding only.
+    _gate_run --allow-open-findings 'The sanitizer finding #3400 is fixed on this commit.' --allow-owed-escapes "$escapes"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| finding | issue #3401 |"* ]] || { echo "$output"; false; }
+    if grep -E '^\| (finding \| issue #3400|escape) ' <<<"$output"; then false; fi
+    # The other way round: every finding named, one escape left out.
+    _gate_run --allow-open-findings "$findings" --allow-owed-escapes 'The fix release cannot wait: #41 is fixed in it.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"allow_owed_escapes does not name every owed issue: #42 is missing"* ]] || { echo "$output"; false; }
+    if grep -E '^\| finding ' <<<"$output"; then false; fi
+    # A number named in the other reason does not count.
+    _gate_run --allow-open-findings 'The finding #3400 is fixed here, as are #41 and #42 of the ledger.' \
+        --allow-owed-escapes 'The fix release cannot wait: #41 and #42, and the finding #3401, are fixed in it.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| finding | issue #3401 |"* ]] || { echo "$output"; false; }
+    _gate_run --allow-open-findings 'The findings #3400 and #3401 are fixed here, as is #42 of the ledger.' \
+        --allow-owed-escapes 'The fix release cannot wait: #41 is fixed in it, and #3400 and #3401 as well.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#42 is missing"* ]] || { echo "$output"; false; }
 }
 
 @test "escapes: a scheduled lane's finding is gate R7's, and more owed than a report holds are counted" {

@@ -146,7 +146,7 @@ on:
         required: false
         default: ""
       allow_open_findings:
-        description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release (a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
+        description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release and naming every issue it waives as #N (an issue it does not name still refuses; a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
         type: string
         required: false
         default: ""

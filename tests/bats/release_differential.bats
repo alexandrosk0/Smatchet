@@ -1277,6 +1277,30 @@ _dot() {
     [ -s "$W/report/image-differences/dock-difference.png" ]
 }
 
+@test "images: an unapproved difference says where its pixels are, and which of them no entry expects" {
+    _records
+    # Two places: a pair at the top left, one pixel far below it.
+    _dot new 1 10,8,255,255,255 11,8,255,255,255 12,50,255,255,255
+    _dot new 2 10,8,255,255,255 11,8,255,255,255 12,50,255,255,255
+    _compare
+    _fails "3 pixel(s) differ, inside [10, 8, 12, 50]: 2 in [10, 8, 11, 8]; 1 in [12, 50, 12, 50]"
+    [[ "$output" != *"outside the approved region"* ]] || { echo "$output"; false; }
+    # The entry knows the pair only: the report names the pixel that is new, as in #3528.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [8, 6, 13, 10], "pixels": 2, "kind": "intended", "why": "the pair at the top left", "ref": "#77"}]'
+    _compare
+    _fails "2 in [10, 8, 11, 8]; 1 in [12, 50, 12, 50]; outside the approved region: 1 in [12, 50, 12, 50]"
+}
+
+@test "images: many places are listed largest first and the rest are counted" {
+    _records
+    local dots=() x
+    for x in 0 1 2 3 4 5; do dots+=("$((x % 3 * 32)),$((x / 3 * 40)),255,255,255"); done
+    _dot new 1 "${dots[@]}" 1,40,255,255,255
+    _dot new 2 "${dots[@]}" 1,40,255,255,255
+    _compare
+    _fails "7 pixel(s) differ, inside [0, 0, 64, 40]: 2 in [0, 40, 1, 40]; 1 in [0, 0, 0, 0]; 1 in [32, 0, 32, 0]; 1 in [64, 0, 64, 0]; 2 in 2 more places"
+}
+
 @test "images: a difference within the tolerance is none; one step over it is" {
     _records
     _dot new 1 5,5,94,90,90
@@ -1790,6 +1814,43 @@ PY
 
 @test "run fault: a read request only the candidate sends, once for the run and not once per session" {
     _fault request-extra-read "requests / reads / reads / " "/rest/api/3/myself" "1 not approved"
+}
+
+@test "run fault: a request without the run's credential fails the run and is no difference between the builds" {
+    _fault stray-request "session reads: the tracker stand-in received " "without this run's credential, the first: DELETE /rest/api/3/myself"
+    [[ "$output" != *"requests / "* ]] || { echo "$output"; false; }
+    "$PY" - "$W/work/new/$("$PY" -c "import sys; sys.path.insert(0, '$REPO_ROOT/scripts/publish/lib'); import differential; print(differential.RECORD_FILE)")" <<'PY'
+import json, sys
+record = json.load(open(sys.argv[1], encoding="utf-8"))
+assert record["requests"]["reads"], "the requests of the build itself are kept"
+assert not [r for rows in record["requests"].values() for r in rows if r["status"] == 401 or r["method"] == "DELETE" and "myself" in r["path"]]
+PY
+}
+
+@test "the stand-in's credential is a new one in every run" {
+    local first second
+    first="$("$PY" -c "import importlib.util as u; s = u.spec_from_file_location('r', '$RUN'); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.FIXTURE_TOKEN)")"
+    second="$("$PY" -c "import importlib.util as u; s = u.spec_from_file_location('r', '$RUN'); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.FIXTURE_TOKEN)")"
+    [ "${#first}" -ge 62 ] && [ "$first" != "$second" ]
+}
+
+@test "a screenshot is drawn with the same token in every run, whatever the run's credential is" {
+    cat > "$W/tokens.py" <<'PY'
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("r", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+driver = run.Driver.__new__(run.Driver)
+driver.options = types.SimpleNamespace(renderer="dx12")
+session, picture = driver.environment(), driver.screenshot_environment("profile")
+assert session["SMATCHET_TRACKER_TOKEN"] == run.FIXTURE_TOKEN
+assert picture["SMATCHET_USER_DATA"] == "profile" and picture["SMATCHET_RENDERER"] == "dx12"
+print(picture["SMATCHET_TRACKER_TOKEN"])
+PY
+    local first second
+    first="$("$PY" "$W/tokens.py" "$RUN")"
+    second="$("$PY" "$W/tokens.py" "$RUN")"
+    [ -n "$first" ] && [ "$first" = "$second" ]
 }
 
 @test "run fault: a read request sent twelve times more often" {

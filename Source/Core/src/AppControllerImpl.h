@@ -72,7 +72,11 @@ struct AppController::Impl {
     /// cannot be read in full (no cache, a session-only one, one that is damaged, being replaced or not this user-data
     /// folder's default): nothing may then be deleted.
     bool CollectStagedReferences(std::set<std::string>& out);
-    /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row refers to.
+    /// Worker. Every staged id the clean-up of old copies has to leave alone: those the queues refer to, and those a
+    /// kept comment draft names. False as above, and while the drafts are not known. A copy the user removes is not
+    /// asked about here: the draft may name it for one more moment.
+    bool CollectStagedReferencesForCleanup(std::set<std::string>& out);
+    /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row or draft refers to.
     void StartStagedAttachmentSweep();
     /// The clipboard the staging tickets read: the platform's, or a test source. Swapped on the UI thread; a worker
     /// copies the pointer under the mutex and reads outside it.

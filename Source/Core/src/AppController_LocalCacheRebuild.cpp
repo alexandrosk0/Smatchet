@@ -33,6 +33,7 @@
 #include <ghc/filesystem.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <ctime>
 #include <exception>
 #include <functional>
@@ -173,6 +174,7 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
     // The recreate worker joins the sync threads handed out here (the UI thread never does).
     std::vector<TicketSyncService*> services;
     const std::shared_ptr<std::vector<std::thread>> syncThreads = QuiescePaneSyncsForCacheGate_(services);
+    const std::size_t syncThreadCount = syncThreads->size(); // the vector is the worker's once it runs (#3524)
     const std::string focusedCacheKey = focusedContext().CacheBackendKeyCopy();
     try {
         cacheRecreateWorker_ = StartCacheGateThread_([this, syncThreads, focusedCacheKey, repair, onDone]() {
@@ -192,7 +194,7 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
             ex.what());
     }
     LOG_INFO("AppController: local cache %s started (%zu pane sync worker(s) to stop).", repair ? "repair" : "recreate",
-             syncThreads->size());
+             syncThreadCount);
     return VoidOk();
 }
 

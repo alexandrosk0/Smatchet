@@ -30,6 +30,7 @@
 #include "SmatchetResult.h"       // Result<>
 #include "TicketSyncMeta.h"       // TicketSyncMeta (the per-session version snapshot)
 #include "CachedTicketTypes.h"    // For CachedTicket inside StreamingSyncState (SQLite-free; ADR-0020).
+#include "NamedView.h"            // NamedView (a view that lists fixed issues)
 #include "Sync/RefusedKeysPure.h" // RefusedKeySet (the keys a tracker refused on a delta attempt)
 
 struct TrackerError;             // TrackerError.h — only named in the FetchHierarchyHop declaration
@@ -241,6 +242,10 @@ class TicketSyncService {
         /// The kind of FetchError (None when it is empty) — written and read with FetchError under QueueMutex.
         TrackerErrorKind FetchErrorKind = TrackerErrorKind::None;
         std::string Warning;
+        /// TrackerIssueFetchSummary::UnansweredKeys, and whether the client held the read back because the view must
+        /// not be read with these settings (named_view::CheckNamedView); both guarded by QueueMutex.
+        std::vector<std::string> UnansweredKeys;
+        bool ViewRefused = false;
 
         mutable std::mutex QueueMutex;
         std::vector<SyncBatch> PendingBatches;
@@ -372,7 +377,7 @@ class TicketSyncService {
     /// `fetchErrorTransient` and `fetchErrorKind` are the worker's classification of `fetchError`, read beside it
     /// under QueueMutex.
     void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, TrackerErrorKind fetchErrorKind,
-                            bool fullSyncCompleted);
+                            bool completed);
 
     /// Phase 4c: converge this pane's in-memory roster onto exactly the ids its OWN query returned
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds`: the
@@ -383,6 +388,19 @@ class TicketSyncService {
     /// `answerTrusted`: the session completed a full sync that kept at least one row, or an empty one that
     /// EmptyAnswerTrusted accepts, which empties the roster and records an empty set. UI thread, once per session.
     void ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted, const std::vector<std::string>& listed);
+
+    /// How a session of a view with fixed issues ended (Tracker/NamedIssueView.h).
+    struct NamedOutcome {
+        bool Failed = false;                 ///< No answer: the read failed, was refused, or threw.
+        bool Refused = false;                ///< Of these, held back: the view belongs to another place.
+        std::vector<std::string> Unanswered; ///< Named keys the tracker gave no answer for.
+        /// Every named issue was answered. No issue at all is no answer: a token without access gets the same.
+        bool Complete(std::size_t kept) const { return !Failed && kept != 0 && Unanswered.empty(); }
+    };
+    /// The counterpart of ConvergeActiveTicketsToSessionKeepSet for such a view: the pane keeps the issues that came
+    /// back and, for a named key without an answer, the row it shows. The pane's recorded ids change only when rows
+    /// came back. UI thread.
+    void ConvergeActiveTicketsToNamedIssues(const NamedOutcome& outcome);
 
     /// Phase 4d: hand `listed`, the ids the view's own query returned, to the deps once a COMPLETE session finished (a
     /// partial answer is not a listing of the view). UI thread, once per session.
@@ -426,8 +444,10 @@ class TicketSyncService {
 
     bool hasPendingSyncRequest_ = false;
     smatchet::sync::SyncMode pendingMode_ = smatchet::sync::SyncMode::Delta;
-    /// Mode of the session started last (UI thread only); a later Delta request must not downgrade it while
-    /// its fetch is still running.
+    /// What the running session was asked for: a view that names its issues is always read in full, which must not make
+    /// the next view's sync a full one. A later Delta request must not downgrade it while the fetch runs. UI thread.
+    smatchet::sync::SyncMode requestedMode_ = smatchet::sync::SyncMode::Delta;
+    /// Mode of the session started last (UI thread only).
     smatchet::sync::SyncMode activeMode_ = smatchet::sync::SyncMode::Delta;
     /// What the current session asked for, latched in StartStreamingSync; UI thread. See ViewListingCompletion.
     TrackerConfig sessionCfg_;
@@ -439,6 +459,9 @@ class TicketSyncService {
     /// The query the current session sent: the config's `JqlQuery`, which callers set from the view's query before
     /// a sync. Latched in StartStreamingSync and copied into the session's stats; UI thread.
     std::string sessionQuery_;
+    /// Whether that query names a fixed list of issues. Latched in StartStreamingSync before the worker starts, which
+    /// reads it too.
+    smatchet::named_view::NamedView sessionNamedView_;
     /// False from a session's start until its ids were published as the pane's own set: a session that ended early
     /// leaves them unrecorded, so the next one on the same view does not forget them (#2987). UI thread.
     bool appliedIdsRecorded_ = true;

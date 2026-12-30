@@ -112,6 +112,16 @@ std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack) {
     return md_detail::HtmlToMarkdown(html, outFellBack);
 }
 
+bool IsRawHtml(const std::string& text) {
+    const std::size_t first = text.find_first_not_of(" \t\n\v\f\r");
+    return first != std::string::npos && text[first] == '<' && text.find("</", first) != std::string::npos;
+}
+
+std::string AsRawHtml(const std::string& html) {
+    const bool blank = html.find_first_not_of(" \t\n\v\f\r") == std::string::npos;
+    return blank || IsRawHtml(html) ? html : "<div>" + html + "</div>";
+}
+
 std::string RewriteMentionTokens(const std::string& md,
                                  const std::function<void(const std::string& plainName, const std::string& id,
                                                           char next, std::string& out)>& write) {

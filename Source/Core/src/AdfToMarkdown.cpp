@@ -4,6 +4,7 @@
 
 #include "MarkdownConvert.h"
 #include "MarkdownConvert_Internal.h"
+#include "MarkdownTableCellPure.h"
 
 #include "Logger.h"
 
@@ -42,6 +43,45 @@ const size_t kMaxHtmlOpenElements = 256;
 /// Most cells (rows x widest row) a table is padded out to. A larger table is written with each row
 /// at its own width, so no cell is lost and the output stays proportional to the input.
 const size_t kMaxPaddedTableCells = 16384;
+
+/// Most bytes of list indent written for one code block. A block that needs more is written without indent: it leaves
+/// its list item, but short lines in a deep list do not multiply the size of the document.
+const std::size_t kMaxCodeIndentBytes = 1024 * 1024;
+
+/// A code block as Markdown, each line at `indent` so it stays inside its list item. The fence is longer than
+/// every run of backticks in the code, so no line of the code can close it. A language that cannot stand after a
+/// backtick fence is left out.
+std::string FencedCodeMarkdown(const std::string& language, const std::string& code, int indent) {
+    std::size_t longestRun = 0;
+    std::size_t run = 0;
+    std::size_t lines = 1;
+    for (const char ch : code) {
+        run = ch == '`' ? run + 1 : 0;
+        longestRun = (std::max)(longestRun, run);
+        lines += ch == '\n' ? 1 : 0;
+    }
+    const std::string fence((std::max)(std::size_t{3}, longestRun + 1), '`');
+    const std::size_t indentSize = static_cast<std::size_t>((std::max)(0, indent));
+    const std::string margin(indentSize != 0 && lines > kMaxCodeIndentBytes / indentSize ? 0 : indentSize, ' ');
+    std::string out;
+    out.reserve(code.size() + 2 * fence.size() + language.size() + (lines + 2) * margin.size() + 8);
+    out += margin + fence;
+    if (language.find_first_of("`\r\n") == std::string::npos)
+        out += language;
+    out += '\n';
+    for (std::size_t pos = 0; pos < code.size();) {
+        const std::size_t newline = code.find('\n', pos);
+        const std::size_t end = newline == std::string::npos ? code.size() : newline;
+        if (end > pos) {
+            out += margin;
+            out.append(code, pos, end - pos);
+        }
+        out += '\n';
+        pos = end + 1;
+    }
+    out += margin + fence + "\n\n";
+    return out;
+}
 
 /// `cell` with every '|' escaped as "\|", in one pass.
 std::string EscapeTableCellPipes(const std::string& cell) {
@@ -167,7 +207,7 @@ void CollectInlineMarks(const json& node, std::vector<const char*>& openWrap, st
 // reads with that markup after it.
 class InlineMdOut {
   public:
-    explicit InlineMdOut(std::ostringstream& sink) : md(sink) {}
+    explicit InlineMdOut(std::ostringstream& sink, bool inTableCell = false) : md(sink), tableCell(inTableCell) {}
     void Text(const std::string& plain) { pending += plain; }
     std::ostringstream& Markup() {
         Flush();
@@ -191,15 +231,61 @@ class InlineMdOut {
             md << "\\!";
         }
     }
-    void Flush() {
-        if (!pending.empty()) {
-            WriteMdTextEscapingEntities(md, pending);
-            pending.clear();
+    /// Whether a link that shows its own address must be written as `[url](url)`. In text the bare address links
+    /// itself; in a table cell it can touch a break tag, and then md4c does not see where it starts or ends. Only for a
+    /// web address that is whole between brackets: a bare `mention:` or `javascript:` address is plain text, and must
+    /// not become a link here.
+    bool NeedsFullLink(const std::string& url) const {
+        int open = 0; // Markdown takes an address with balanced parentheses
+        for (const char ch : url) {
+            open += ch == '(' ? 1 : (ch == ')' ? -1 : 0);
+            if (open < 0 || open > 8)
+                return false;
         }
+        return open == 0 && tableCell && (url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0) &&
+               url.find_first_of(" \t\r\n[]<>\\|") == std::string::npos;
+    }
+    void Address(const std::string& url) {
+        if (NeedsFullLink(url)) {
+            EscapeTrailingBang();
+            Markup() << '[' << url << "](" << url << ')';
+        } else {
+            MarkupString(url);
+        }
+    }
+    void HardBreak() {
+        if (!tableCell) {
+            Markup() << "  \n";
+            return;
+        }
+        std::string end;
+        end.swap(pending);
+        std::string escaped = EscapedCellText(end);
+        MarkdownTableCell::AppendBreak(escaped, /*inParagraph=*/true);
+        md << escaped;
+    }
+    void Flush() {
+        if (pending.empty())
+            return;
+        if (tableCell)
+            md << EscapedCellText(pending);
+        else
+            WriteMdTextEscapingEntities(md, pending);
+        pending.clear();
     }
 
   private:
+    static std::string EscapedCellText(const std::string& text) {
+        std::string entities;
+        AppendMdTextEscapingEntities(entities, text);
+        std::string escaped;
+        escaped.reserve(entities.size() + 8);
+        MarkdownTableCell::AppendEscapingBreaks(escaped, entities);
+        return escaped;
+    }
+
     std::ostringstream& md;
+    bool tableCell; ///< one line of a pipe table: breaks are tags, and text that looks like one is escaped
     std::string pending;
 };
 
@@ -227,8 +313,10 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     // Autolink shortcut: when the visible text equals the link target, emit a bare URL
     // instead of [url](url). md4c's MD_FLAG_PERMISSIVEAUTOLINKS turns it back into a link
     // on save, so round-trip semantics are preserved with a cleaner editor surface.
-    const bool autolink = !href.empty() && text == href && !HasMdEntityReference(text);
+    const bool autolink = !href.empty() && text == href && !o.NeedsFullLink(href) && !HasMdEntityReference(text);
     const bool bracketed = !href.empty() && !autolink;
+    if (bracketed && openWrap.empty())
+        o.EscapeTrailingBang();
     if (bracketed || !openWrap.empty()) {
         std::ostringstream& md = o.Markup();
         for (const auto& w : openWrap)
@@ -246,7 +334,7 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     }
 }
 
-void EmitInlineHardBreak(const json&, InlineMdOut& o) { o.Markup() << "  \n"; }
+void EmitInlineHardBreak(const json&, InlineMdOut& o) { o.HardBreak(); }
 
 void EmitInlineEmoji(const json& node, InlineMdOut& o) {
     std::string name = StringField(AttrsOf(node), "shortName");
@@ -263,7 +351,7 @@ void EmitInlineCard(const json& node, InlineMdOut& o) {
     // The smart-card rendering is lost on save (becomes a regular hyperlink in ADF).
     const std::string url = StringField(AttrsOf(node), "url");
     if (!url.empty()) {
-        o.MarkupString(url);
+        o.Address(url);
     }
 }
 
@@ -398,68 +486,92 @@ void EmitInlineRun(const json& contentArr, std::ostringstream& out) {
     o.Flush();
 }
 
-// Flatten one inline run to a single line (GFM cells are single-line — collapse any newline).
+// One inline run as one line of a table cell: a hard break becomes `<br/>`, any other newline a space.
 static std::string MarkdownCellFlattenInline(const json& inlineArr) {
-    std::ostringstream o;
-    EmitInlineRun(inlineArr, o);
-    std::string t = o.str();
+    if (!inlineArr.is_array())
+        return std::string();
+    std::ostringstream out;
+    InlineMdOut o(out, /*inTableCell=*/true);
+    for (const auto& child : inlineArr)
+        EmitInlineText(child, o);
+    o.Flush();
+    std::string t = out.str();
     std::replace_if(t.begin(), t.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
     return t;
 }
 
-// BACKLOG B5: a GFM table cell is single-line and holds no block content, so ADF cell blocks
-// must be flattened. The prior version emitted only first-level paragraphs — silently dropping
-// lists and running multiple paragraphs together. Instead, collect each block's inline text and
-// join blocks with an HTML `<br>` (the GFM-safe in-cell line break), and represent list items
-// with a marker, so multiple paragraphs and lists survive the ADF→Markdown conversion instead
-// of being merged or dropped. Deeper fidelity (code blocks, nested lists/tables inside a cell)
-// remains tracked in RICH_TEXT_EDITING_V2; until then those block types are reported in
-// `dropped`, so callers (the editor's save gate, the comment mapper's fallback) see the loss.
-static std::string MarkdownCellPlainInner(const json& cell, std::vector<std::string>& dropped) {
-    std::vector<std::string> segments;
-    if (cell.contains("content") && cell["content"].is_array()) {
-        for (const auto& blk : cell["content"]) {
-            const std::string bt = StringField(blk, "type");
-            if (bt == "paragraph") {
-                std::string t = MarkdownCellFlattenInline(ContentOf(blk));
-                if (!t.empty())
-                    segments.push_back(std::move(t));
-            } else if (bt == "bulletList" || bt == "orderedList") {
-                const bool ordered = (bt == "orderedList");
-                int order = ordered ? IntAttr(blk, "order", 1) : 1;
-                if (blk.contains("content") && blk["content"].is_array()) {
-                    for (const auto& li : blk["content"]) {
-                        if (StringField(li, "type") != "listItem")
-                            continue;
-                        std::ostringstream lo;
-                        if (li.contains("content") && li["content"].is_array()) {
-                            for (const auto& lblk : li["content"]) {
-                                const std::string lt = StringField(lblk, "type");
-                                if (lt == "paragraph")
-                                    EmitInlineRun(ContentOf(lblk), lo);
-                                else
-                                    dropped.push_back(lt.empty() ? std::string("<unknown>") : lt);
-                            }
-                        }
-                        std::string t = lo.str();
-                        std::replace_if(t.begin(), t.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
-                        if (!t.empty())
-                            segments.push_back((ordered ? std::to_string(order) + ". " : "- ") + t);
-                        if (ordered)
-                            ++order;
-                    }
-                }
-            } else {
-                // codeBlock, nested table, mediaSingle, ...: not representable in a GFM cell (B5).
-                dropped.push_back(bt.empty() ? std::string("<unknown>") : bt);
-            }
+// The inline text of one list item in a table cell. Its paragraphs are kept apart with `<br/>`: a paragraph break
+// would end the item. Every other block is reported in `dropped`.
+static std::string MarkdownCellListItem(const json& item, std::vector<std::string>& dropped) {
+    std::string text;
+    const json& blocks = ContentOf(item);
+    if (!blocks.is_array())
+        return text;
+    for (const auto& block : blocks) {
+        const std::string type = StringField(block, "type");
+        if (type != "paragraph") {
+            dropped.push_back(type.empty() ? std::string("<unknown>") : type);
+            continue;
         }
+        const std::string paragraph = MarkdownCellFlattenInline(ContentOf(block));
+        if (paragraph.empty())
+            continue;
+        if (!text.empty())
+            MarkdownTableCell::AppendBreak(text, /*inParagraph=*/true);
+        text += paragraph;
     }
+    return text;
+}
+
+// A paragraph that starts like a list item ("- ", "1. ") gets a backslash in its marker, so it stays a paragraph.
+static void EscapeCellListMarker(std::string& paragraph) {
+    // md4c drops the blanks a cell starts with, so a marker after them counts too.
+    const std::size_t start = (std::min)(paragraph.find_first_not_of(' '), paragraph.size());
+    const CellListMarker marker = MatchCellListMarker(paragraph.data() + start, paragraph.size() - start);
+    if (marker.Length != 0)
+        paragraph.insert(start + marker.Length - 2, 1, '\\');
+}
+
+// The content of a table cell as one line: each paragraph and each list item ("- " or "1. ") is a segment, joined
+// with `<br>` (MarkdownTableCell). MarkdownToAdf builds the same paragraphs and lists from it again. A block that
+// one line cannot hold (code block, nested table, ...) is reported in `dropped`, so callers (the editor's save
+// gate, the comment mapper's fallback) see the loss.
+static std::string MarkdownCellPlainInner(const json& cell, std::vector<std::string>& dropped) {
     std::string joined;
-    for (size_t i = 0; i < segments.size(); ++i) {
-        if (i != 0)
-            joined += "<br>";
-        joined += segments[i];
+    const auto addSegment = [&joined](const std::string& segment) {
+        if (!joined.empty())
+            MarkdownTableCell::AppendBreak(joined, /*inParagraph=*/false);
+        joined += segment;
+    };
+    const json& blocks = ContentOf(cell);
+    if (!blocks.is_array())
+        return joined;
+    for (const auto& block : blocks) {
+        const std::string type = StringField(block, "type");
+        if (type == "paragraph") {
+            std::string text = MarkdownCellFlattenInline(ContentOf(block));
+            EscapeCellListMarker(text);
+            if (!text.empty())
+                addSegment(text);
+            continue;
+        }
+        const bool ordered = type == "orderedList";
+        if (!ordered && type != "bulletList") {
+            dropped.push_back(type.empty() ? std::string("<unknown>") : type);
+            continue;
+        }
+        int order = ordered ? IntAttr(block, "order", 1) : 1;
+        const json& items = ContentOf(block);
+        if (!items.is_array())
+            continue;
+        for (const auto& item : items) {
+            if (StringField(item, "type") != "listItem")
+                continue;
+            const std::string text = MarkdownCellListItem(item, dropped);
+            if (!text.empty())
+                addSegment((ordered ? std::to_string(order) + ". " : "- ") + text);
+            ++order;
+        }
     }
     return joined;
 }
@@ -546,51 +658,64 @@ void EmitAdfOrderedList(const json& node, AdfWalkState& s) {
         s.out << "\n";
 }
 
-// Emit the list-item marker ("1. ", "- ", or their task-list variants).
-void EmitListItemMarker(AdfWalkState& s, bool taskItem, bool taskDone) {
+// Emit the list-item marker ("1. ", "- ", or their task-list variants). Returns the marker's width: how much further
+// the rest of the item is indented. With less, Markdown reads it as text after the list.
+int EmitListItemMarker(AdfWalkState& s, bool taskItem, bool taskDone) {
     const char marker = s.listMarkerStack.empty() ? '-' : s.listMarkerStack.back();
     if (marker == '1') {
         ++s.orderedCounters.back();
-        s.out << s.orderedCounters.back();
+        const std::string number = std::to_string(s.orderedCounters.back());
+        s.out << number;
         if (taskItem) {
             s.out << (taskDone ? ". [x] " : ". [ ] ");
         } else {
             s.out << ". ";
         }
-    } else {
-        if (taskItem) {
-            s.out << (taskDone ? "- [x] " : "- [ ] ");
-        } else {
-            s.out << "- ";
-        }
+        return static_cast<int>(number.size()) + 2;
     }
+    if (taskItem) {
+        s.out << (taskDone ? "- [x] " : "- [ ] ");
+    } else {
+        s.out << "- ";
+    }
+    return 2;
 }
 
 // Render listItem children inline-style: the first paragraph stays on the marker
-// line, subsequent blocks indent.
-void EmitListItemChildren(const json& node, AdfWalkState& s, bool taskItem) {
+// line, subsequent blocks indent by `contentOffset`.
+void EmitListItemChildren(const json& node, AdfWalkState& s, bool taskItem, int contentOffset) {
     if (!node.contains("content") || !node["content"].is_array()) {
         s.out << "\n";
         return;
     }
     const auto& children = node["content"];
     bool first = true;
+    bool textOpen = false; // the last line would go on into a paragraph written right after it
     const int prevIndent = s.listIndent;
     for (const auto& c : children) {
         const std::string ct = c.is_object() ? StringField(c, "type") : std::string();
         if (first && ct == "paragraph") {
+            std::ostringstream text;
             if (taskItem) {
-                EmitParagraphInlineSkipTaskPrefix(ContentOf(c), s.out);
+                EmitParagraphInlineSkipTaskPrefix(ContentOf(c), text);
             } else {
-                EmitInlineRun(ContentOf(c), s.out);
+                EmitInlineRun(ContentOf(c), text);
             }
-            s.out << "\n";
+            const std::string line = text.str();
+            textOpen = line.find_first_not_of(" \t\r\n") != std::string::npos; // blank: the next block starts the item
+            s.out << line << "\n";
             first = false;
         } else {
-            s.listIndent = (std::min)(prevIndent + 2, kMaxListIndentSpaces);
+            // A block that comes first starts on its own line: after the marker its indent would count twice. A list
+            // that does not start at 1 needs a blank line after text, or Markdown reads it as more of the text.
+            const bool needsBlankLine = ct == "paragraph" || (ct == "orderedList" && IntAttr(c, "order", 1) != 1);
+            if (first || (textOpen && needsBlankLine))
+                s.out << "\n";
+            s.listIndent = (std::min)(prevIndent + contentOffset, kMaxListIndentSpaces);
             EmitAdfBlock(c, s);
             s.listIndent = prevIndent;
             first = false;
+            textOpen = ct == "bulletList" || ct == "orderedList";
         }
     }
     if (first) {
@@ -609,8 +734,8 @@ void EmitAdfListItem(const json& node, AdfWalkState& s) {
             taskItem = MatchStoredTaskPrefix(ContentOf(fc), &taskDone);
         }
     }
-    EmitListItemMarker(s, taskItem, taskDone);
-    EmitListItemChildren(node, s, taskItem);
+    const int contentOffset = EmitListItemMarker(s, taskItem, taskDone);
+    EmitListItemChildren(node, s, taskItem, contentOffset);
 }
 
 void EmitAdfMediaSingle(const json& node, AdfWalkState& s) {
@@ -630,29 +755,15 @@ void EmitAdfMediaSingle(const json& node, AdfWalkState& s) {
 void EmitAdfTable(const json& node, AdfWalkState& s) { EmitMarkdownTable(node, s); }
 
 void EmitAdfCodeBlock(const json& node, AdfWalkState& s) {
-    const std::string lang = StringField(AttrsOf(node), "language");
-    AppendIndent(s.out, s.listIndent);
-    s.out << "```" << lang << "\n";
-    // Track the last char emitted for THIS block instead of copying the whole accumulated buffer
-    // (s.out.str()) on every code block — the copy made conversion O(blocks × total-output). The
-    // opening fence just wrote '\n', so the content is newline-terminated unless a text node ends
-    // otherwise; each non-empty text node updates lastCh.
-    char lastCh = '\n';
-    if (node.contains("content") && node["content"].is_array()) {
-        for (const auto& c : node["content"]) {
-            if (c.is_object() && StringField(c, "type") == "text") {
-                const std::string text = StringField(c, "text");
-                if (!text.empty()) {
-                    s.out << text;
-                    lastCh = text.back();
-                }
-            }
+    std::string code;
+    const json& content = ContentOf(node);
+    if (content.is_array()) {
+        for (const auto& c : content) {
+            if (StringField(c, "type") == "text")
+                code += StringField(c, "text");
         }
     }
-    if (lastCh != '\n')
-        s.out << '\n';
-    AppendIndent(s.out, s.listIndent);
-    s.out << "```\n\n";
+    s.out << FencedCodeMarkdown(StringField(AttrsOf(node), "language"), code, s.listIndent);
 }
 
 void EmitAdfBlockquote(const json& node, AdfWalkState& s) {
@@ -784,7 +895,28 @@ struct HtmlTagToken {
     std::string href;          // populated for <a> opens
     std::string src;           // <img>
     std::string alt;           // <img>
+    std::string language;      // <pre> / <code>: from class="language-..."
+    int start = 1;             // <ol>
 };
+
+// The language of a `class` attribute value, as MarkdownToHtml and Plane write it ("language-cpp"), or "".
+std::string LanguageOfHtmlClass(const std::string& classes) {
+    static const std::string kPrefix = "language-";
+    std::istringstream words(classes);
+    std::string word;
+    while (words >> word) {
+        if (word.compare(0, kPrefix.size(), kPrefix) == 0)
+            return word.substr(kPrefix.size());
+    }
+    return std::string();
+}
+
+// The `start` of an <ol>, or 1 when it is not a number Markdown can write (at most 9 digits).
+int HtmlListStart(const std::string& value) {
+    if (value.empty() || value.size() > 9 || value.find_first_not_of("0123456789") != std::string::npos)
+        return 1;
+    return std::stoi(value);
+}
 
 // Consume one whitespace-delimited tag-name run (alnum + '-'), lowercased.
 // Advances `pos` past the run and returns the collected name.
@@ -839,7 +971,7 @@ bool ParseHtmlBangOrPi(const std::string& html, size_t& pos, HtmlTagToken& outTo
 }
 
 // Apply one parsed attribute to the token, decoding entities for the subset we
-// care about: anchor href, plus image src and alt.
+// care about: anchor href, image src and alt, code language and list start.
 void ApplyHtmlAttribute(const std::string& attrName, const std::string& attrValue, HtmlTagToken& outTok) {
     if (attrName == "href" && outTok.name == "a") {
         outTok.href = DecodeHtmlEntities(attrValue);
@@ -849,6 +981,12 @@ void ApplyHtmlAttribute(const std::string& attrName, const std::string& attrValu
     }
     if (attrName == "alt" && outTok.name == "img") {
         outTok.alt = DecodeHtmlEntities(attrValue);
+    }
+    if (attrName == "class" && (outTok.name == "code" || outTok.name == "pre")) {
+        outTok.language = LanguageOfHtmlClass(DecodeHtmlEntities(attrValue));
+    }
+    if (attrName == "start" && outTok.name == "ol") {
+        outTok.start = HtmlListStart(attrValue);
     }
 }
 
@@ -914,8 +1052,8 @@ bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, bo
 // One open element on the parse stack.
 struct HtmlMdFrame {
     std::string tag;
-    int olCounter = 0; // <ol> running index; reused on <a> frames as a 1-based linkHrefs index.
-    int listIndent = 0;
+    int olCounter = 0;  // <ol> running index; reused on <a> frames as a 1-based linkHrefs index.
+    int listIndent = 0; // ul / ol: where its markers start; li: where the text after its marker starts
 };
 
 // All mutable state the tag handlers share. The former in-function lambdas
@@ -932,6 +1070,11 @@ struct HtmlMdCtx {
     std::vector<std::string> linkHrefs;
     std::vector<std::vector<std::string>> tableRows;
     std::string cellAcc;
+    std::size_t itemTextStart = 0; ///< size of the sink right after the last item's marker; 0 = no item yet
+    std::size_t cellBreakEnd = 0;  ///< size of cellAcc when it was last seen to end in a paragraph break; 0 = never
+    // The text and the language of the open <pre>.
+    std::string preAcc;
+    std::string preLanguage;
     int tableNest = 0;
     bool fellBack = false;
     // Decoded text not yet written to the current sink. It is held until the next markup so a run split
@@ -954,11 +1097,69 @@ struct HtmlMdCtx {
         if (pendingText.empty())
             return;
         std::string& sink = *outPtrStack.back();
-        if (pendingVerbatim)
+        if (pendingVerbatim) {
             sink += pendingText;
-        else
+        } else if (inCell()) {
+            std::string escaped;
+            AppendMdTextEscapingEntities(escaped, pendingText);
+            MarkdownTableCell::AppendEscapingBreaks(sink, escaped);
+        } else {
             AppendMdTextEscapingEntities(sink, pendingText);
+        }
         pendingText.clear();
+    }
+
+    bool inCell() const { return outPtrStack.back() == &cellAcc; }
+    bool inPre() const { return outPtrStack.back() == &preAcc; }
+
+    // Where the text of the innermost open list item starts, 0 outside a list.
+    int itemIndent() const {
+        const auto it = std::find_if(stack.rbegin(), stack.rend(), [](const HtmlMdFrame& f) { return f.tag == "li"; });
+        return it != stack.rend() ? it->listIndent : 0;
+    }
+
+    // Where the markers of a list opened now start: inside the open item, or, for a list placed right inside another
+    // list, inside that list's last item, as browsers show it.
+    int nestedListIndent() const {
+        const auto it = std::find_if(stack.rbegin(), stack.rend(), [](const HtmlMdFrame& f) {
+            return f.tag == "li" || f.tag == "ul" || f.tag == "ol";
+        });
+        if (it == stack.rend())
+            return 0;
+        if (it->tag == "li")
+            return it->listIndent;
+        const std::size_t marker =
+            it->tag == "ol" ? std::to_string((std::max)(it->olCounter, 1)).size() + 2 : std::size_t{2};
+        return (std::min)(it->listIndent + static_cast<int>(marker), kMaxListIndentSpaces);
+    }
+
+    // Whether nothing but a few blanks follows the marker of the last item in `sink`. Longer blanks are not read: many
+    // tags after a long run of them would each read it again.
+    bool atItemStart(const std::string& sink) const {
+        const std::size_t kMostBlanks = 8;
+        return itemTextStart != 0 && sink.size() >= itemTextStart && sink.size() - itemTextStart <= kMostBlanks &&
+               sink.find_first_not_of(" \t\r\n", itemTextStart) == std::string::npos;
+    }
+
+    // Before a block: on a new line inside a list item, indent it to stay in the item.
+    void indentBlockInItem() {
+        std::string& sink = tail();
+        const int indent = itemIndent();
+        if (indent > 0 && (sink.empty() || sink.back() == '\n'))
+            sink.append(static_cast<std::size_t>(indent), ' ');
+    }
+
+    // Ends the paragraph in the open cell, unless it has no text yet.
+    void endCellParagraph() {
+        std::string& sink = tail();
+        while (!sink.empty() && std::isspace(static_cast<unsigned char>(sink.back())))
+            sink.pop_back();
+        // Looking for the break reads every backslash before it, so an unchanged cell is not looked at again.
+        if (sink.empty() || sink.size() == cellBreakEnd)
+            return;
+        if (!MarkdownTableCell::EndsWithParagraphBreak(sink))
+            MarkdownTableCell::AppendBreak(sink, /*inParagraph=*/false);
+        cellBreakEnd = sink.size();
     }
 
     // The current sink, for markup: pending text is written first.
@@ -978,6 +1179,7 @@ struct HtmlMdCtx {
             if (!tref.empty()) {
                 out << tref;
                 tref.clear();
+                itemTextStart = 0; // a position in the text just written out
             }
             if (addBlankLine)
                 out << "\n\n";
@@ -1034,11 +1236,16 @@ void HtmlOpenTr(HtmlMdCtx& c, const HtmlTagToken&) {
 void HtmlOpenCell(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.flushText();
     c.cellAcc.clear();
+    c.cellBreakEnd = 0;
     c.outPtrStack.push_back(&c.cellAcc);
     c.stack.push_back({tok.name, 0, 0}); // td / th
 }
 
 void HtmlOpenBlock(HtmlMdCtx& c, const HtmlTagToken& tok) {
+    if (c.inCell())
+        c.endCellParagraph(); // what came before this block
+    else
+        c.indentBlockInItem();
     c.stack.push_back({tok.name, 0, 0}); // p / div
 }
 
@@ -1051,45 +1258,44 @@ void HtmlOpenHeading(HtmlMdCtx& c, const HtmlTagToken& tok) {
 }
 
 void HtmlOpenList(HtmlMdCtx& c, const HtmlTagToken& tok) {
-    HtmlMdFrame f{tok.name, 0, 0}; // ul / ol
-    if (!c.stack.empty())
-        f.listIndent = (std::min)(c.stack.back().listIndent + 2, kMaxListIndentSpaces);
-    c.stack.push_back(f);
-    c.tail() += "\n";
+    c.stack.push_back({tok.name, tok.start - 1, c.nestedListIndent()}); // ul / ol
+    // A list that does not start at 1 needs a blank line after text, or Markdown reads it as more of the text. Right
+    // after an item's marker it must not have one: the blank line would end the item.
+    std::string& sink = c.tail();
+    const bool afterText = tok.name == "ol" && tok.start != 1 && !c.atItemStart(sink);
+    sink += afterText ? "\n\n" : "\n";
 }
 
 void HtmlOpenLi(HtmlMdCtx& c, const HtmlTagToken&) {
-    HtmlMdFrame f{"li", 0, 0};
-    if (!c.stack.empty())
-        f.listIndent = c.stack.back().listIndent;
-    c.stack.push_back(f);
-    for (int i = 0; i < f.listIndent; ++i)
-        c.tail() += ' ';
-    bool ordered = false;
-    for (auto it = c.stack.rbegin() + 1; it != c.stack.rend(); ++it) {
-        if (it->tag == "ol") {
-            ++it->olCounter;
-            c.tail() += std::to_string(it->olCounter) + ". ";
-            ordered = true;
-            break;
-        }
-        if (it->tag == "ul") {
-            c.tail() += "- ";
-            break;
-        }
+    const auto list = std::find_if(c.stack.rbegin(), c.stack.rend(),
+                                   [](const HtmlMdFrame& f) { return f.tag == "ol" || f.tag == "ul"; });
+    int indent = 0;
+    std::string marker = "- ";
+    if (list != c.stack.rend()) {
+        indent = list->listIndent;
+        if (list->tag == "ol")
+            marker = std::to_string(++list->olCounter) + ". ";
     }
-    if (!ordered && c.stack.size() == 1)
-        c.tail() += "- ";
+    std::string& sink = c.tail();
+    sink.append(static_cast<std::size_t>(indent), ' ');
+    sink += marker;
+    c.itemTextStart = sink.size();
+    c.stack.push_back({"li", 0, (std::min)(indent + static_cast<int>(marker.size()), kMaxListIndentSpaces)});
 }
 
 void HtmlOpenBlockquote(HtmlMdCtx& c, const HtmlTagToken&) {
+    c.indentBlockInItem();
     c.stack.push_back({"blockquote", 0, 0});
     c.tail() += "> ";
 }
 
-void HtmlOpenPre(HtmlMdCtx& c, const HtmlTagToken&) {
+// The code is collected first: how long its fence must be depends on it.
+void HtmlOpenPre(HtmlMdCtx& c, const HtmlTagToken& tok) {
+    c.flushText();
     c.stack.push_back({"pre", 0, 0});
-    c.tail() += "\n```\n";
+    c.preAcc.clear();
+    c.preLanguage = tok.language;
+    c.outPtrStack.push_back(&c.preAcc);
 }
 
 // <u> emits nothing, so it leaves the pending text run open.
@@ -1115,7 +1321,12 @@ void HtmlOpenSpan(HtmlMdCtx& c, const HtmlTagToken&) { c.stack.push_back({"span"
 
 // Void-tag handlers (br / hr / img).
 
-void HtmlVoidBr(HtmlMdCtx& c, const HtmlTagToken&) { c.tail() += "  \n"; }
+void HtmlVoidBr(HtmlMdCtx& c, const HtmlTagToken&) {
+    if (c.inCell())
+        MarkdownTableCell::AppendBreak(c.tail(), /*inParagraph=*/true);
+    else
+        c.tail() += "  \n";
+}
 
 void HtmlVoidHr(HtmlMdCtx& c, const HtmlTagToken&) { c.tail() += "\n---\n\n"; }
 
@@ -1155,8 +1366,13 @@ std::string HtmlCloseGenericPop(HtmlMdCtx& c, const std::string& t) {
 void HtmlCloseCell(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.flushText();
     if (c.outPtrStack.size() > 1 && c.outPtrStack.back() == &c.cellAcc) {
+        c.endCellParagraph();
         std::string finished = std::move(c.cellAcc);
         c.cellAcc.clear();
+        if (MarkdownTableCell::EndsWithParagraphBreak(finished))
+            finished.resize(finished.size() - 4); // it only ends the last paragraph
+        std::replace_if(finished.begin(), finished.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+        finished.erase(0, finished.find_first_not_of(' '));
         c.outPtrStack.pop_back();
         if (!c.tableRows.empty()) {
             c.tableRows.back().push_back(std::move(finished));
@@ -1175,7 +1391,10 @@ void HtmlCloseTable(HtmlMdCtx& c, const HtmlTagToken&) {
 
 void HtmlCloseBlock(HtmlMdCtx& c, const HtmlTagToken& tok) {
     HtmlCloseGenericPop(c, tok.name); // p / div / h1-h6 / blockquote all emit "\n\n"
-    c.tail() += "\n\n";
+    if (c.inCell())
+        c.endCellParagraph();
+    else
+        c.tail() += "\n\n";
 }
 
 void HtmlCloseLi(HtmlMdCtx& c, const HtmlTagToken&) {
@@ -1189,8 +1408,36 @@ void HtmlCloseList(HtmlMdCtx& c, const HtmlTagToken& tok) {
 }
 
 void HtmlClosePre(HtmlMdCtx& c, const HtmlTagToken&) {
+    c.flushText();
     HtmlCloseGenericPop(c, "pre");
-    c.tail() += "\n```\n\n";
+    if (!c.inPre())
+        return; // a </pre> without its <pre>
+    c.outPtrStack.pop_back();
+    const int indent = c.itemIndent();
+    std::string& sink = c.tail();
+    sink += '\n';
+    sink += FencedCodeMarkdown(c.preLanguage, c.preAcc, indent);
+    c.preAcc.clear();
+}
+
+// A tag inside <pre>. A code block holds plain text only, so nothing is written for the marks and wrappers that carry
+// no text of their own; anything else is content Markdown cannot keep there.
+void HtmlTagInsidePre(HtmlMdCtx& c, const HtmlTagToken& tok) {
+    static const std::unordered_set<std::string> kPlain = {"code", "span", "strong", "b", "em", "i", "s", "del", "u"};
+    if (tok.name == "br") {
+        c.tail() += '\n';
+    } else if (tok.name == "code" && !tok.isClose && !tok.language.empty()) {
+        c.preLanguage = tok.language;
+    } else if (kPlain.count(tok.name) == 0) {
+        c.fellBack = true;
+    }
+}
+
+// The blocks one line of a pipe table cannot hold: the caller keeps the HTML instead.
+bool HtmlBlockTooBigForCell(const std::string& tag) {
+    static const std::unordered_set<std::string> kBlocks = {"ul", "ol", "li", "pre", "blockquote", "hr",
+                                                            "h1", "h2", "h3", "h4",  "h5",         "h6"};
+    return kBlocks.count(tag) != 0;
 }
 
 void HtmlCloseInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
@@ -1264,15 +1511,33 @@ const std::unordered_map<std::string, HtmlTagHandler>& HtmlCloseHandlers() {
     return m;
 }
 
-// Collapse runs of 3+ newlines down to 2 (paragraph break).
+// The length of the backtick fence that starts the line at `pos` (after its indent), or 0.
+size_t BacktickFenceLength(const std::string& text, size_t pos) {
+    const size_t start = text.find_first_not_of(' ', pos);
+    if (start == std::string::npos || text[start] != '`')
+        return 0;
+    const size_t end = (std::min)(text.find_first_not_of('`', start), text.size());
+    return end - start >= 3 ? end - start : 0;
+}
+
+// Collapse runs of 3+ newlines down to 2 (paragraph break), except inside a fenced code block.
 std::string HtmlCollapseNewlines(const std::string& result) {
     std::string collapsed;
     collapsed.reserve(result.size());
     int newlineRun = 0;
-    for (char ch : result) {
+    size_t openFence = 0;
+    for (size_t i = 0; i < result.size(); ++i) {
+        const char ch = result[i];
+        if (ch != '\n' && (i == 0 || result[i - 1] == '\n')) {
+            const size_t fence = BacktickFenceLength(result, i);
+            if (openFence == 0)
+                openFence = fence;
+            else if (fence >= openFence)
+                openFence = 0; // the code has no run as long as its fence
+        }
         if (ch == '\n') {
             ++newlineRun;
-            if (newlineRun <= 2)
+            if (newlineRun <= 2 || openFence != 0)
                 collapsed += ch;
         } else {
             newlineRun = 0;
@@ -1313,6 +1578,13 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack) {
             c.fellBack = true;
             continue;
         }
+
+        if (c.inPre() && !(tok.isClose && tok.name == "pre")) {
+            HtmlTagInsidePre(c, tok);
+            continue;
+        }
+        if (c.inCell() && HtmlBlockTooBigForCell(tok.name))
+            c.fellBack = true;
 
         if (tok.isClose) {
             const auto it = closeHandlers.find(tok.name);

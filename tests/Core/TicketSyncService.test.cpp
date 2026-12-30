@@ -4093,6 +4093,35 @@ TEST_CASE("TicketSyncService: a sync queued before the recreate is replayed once
     CHECK(rig.fake->FetchIssuesCallCount() == 1);
 }
 
+TEST_CASE("TicketSyncService: a sync without a config takes the query of a view that names its issues (#3518)") {
+    // The settings file may still hold the query of the view shown before.
+    smatchet_tests::TestEnvGuard env;
+    FakeTicketSyncDeps deps;
+    TrackerConfig onDisk;
+    onDisk.TrackerType = "GitHub";
+    onDisk.JqlQuery = "is:open";
+    ConfigManager::Save(onDisk);
+    ViewDefinition view;
+    view.Id = "shown";
+    view.Name = "Shown";
+    view.Jql = "key in (\"acme/app#7\") AND place = \"github.com/acme/app\"";
+    std::string expected = view.Jql;
+    SUBCASE("such a view") {}
+    SUBCASE("an ordinary view: the settings count, as before") {
+        view.Jql = "is:closed";
+        expected = "is:open";
+    }
+    ViewsStore views;
+    views.Views.push_back(view);
+    views.ActiveViewId = view.Id;
+
+    TicketSyncService svc(deps);
+    svc.SyncWithBackend(nullptr, &views);
+    REQUIRE(deps.AskedViews.size() == 1u);
+    CHECK(deps.AskedViews.front().Jql == expected);
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
 TEST_CASE("TicketSyncService::SyncWithBackend without a config reads it on a worker, not on the calling thread") {
     // The recreate's follow-up and sync.full pass no config: parsing the file on the UI thread cost a frame.
     smatchet_tests::TestEnvGuard env;

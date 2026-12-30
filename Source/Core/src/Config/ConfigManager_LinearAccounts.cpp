@@ -22,12 +22,11 @@
 
 namespace {
 
+using smatchet::linear_account::kMaxTextBytes;
 using smatchet::linear_account::LinearAccount;
 
 const char* const kAccountsKey = "linear_accounts";
 const char* const kReadOlderRowsKey = "read_older_rows";
-// A longer name or address is not one Linear gives: it is left out, and the account stays usable.
-constexpr std::size_t kMaxTextBytes = 256;
 
 // The members of an entry in the file.
 struct Field {
@@ -141,7 +140,8 @@ void StartRunFor(IdentifiedThisRun& run, const std::string& path) {
 }
 
 bool SameEntry(const LinearAccount& a, const LinearAccount& b) {
-    return a.KeyHash == b.KeyHash && a.Host == b.Host && a.WorkspaceHash == b.WorkspaceHash && a.UserHash == b.UserHash;
+    return SameKey(a, b) && a.WorkspaceHash == b.WorkspaceHash && a.UserHash == b.UserHash &&
+           a.WorkspaceUrlName == b.WorkspaceUrlName;
 }
 
 // The accounts a file gives, or the first list for a file without one. A stored key that cannot be read gives an empty

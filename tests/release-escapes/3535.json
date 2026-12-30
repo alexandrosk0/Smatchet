@@ -9,5 +9,8 @@
   "root_cause": "not established",
   "gate": "R5",
   "gate_existed": false,
-  "reason": "Read by the session that seeded this ledger as not an escape: by the Issue's own words the defect is in develop and 0.7.0 does not have it; the version is named as the build it was compared with. Setting the state not-an-escape is a person's decision; until then this record is owed. If the defect ships, it owes a test of the saved column width after a panel resize."
+  "reason": "Read by the session that seeded this ledger as not an escape: by the Issue's own words the defect is in develop and 0.7.0 does not have it; the version is named as the build it was compared with. Fixed in develop by #3542, with the test JiraDeterministic/GridSqueeze_KeepsTheKeyColumnWidth in tests/ui/grid_header_drag.test.cpp. Setting the state not-an-escape is a person's decision; until then this record is owed.",
+  "fixed_by": [
+    3542
+  ]
 }

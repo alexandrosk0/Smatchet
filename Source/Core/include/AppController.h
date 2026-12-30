@@ -180,8 +180,9 @@ struct TransitionsLookup;
 struct TransitionsQuery;
 namespace smatchet {
 namespace sync {
+class PaneRowRule;
 class PendingCreateHold;
-}
+} // namespace sync
 } // namespace smatchet
 
 namespace smatchet {
@@ -1609,6 +1610,9 @@ class AppController : public IAppThreading,
     /// modal tells a Transport failure (keep the saved thread, probe connectivity) from a
     /// permanent one. A missing backend / collaboration support is InvalidRequest. Worker-safe.
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const std::string& issueKey);
+    /// The same from `target`'s tracker, whichever pane is focused by the time the worker asks. Worker-safe.
+    Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const PendingActionTarget& target,
+                                                                                   const std::string& issueKey);
 
     /// issue-comments fix (#1291, extended) — push a freshly-fetched comment thread into the
     /// cached ticket: the numeric `comments` count AND the flattened `comment` tooltip blob
@@ -1623,6 +1627,10 @@ class AppController : public IAppThreading,
     /// `afterOwnPost`: the thread was read again because the user posted to it, so a sync or change check answered
     /// before the post does not take the comment away again.
     void UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
+                                        const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
+    /// The same for the ticket in `target`'s pane; nothing is changed once that pane closed or switched tracker, or
+    /// while the settings name another Linear user than its rows are of.
+    void UpdateCachedCommentsFromThread(const PendingActionTarget& target, const std::string& issueId,
                                         const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
@@ -1967,13 +1975,13 @@ class AppController : public IAppThreading,
     /// capture + check + apply on the SAME context. Worker-safe: a reference latched before
     /// retirement stays valid via the retiredContexts_ husk graveyard (until ~AppController).
     /// The full-table cache read runs OUTSIDE the mutex; only the re-check + swap-in lock it.
-    /// `admitId` (empty = none) is a ticket id that must survive the pane-scoping filter even
+    /// `savedId` (empty = none) is a ticket id that must survive the pane-scoping filter even
     /// though this pane's last recorded sync set predates it — the row UpdateTicket just saved.
     /// `rostersBeforeRead` (null = not asked) is the pane's `syncRostersRecorded_` from before the call: the rows of a
     /// sync that runs meanwhile then win over the saved copies, every other row on screen stays too, and when a sync
     /// ended since, nothing is changed and false is returned, for the caller to read again. True in every other case.
     bool RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                      const std::string& admitId = std::string(),
+                                      const std::string& savedId = std::string(),
                                       const std::uint64_t* rostersBeforeRead = nullptr);
     /// CreateIssueAsync / CreateOrQueueIssueAsync body; `queueOnNetworkFailure` selects the latter.
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
@@ -2005,10 +2013,18 @@ class AppController : public IAppThreading,
     /// include the ids it held then (#2980); an EMPTY set with no `admitId` reads nothing (issue #2063); no recorded
     /// set reads what the other panes of the site hold plus `shownWithoutSet`, and the whole namespace only when no
     /// pane has a set (a cold start). Throws what the cache throws.
+    /// For a view that names its issues (`rule`) it reads those and nothing else, whatever is recorded.
     PaneRosterReadResult
     ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey, const std::string& paneId,
-                             const std::string& admitId,
+                             const std::string& admitId, const smatchet::sync::PaneRowRule& rule,
                              const std::vector<std::string>& shownWithoutSet = std::vector<std::string>()) const;
+    /// UI thread: from here on `ctx` shows only rows that pass the rule of the view in `cfg`. When that view or the one
+    /// before names its issues, the rows that do not belong leave at once and the saved ones are read on a worker.
+    void applyAskedView_(GridLiveContext& ctx, const TrackerConfig& cfg);
+    /// The rule for reading cached rows into `ctx`, never null. Before the first sync request it is that of the pane's
+    /// saved view, read from the config files; the UI thread does not read them and gets the rule that passes every
+    /// row.
+    std::shared_ptr<const smatchet::sync::PaneRowRule> paneRowRule_(const GridLiveContext& ctx) const;
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
     /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
     /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the
@@ -2228,7 +2244,8 @@ class AppController : public IAppThreading,
     /// Kick a sync on ONE pane's context with its own (config, views) pair — the per-pane
     /// twin of SyncWithBackend (which targets the focused context).
     void SyncPaneWithBackend(const std::string& paneId, const TrackerConfig* configOverride,
-                             const ViewsStore* viewsOverride);
+                             const ViewsStore* viewsOverride,
+                             smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
     /// Once per frame (replaces the bare TickStreamingApply call): drain every live
     /// context's streaming applies under one shared deadline (rotating start order so a
     /// busy early context cannot systematically starve later ones), then retire contexts
@@ -2709,6 +2726,12 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched backend (null is refused).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOnBackend_(const std::shared_ptr<ITrackerBackend>& backend, const char* what,
+                                const std::string& subject,
+                                const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
     template <typename T>
     Result<T, TrackerError>
