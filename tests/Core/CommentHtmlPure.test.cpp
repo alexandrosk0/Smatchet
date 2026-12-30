@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -286,23 +287,47 @@ TEST_CASE("CommentHtmlToMarkdown stays fast on hostile input (#3168)") {
         "[x](<b></b>", "<pre>",  "<pre></pre>", "<<b>",      "<pre><nope>", "<h2>\n```\n", "<pre a=\"</pre>\">x\n",
         "[a]:<b>",     "<b>1. ", "<b>|",        "<p\n>",     "<b>```",      "x<!--\n",     "> x<!--\n",
         "<s></s>",     "<s>~",   "[a]:",        "- <div>\n", "<!-- ",       "x<!-- <p\n>", "a ``` b\n"};
+    // The endings are what a search from each part could run to: in the same block, and behind the start of another
+    // one. The long line starts are ones a tag must not read again each time.
+    struct Shape {
+        const char* Lead;
+        char Fill; // follows the lead over half the size, or '\0'
+        const char* Ending;
+    };
+    const char* const kRefused = "</pre>\n- -->\">";
+    const Shape shapes[] = {{"a ", '\0', "-->"},  {"a ", '\0', kRefused}, {"# ", '\0', kRefused},
+                            {">", '>', kRefused}, {"-", ' ', kRefused},   {"|", ' ', kRefused}};
     for (const std::string& part : parts) {
         CAPTURE(part);
-        // Also after a long line start, which a tag must not read again each time. The endings are what a search from
-        // each part could run to: in the same block, and behind the start of another one.
-        for (const std::string& lead : {std::string("a "), std::string("# "), std::string(100000, '>'),
-                                        "-" + std::string(100000, ' '), "|" + std::string(100000, ' ')}) {
-            for (const char* const ending : {"-->", "</pre>\n- -->\">"}) {
-                std::string body = lead;
-                while (body.size() < 200000)
+        for (const Shape& shape : shapes) {
+            CAPTURE(shape.Lead);
+            CAPTURE(shape.Ending);
+            const auto seconds = [&part, &shape](std::size_t size) {
+                std::string body = shape.Lead;
+                if (shape.Fill != '\0')
+                    body.append(size / 2, shape.Fill);
+                while (body.size() < size)
                     body += part;
-                body += ending;
+                body += shape.Ending;
                 const auto start = std::chrono::steady_clock::now();
                 const std::string out = CommentHtmlToMarkdown(body);
                 const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
                 CHECK(out.size() <= body.size() * 8);
-                CHECK(took.count() < 2.0); // quadratic time over 200 KB takes far longer
+                return took.count();
+            };
+            // Compares two sizes, because a sanitizer build is a hundred times slower than a release build: four times
+            // the text takes about four times as long, and sixteen times when the work is quadratic.
+            std::size_t size = 5000;
+            double once = seconds(size);
+            while (once < 0.01 && size < 50000) {
+                size *= 2;
+                once = seconds(size);
             }
+            const double limit = once * 10 + 0.1;
+            double fourTimes = seconds(size * 4);
+            for (int retry = 0; retry < 9 && fourTimes >= limit; ++retry)
+                fourTimes = (std::min)(fourTimes, seconds(size * 4)); // the machine may have been busy
+            CHECK(fourTimes < limit);
         }
     }
 }
