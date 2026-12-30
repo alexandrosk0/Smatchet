@@ -40,7 +40,7 @@ File name: `<issue number>.json`. Unknown keys are refused.
 
 | Key | Meaning |
 |---|---|
-| `versions` | The published versions that had the defect, `X.Y.Z`. |
+| `versions` | The published versions that had the defect, `X.Y.Z`. In a record that says the report is not an escape: the versions the report names. |
 | `state` | `open`, `closed`, `no-test-possible` or `not-an-escape` (next table). |
 | `root_cause` | Free text, or exactly `not established`. A record with that value is listed in every release run summary. |
 | `gate` | The release gate that should have caught it: `R1` to `R8`, or `none` when no gate has this in scope. |

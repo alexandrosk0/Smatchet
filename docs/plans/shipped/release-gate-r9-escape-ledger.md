@@ -156,7 +156,7 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 
 ## Open questions
 
-1. Owner: #3454 and #3482 are `open` and wait for a person: `not-an-escape` for #3454 (no published build moves the cache), a test or a decision for #3482.
+1. Owner: #3454, #3482 and #3535 are `open` and wait for a person: `not-an-escape` for #3454 (no published build moves the cache) and #3535 (a defect of develop that names 0.7.0 as its baseline), a test or a decision for #3482. A finding of the differential run always names the release it compared with, so each one will need this decision or a wording without the version.
 2. Owner: a tag-push release is refused while #3168 and #3525 have no fix, since a tag push cannot waive. Release by hand with `allow_owed_escapes`, or fix them first.
 3. Owner: should closed Issues be read at all (as built: yes, from `closed_since` on)?
 4. Owner: `agentic-selftests.yml` is `checked`, not `required`, in `release-gate.json`. `prove-commit` runs the ledger proof itself, so the release does not depend on it; making the workflow required would be a separate change.
@@ -171,11 +171,11 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 ## Implementation log
 
 - `eb541c2` · characterization: four cases in `tests/bats/release_gate.bats` that pin what the commit proof does before it reads escapes.
-- Ledger and checker: `scripts/publish/release-escapes.py`, `tests/release-escapes/` (README and ten seeds), `tests/bats/release_escapes.bats`, wrapper `scripts/dev/test-release-escapes-bats.sh`.
+- Ledger and checker: `scripts/publish/release-escapes.py`, `tests/release-escapes/` (README and eleven seeds), `tests/bats/release_escapes.bats`, wrapper `scripts/dev/test-release-escapes-bats.sh`.
 - Gate: `release-gate.py` (`collect_escapes`, `_judge_escapes`, `--allow-owed-escapes`, command `escapes`), `release-gate.json` § `release_escapes`, the stand-in `fake-gh.py` (closed issues, releases, a call log), the `escapes:` cases in `release_gate.bats`.
 - Workflow: input `allow_owed_escapes`, its env and argument in `prove-commit`; lint pins and the shape case in the same commit.
 - Docs: `SIGNING.md` "Release escapes", the audit's R9 row, `testing-surface.md`.
-- Seeds, from a read-only `escapes` run against the repository and a trace of each issue: closed #3024, #3288, #3304 (R2, package contents), #3449 (R3), #3169, #3511 (gate `none`); open #3168, #3525 (no fix), #3482, #3454 (a person's decision). No release gate existed when 0.7.0 was published, so every record has `gate_existed: false`.
+- Seeds, from a read-only `escapes` run against the repository and a trace of each issue: closed #3024, #3288, #3304 (R2, package contents), #3449 (R3), #3169, #3511 (gate `none`); open #3168, #3525 (no fix), #3482, #3454, #3535 (a person's decision; #3535 was filed while this was built and names 0.7.0 only as the build it was compared with). No release gate existed when 0.7.0 was published, so every record has `gate_existed: false`.
 
 ## Deviations from plan
 
