@@ -2884,8 +2884,7 @@ Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and 
 
 ## Resolution
 
-`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` uses both too (point 9 of `2026-12-28-release-soak-gate-follow-ups.md`).
-
+`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` keeps its own copies until #3504, which changes the same lines, has landed; that is point 9 of `2026-12-28-release-soak-gate-follow-ups.md`.
 # The upgrade matrix cannot put a draft in the data it upgrades
 
 - **Category**: test
@@ -2977,82 +2976,6 @@ Put the decision (refusal, child state → retry, leave or stop) in a pure funct
 ## Outcome
 
 Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`, with tests. That the two `catch` blocks call the helper is still checked by reading only.
-
-# The UI monkey soak gets no dump of an app that changed its MCP token and then hung
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-12-29
-- **Status**: applied
-- **Last-reviewed**: 2026-12-29
-
-## What happened
-
-When a walk times out, the CLI asks the app to quit. An app whose token changed refuses, and the CLI stops it before `scripts/ci/ui-monkey-soak.sh` can take the dump. The run still fails and keeps its seed, but the stacks are lost.
-
-Found in the review of #3504.
-
-## Proposed change
-
-An environment switch, set only by the soak script, that makes the CLI leave a refusing app alone after a timeout; the script then takes the dump and ends the app, as it does for other hangs.
-
-## Resolution
-
-2026-12-29: `SMATCHET_SPAWN_KEEP_REFUSING_APP=1`, set by `scripts/ci/ui-monkey-soak.sh`, makes the CLI leave an app that refuses `app.quit` after a timeout running and print its process id; the script then dumps and ends it. Tested in `tests/bats/monkey_soak.bats` with stand-ins and in `scripts/dev/test-spawn-outcome.sh` with the real app.
-
-# No release gate compares whether a build completes replayed issues without a sync being asked for
-
-- **Category**: test
-- **Priority**: P1
-- **Date**: 2026-12-29
-- **Status**: applied
-- **Last-reviewed**: 2026-12-30
-
-## What happened
-
-The `replay` and `github-replay` sessions of the differential run (`scripts/publish/differential-run.py`, release gate R5) start a build with two creates in its offline queue, wait until the tracker has received both and the queue is empty, and then send `sync.incremental` before they list anything. The sync is asked for because the sync a build runs at its start may list the issues before the queue delivers them and store its answer after; which of the two wins is timing, in every build.
-
-With that step the run no longer examines one thing a user sees: after queued creates are delivered, does the build itself bring the new issues to a complete row (status, assignee, priority, dates, description) in the same session, with no sync asked for? The published v0.6.9 and v0.7.0 had the status of every replayed issue 0.2 s after the queue was empty (job 162620594942 of the lane, measured by a wait this entry's change removed). In one draft run against a develop build (job 162506947857) the candidate held only the issue type and the summary of the two new issues until the next session. That is one run and not proven; by reading, the path is the create branch of `OfflineQueueService.cpp` near line 2518. A build that regressed here would pass R5.
-
-## Proposed change
-
-One of two:
-
-1. A step in the replay sessions that lists the issues after the queue is empty and the build is quiet, before any sync is asked for, compared as a stream of its own and marked as timing-dependent in the old build only when the old build is seen to vary. The explicit sync and the present comparison follow it unchanged.
-2. A bucket-E test that queues a create offline, reconnects and asserts the complete row without a sync command. It covers the candidate only, not the comparison with the previous release.
-
-Until then `scripts/publish/INSTALLER_SMOKE_TEST.md` (limits of the differential run) states that this is not compared.
-
-## Resolution
-
-The suspicion was right: a sent issue kept only what the user had typed until the next sync or change check (#3511). #3515 fixes it: the replay reads the created issues back. The `Saved issue:` cases in `tests/Core/AppControllerSavedIssueInPane.posix.test.cpp` pin that the row gets its status with no sync asked for (proposal 2, without the window). The comparison with the previous release is still not made (proposal 1): v0.6.9 and v0.7.0 fill the row in or not depending on timing, so a stream for it would compare chance. `INSTALLER_SMOKE_TEST.md` keeps that limit.
-
-# No release gate compares what view.save_active and view.save_as_new do when they save
-
-- **Category**: test
-- **Priority**: P2
-- **Date**: 2026-12-29
-- **Status**: applied
-- **Last-reviewed**: 2026-12-30
-
-## What happened
-
-`view.save_active` and `view.save_as_new` save a query that was typed into the grid's search box and is not saved yet. The only code that puts a view into that state is the search box itself (`SmatchetUI::applyQueryToActiveView` in `Source/Core/src/Ui/SmatchetGridSearchUi.cpp`); no command does. The differential run of release gate R5 (`scripts/publish/differential-run.py`) drives a build through commands only, so it cannot give these two their precondition.
-
-The script therefore sends both and holds them to the refusal they document ("The active view has no unsaved query change."). Every report prints them as `REFUSAL ONLY`. What a successful save writes to the views file, sends to the tracker or answers is compared by no release gate: a regression there passes R5.
-
-## Proposed change
-
-One of two, and the first is a product decision:
-
-1. A command that sets the active view's query as the search box does (the unsaved state included). The script then types a query, saves it both ways and compares the views file. Needs the owner's yes, because it adds to the command surface.
-2. A bucket-E step (the UI test engine types into the search box, then Ctrl+S and Ctrl+Shift+S) that pins the saved view. It covers the candidate only, not the comparison with the previous release.
-
-Until then the `REFUSAL ONLY` lines of the report are the record of the gap.
-
-## Resolution
-
-Proposal 2 is in place. Two `GridPanes` tests in `tests/ui/grid_pane_windows.test.cpp` type a query into the search box and read the views file after the save: `UnsavedQuery_SaveWritesTheTypedQuery` (Ctrl+S) and `UnsavedQuery_SaveAsNewLeavesTheOldViewAsSaved` (Ctrl+Shift+S). A comparison with the previous release needs a command that types a query, which is the owner's decision (proposal 1); until then the report keeps its `REFUSAL ONLY` lines.
 
 # The recording Jira stand-in does not check that a request came from the client under test
 
