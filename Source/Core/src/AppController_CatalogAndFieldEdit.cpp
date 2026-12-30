@@ -1163,6 +1163,16 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
 }
 
+std::string AppController::BuildPaneIssueBrowseUrl(const std::string& paneId, const TrackerConfig& cfg,
+                                                   const std::string& issueKey) const {
+    const LatchedBackend latched = paneContextOrFocused_(paneId).LatchBackend(); // client and site as one value
+    TrackerConfig paneCfg;
+    if (!latched.Backend || !ResolvePaneFetchConfig(latched.CacheKey, cfg, std::string(), paneCfg)) {
+        return std::string(); // no link is better than one to another site
+    }
+    return latched.Backend->Reader().BuildBrowseUrl(paneCfg, issueKey);
+}
+
 std::string AppController::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
     const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
         &focusedContext()
@@ -2145,7 +2155,8 @@ std::string PrepareActivityLookup(const LatchedBackend& latched, const std::stri
 
 Result<std::vector<std::string>> AppController::FetchPaneUserGroupNames(const std::string& paneId,
                                                                         const std::string& accountId,
-                                                                        const std::string& siteKey) const {
+                                                                        const std::string& siteKey,
+                                                                        const std::function<bool()>& cancelled) const {
     using GroupNamesResult = Result<std::vector<std::string>>;
     const LatchedBackend latched = latchPaneBackendOffUi_(paneId);
     TrackerConfig cfg;
@@ -2154,8 +2165,12 @@ Result<std::vector<std::string>> AppController::FetchPaneUserGroupNames(const st
         return GroupNamesResult::Err(refusal);
     }
     ITrackerActivity* const activity = latched.Backend->Activity();
-    GroupNamesResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<std::string>>(
-        activity->FetchUserGroupNames(cfg, accountId));
+    Result<std::vector<std::string>, TrackerError> fetched = activity->FetchUserGroupNames(cfg, accountId, cancelled);
+    if (!fetched && fetched.error().Kind == TrackerErrorKind::Cancelled) {
+        return GroupNamesResult::Err(fetched.error().Detail); // no failure, and no sign of a tracker
+    }
+    GroupNamesResult outcome =
+        smatchet::collab::CollaborationResultToResult<std::vector<std::string>>(std::move(fetched));
     if (!outcome.has_value()) {
         LOG_ERROR("AppController::FetchPaneUserGroupNames failed pane=%s account=%s err=%s", paneId.c_str(),
                   TruncateForLog(accountId, 40).c_str(), outcome.error().c_str());
@@ -2172,9 +2187,11 @@ bool AppController::PaneSupportsActivity(const std::string& paneId) const {
     return backend && backend->Activity() != nullptr;
 }
 
-Result<std::vector<TrackerActivityEntry>> AppController::FetchPaneUserActivity(
-    const std::string& paneId, const std::string& accountId, const std::string& dayFrom, const std::string& dayTo,
-    const std::string& projectScope, TrackerActivityProgress& progress, const std::string& siteKey) const {
+Result<std::vector<TrackerActivityEntry>>
+AppController::FetchPaneUserActivity(const std::string& paneId, const std::string& accountId,
+                                     const std::string& dayFrom, const std::string& dayTo,
+                                     const std::string& projectScope, TrackerActivityProgress& progress,
+                                     const std::string& siteKey, const std::function<bool()>& cancelled) const {
     using ActivityResult = Result<std::vector<TrackerActivityEntry>>;
     const LatchedBackend latched = latchPaneBackendOffUi_(paneId);
     TrackerConfig cfg;
@@ -2191,7 +2208,7 @@ Result<std::vector<TrackerActivityEntry>> AppController::FetchPaneUserActivity(
     // progress stays a reference param — the worker streams live progress into it during the
     // multi-second fetch; only the entries payload + error fold into the Result.
     Result<std::vector<TrackerActivityEntry>, TrackerError> fetched =
-        activity->FetchUserActivity(cfg, accountId, dayFrom, dayTo, projectScope, progress);
+        activity->FetchUserActivity(cfg, accountId, dayFrom, dayTo, projectScope, progress, cancelled);
     if (!fetched && fetched.error().Kind == TrackerErrorKind::Cancelled) {
         return ActivityResult::Err(fetched.error().Detail); // the window closed: no failure, and no sign of a tracker
     }
@@ -2226,7 +2243,8 @@ void AppController::ClearPaneUserActivity(const std::string& paneId) const {
 
 Result<std::vector<TrackerUser>> AppController::FetchPaneGroupMembers(const std::string& paneId,
                                                                       const std::string& groupName, bool forceReload,
-                                                                      const std::string& siteKey) {
+                                                                      const std::string& siteKey,
+                                                                      const std::function<bool()>& cancelled) {
     using MembersResult = Result<std::vector<TrackerUser>>;
     // Runs on a User Info worker (Issue #1457). A pane without a context falls back to the focused one, as
     // paneContextOrFocused_ does.
@@ -2247,8 +2265,12 @@ Result<std::vector<TrackerUser>> AppController::FetchPaneGroupMembers(const std:
     if (!refusal.empty()) {
         return MembersResult::Err(refusal);
     }
-    MembersResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerUser>>(
-        latched.Backend->Activity()->FetchGroupMembers(cfg, groupName));
+    Result<std::vector<TrackerUser>, TrackerError> fetched =
+        latched.Backend->Activity()->FetchGroupMembers(cfg, groupName, cancelled);
+    if (!fetched && fetched.error().Kind == TrackerErrorKind::Cancelled) {
+        return MembersResult::Err(fetched.error().Detail); // no failure, and no sign of a tracker
+    }
+    MembersResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerUser>>(std::move(fetched));
     if (outcome.has_value()) {
         requestDeferredLiveTrackerBackendSuccessNotify_();
     } else {

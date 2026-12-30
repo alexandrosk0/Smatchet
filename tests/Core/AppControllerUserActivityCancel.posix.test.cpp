@@ -32,19 +32,21 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
                       const std::string& /*dayTo*/, const std::string& /*projectScope*/,
-                      TrackerActivityProgress& /*progress*/) override {
+                      TrackerActivityProgress& /*progress*/, const std::function<bool()>& /*cancelled*/) override {
         using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
         return error_.IsOk() ? FeedResult::Ok({}) : FeedResult::Err(error_);
     }
 
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& /*cfg*/,
-                                                                       const std::string& /*accountId*/) override {
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/,
+                        const std::function<bool()>& /*cancelled*/) override {
         using NamesResult = Result<std::vector<std::string>, TrackerError>;
         return error_.IsOk() ? NamesResult::Ok({}) : NamesResult::Err(error_);
     }
 
-    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& /*cfg*/,
-                                                                     const std::string& /*groupName*/) override {
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchGroupMembers(const TrackerConfig& /*cfg*/, const std::string& /*groupName*/,
+                      const std::function<bool()>& /*cancelled*/) override {
         using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
         return error_.IsOk() ? MembersResult::Ok({}) : MembersResult::Err(error_);
     }
@@ -120,12 +122,11 @@ TEST_CASE("User Info lookups: an answer counts as a sign of the tracker, a failu
     }
 }
 
-TEST_CASE("User Info lookups: a cancelled one is no live answer") {
-    const std::vector<Lookup> lookups = Lookups();
-    for (std::size_t i = 0; i < lookups.size(); ++i) {
-        const Outcome cancelled = Fetch(lookups[i], TrackerErrorCancelled());
+TEST_CASE("User Info lookups: a cancelled one is neither a live answer nor a logged failure") {
+    for (const Lookup& lookup : Lookups()) {
+        const Outcome cancelled = Fetch(lookup, TrackerErrorCancelled());
         CHECK_FALSE(cancelled.Ok);
         CHECK_FALSE(cancelled.CountedAsLiveAnswer);
-        CHECK(cancelled.Logged == (i != 0)); // only the activity lookup knows a cancel from a failure
+        CHECK_FALSE(cancelled.Logged);
     }
 }

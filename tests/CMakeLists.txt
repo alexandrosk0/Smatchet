@@ -2382,6 +2382,7 @@ add_executable(SmatchetTests
     Core/LinearParents.test.cpp
     Core/LinearRefresh.test.cpp
     Core/LinearActivity.test.cpp
+    Core/ActivityLookupCancel.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     Core/TrackerWatch.test.cpp

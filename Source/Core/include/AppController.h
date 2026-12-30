@@ -1038,6 +1038,10 @@ class AppController : public IAppThreading,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
+    /// The address of an issue on the site `paneId` shows (the focused pane's, when it is closed); empty when `cfg`
+    /// names another site. UI thread; makes no request.
+    std::string BuildPaneIssueBrowseUrl(const std::string& paneId, const TrackerConfig& cfg,
+                                        const std::string& issueKey) const;
     /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
     std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
     /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
@@ -1631,7 +1635,8 @@ class AppController : public IAppThreading,
     // pattern, per-pane. The fetches block on HTTP — worker thread only (Pillar 2).
     // A fetch is refused when the settings name another site than the pane shows, and, with a `siteKey`
     // (PaneCacheBackendKey), when the pane or its fallback does not show that site: account ids and group names of
-    // one site mean nothing, or someone else, on another (#2990).
+    // one site mean nothing, or someone else, on another (#2990). `cancelled` ends a fetch at any time, also before its
+    // first request (see ITrackerActivity); a cancelled fetch is an error, but no failure to log.
 
     /// Whether `paneId`'s backend exposes the activity role (UI gates the window on this).
     bool PaneSupportsActivity(const std::string& paneId) const;
@@ -1641,13 +1646,15 @@ class AppController : public IAppThreading,
     Result<std::vector<TrackerActivityEntry>>
     FetchPaneUserActivity(const std::string& paneId, const std::string& accountId, const std::string& dayFrom,
                           const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
-                          const std::string& siteKey = std::string()) const;
+                          const std::string& siteKey = std::string(),
+                          const std::function<bool()>& cancelled = nullptr) const;
 
     /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
     /// whatever pane has the focus by now (#3280),
     /// unless the pane has been closed: then the fallback above applies.
     Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId, const std::string& accountId,
-                                                             const std::string& siteKey = std::string()) const;
+                                                             const std::string& siteKey = std::string(),
+                                                             const std::function<bool()>& cancelled = nullptr) const;
 
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
@@ -1659,7 +1666,8 @@ class AppController : public IAppThreading,
     /// tracker again and replaces the cached answer.
     Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName,
                                                            bool forceReload = false,
-                                                           const std::string& siteKey = std::string());
+                                                           const std::string& siteKey = std::string(),
+                                                           const std::function<bool()>& cancelled = nullptr);
 
   private:
     // DR6: shared_ptr (not unique_ptr) so off-UI-thread workers (Lua automation / MCP pool,

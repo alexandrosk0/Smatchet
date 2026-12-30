@@ -842,7 +842,7 @@ class FakeTrackerClient : public ITrackerBackend,
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
                       const std::string& /*dayTo*/, const std::string& /*projectScope*/,
-                      TrackerActivityProgress& /*progress*/) override {
+                      TrackerActivityProgress& /*progress*/, const ActivityCancelled& /*cancelled*/) override {
         RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerActivityEntry>, TrackerError>::Err(network_->MakeError());
@@ -851,7 +851,8 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& groupName) override {
+                                                                     const std::string& groupName,
+                                                                     const ActivityCancelled& /*cancelled*/) override {
         RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerUser>, TrackerError>::Err(network_->MakeError());
@@ -861,8 +862,9 @@ class FakeTrackerClient : public ITrackerBackend,
             it != groupMembersByGroup_.end() ? it->second : std::vector<TrackerUser>());
     }
 
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                       const std::string& accountId) override {
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& cfg, const std::string& accountId,
+                        const ActivityCancelled& /*cancelled*/) override {
         RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<std::string>, TrackerError>::Err(network_->MakeError());
