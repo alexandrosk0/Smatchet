@@ -985,7 +985,8 @@ def _bats_skipping_functions(units):
         # until that was seen, what follows is still its own. Crediting it too much only refuses.
         closed = code.rstrip().rstrip(";").rstrip().endswith("}") or any(line.startswith("}") for _, line in body[1:])
         for later_kind, _, later_body in units[position + 1:]:
-            if later_kind == "case" or (later_kind == "function" and closed):
+            # An indented start never ends it: that is a function defined inside it.
+            if later_kind == "case" or (closed and not later_body[0][0][:1].isspace()):
                 break
             whole.extend(later_body)
             closed = closed or any(line.startswith("}") for _, line in later_body[1:])

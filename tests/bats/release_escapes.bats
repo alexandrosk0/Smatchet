@@ -435,7 +435,7 @@ EOF
     # writes, a stub it defines (on one line, over lines, at the left margin).
     local inner
     for inner in $'    cat >/dev/null <<EOF\nfoo() {\n  echo hi\n}\nEOF' $'    s=\'\nfoo() {\n\''  \
-                 $'    curl() { echo hi; }' $'    curl() {\n        echo hi\n    }' $'curl() {\n    echo hi\n}' \
+                 $'    curl() { echo hi; }' $'    curl() {\n        echo hi\n    }' $'curl() {\n    echo hi\n}' $'curl() {\n    echo hi\n}\n    git() {\n        echo hi\n    }' \
                  $'    cat >/dev/null <<EOF\nc.commit()\nEOF'; do
         _tree
         _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\n    command -v zz || skip x'
