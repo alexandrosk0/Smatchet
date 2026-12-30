@@ -112,6 +112,14 @@ int ExitCodeForSpawnShutdown(SpawnShutdown shutdown);
 /// while it is asked has refused nothing.
 std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope);
 
+/// What the parent does after it asked its child to quit.
+enum class SpawnQuitStep {
+    Leave,    ///< It took the request, did not answer, or has ended by itself: its exit code still counts.
+    AskAgain, ///< Rate-limited: it still accepts the parent, only not this soon.
+    Stop      ///< It refused, so it was never asked to end.
+};
+SpawnQuitStep NextSpawnQuitStep(const std::string& refusal, bool askedAgain, bool childExited);
+
 /// Remembers how a child exited, because POSIX hands out an exit status only once.
 class ChildExitMemory {
   public:

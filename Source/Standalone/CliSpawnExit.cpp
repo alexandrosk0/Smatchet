@@ -59,6 +59,12 @@ std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope) {
     return "error";
 }
 
+SpawnQuitStep NextSpawnQuitStep(const std::string& refusal, bool askedAgain, bool childExited) {
+    if (refusal.empty() || childExited)
+        return SpawnQuitStep::Leave;
+    return refusal == "rate-limited" && !askedAgain ? SpawnQuitStep::AskAgain : SpawnQuitStep::Stop;
+}
+
 SpawnedChildStatus ChildExitMemory::Poll(const std::function<SpawnedChildStatus(int&)>& query, int& outExitCode) {
     if (!exited_) {
         const SpawnedChildStatus status = query(exitCode_);
