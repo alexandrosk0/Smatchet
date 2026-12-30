@@ -21,6 +21,13 @@
 #include <utility>
 #include <vector>
 
+namespace smatchet {
+namespace named_view {
+struct NamedIssueRead;
+struct NamedView;
+} // namespace named_view
+} // namespace smatchet
+
 // GitHubClient — third tracker backend
 // (docs/plans/shipped/github-tracker-backend.md). Tracker-only — does NOT implement
 // the PR / check-run / GraphQL surface the deleted agentic flow used.
@@ -198,6 +205,19 @@ class GitHubClient : public ITrackerBackend,
     /// What a write needs, from the one configuration it uses throughout. Err, with nothing sent, when `cfg` names
     /// another server than the one this client was made for, where the same issue key is another issue, or no token.
     Result<smatchet::github::GitHubRequestAuth, TrackerError> WriteAuth(const TrackerConfig& cfg) const;
+
+    /// The issues `issueKeys` name, in no given order. With `outMoved`, a key the server answers with a redirect goes
+    /// there and issues that do not exist are left out; without it a redirect is an error, and so is an answer in which
+    /// no issue exists.
+    Result<std::vector<CachedTicket>, TrackerError> ReadIssuesByKey(const smatchet::github::GitHubRequestAuth& auth,
+                                                                    const TrackerConfig& cfg,
+                                                                    const std::vector<std::string>& issueKeys,
+                                                                    const CancelCallback& shouldCancel,
+                                                                    std::vector<std::string>* outMoved) const;
+    /// The issues of a view that names them, or the refusal of a view of another place. `view` is not NotNamed.
+    Result<smatchet::named_view::NamedIssueRead, TrackerError>
+    ReadNamedIssues(const TrackerConfig& cfg, const smatchet::named_view::NamedView& view,
+                    const CancelCallback& shouldCancel) const;
 
     /// Gives `assignee`, `labels` and `milestone` in `fields` the choices of the configured repository, whose issues
     /// the rows are (`projectKey` names it when none is configured). A list that cannot be read is taken from the saved

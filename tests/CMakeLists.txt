@@ -2327,6 +2327,7 @@ add_executable(SmatchetTests
     Core/LinearIssueSearchHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueSearch.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneNamedIssues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneActivityFeed.cpp"
@@ -2363,6 +2364,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
+    Core/GitHubNamedIssues.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubNamedIssues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,

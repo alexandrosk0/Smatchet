@@ -237,8 +237,9 @@ void PublishNamedIssues(const std::vector<std::string>& keys, Result<NamedIssueR
     });
     summary.FetchedCount = answer.Rows.size();
     if (!answer.Unanswered.empty()) {
-        summary.AppendWarning(std::to_string(answer.Unanswered.size()) + " of " + std::to_string(keys.size()) +
-                              " issues could not be read. They may have been moved.");
+        summary.AppendWarning(
+            std::to_string(answer.Unanswered.size()) + " of " + std::to_string(keys.size()) +
+            " issues could not be read. They may have been moved, or this account may not read them.");
     } else if (answer.Rows.empty()) {
         // A token without access gets the same answer, so it is no proof that the issues are gone.
         summary.AppendWarning("The tracker returned none of the issues of this view.");
@@ -247,6 +248,23 @@ void PublishNamedIssues(const std::vector<std::string>& keys, Result<NamedIssueR
     if (!answer.Rows.empty() && onBatch) {
         onBatch(std::move(answer.Rows));
     }
+}
+
+Result<std::vector<CachedTicket>, TrackerError> RowsForMonitor(Result<NamedIssueRead, TrackerError> read) {
+    using RowsResult = Result<std::vector<CachedTicket>, TrackerError>;
+    if (!read) {
+        return RowsResult::Err(read.error());
+    }
+    if (read.value().Rows.empty() && !read.value().Unanswered.empty()) {
+        return RowsResult::Err(TrackerErrorUnknown("None of the issues of this view could be read."));
+    }
+    return RowsResult::Ok(std::move(read.value().Rows));
+}
+
+TrackerError FixedListError() {
+    TrackerError error = TrackerErrorInvalidRequest("This view lists fixed issues, so no issue can leave it.");
+    error.RequestNotSent = true;
+    return error;
 }
 
 } // namespace named_view

@@ -244,6 +244,9 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 - **S1, two calls more on `ITicketSyncDeps`:** `OnViewAsked` and `OnNamedIssuesAnswered`, both empty by default. Every sync request passes one point in `TicketSyncService`, so the asked view is set there and not at each view switch. `SmatchetGridUiSupport.cpp`, `AppController_Init.cpp` and `KeepSyncAppliedRows` need no change.
 - **S1, the asked view:** it is a value, `Sync/PaneRowRule.h`. Its mutex is a leaf, taken inside `activeTicketsMutex_` where a roster is written: a rule read before that lock could let one read of the old view through. It also knows the cache key of its place, since a queued sync leaves the pane on the old site's key and rows for a while.
 - **S1, two servers on one host:** the cache key leaves out a server's port and path, and a place keeps them. A saved row of one server can therefore show in a named view of the other until it answers, as in every view today. Changing the cache key needs a move of the stored rows and is not part of this item.
+- **S3 and S4 are one commit:** both need the same helpers for the monitor's two questions (`RowsForMonitor`, `FixedListError`).
+- **S3, the read that is not streamed:** `GitHubClient::FetchIssues` sends a named view through its own stream. The body that does so moved out of `StreamedIssueReader` into `FetchThroughStream`, so Plane and GitHub share it.
+- **S4, the view's project:** it is chosen after the read, as the project of the first issue that came back. The field list still asks for the project in the query, the first key's. When the account may not read that one, the list shows its usual warning.
 
 ## Verification (actual)
 

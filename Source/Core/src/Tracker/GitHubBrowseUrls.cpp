@@ -6,6 +6,7 @@
 #include "ConfigManager.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubQueryFromJql.h"
+#include "Tracker/NamedIssueView.h"
 #include "TrackerHttpUtils.h"
 #include "TrackerWebAddressPure.h"
 
@@ -34,6 +35,14 @@ std::string GitHubClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::st
 }
 
 std::string GitHubClient::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    const smatchet::named_view::NamedView named = smatchet::named_view::ReadNamedView("GitHub", query);
+    if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        // A search page cannot show a list of issues, and a key of another place would open another issue.
+        const std::string place =
+            smatchet::web_address::GitHubPlaceId(ResolveAuth(&cfg).BaseUrl, cfg.GitHubOwner, cfg.GitHubRepo);
+        const bool readable = smatchet::named_view::CheckNamedView(named, place).IsOk();
+        return readable && named.Keys.size() == 1 ? BuildBrowseUrl(cfg, named.Keys.front()) : std::string();
+    }
     const smatchet::github::JqlToGitHubResult translated =
         smatchet::github::TranslateJqlToGitHubSearch(query, cfg.GitHubOwner, cfg.GitHubRepo);
     if (!translated.Ok) {

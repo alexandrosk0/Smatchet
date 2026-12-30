@@ -3,7 +3,10 @@
 
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "PlaneProjectScope.h"
 #include "TimeNowPure.h"
+#include "Tracker/NamedIssueView.h"
+#include "TrackerWebAddressPure.h"
 
 #include <doctest/doctest.h>
 
@@ -687,12 +690,10 @@ TEST_CASE("Plane refresh: a read by key of nothing but projects that may not be 
     CHECK(rows.error().Kind == TrackerErrorKind::Auth);
 }
 
-TEST_CASE("Plane refresh: a list of keys, or a place, does not narrow a view") {
+TEST_CASE("Plane refresh: a list of keys without a place does not narrow a view") {
     PlaneSite plane;
     plane.Fill(3);
-    const std::string project = std::string(R"("project_id":")") + kProject + "\"";
-    SUBCASE("a list") { plane.Config.JqlQuery = R"({"key":["SMT-1"],)" + project + "}"; }
-    SUBCASE("a place") { plane.Config.JqlQuery = R"({"place":"app.plane.so/ws",)" + project + "}"; }
+    plane.Config.JqlQuery = std::string(R"({"key":["SMT-1"],"project_id":")") + kProject + "\"}";
     CHECK(plane.Load().Rows.size() == 3);
     const auto keys = plane.Client.FetchIssueKeysForView(plane.Config, plane.Views);
     REQUIRE(keys.has_value());
@@ -733,4 +734,179 @@ TEST_CASE("Plane refresh: an older list of projects names some parents, but a ga
     CHECK(grid.Rows[0].GetFieldValue("parent") == "OPS-7");
     CHECK(grid.Full == complete);
     CHECK(grid.Warning.empty() == complete);
+}
+
+namespace {
+
+const std::string kByKey = "/api/v1/workspaces/ws/work-items/";
+const std::string kOtherItems = kProjects + "22222222-aaaa-bbbb-cccc-000000000002/work-items/";
+
+struct NamedPlane : PlaneSite {
+    NamedPlane() {
+        Fill(3);
+        AddSecondProject();
+        const nlohmann::json members = nlohmann::json::array();
+        Fixture.ScriptJson(kProjects + kProject + "/members/", members);
+        Fixture.ScriptJson(kProjects + "22222222-aaaa-bbbb-cccc-000000000002/members/", members);
+    }
+
+    void Name(const std::vector<std::string>& keys) {
+        Config.JqlQuery = smatchet::named_view::BuildNamedQuery(
+            "Plane", keys, smatchet::web_address::PlanePlaceId(Config.PlaneUrl, Config.PlaneWorkspaceSlug));
+        REQUIRE(smatchet::named_view::ReadNamedView("Plane", Config.JqlQuery).Kind ==
+                smatchet::named_view::NamedViewKind::Named);
+    }
+
+    std::vector<std::string> Sync(TrackerIssueFetchSummary& summary) {
+        std::vector<std::string> ids;
+        summary = Client.FetchIssuesStreamed(
+            [&ids](std::vector<CachedTicket>&& batch) {
+                for (const CachedTicket& row : batch) {
+                    ids.push_back(row.id);
+                }
+            },
+            []() { return false; }, &Config, &Views);
+        return ids;
+    }
+
+    int RequestsSent() const {
+        return Fixture.RequestCount(kItems) + Fixture.RequestCount(kOtherItems) + Fixture.RequestCount(kProjects) +
+               Fixture.RequestCount(kByKey + "SMT-1/");
+    }
+};
+
+} // namespace
+
+TEST_CASE("Plane named view: issues of two projects (#3518)") {
+    NamedPlane plane;
+    TrackerIssueFetchSummary summary;
+    plane.Name({"OPS-7", "SMT-1", "SMT-3"});
+    CHECK(plane.Sync(summary) == std::vector<std::string>{"OPS-7", "SMT-1", "SMT-3"});
+    CHECK(summary.FetchError.empty());
+    CHECK(summary.Warning.empty());
+    CHECK(summary.UnansweredKeys.empty());
+    CHECK_FALSE(summary.FullSyncCompleted);
+}
+
+TEST_CASE("Plane named view: one issue is read by its own address (#3518)") {
+    NamedPlane plane;
+    TrackerIssueFetchSummary summary;
+    nlohmann::json item = Item(1, 100, 100);
+    item["project"] = kProject;
+    plane.Name({"SMT-1"});
+    SUBCASE("there") {
+        plane.Fixture.ScriptJson(kByKey + "SMT-1/", item);
+        CHECK(plane.Sync(summary) == std::vector<std::string>{"SMT-1"});
+        CHECK(plane.Asked.empty()); // no list
+    }
+    SUBCASE("in a project that may not be read") {
+        plane.Fixture.ScriptStatus(kByKey + "SMT-1/", 403);
+        CHECK(plane.Sync(summary).empty());
+        CHECK(summary.FetchError.empty());
+        CHECK(summary.UnansweredKeys == std::vector<std::string>{"SMT-1"});
+        CHECK(plane.Asked.empty());
+    }
+    SUBCASE("too many requests, said with the same status") {
+        plane.Fixture.ScriptRaw(kByKey + "SMT-1/", 403, "{}", "application/json", "GET", {{"Retry-After", "0"}});
+        CHECK(plane.Sync(summary).empty());
+        CHECK(summary.Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(summary.UnansweredKeys.empty());
+    }
+}
+
+TEST_CASE("Plane named view: a project that may not be read hides only its own issues (#3518)") {
+    NamedPlane plane;
+    TrackerIssueFetchSummary summary;
+    plane.Name({"OPS-7", "SMT-1"});
+    plane.Fixture.ScriptStatus(kOtherItems, 403);
+    SUBCASE("one of two") {
+        CHECK(plane.Sync(summary) == std::vector<std::string>{"SMT-1"});
+        CHECK(summary.UnansweredKeys == std::vector<std::string>{"OPS-7"});
+        CHECK_FALSE(summary.Warning.empty());
+        const auto changed = plane.Changed();
+        REQUIRE(changed.has_value());
+        CHECK(changed.value().size() == 1);
+        // The project of the issue that was read is the view's: people are looked for there.
+        CHECK(plane.Client.SearchUsersByQuery(plane.Config, "x").has_value());
+        CHECK(plane.Fixture.RequestCount(kProjects + kProject + "/members/") == 1);
+    }
+    SUBCASE("both") {
+        plane.Fixture.ScriptStatus(kItems, 403);
+        CHECK(plane.Sync(summary).empty());
+        CHECK(summary.FetchError.empty());
+        CHECK(summary.UnansweredKeys == std::vector<std::string>{"OPS-7", "SMT-1"});
+        CHECK_FALSE(plane.Changed().has_value()); // the monitor learns nothing from it
+    }
+}
+
+TEST_CASE("Plane named view: a write goes to the issue that was just read (#3518)") {
+    NamedPlane plane; // its server has no address for a single issue
+    TrackerIssueFetchSummary summary;
+    plane.Name({"SMT-1", "OPS-7"});
+    CHECK(plane.Sync(summary) == std::vector<std::string>{"SMT-1", "OPS-7"});
+    const std::string comments = kItems + "99999999-aaaa-bbbb-cccc-000000000001/comments/";
+    plane.Fixture.ScriptJson(comments, nlohmann::json{{"id", "c1"}}, "POST");
+    CHECK(plane.Client.AddIssueCommentPlain(plane.Config, "SMT-1", "hello").IsOk());
+    CHECK(plane.Fixture.RequestCount(comments) == 1);
+}
+
+TEST_CASE("Plane named view: only a sync changes the project of the view (#3518)") {
+    NamedPlane plane;
+    TrackerIssueFetchSummary summary;
+    plane.Name({"SMT-1", "SMT-2"});
+    CHECK(plane.Sync(summary).size() == 2);
+    const TrackerConfig shown = plane.Config;
+    plane.Name({"OPS-7", "SMT-1"});
+    SUBCASE("not the ticket monitor") { CHECK(plane.Changed().has_value()); }
+    SUBCASE("not a sync that was cancelled when its issues had arrived") {
+        bool cancelled = false;
+        plane.Tamper = [&cancelled](nlohmann::json&) { cancelled = true; };
+        (void)plane.Client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, [&cancelled]() { return cancelled; },
+                                               &plane.Config, &plane.Views);
+    }
+    CHECK(plane.Client.SearchUsersByQuery(shown, "x").has_value());
+    CHECK(plane.Fixture.RequestCount(kProjects + kProject + "/members/") == 1);
+    CHECK(plane.Fixture.RequestCount(kProjects + "22222222-aaaa-bbbb-cccc-000000000002/members/") == 0);
+}
+
+TEST_CASE("Plane named view: an issue that is gone is an answer (#3518)") {
+    NamedPlane plane;
+    TrackerIssueFetchSummary summary;
+    plane.Name({"SMT-1", "SMT-99"});
+    CHECK(plane.Sync(summary) == std::vector<std::string>{"SMT-1"});
+    CHECK(summary.FetchError.empty());
+    CHECK(summary.UnansweredKeys.empty());
+}
+
+TEST_CASE("Plane named view: a view of another place, or a changed one, sends nothing (#3518)") {
+    NamedPlane plane;
+    plane.Name({"SMT-1", "SMT-2"});
+    SUBCASE("another workspace in the settings") { plane.Config.PlaneWorkspaceSlug = "other"; }
+    SUBCASE("another path on the same host") { plane.Config.PlaneUrl += "/plane"; }
+    SUBCASE("another project") {
+        plane.Config.JqlQuery = PlaneProjectScope::SetProjectInQuery(plane.Config.JqlQuery, "OPS");
+        const nlohmann::json query = nlohmann::json::parse(plane.Config.JqlQuery);
+        CHECK(query.contains("key")); // the pill keeps both, so the view is still known as a list of issues
+        CHECK(query.contains("place"));
+    }
+    SUBCASE("a place alone") {
+        plane.Config.JqlQuery = std::string(R"({"place":"app.plane.so/ws","project_id":")") + kProject + "\"}";
+    }
+    TrackerIssueFetchSummary summary;
+    CHECK(plane.Sync(summary).empty());
+    CHECK_FALSE(summary.FetchError.empty());
+    CHECK(summary.Error.RequestNotSent);
+    CHECK_FALSE(plane.Changed().has_value());
+    CHECK_FALSE(plane.Client.FetchIssueKeysForView(plane.Config, plane.Views).has_value());
+    CHECK(plane.RequestsSent() == 0);
+}
+
+TEST_CASE("Plane named view: the ticket monitor asks for no list of keys (#3518)") {
+    NamedPlane plane;
+    plane.Name({"SMT-1", "SMT-2"});
+    const auto keys = plane.Client.FetchIssueKeysForView(plane.Config, plane.Views);
+    REQUIRE_FALSE(keys.has_value());
+    CHECK(keys.error().Kind == TrackerErrorKind::InvalidRequest);
+    CHECK(keys.error().RequestNotSent);
+    CHECK(plane.RequestsSent() == 0);
 }

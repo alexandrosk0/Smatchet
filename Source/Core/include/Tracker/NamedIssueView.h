@@ -60,5 +60,12 @@ struct NamedIssueRead {
 void PublishNamedIssues(const std::vector<std::string>& keys, Result<NamedIssueRead, TrackerError> read,
                         const ITrackerIssueReader::BatchCallback& onBatch, TrackerIssueFetchSummary& summary);
 
+/// The answer to "which issues of the view changed": all rows that were read, which that question allows. An error when
+/// nothing but unanswered keys came back.
+Result<std::vector<CachedTicket>, TrackerError> RowsForMonitor(Result<NamedIssueRead, TrackerError> read);
+
+/// The answer to "which issues are in the view": the list is fixed, so nothing can leave it and nothing is sent.
+TrackerError FixedListError();
+
 } // namespace named_view
 } // namespace smatchet
