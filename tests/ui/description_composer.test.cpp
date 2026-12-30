@@ -341,6 +341,34 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         CloseQuickCreate(ctx);
     };
 
+    // The shortcut brings an open Quick Create window to the front, but not over a dialog: that would close the dialog.
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainLeavesADialogOpen");
+    static bool s_openDialog = false;
+    static bool s_dialogShown = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_openDialog) {
+            s_openDialog = false;
+            ImGui::OpenPopup("Dialog over Quick Create");
+        }
+        s_dialogShown = ImGui::BeginPopupModal("Dialog over Quick Create");
+        if (s_dialogShown) {
+            ImGui::TextUnformatted("A dialog");
+            ImGui::EndPopup();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        s_openDialog = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return s_dialogShown; }, 30));
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(s_dialogShown);
+        ImGui::ClosePopupToLevel(0, true); // also after a failed check, unlike PopupCloseAll
+        ctx->Yield(2);
+        CloseQuickCreate(ctx);
+    };
+
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainKeepsTheChosenProject");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const auto openAgain = [ctx] {
@@ -372,10 +400,14 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         g_ui.quickCreateDraft = IssueDraft();
         g_ui.quickCreateDraft.IssueTypeId = "id-elsewhere";
         g_ui.quickCreateDraft.IssueTypeName = typeName;
+        g_ui.quickCreateLastFetchedProjectKey = "EARLIER";
         IM_CHECK_NO_RET(openAgain());
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), seededProject.c_str());
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), typeName.c_str());
         IM_CHECK_NO_RET((g_ui.quickCreateDraft.IssueTypeId == "id-elsewhere") == seededProject.empty());
+        // The project filled in has its catalog fetched, for its types and required fields.
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateLastFetchedProjectKey.c_str(),
+                               seededProject.empty() ? "EARLIER" : seededProject.c_str());
 
         g_ui.quickCreateDraft.ProjectKey = "PICKED";
         g_ui.quickCreateDraft.IssueTypeName = "Picked type";
