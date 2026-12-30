@@ -90,7 +90,7 @@ bool ToastHas(const char* title, const char* text) {
     });
 }
 
-/// How often a tracker was asked for issues of `place`.
+/// How often the issues of a named view were read from `place`.
 long AskedFor(const char* place) {
     const std::vector<std::string> asked = smatchet_tests::RequestedDomainLog::Snapshot();
     return static_cast<long>(std::count(asked.begin(), asked.end(), std::string(place)));

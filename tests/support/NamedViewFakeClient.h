@@ -50,15 +50,18 @@ class NamedViewFakeClient : public FakeTrackerClient {
                    : Result<std::vector<std::string>, TrackerError>::Err(nv::FixedListError());
     }
 
+    /// The settings hold the Jira site too, which this tracker is never asked for.
+    std::string AskedServer(const TrackerConfig&) const override { return GetTrackerType(); }
+
   private:
     using ReadResult = Result<smatchet::named_view::NamedIssueRead, TrackerError>;
 
     ReadResult Read(const TrackerConfig& cfg, const smatchet::named_view::NamedView& view) const {
-        RequestedDomainLog::Record(view.Place); // what was asked for, not the Jira site in the same settings
         const TrackerError refused = smatchet::named_view::CheckNamedView(view, smatchet::sync::ConfiguredPlace(cfg));
         if (!refused.IsOk()) {
             return ReadResult::Err(refused);
         }
+        RequestedDomainLog::Record(smatchet::sync::ConfiguredPlace(cfg)); // where a real client would send the read
         if (GlobalFakeNetwork().IsDown()) {
             GlobalFakeNetwork().NoteCallWhileDown();
             return ReadResult::Err(GlobalFakeNetwork().MakeError());

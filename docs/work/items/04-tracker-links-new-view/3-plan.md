@@ -243,8 +243,8 @@ PR 1, branch `claude/parity-s12-named-views`:
 
 PR 2, branch `claude/parity-s12-open-links`:
 
-- **S0b** `049c2d269`: tests only, on the Jira link reader.
-- **S5** `40a613b26`: the reader of a web address moves to `HttpsAuthorityPure`. No behaviour changes.
+- **S0b** `ad4025984`: tests only, on the Jira link reader.
+- **S5** `c3e3e2166`: the reader of a web address moves to `HttpsAuthorityPure`. No behaviour changes.
 - **S6 to S8**, the next commit: the reader of GitHub, Linear and Plane links with its places and a fuzz target; the gesture that opens them; no filter on a view of fixed issues; UI tests and docs.
 
 ## Deviations from plan
@@ -275,6 +275,7 @@ PR 2, branch `claude/parity-s12-open-links`:
 - **S7, which view opens** is one value for all trackers, `OpenedView`; Jira fills it from its own plan.
 - **S7, a changed list:** the search box and the views editor say, before Enter, that such a view would show nothing. It is a warning; the clients refuse the query.
 - **S7, the message about the first answer** says which issues were not returned only when each was answered and one came. For no issue at all, an unanswered issue and a refused view the sync already has its own message, and a second one would repeat or contradict it.
+- **A13 says "reads no issue", not "sends nothing":** a pane asks the configured server for its field lists whatever its view is. For a refused Plane view that request names the project of the view. It goes to the server and account in the settings, as before this item. Skipping it is in `Spawned.md`.
 - **S8, no new driver and no fixture per tracker:** the new cases run in `test-ui-jira-link-gesture.sh`, so CI starts no more apps and the credential scan covers them. `NamedViewFakeClient` stands for the three trackers in every run on a Jira fixture. The fixture backends of `src/Tracker/` are not changed: the scripted-server tests of PR 1 cover the real clients.
 
 ## Verification (actual)

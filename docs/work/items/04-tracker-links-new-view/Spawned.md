@@ -9,4 +9,8 @@
 
 ## Backlog
 
+- **Field lists of a refused view** — a pane whose view of links belongs to another place still asks the configured server for its field
+  lists, for Plane with the project of the view. Skip that request for a refused view. Security review of PR 2.
+- **English texts of a view of links** — "returned none of the issues" and "could not be read" come from `PublishNamedIssues` in
+  English, also in the French interface, as other warnings of the tracker clients do. The second leaves out issues that are gone.
 - **Threat map entry for pasted and dropped links** — done in PR 2.

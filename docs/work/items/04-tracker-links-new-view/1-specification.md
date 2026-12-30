@@ -126,7 +126,7 @@ the new addresses.
 - **A7** The same links in another order reuse the saved view.
 - **A8** Offline, cached issues show at once with the freshness cue. Issues that are not cached are not reported as missing.
 - **A9** A settings change between paste and opening opens nothing on the new place.
-- **A13** A view reopened after its place changed sends nothing. No sync of a links view deletes a cached row, whatever
+- **A13** A view reopened after its place changed reads no issue. No sync of a links view deletes a cached row, whatever
   the tracker answers.
 - **A10** Linear links open nothing while the workspace of the API key is not known, and the message says how to change that.
 - **A11** The link reader is fuzzed for all four trackers. No token and no text of a rejected link reaches a log.
