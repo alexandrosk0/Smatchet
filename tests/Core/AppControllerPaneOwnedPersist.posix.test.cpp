@@ -20,6 +20,7 @@
 #include "Persistence/LocalCacheStatusPure.h"
 #include "Sync/PaneOwnedIdsPayloadPure.h"
 #include "Sync/TicketSyncService.h"
+#include "Tracker/NamedIssueView.h"
 #include "Ui/SmatchetGridPaneWindows.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -1262,6 +1263,103 @@ TEST_CASE("Jira site switch (#3311): offline, the focused pane shows the new sit
 
     app.SyncWithBackend(&siteA, &views); // and back
     CHECK(pumpUntilRows({"A-1"}));
+}
+
+namespace {
+
+/// The settings of a GitHub pane of repository o/`repo`, with a view that names `keys`, or an ordinary one without.
+TrackerConfig LinksConfig(const std::string& repo, const Ids& keys) {
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = repo;
+    cfg.JqlQuery =
+        keys.empty() ? "is:open" : smatchet::named_view::BuildNamedQuery("GitHub", keys, "github.com/o/" + repo);
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("pane-owned ids: offline, a new pane of a view that names its issues starts with those (#3518)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    const TrackerConfig cfg = LinksConfig("r", {"o/r#7"});
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("o/r#1"), Row("o/r#7"), Row("o/r#8")});
+    }
+    SeedSavedSet(db.Path, key, "pane-9", {"o/r#1"}); // the last view of this pane that was answered
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    REQUIRE(app.EnsurePaneContextLive("pane-9", "GitHub", cfg) != nullptr);
+    std::mutex seedMutex;
+    Ids seedIds;
+    std::atomic<bool> seedRead{false};
+    app.SetPaneSeedReadHookForTest([&](const std::string& /*paneId*/, const std::vector<CachedTicket>& seed) {
+        std::lock_guard<std::mutex> lock(seedMutex);
+        for (const CachedTicket& row : seed) {
+            seedIds.push_back(row.id);
+        }
+        seedRead.store(true);
+    });
+    app.EnsurePaneLiveSyncStarted("pane-9", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() { return seedRead.load(); }));
+    {
+        std::lock_guard<std::mutex> lock(seedMutex);
+        CHECK(seedIds == Ids({"o/r#7"}));
+    }
+    CHECK(PumpUntil(app, [&]() { return PaneRowIds(app, "pane-9") == Ids({"o/r#7"}); }));
+}
+
+TEST_CASE("Site switch: offline, a view that names its issues shows their saved rows at the new site (#3518)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    const TrackerConfig before = LinksConfig("a", Ids());
+    const TrackerConfig named = LinksConfig("b", {"o/b#7"});
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(smatchet::cache_keys::TrackerCacheBackendKey(before), {Row("o/a#1")});
+        seed.SaveTickets(smatchet::cache_keys::TrackerCacheBackendKey(named), {Row("o/b#1"), Row("o/b#7")});
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    app.SetFocusedPane("pane-9");
+    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-9", "GitHub", before);
+    REQUIRE(pane != nullptr);
+    const ViewsStore views;
+    bool strays = false;
+    const auto pumpUntilRows = [&](const Ids& ids) {
+        return PumpUntil(app, [&]() {
+            app.TickAllContexts();
+            const Ids shown = PaneRowIds(app, "pane-9");
+            strays = strays || std::count(shown.begin(), shown.end(), "o/b#1") != 0;
+            return shown == ids && !pane->ticketSync_->IsActive();
+        });
+    };
+    app.SyncWithBackend(&before, &views);
+    REQUIRE(pumpUntilRows({"o/a#1"}));
+    app.SyncWithBackend(&named, &views);
+    CHECK(pumpUntilRows({"o/b#7"}));
+    // The same site, another view: only the request itself tells the pane which rows are its own now.
+    const TrackerConfig other = LinksConfig("b", {"o/b#1"});
+    const TrackerConfig damaged = [&named] {
+        TrackerConfig cfg = named;
+        cfg.JqlQuery += " AND is:open";
+        return cfg;
+    }();
+    app.SyncWithBackend(&damaged, &views);
+    CHECK(pumpUntilRows({}));
+    CHECK_FALSE(strays);
+    app.SyncWithBackend(&other, &views);
+    CHECK(pumpUntilRows({"o/b#1"}));
 }
 
 TEST_CASE("pane-owned ids: offline, a pane hidden past the grace window shows its rows when it returns (#2980)") {

@@ -236,7 +236,14 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 
 ## Deviations from plan
 
-*(filled after each slice)*
+- **S1 is one commit, not two:** the review of the first half changed files of both.
+- **S1, summary:** `TrackerIssueFetchSummary` gets one field, `UnansweredKeys`, instead of `NamesItsIssues` and `NamedAnswerComplete`. The sync reads the query itself, so a client cannot forget to report what the view is.
+- **S1, refusal:** the sync also refuses a changed query itself, before it calls the client.
+- **S1, recognition:** the GitHub check uses the query translator's own tokens (`JqlHasConditionOn`), so the two cannot disagree about where a condition starts. A changed Plane query is found by comparing it with the text the app writes.
+- **S1, small header:** `NamedView` lives in `include/NamedView.h`, below the tracker layer, because sync headers hold one.
+- **S1, two calls more on `ITicketSyncDeps`:** `OnViewAsked` and `OnNamedIssuesAnswered`, both empty by default. Every sync request passes one point in `TicketSyncService`, so the asked view is set there and not at each view switch. `SmatchetGridUiSupport.cpp`, `AppController_Init.cpp` and `KeepSyncAppliedRows` need no change.
+- **S1, the asked view:** it is a value, `Sync/PaneRowRule.h`. Its mutex is a leaf, taken inside `activeTicketsMutex_` where a roster is written: a rule read before that lock could let one read of the old view through. It also knows the cache key of its place, since a queued sync leaves the pane on the old site's key and rows for a while.
+- **S1, two servers on one host:** the cache key leaves out a server's port and path, and a place keeps them. A saved row of one server can therefore show in a named view of the other until it answers, as in every view today. Changing the cache key needs a move of the stored rows and is not part of this item.
 
 ## Verification (actual)
 

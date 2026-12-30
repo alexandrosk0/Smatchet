@@ -141,6 +141,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void ResaveShownRows(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
     void OnRosterClearedByBackendSwap() override;
+    void OnViewAsked(const TrackerConfig& cfg) override;
+    void OnNamedIssuesAnswered(const TrackerConfig& cfg, const std::vector<std::string>& absent) override;
     void OnViewListingCompleted(ViewListingCompletion completion) override;
     /// Tracker HTTP counters from the process-wide NetworkUsageTracker (delta-sync session stats).
     smatchet::sync::TrackerTrafficSample SampleTrackerTraffic() const override;

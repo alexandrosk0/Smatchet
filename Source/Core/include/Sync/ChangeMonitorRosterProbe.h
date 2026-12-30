@@ -175,7 +175,13 @@ ComputeMembershipRemovals(ITrackerIssueReader& reader, const TrackerConfig& cfg,
                           const std::vector<std::string>& cachedKeys, const std::string& paneId) {
     auto keysRes = reader.FetchIssueKeysForView(cfg, views);
     if (!static_cast<bool>(keysRes)) {
-        LOG_INFO("ChangeMonitor keys-fetch skipped pane='%s': %s", paneId.c_str(), keysRes.error().Detail.c_str());
+        // A view that names its issues has no list to ask for, at every poll: that is no news.
+        if (keysRes.error().RequestNotSent && keysRes.error().Kind == TrackerErrorKind::InvalidRequest) {
+            LOG_DEBUG("ChangeMonitor keys-fetch not needed pane='%s': %s", paneId.c_str(),
+                      keysRes.error().Detail.c_str());
+        } else {
+            LOG_INFO("ChangeMonitor keys-fetch skipped pane='%s': %s", paneId.c_str(), keysRes.error().Detail.c_str());
+        }
         return std::vector<MembershipRemovalVerdict>();
     }
     return ProbeVanishedKeys(reader, cfg, RemovedKeys(cachedKeys, keysRes.value()), paneId);

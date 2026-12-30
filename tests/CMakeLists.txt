@@ -213,6 +213,16 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/KeyListQueriesPure.test.cpp
         Core/QueryFacetClausesPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
+        # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
+        # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+        Core/NamedIssueView.test.cpp
+        Core/TrackerWebAddressPure.test.cpp
+        Core/NamedIssueSync.test.cpp
+        Core/PaneRowRule.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMappingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
         Core/JiraErrorMessagePure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraErrorMessagePure.cpp"
@@ -1660,6 +1670,15 @@ add_executable(SmatchetTests
     Core/KeyListQueriesPure.test.cpp
     Core/QueryFacetClausesPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
+    # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
+    # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+    Core/NamedIssueView.test.cpp
+    Core/TrackerWebAddressPure.test.cpp
+    Core/NamedIssueSync.test.cpp
+    Core/PaneRowRule.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
     # PR4 follow-up — pure helper ComputeGitHubFetchPlan deciding repo-scoped vs
     # cross-repo fetch + the empty-config fallback warning. Pure TU (no cpr).
     Core/GitHubFetchPlan.test.cpp

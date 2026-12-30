@@ -12,7 +12,8 @@
 #include "LookupPayloadsPure.h"       // lookup_cache kinds + the user roster codec (Pillar 6).
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
-#include "Sync/RemoteVersionPure.h"   // whether a shown row still is the tracker version a saved one was read at
+#include "Sync/PaneRowRule.h"
+#include "Sync/RemoteVersionPure.h" // whether a shown row still is the tracker version a saved one was read at
 #include "TimeNowPure.h"
 #include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
 #include "LabelListCacheService.h"
@@ -486,18 +487,11 @@ void AppController::RefreshLocalData() { RefreshLocalDataCheckedImpl_(focusedCon
 void AppController::RefreshLocalDataAsync() {
     // UI thread: resolve the focused context and latch its generation here; the full-table SQLite
     // read then runs on a worker (Pillar 2). A retired context stays valid as a husk until ~AppController.
-    GridLiveContext& ctx = focusedContext();
-    GridLiveContext* const ctxPtr = &ctx;
-    const std::uint64_t generation = ctx.backendGeneration_.load();
-    try {
-        LaunchBackgroundTask([this, ctxPtr, generation]() { RefreshLocalDataCheckedImpl_(*ctxPtr, &generation); });
-    } catch (const std::exception& ex) {
-        LOG_WARN("AppController: background local-data refresh did not start: %s", ex.what());
-    }
+    LaunchPaneReread_(focusedContext());
 }
 
 void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                                 const std::string& admitId) {
+                                                 const std::string& savedId) {
     // Latched once: worker callers (offline replay, UpdateTicket's queued saves) must not race the UI
     // thread's atomic_store in StartRecreateLocalCacheDatabase.
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
@@ -507,10 +501,13 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         if (localDataRefreshCounterForTest_) {
             localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
         }
+        // After the ticket: the request for another view, which changes the rule, starts a refresh of its own.
+        const std::shared_ptr<const smatchet::sync::PaneRowRule> rule = paneRowRule_(ctx);
         // The cache read stays OUTSIDE activeTicketsMutex_ (SQLite I/O under the tickets mutex would block the
         // UI-thread readers, Pillar 2); the generation re-check below is therefore the authoritative gate, taken
         // immediately before the swap-in.
         const std::string cacheKey = ctx.CacheBackendKeyCopy();
+        const std::string admitId = rule->Admits(savedId, cacheKey) ? savedId : std::string();
         if (!IsOnUiThread()) {
             // The blocking gate (RP-4): the owned id sets saved before the restart are in the store before the read
             // below decides between the pane's own ids and the whole namespace. A worker only: it may read SQLite.
@@ -530,7 +527,8 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                 shownWithoutSet.push_back(row.id);
             }
         }
-        PaneRosterReadResult read = ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId, shownWithoutSet);
+        PaneRosterReadResult read =
+            ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId, *rule, shownWithoutSet);
         std::vector<CachedTicket> latestTickets = std::move(read.Rows);
         const bool hasOwned = read.HadOwnedSet;
         {
@@ -548,11 +546,14 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                          static_cast<unsigned long long>(ctx.backendGeneration_.load()));
                 return;
             }
+            const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx.RowRule(); // may have changed since
+            const smatchet::sync::PaneRowRule& current = asked ? *asked : *rule;
             if (ctx.localRefreshGate_.ClaimWholesale(refreshTicket)) {
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
                 KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, latestTickets);
+                current.Filter(latestTickets, cacheKey); // also what the two lines above put back
                 // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
                 smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
                 LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
@@ -564,6 +565,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
             } else {
                 // A refresh that started after this one has landed already, and its read is the newer: this one
                 // only owes the pane the row its caller just saved.
+                current.Filter(latestTickets, cacheKey);
                 if (smatchet::sync::AdmitRowIfMissing(ctx.ActiveTickets, latestTickets, admitId)) {
                     ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
                     ctx.ActiveTicketsRevision.fetch_add(1);
@@ -579,7 +581,8 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // PublishOwnedTicketIds that landed in that window — dropping the freshly-synced rows
         // from the grid AND letting them age out. AddPaneOwnedTicketId
         // re-reads the entry under the store's lock and appends, so both writes survive.
-        if (!admitId.empty() && hasOwned) {
+        // A pane whose view names its issues reads those by name, and its recorded set can be an earlier view's.
+        if (!admitId.empty() && hasOwned && !rule->Restricts()) {
             AddPaneOwnedTicketId(cacheKey, ctx.PaneId, admitId);
         }
         PruneEditMetaCacheToActiveTickets();
@@ -712,9 +715,13 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
     if (localDataRefreshCounterForTest_) {
         localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
     }
+    std::shared_ptr<const smatchet::sync::PaneRowRule> rule = paneRowRule_(ctx);
     bool appended = false;
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        if (const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx.RowRule()) {
+            rule = asked; // it may have changed since
+        }
         if (ctx.backendGeneration_.load() != capturedGeneration) {
             LOG_TRACE("cache.rows: saved row '%s' not applied to pane '%s': generation %llu moved to %llu",
                       ticket.id.c_str(), ctx.PaneId.c_str(), static_cast<unsigned long long>(capturedGeneration),
@@ -731,7 +738,7 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         }
         const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                      [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
-        if (onlyIfShown && it == ctx.ActiveTickets.end()) {
+        if (it == ctx.ActiveTickets.end() && (onlyIfShown || !rule->Admits(ticket.id, capturedKey))) {
             return;
         }
         if (!userEdit && (it == ctx.ActiveTickets.end() ||
@@ -773,7 +780,9 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
     // The row belongs to this pane for good: record it, or the next refresh (which reads the recorded ids) would
     // leave it out. A no-op on a pane with no recorded set yet, whose refresh keeps the rows it shows. Appended
     // atomically (issue #2050) so a PublishOwnedTicketIds that lands meanwhile is extended, never clobbered.
-    AddPaneOwnedTicketId(capturedKey, ctx.PaneId, ticket.id);
+    if (!rule->Restricts()) {
+        AddPaneOwnedTicketId(capturedKey, ctx.PaneId, ticket.id);
+    }
     if (appended) {
         // A replaced row was announced by PatchActiveTicketInPlace_; a newly shown one was not.
         PruneEditMetaCacheToActiveTickets();
@@ -826,13 +835,24 @@ void AppController::ResaveShownRows_(GridLiveContext& ctx, const std::vector<std
     }
 }
 
-AppController::PaneRosterReadResult
-AppController::ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
-                                        const std::string& paneId, const std::string& admitId,
-                                        const std::vector<std::string>& shownWithoutSet) const {
+AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(
+    LocalCacheManager& cache, const std::string& cacheKey, const std::string& paneId, const std::string& admitId,
+    const smatchet::sync::PaneRowRule& rule, const std::vector<std::string>& shownWithoutSet) const {
     PaneRosterReadResult result;
     std::vector<std::string> owned;
     result.HadOwnedSet = paneOwnedTicketIds_.TryGetForDisplay(cacheKey, paneId, owned);
+    if (rule.Restricts()) {
+        std::vector<std::string> ids = rule.IdsToRead(cacheKey);
+        // The recorded ids have the tracker's own spelling, which can differ from the query's in case.
+        std::copy_if(owned.begin(), owned.end(), std::back_inserter(ids),
+                     [&rule, &cacheKey](const std::string& id) { return rule.Admits(id, cacheKey); });
+        if (!ids.empty()) {
+            result.Rows = cache.GetTicketsByIds(cacheKey, ids);
+        }
+        LOG_TRACE("cache.rows: roster read of pane '%s' key '%s': mode=named rows=%zu", paneId.c_str(),
+                  cacheKey.c_str(), result.Rows.size());
+        return result;
+    }
     // A pane that never synced starts from what the panes of its site hold, not from every cached row: the cache keeps
     // rows no view returns any more for 30 days (#3169), and those are nobody's results.
     const bool hasSeed = result.HadOwnedSet || paneOwnedTicketIds_.CollectHeldByAnyPane(cacheKey, owned);
@@ -902,8 +922,9 @@ void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, c
         // Before the ids join it: a set restored afterwards would replace them (RP-4).
         EnsurePaneOwnedIdsRestored_();
     }
+    const bool namesItsIssues = paneRowRule_(*ctx)->Restricts(); // it shows none but its own, and records none here
     for (const std::string& id : ids) {
-        if (!id.empty()) {
+        if (!id.empty() && !namesItsIssues) {
             AddPaneOwnedTicketId(target.BackendKey, ctx->PaneId, id);
         }
     }

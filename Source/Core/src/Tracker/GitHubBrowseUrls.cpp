@@ -7,25 +7,11 @@
 #include "GitHubClientHelpers.h"
 #include "GitHubQueryFromJql.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerWebAddressPure.h"
 
 #include <string>
 
-namespace {
-
-// The web host for an API base URL: api.github.com → github.com, or an Enterprise base without its `/api/v3`.
-std::string GitHubWebHost(const std::string& apiBaseUrl) {
-    static const std::string kApiSuffix = "/api/v3";
-    if (apiBaseUrl == "https://api.github.com") {
-        return "https://github.com";
-    }
-    if (apiBaseUrl.size() > kApiSuffix.size() &&
-        apiBaseUrl.compare(apiBaseUrl.size() - kApiSuffix.size(), kApiSuffix.size(), kApiSuffix) == 0) {
-        return apiBaseUrl.substr(0, apiBaseUrl.size() - kApiSuffix.size());
-    }
-    return apiBaseUrl;
-}
-
-} // namespace
+using smatchet::web_address::GitHubWebHost;
 
 std::string GitHubClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const {
     // Issue #979 — base URL resolves from the live cfg like every other request.

@@ -28,6 +28,11 @@ class ITrackerBackend;
 class TicketSyncService;
 struct TrackerConfig;
 struct ViewDefinition;
+namespace smatchet {
+namespace sync {
+class PaneRowRule;
+}
+} // namespace smatchet
 
 /// A pane's tracker client with the cache key of the site it was built for, read as one value
 /// (GridLiveContext::LatchBackend). A write that is sent through `Backend` and queued under `CacheKey` can then never
@@ -223,6 +228,17 @@ struct GridLiveContext {
         return activeTicketsPublished_;
     }
 
+    /// Which cached rows the view the pane was last asked for may show; null until the first sync request. Written on
+    /// the UI thread, read on any. Its mutex is a leaf, taken inside activeTicketsMutex_ where a roster is written.
+    std::shared_ptr<const smatchet::sync::PaneRowRule> RowRule() const {
+        std::lock_guard<std::mutex> lock(rowRuleMutex_);
+        return rowRule_;
+    }
+    void SetRowRule(std::shared_ptr<const smatchet::sync::PaneRowRule> rule) {
+        std::lock_guard<std::mutex> lock(rowRuleMutex_);
+        rowRule_ = std::move(rule);
+    }
+
     /// Cache/queue namespacing key (NormalizeViewsBackendKey output). Wired in Slice 1b:
     /// set from the resolved tracker type at backend init and on every backend-kind swap;
     /// every LocalCacheManager ticket call scopes its rows with it. Reads cross threads
@@ -396,6 +412,8 @@ struct GridLiveContext {
     /// mutex across the Backend slot swap, which is what lets LatchBackend read both as one value.
     std::string backendKey;
     mutable std::mutex backendKeyMutex_;
+    std::shared_ptr<const smatchet::sync::PaneRowRule> rowRule_; ///< guarded by rowRuleMutex_
+    mutable std::mutex rowRuleMutex_;
 
   public:
     /// Owns the streaming-sync FSM (worker thread, batch queue, supersede/cancel) and applies

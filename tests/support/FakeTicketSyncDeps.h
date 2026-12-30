@@ -132,6 +132,25 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     /// What PublishOwnedTicketIds received last (the rows the pane owns, in roster order).
     std::vector<std::string> OwnedIds;
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override { OwnedIds = ids; }
+    /// The query of each OnViewAsked call, and what ReadsSoFar gave then.
+    struct AskedView {
+        std::string Jql;
+        int ReadsBefore = 0;
+    };
+    std::vector<AskedView> AskedViews;
+    std::function<int()> ReadsSoFar;
+    void OnViewAsked(const TrackerConfig& cfg) override {
+        AskedViews.push_back(AskedView{cfg.JqlQuery, ReadsSoFar ? ReadsSoFar() : 0});
+    }
+    /// What each OnNamedIssuesAnswered call received.
+    struct NamedAnswer {
+        std::string Jql;
+        std::vector<std::string> Absent;
+    };
+    std::vector<NamedAnswer> NamedAnswers;
+    void OnNamedIssuesAnswered(const TrackerConfig& cfg, const std::vector<std::string>& absent) override {
+        NamedAnswers.push_back(NamedAnswer{cfg.JqlQuery, absent});
+    }
     /// When set, launched tasks are parked in `DeferredTasks` instead of running inline, so a test can hold a
     /// background task "in flight" and run it (RunDeferredTasks) when it chooses.
     bool DeferBackgroundTasks = false;

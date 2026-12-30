@@ -18,6 +18,7 @@
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
+#include "Tracker/NamedIssueView.h"
 #include "TicketSyncMeta.h"
 #include "Ui/GroupReloadMarks.h"
 
@@ -1106,4 +1107,207 @@ TEST_CASE("User Info: a member reload that the window's close cut short is asked
     marks.Clear(); // another user: a read left over from the last one marks nothing
     marks.CutShort();
     CHECK_FALSE(marks.IsAsked("devs"));
+}
+
+namespace {
+
+/// The settings of a GitHub pane whose view has the query `query`.
+TrackerConfig NamedViewConfig(const std::string& query) {
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = "r";
+    cfg.JqlQuery = query;
+    return cfg;
+}
+
+std::string NamedIssues(const std::vector<std::string>& keys) {
+    return smatchet::named_view::BuildNamedQuery("GitHub", keys, "github.com/o/r");
+}
+
+/// A GitHub pane that showed o/r#1 and o/r#7 for an ordinary view. o/r#8 is in the cache only.
+struct NamedViewRig {
+    Rig Base;
+    std::string Key = smatchet::cache_keys::TrackerCacheBackendKey(NamedViewConfig(""));
+
+    NamedViewRig() {
+        Base.Adapter.SetCacheBackendKey(Key);
+        Base.Adapter.CacheShared()->SaveTickets(Key, {Row("o/r#1", "one"), Row("o/r#7", "seven"), Row("o/r#8", "8")});
+        Base.Adapter.PublishOwnedTicketIds({"o/r#1", "o/r#7"});
+        Base.App.RefreshLocalData();
+        REQUIRE(Shown() == std::vector<std::string>({"o/r#1", "o/r#7"}));
+    }
+    std::vector<std::string> Shown() { return SortedIds(Base.App.GetActiveTicketsSnapshot()); }
+    void Ask(const std::string& query) { Base.Adapter.OnViewAsked(NamedViewConfig(query)); }
+    std::vector<std::string> Recorded() {
+        std::vector<std::string> ids;
+        GridLiveContext* const pane = Base.App.EnsurePaneContextLive("main", "GitHub");
+        REQUIRE(pane != nullptr);
+        REQUIRE(Base.App.TryGetPaneOwnedTicketIdsForTest(Key, pane->PaneId, ids));
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    }
+};
+
+} // namespace
+
+TEST_CASE("pane roster: a view that names its issues shows their saved rows and no others, offline too (#3518)") {
+    NamedViewRig rig;
+    rig.Ask(NamedIssues({"o/r#8", "o/r#7"}));
+    // At once: the row of the view before is gone. The saved row the pane did not show follows from a worker.
+    const std::vector<std::string> atOnce = rig.Shown();
+    CHECK(std::count(atOnce.begin(), atOnce.end(), "o/r#1") == 0);
+    CHECK(std::count(atOnce.begin(), atOnce.end(), "o/r#7") == 1);
+    REQUIRE(WaitUntil([&]() { return rig.Shown() == std::vector<std::string>({"o/r#7", "o/r#8"}); }));
+    rig.Base.App.RefreshLocalData();
+    CHECK(rig.Shown() == std::vector<std::string>({"o/r#7", "o/r#8"}));
+
+    // No sync answered, so going back finds the rows of the view before.
+    CHECK(rig.Recorded() == std::vector<std::string>({"o/r#1", "o/r#7"}));
+    rig.Ask("status = Open");
+    REQUIRE(WaitUntil([&]() { return rig.Shown() == std::vector<std::string>({"o/r#1", "o/r#7"}); }));
+}
+
+TEST_CASE("pane roster: a view of another place or with a changed query shows no saved row (#3518)") {
+    NamedViewRig rig;
+    SUBCASE("a changed query") { rig.Ask(NamedIssues({"o/r#7"}) + " OR status = Open"); }
+    SUBCASE("another server") {
+        rig.Ask(smatchet::named_view::BuildNamedQuery("GitHub", {"o/r#7"}, "git.acme.com/o/r"));
+    }
+    CHECK(rig.Shown().empty());
+    rig.Base.App.RefreshLocalData();
+    CHECK(rig.Shown().empty());
+}
+
+TEST_CASE("pane roster: a sync that waits for the site before shows none of that site's rows (#3518)") {
+    // Both workspaces have a WEB-7. The pane keeps the first one's key and rows until its sync ends.
+    Rig rig;
+    TrackerConfig cfg = NamedViewConfig("");
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "https://plane.acme.com";
+    cfg.PlaneWorkspaceSlug = "first";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.Adapter.SetCacheBackendKey(key);
+    rig.Adapter.CacheShared()->SaveTickets(key, {Row("WEB-7", "of the first")});
+    rig.Adapter.PublishOwnedTicketIds({"WEB-7"});
+    rig.App.RefreshLocalData();
+    REQUIRE(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"WEB-7"}));
+    cfg.PlaneWorkspaceSlug = "second";
+    cfg.JqlQuery = smatchet::named_view::BuildNamedQuery("Plane", {"WEB-7"}, "plane.acme.com/second");
+    rig.Adapter.OnViewAsked(cfg);
+    CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()).empty());
+    rig.App.RefreshLocalData();
+    CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()).empty());
+}
+
+TEST_CASE("pane roster: rows of the view before do not come back while its sync ends (#3518)") {
+    NamedViewRig rig;
+    rig.Ask(NamedIssues({"o/r#7"}));
+    // A batch the sync of the view before had noted, which a refresh otherwise keeps on screen.
+    rig.Base.Adapter.NoteSyncAppliedIds({"o/r#1"});
+    {
+        std::lock_guard<std::mutex> lock(rig.Base.Adapter.ActiveTicketsMutex());
+        rig.Base.Adapter.ActiveTickets().push_back(Row("o/r#1", "one"));
+    }
+    rig.Base.App.RefreshLocalData();
+    CHECK(rig.Shown() == std::vector<std::string>({"o/r#7"}));
+}
+
+TEST_CASE("pane roster: an issue the tracker does not have stays away after a refresh (#3518)") {
+    NamedViewRig rig;
+    const std::string query = NamedIssues({"o/r#7", "o/r#8"});
+    rig.Ask(query);
+    REQUIRE(WaitUntil([&]() { return rig.Shown().size() == 2; }));
+    SUBCASE("the answer of this view") {
+        rig.Base.Adapter.OnNamedIssuesAnswered(NamedViewConfig(query), {"o/r#8"});
+        rig.Ask(query); // the next sync of the same view
+        rig.Base.App.RefreshLocalData();
+        CHECK(rig.Shown() == std::vector<std::string>({"o/r#7"}));
+    }
+    SUBCASE("a late answer of another view") {
+        rig.Base.Adapter.OnNamedIssuesAnswered(NamedViewConfig(NamedIssues({"o/r#8"})), {"o/r#8"});
+        rig.Base.App.RefreshLocalData();
+        CHECK(rig.Shown() == std::vector<std::string>({"o/r#7", "o/r#8"}));
+    }
+}
+
+TEST_CASE("pane roster: a row saved while the pane shows named issues joins neither them nor the record (#3518)") {
+    NamedViewRig rig;
+    rig.Ask(NamedIssues({"o/r#7"}));
+    rig.Base.App.UpdateTicket(Row("o/r#1", "one, edited")); // the edit was made in the view before
+    rig.Base.App.UpdateTicket(Row("o/r#8", "8, edited"));
+    rig.Base.App.UpdateTicket(Row("o/r#7", "seven, edited"));
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    rig.Base.App.RefreshLocalData();
+    CHECK(rig.Shown() == std::vector<std::string>({"o/r#7"}));
+    CHECK(SummaryOf(rig.Base.App.GetActiveTicketsSnapshot(), "o/r#7") == "seven, edited");
+    CHECK(rig.Recorded() == std::vector<std::string>({"o/r#1", "o/r#7"}));
+}
+
+TEST_CASE("pane roster: after a start, before any sync, the pane reads the rows of its saved view (#3518)") {
+    NamedViewRig rig;
+    ConfigManager::Save(NamedViewConfig("status = Open"));
+    ViewDefinition open;
+    open.Id = "open";
+    open.Name = "Open";
+    open.Jql = "status = Open";
+    ViewDefinition named;
+    named.Id = "named";
+    named.Name = "Links";
+    named.Jql = NamedIssues({"o/r#8"});
+    PersistentViewsFile views;
+    ViewWorkspaceState& bucket = views.Backends[ConfigManager::NormalizeViewsBackendKey("GitHub")];
+    bucket.Views = {open, named};
+    bucket.ActiveViewId = open.Id;
+    REQUIRE(ConfigManager::SavePersistentViewsToDisk(views));
+    GridLiveContext* const pane = rig.Base.App.EnsurePaneContextLive("main", "GitHub");
+    REQUIRE(pane != nullptr);
+    pane->PaneId = "main";
+    rig.Base.Adapter.PublishOwnedTicketIds({"o/r#1", "o/r#7"}); // the last view that was answered
+    PersistentPanesFile panes;
+    GridPaneDescriptor saved;
+    saved.Id = "main";
+    saved.BackendKey = "GitHub";
+    std::vector<std::string> expected;
+    SUBCASE("an ordinary view") {
+        saved.ViewId = open.Id;
+        expected = {"o/r#1", "o/r#7"};
+    }
+    SUBCASE("a view that names its issues") {
+        saved.ViewId = named.Id;
+        expected = {"o/r#8"};
+    }
+    panes.Panes.push_back(saved);
+    REQUIRE(ConfigManager::SavePanesToDisk(panes));
+    rig.Base.App.RefreshLocalData();
+    CHECK(rig.Shown() == expected);
+}
+
+TEST_CASE("pane roster: refreshes and saves during view switches never leave a row of another view (#3518)") {
+    NamedViewRig rig;
+    std::atomic<bool> stop{false};
+    std::thread refresher([&]() {
+        while (!stop.load()) {
+            rig.Base.App.RefreshLocalData();
+        }
+    });
+    int strays = 0;
+    for (int round = 0; round < 40; ++round) {
+        const bool seven = round % 2 == 0;
+        const std::string mine = seven ? "o/r#7" : "o/r#8";
+        rig.Ask(NamedIssues({mine}));
+        rig.Base.App.UpdateTicket(Row("o/r#1", "edit " + std::to_string(round)));
+        for (int look = 0; look < 5; ++look) {
+            for (const std::string& id : rig.Shown()) {
+                strays += id == mine ? 0 : 1;
+            }
+            std::this_thread::yield();
+        }
+    }
+    stop.store(true);
+    refresher.join();
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(strays == 0);
+    REQUIRE(WaitUntil([&]() { return rig.Shown() == std::vector<std::string>({"o/r#8"}); }));
 }

@@ -31,6 +31,10 @@ struct TrackerIssueFetchSummary {
     std::string Warning;
     // Part of an answer could not be read (also said in Warning), so an issue that is missing from the rows may exist.
     bool AnswerUnreadable = false;
+    // Only for a view that names its issues (Tracker/NamedIssueView.h): the keys the tracker gave no answer for, such
+    // as a moved issue. A key that is neither here nor among the rows is one the tracker does not have. Such a view
+    // never sets FullSyncCompleted: a list of keys says nothing about any other row.
+    std::vector<std::string> UnansweredKeys;
 
     /// Adds `warning` to Warning ("; "-joined), keeping any warning already there: an earlier page
     /// or hop may carry its own caveat, and overwriting it would hide a real result-set problem.

@@ -43,7 +43,8 @@ struct SyncSessionStats {
     long long DurationMs = 0;
     /// Why the delta path was abandoned for a full fetch; empty when it was not.
     std::string FallbackReason;
-    /// The session ended authoritative for its view (`FullSyncCompleted`).
+    /// The session ended authoritative for its view (`FullSyncCompleted`), or, for a view that names its issues, with
+    /// an answer for each of them.
     bool Completed = false;
     /// Non-empty when the session ended with a fetch error.
     std::string Error;
