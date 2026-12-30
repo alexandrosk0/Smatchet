@@ -385,7 +385,7 @@ EOF
     _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' 'bats -f another "$BATS_FILE"'
     _refused 'hands bats a filter'
     local spelling
-    for spelling in $'bats --tap \\\n    --filter another "$BATS_FILE"' $'args=(--filter another)\nbats "${args[@]}" "$BATS_FILE"' 'bats --negative-filter scripts "$BATS_FILE"' '"$BATS" -f another "$BATS_FILE"'; do
+    for spelling in $'bats --tap \\\n    --filter another "$BATS_FILE"' $'bats --tap \\\n    -f another "$BATS_FILE"' $'args=(--filter another)\nbats "${args[@]}" "$BATS_FILE"' 'bats --negative-filter scripts "$BATS_FILE"' '"$BATS" -f another "$BATS_FILE"'; do
         _tree
         _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' "$spelling"
         _refused 'hands bats a filter'
