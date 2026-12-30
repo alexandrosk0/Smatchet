@@ -101,7 +101,7 @@ void AdfEmitText(AdfBuilder& b, const std::string& text) {
             const bool curHasMarks = !b.markStack.empty();
             const bool sameMarks = (prevHasMarks == curHasMarks) && (!prevHasMarks || prev["marks"] == b.markStack);
             if (sameMarks) {
-                prev["text"] = prev["text"].get<std::string>() + text;
+                prev["text"].get_ref<std::string&>() += text; // in place: one long text comes in many pieces
                 return;
             }
         }

@@ -118,6 +118,37 @@ inline std::size_t CodeSpanEnd(const std::string& text, std::size_t pos, std::si
     return std::string::npos;
 }
 
+/// Appends plain text for a cell with a backslash before every backtick that opens no code within `text` itself. md4c
+/// looks for the end of a code span in the whole row, so such a backtick would join two cells into one.
+inline void AppendEscapingLoneBackticks(std::string& out, const std::string& text) {
+    if (text.find('`') == std::string::npos) {
+        out += text;
+        return;
+    }
+    std::array<bool, 33> unclosed{};
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '\\' && i + 1 < text.size() && (text[i + 1] == '\\' || text[i + 1] == '`')) {
+            out.append(text, i, 2); // an escaped character
+            i += 2;
+        } else if (text[i] == '`') {
+            const std::size_t open = std::min(text.find_first_not_of('`', i), text.size());
+            const std::size_t spanEnd = CodeSpanEnd(text, i, open, unclosed);
+            if (spanEnd != std::string::npos) {
+                out.append(text, i, spanEnd - i);
+                i = spanEnd;
+                continue;
+            }
+            for (; i < open; ++i) {
+                out += "\\`";
+            }
+        } else {
+            out += text[i];
+            ++i;
+        }
+    }
+}
+
 /// Appends `cell`, which is already Markdown, with every `|` escaped so that none of them ends the cell. A lone
 /// backslash before a `|` is text, and is escaped too. Inside a code span only the `|` is: AppendUnescapingPipes
 /// takes exactly that one backslash away again.
