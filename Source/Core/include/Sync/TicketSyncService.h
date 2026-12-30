@@ -271,6 +271,12 @@ class TicketSyncService {
     /// False when a backend was needed but no factory can build it: the sync warning is set and the session must not
     /// start (it would run against the old tracker).
     bool SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy);
+    /// The kind of client `cfg` needs, "" when the live one already serves its tracker and `cacheKey`. `siteChange`: it
+    /// is the same kind for another site, account or workspace.
+    std::string BackendKindToCreate_(const TrackerConfig& cfg, const std::string& cacheKey, bool& siteChange);
+    /// Takes the rows of the site the pane left off the grid. A move inside one Linear team keeps the rows whose web
+    /// address names the workspace `cfg` names: they are the same issues.
+    void DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey);
 
     /// Background streaming-fetch worker body. Coordinates with the UI thread via FSM atomics
     /// + `QueueMutex`.
@@ -418,8 +424,9 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
+    /// `accountAsked`: the worker has asked for the API key's account, so do not go back to it.
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode);
+                             smatchet::sync::SyncMode mode, bool accountAsked = false);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second

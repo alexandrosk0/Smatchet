@@ -128,6 +128,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void SetBackend(std::unique_ptr<ITrackerBackend> backend);
     ITrackerBackendFactory* BackendFactory() override;
     void SetCacheBackendKey(const std::string& key) override;
+    bool IdentifyTrackerAccount(TrackerConfig& cfg) override;
+    void AdoptProvenQueuedWrites(const TrackerConfig& cfg) override;
     bool IsTrackerKnownDown() const override;
     void RequestConnectivityProbe() override;
     /// Records THIS pane's kept ids under (cache backend key, pane id). They stay after the hidden-pane LRU has

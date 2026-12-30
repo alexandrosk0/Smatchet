@@ -14,6 +14,7 @@
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
 #include "Sync/PaneRowRule.h"
 #include "Sync/RemoteVersionPure.h" // whether a shown row still is the tracker version a saved one was read at
+#include "Sync/TrackerAccountService.h"
 #include "TimeNowPure.h"
 #include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
 #include "LabelListCacheService.h"
@@ -459,24 +460,33 @@ bool ResolvePaneFetchConfig(const std::string& paneKey, const TrackerConfig& cfg
 namespace {
 
 // The rows the running (or last) sync put in the grid that `latest`, a read of the ids the sync BEFORE it recorded,
-// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). `active` is about to be
+// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). `afterSwap`: `latest` is
+// the first read after a change of site, which took every row of the old one out. What `active` holds then belongs to
+// the new site and stays, and the sync's rows also replace the copies `latest` holds. `active` is about to be
 // replaced. Call under the roster's lock.
 void KeepSyncAppliedRows(std::vector<CachedTicket>& active, const std::unordered_set<std::string>& syncApplied,
-                         std::vector<CachedTicket>& latest) {
-    if (syncApplied.empty() || active.empty()) {
+                         bool afterSwap, std::vector<CachedTicket>& latest) {
+    if (active.empty() || (syncApplied.empty() && !afterSwap)) {
         return;
     }
-    std::unordered_set<std::string> held;
+    std::unordered_map<std::string, std::size_t> held;
     held.reserve(latest.size());
-    for (const CachedTicket& row : latest) {
-        held.insert(row.id);
+    for (std::size_t i = 0; i < latest.size(); ++i) {
+        held.emplace(latest[i].id, i);
     }
     for (CachedTicket& row : active) {
-        if (syncApplied.count(row.id) != 0 && held.count(row.id) == 0) {
-            const std::string id = row.id;
-            latest.push_back(std::move(row));
-            row.id = id; // the caller still reads the shown order from `active`
+        const auto at = held.find(row.id);
+        const bool fromSync = syncApplied.count(row.id) != 0;
+        if (at == held.end() ? !(fromSync || afterSwap) : !(fromSync && afterSwap)) {
+            continue;
         }
+        const std::string id = row.id;
+        if (at == held.end()) {
+            latest.push_back(std::move(row));
+        } else {
+            latest[at->second] = std::move(row);
+        }
+        row.id = id; // the caller still reads the shown order from `active`
     }
 }
 
@@ -490,8 +500,8 @@ void AppController::RefreshLocalDataAsync() {
     LaunchPaneReread_(focusedContext());
 }
 
-void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                                 const std::string& savedId) {
+bool AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
+                                                 const std::string& savedId, const std::uint64_t* rostersBeforeRead) {
     // Latched once: worker callers (offline replay, UpdateTicket's queued saves) must not race the UI
     // thread's atomic_store in StartRecreateLocalCacheDatabase.
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
@@ -531,6 +541,9 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
             ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId, *rule, shownWithoutSet);
         std::vector<CachedTicket> latestTickets = std::move(read.Rows);
         const bool hasOwned = read.HadOwnedSet;
+        if (rostersBeforeRead != nullptr && paneRereadForTest_) {
+            paneRereadForTest_(ctx.PaneId);
+        }
         {
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             // Capture-then-check (issue #1081): the caller latched ctx's backend generation
@@ -544,7 +557,10 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                          "(issue #1081): key='%s' captured=%llu current=%llu",
                          cacheKey.c_str(), static_cast<unsigned long long>(*capturedBackendGeneration),
                          static_cast<unsigned long long>(ctx.backendGeneration_.load()));
-                return;
+                return true;
+            }
+            if (rostersBeforeRead != nullptr && ctx.syncRostersRecorded_ != *rostersBeforeRead) {
+                return false; // a sync ended meanwhile: this read may hold rows that sync removed
             }
             const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx.RowRule(); // may have changed since
             const smatchet::sync::PaneRowRule& current = asked ? *asked : *rule;
@@ -552,7 +568,8 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
-                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, latestTickets);
+                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, rostersBeforeRead != nullptr,
+                                    latestTickets);
                 current.Filter(latestTickets, cacheKey); // also what the two lines above put back
                 // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
                 smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
@@ -591,6 +608,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // a no-op.
         NotifyLuaTicketDataChanged();
     }
+    return true;
 }
 
 void AppController::UpdateTicket(const CachedTicket& ticket) {
@@ -869,6 +887,8 @@ AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(
     switch (mode) {
     case smatchet::PaneRosterRead::WholeNamespace:
         result.Rows = cache.GetAllTickets(cacheKey);
+        // Until the first sync after a Linear workspace became known, its rows are saved under the older key only.
+        smatchet::sync::AddProvenLinearRows(cache, ConfigManager::Load(), cacheKey, result.Rows);
         break;
     case smatchet::PaneRosterRead::OwnedIds:
         if (!admitId.empty()) {
@@ -897,6 +917,12 @@ std::shared_ptr<const std::vector<CachedTicket>>
 AppController::TicketsSnapshotForTarget_(const PendingActionTarget& target) const {
     const GridLiveContext* ctx = liveContextForTarget_(target);
     return ctx != nullptr ? ctx->ActiveTicketsSnapshot() : nullptr;
+}
+
+std::shared_ptr<const std::vector<CachedTicket>>
+AppController::TicketsSnapshotForScript_(const PendingActionTarget& target) const {
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = TicketsSnapshotForTarget_(target);
+    return !rows || ShowsRowsOf_(target.BackendKey) ? rows : std::make_shared<const std::vector<CachedTicket>>();
 }
 
 void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) {
@@ -2045,7 +2071,7 @@ AppController::FetchIssueCommentsTyped(const std::string& issueKey) {
         [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
 }
 
-void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
+void AppController::UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
                                                    const std::vector<TrackerIssueComment>& comments,
                                                    bool afterOwnPost) {
     // issue-comments fix (#1291, extended) — after a comment-thread fetch (comments modal open,
@@ -2056,6 +2082,14 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
     // uses), never per frame. Called on the UI thread from a main-thread post-back (mirrors the
     // optimistic-update pattern: mutate a ticket copy → UpdateTicket → SaveTicket + grid refresh).
     // Skips when both values are unchanged, so a routine modal-open fetch causes no grid churn.
+    GridLiveContext& ctx = focusedContext();
+    const LatchedBackend shown = ctx.LatchBackend(); // before the rows: a later swap is refused by its generation
+    if (shown.CacheKey != paneKey && // the same user may have become known since the thread was asked for
+        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), paneKey, shown.CacheKey)) {
+        LOG_INFO("Comments of '%s' arrived after the pane switched tracker, site or account; not stored",
+                 issueId.c_str());
+        return;
+    }
     std::shared_ptr<const std::vector<CachedTicket>> snapshot = GetActiveTicketsSnapshot();
     if (!snapshot) {
         return;
@@ -2086,8 +2120,7 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
         } else {
             updated.fieldRichValues[kCommentThreadRichKey] = newThread;
         }
-        GridLiveContext& ctx = focusedContext();
-        UpdateTicketInContext_(ctx, ctx.backendGeneration_.load(), updated, /*userEdit=*/afterOwnPost);
+        UpdateTicketInContext_(ctx, shown.Generation, updated, /*userEdit=*/afterOwnPost);
         return;
     }
 }

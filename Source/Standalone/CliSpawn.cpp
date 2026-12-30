@@ -301,15 +301,20 @@ std::string PostAppQuitBestEffort(httplib::Client& cli) {
     }
 }
 
+static bool HasExited(SpawnedChild& child) {
+    int exitCode = 0;
+    return PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited;
+}
+
 bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
     std::string refusal = PostAppQuitBestEffort(cli);
-    if (refusal == "rate-limited") { // it still accepts the parent, only not this soon
+    SpawnQuitStep step = NextSpawnQuitStep(refusal, false, HasExited(child));
+    if (step == SpawnQuitStep::AskAgain) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         refusal = PostAppQuitBestEffort(cli);
+        step = NextSpawnQuitStep(refusal, true, HasExited(child));
     }
-    int exitCode = 0;
-    // One that ended by itself meanwhile keeps its own exit code: it may have crashed.
-    if (refusal.empty() || PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited)
+    if (step != SpawnQuitStep::Stop)
         return false;
     std::fprintf(stderr, "[spawn] WARN: app.quit was refused (%s); stopping the ephemeral instance\n",
                  refusal.c_str()); // CLI stdout — product output, not logging

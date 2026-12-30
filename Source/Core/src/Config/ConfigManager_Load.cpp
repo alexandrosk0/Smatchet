@@ -1412,6 +1412,7 @@ void LoadFieldGroups(const nlohmann::json& j, TrackerConfig& cfg, SecretMigratio
     loadGroup("secret fields", [&] { LoadSecretFields(j, cfg, migrate); });
     // A group of its own: it must run even when the one above stopped half way.
     loadGroup("secret sites", [&] { smatchet::config_detail::WithholdSecretsOfOtherSites(j, cfg); });
+    loadGroup("linear accounts", [&] { smatchet::config_detail::LoadLinearAccounts(j, cfg); });
     loadGroup("enum and clamped fields", [&] { LoadEnumAndClampedFields(j, cfg); });
 #if defined(SMATCHET_WITH_WHISPER)
     loadGroup("whisper fields", [&] { LoadWhisperFields(j, cfg); });
@@ -1558,6 +1559,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         cfg.JiraBackends[0].ApiToken = cfg.ApiToken;
     }
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
+    smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
 
     if (canUseCache) {
         KeepLoadedImage(cfg, cacheGeneration);

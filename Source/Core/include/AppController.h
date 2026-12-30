@@ -171,6 +171,11 @@ struct TrackerActivityEntry;
 struct TrackerActivityProgress;
 struct LabelListLookup;
 struct ProjectComponentsLookup;
+namespace smatchet {
+namespace cache_keys {
+struct ShownLinearRows;
+} // namespace cache_keys
+} // namespace smatchet
 struct TransitionsLookup;
 struct TransitionsQuery;
 namespace smatchet {
@@ -560,6 +565,11 @@ class AppController : public IAppThreading,
     void SetPaneSeedReadHookForTest(
         std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> hook) {
         paneSeedReadForTest_ = std::move(hook);
+    }
+    /// Runs on the worker that reads a pane's saved rows after a change of site or account, once per read, before the
+    /// rows land. Set before the change.
+    void SetPaneRereadHookForTest(std::function<void(const std::string& paneId)> hook) {
+        paneRereadForTest_ = std::move(hook);
     }
     /// Runs on the UI thread when a pane sync kick's main-thread apply starts, before it decides whether the kick still
     /// applies; the apply has finished once the dispatcher drain that ran it returns. Set before the kick.
@@ -982,6 +992,11 @@ class AppController : public IAppThreading,
     /// apply to the grid run on a worker, in call order (Pillar 2). UI thread.
     void UpdateTicket(const CachedTicket& ticket);
 
+    /// From now on GetActiveTickets, GetActiveTicketsSnapshot, GetPaneTicketsSnapshot and the list of issues that left
+    /// a view give no Linear rows but `shown`'s, whoever asks: the pane's own rows only go once its next sync starts,
+    /// which is seconds after the settings name another user (ADR 0028). UI thread; cheap enough for every frame.
+    void ShowLinearRowsOf(const smatchet::cache_keys::ShownLinearRows& shown);
+
     std::vector<CachedTicket> GetActiveTickets() const;
     /** Cheap read: shared_ptr to last published ticket list (thread-safe with MCP / workers). */
     std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const override;
@@ -1357,6 +1372,8 @@ class AppController : public IAppThreading,
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
     void SendPendingActionAgain(std::int64_t id) override;
+    void SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                     std::function<void(smatchet::sync::HeldRowSendResult)> onDone) override;
     void RetryOfflineQueuesNow() override;
 
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override;
@@ -1596,10 +1613,13 @@ class AppController : public IAppThreading,
     /// built HERE, once per fetch — the grid cell only references the stored string per
     /// frame. UI-thread only (mirrors the optimistic-update path). No-op when both values
     /// are unchanged, unless `afterOwnPost`.
+    /// `paneKey`: the cache key of the pane the thread was read for. Once the focused pane shows another site's or
+    /// another Linear user's rows, the thread is dropped: the same issue key can be another issue there, and one user's
+    /// answer is not saved among another's rows.
     /// `afterOwnPost`: the thread was read again because the user posted to it, so a sync or change check answered
     /// before the post does not take the comment away again.
-    void UpdateCachedCommentsFromThread(const std::string& issueId, const std::vector<TrackerIssueComment>& comments,
-                                        bool afterOwnPost = false);
+    void UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
+                                        const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
     /// user-facing message on no backend / no activity support / backend error. Off-UI (blocks on HTTP).
@@ -1928,6 +1948,8 @@ class AppController : public IAppThreading,
     std::shared_ptr<std::atomic<std::uint32_t>> paneOwnedRestoreLaunchCounterForTest_;
     /// SetPaneSeedReadHookForTest; empty in production.
     std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> paneSeedReadForTest_;
+    /// SetPaneRereadHookForTest; empty in production.
+    std::function<void(const std::string& paneId)> paneRereadForTest_;
     /// SetPaneKickApplyHookForTest; empty in production.
     std::function<void(const std::string& paneId)> paneKickApplyForTest_;
     /// Shared body of the RefreshLocalData paths (issue #1081): null = unchecked UI-thread
@@ -1939,8 +1961,12 @@ class AppController : public IAppThreading,
     /// The full-table cache read runs OUTSIDE the mutex; only the re-check + swap-in lock it.
     /// `savedId` (empty = none) is a ticket id that must survive the pane-scoping filter even
     /// though this pane's last recorded sync set predates it — the row UpdateTicket just saved.
-    void RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                      const std::string& savedId = std::string());
+    /// `rostersBeforeRead` (null = not asked) is the pane's `syncRostersRecorded_` from before the call: the rows of a
+    /// sync that runs meanwhile then win over the saved copies, every other row on screen stays too, and when a sync
+    /// ended since, nothing is changed and false is returned, for the caller to read again. True in every other case.
+    bool RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
+                                      const std::string& savedId = std::string(),
+                                      const std::uint64_t* rostersBeforeRead = nullptr);
     /// CreateIssueAsync / CreateOrQueueIssueAsync body; `queueOnNetworkFailure` selects the latter.
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
@@ -2014,6 +2040,9 @@ class AppController : public IAppThreading,
     void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
+    /// The same for a script: no rows of a Linear user the settings no longer name (ShowLinearRowsOf). The edits read
+    /// the pane's rows without that check, since a write goes to the account its target was latched with.
+    std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForScript_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued);
     /// SubmitFieldEditOrQueue / QueueFieldEditWithoutSending body: build the request from `target`'s pane, commit or
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
@@ -2096,19 +2125,20 @@ class AppController : public IAppThreading,
     /// path: a sync-live pane's data is already fresh from its OWN context, so adopting its
     /// view on focus must not kick a redundant SyncWithBackend (Slice-3 follow-up).
     bool IsPaneSyncLive(const std::string& paneId) const;
-    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446): re-arm the first-sync latch of
-    /// every pane context still on another Jira site or account, so the frame loop syncs it again on the active site.
-    /// The Jira client sends every request to the active site, so until it does such a pane shows one site's rows
-    /// while its writes reach the other. The sync's backend swap replaces its rows with the active site's cached ones;
-    /// no rows or snapshots are cleared here. The focused context is left out when `skipFocused` (the caller syncs it
-    /// itself); a hidden pane syncs when it is shown. Returns how many contexts were re-armed.
+    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446), or the workspace of the Linear
+    /// API key changed or became known (#3421): re-arm the first-sync latch of every Jira or Linear pane context still
+    /// on another site, account or workspace, so the frame loop syncs it again on the active one. The Jira client sends
+    /// every request to the active site, so until it does such a pane shows one site's rows while its writes reach the
+    /// other. The sync's backend swap replaces its rows with the active site's cached ones; no rows or snapshots are
+    /// cleared here. The focused context is left out when `skipFocused` (the caller syncs it itself); a hidden pane
+    /// syncs when it is shown. Returns how many contexts were re-armed.
     ///
     /// Race guards (#2446 follow-up): a pane whose last kick named another site is re-armed too, even while its stamp
     /// already names the active one (a fresh pane, or A -> B -> A with B's sync queued), and every re-arm advances the
     /// pane's sync-kick epoch so a kick prepared for another site is dropped at apply. A non-focused pane on another
     /// site has its in-memory field catalog reset, and a catalog request (stored, parked or in flight) for another site
     /// is superseded. The saved snapshots are untouched.
-    std::size_t ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused);
+    std::size_t ResyncPanesOffActiveSite(const TrackerConfig& cfg, bool skipFocused);
     /// UI thread. The JQL the pane context's most-recent kicked sync used (empty when the
     /// pane has no live context or its sync failed — the session-end deps hook clears it).
     /// The focus-switch path compares it against the adopted view's saved JQL: a mismatch
@@ -2291,9 +2321,8 @@ class AppController : public IAppThreading,
     /// under a new epoch. No-op for the default pane and for an id with no context. UI thread.
     void resetLeftoverPaneContext_(const std::string& paneId);
 
-    /// ResyncPanesOffActiveJiraSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
-    bool resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
-                                      bool skipFocused);
+    /// ResyncPanesOffActiveSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
+    bool resyncPaneForActiveSite_(GridLiveContext& ctx, const TrackerConfig& cfg, bool isFocused, bool skipFocused);
     /// Records the site a sync request for `ctx` names (`cfg`; a null configuration names none and records nothing)
     /// in GridLiveContext::lastKickSiteKey. UI thread.
     static void noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg);
@@ -2318,9 +2347,10 @@ class AppController : public IAppThreading,
     void applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy, const ViewsStore& views,
                                         const std::string& viewId, const PaneKickCapture& captured,
                                         std::vector<CachedTicket> seedTickets);
-    /// After a sync's backend swap emptied `ctx`'s roster: reads the rows saved for the pane under its new key on a
-    /// worker and publishes them if the roster is still empty, the pane still has that backend, and no session has
-    /// answered meanwhile. Does nothing while a pane sync kick is applying, which seeds the roster itself. UI thread.
+    /// After a sync's backend swap took the previous site's rows out of `ctx`'s roster: reads the rows saved for the
+    /// pane under its new key on a worker and puts them there while the pane still has that backend. The swap's own
+    /// sync runs at the same time: its rows win, and a read it overtook by ending starts again. Does nothing for an
+    /// empty roster while a pane sync kick is applying, which seeds it itself. UI thread.
     void seedRosterAfterBackendSwap_(GridLiveContext& ctx);
     /// The pane whose sync kick is being applied and brings its own cache seed; empty outside that call. UI thread.
     std::string paneKickSeeding_;
@@ -2858,6 +2888,11 @@ class AppController : public IAppThreading,
     /// task left queued. Runs those on this thread (they run to completion: the budget bounds only the wait on a
     /// drain another thread is still running); logs ERROR for what is left.
     void FlushSerialQueuesOnShutdownThread_();
+    /// See ShowLinearRowsOf. Null until it was called: then nothing is hidden. Replaced whole by the UI thread, read by
+    /// any thread, both with std::atomic_load / std::atomic_store.
+    std::shared_ptr<const smatchet::cache_keys::ShownLinearRows> shownLinearRows_;
+    /// Whether the rows of a pane with this cache key may leave the controller. Any thread.
+    bool ShowsRowsOf_(const std::string& cacheKey) const;
     std::unique_ptr<smatchet::LeftViewHistoryService> leftViewHistory_;
     bool leftViewNotifyEnabled_ = false; ///< The user's notify preference, from the last reload's config; UI thread.
     /// ~AppController: a cache recreate still running stops waiting on the UI thread (its posts are dropped once the

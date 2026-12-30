@@ -31,6 +31,10 @@ constexpr std::uint64_t FrameFenceTarget(std::uint64_t slotFence, std::uint64_t 
     return textureWorkPending ? lastSignaled : slotFence;
 }
 
+/// Whether the swap chain has to be resized before the next frame. Also at an unchanged size while a failed resize
+/// has left no render targets: only another one can bring them back.
+constexpr bool NeedsResize(bool sameSize, bool hasRenderTargets) { return !sameSize || !hasRenderTargets; }
+
 enum class PacingWait {
     Signaled,
     TimedOut,

@@ -11,11 +11,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "CachedTicketTypes.h"
@@ -215,6 +216,9 @@ struct GridLiveContext {
     /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
     /// Guarded by activeTicketsMutex_.
     std::unordered_set<std::string> syncAppliedIds_;
+    /// How many syncs have ended and recorded their issues: a read of the cache that spans one is stale.
+    /// Guarded by activeTicketsMutex_.
+    std::uint64_t syncRostersRecorded_ = 0;
 
     /// THIS context's published active-tickets snapshot, materialised on first read. Mirrors
     /// AppController::GetActiveTicketsSnapshot() but without the focused-context re-resolve, so a
@@ -317,7 +321,7 @@ struct GridLiveContext {
         lastSyncFailure = smatchet::PaneSyncFailure::None;
     }
     /// Sync-kick epoch (UI thread only, same discipline as initialSyncKicked). Advanced by
-    /// AppController::ResyncPanesOffActiveJiraSite; EnsurePaneLiveSyncStarted captures it and the kick's
+    /// AppController::ResyncPanesOffActiveSite; EnsurePaneLiveSyncStarted captures it and the kick's
     /// main-thread apply drops a kick whose epoch was superseded (PaneSyncKickEpochCurrent), so a kick prepared for
     /// an earlier Jira site never lands after the newer one.
     std::uint64_t syncKickEpoch = 0;

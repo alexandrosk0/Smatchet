@@ -10,6 +10,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "IssueDraft.h"
@@ -20,6 +21,7 @@
 #include "SmatchetInputModifierBridge.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GridPaneRows.h"
 #include "SmatchetWindowExpand.h"
 #include "Sync/PaneQueryPure.h"
 #include "SmatchetTheme.h"
@@ -395,22 +397,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
         }
     }
 
-    // Snapshot policy (Slice 3): the focused pane tracks the focused live context every
-    // frame (cheap shared_ptr copy); a non-focused VISIBLE pane tracks its OWN context's
-    // published snapshot, falling back to its cached snapshot until the first sync lands.
-    if (pane.focused) {
-        pane.ticketsSnapshot = app.GetActiveTicketsSnapshot();
-        pane.snapshotRevision = app.GetActiveTicketsRevision();
-    } else {
-        std::shared_ptr<const std::vector<CachedTicket>> live = app.GetPaneTicketsSnapshot(pane.id);
-        if (live) {
-            pane.ticketsSnapshot = live;
-            pane.snapshotRevision = app.GetPaneTicketsRevision(pane.id);
-        } else if (!pane.ticketsSnapshot) {
-            pane.ticketsSnapshot = app.GetActiveTicketsSnapshot();
-            pane.snapshotRevision = app.GetActiveTicketsRevision();
-        }
-    }
+    smatchet::ui::TakePaneRows(app, d.shownLinearRows, pane);
     const auto ticketsSnap = pane.ticketsSnapshot; // keep alive across the draw
     const auto& tickets = *ticketsSnap;
 
@@ -832,6 +819,8 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         drawActiveProjectSaveAsNewModal(ctx);
     }
 
+    SmatchetOfflineQueueAccountUi::DrawAccountNotice(d.cfg, app.FocusedCacheBackendKey(),
+                                                     app.GetLastTrackerConnectivityState());
     const bool drewOfflineSection = DrawUnifiedOfflineQueuesPanel(app, d);
     if (drewOfflineSection) {
         ImGui::Spacing();
