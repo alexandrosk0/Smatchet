@@ -301,10 +301,21 @@ std::string PostAppQuitBestEffort(httplib::Client& cli) {
     }
 }
 
+static bool HasExited(SpawnedChild& child) {
+    int exitCode = 0;
+    return PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited;
+}
+
+/// Asks the child to quit, twice at most. Returns why it refused when it has to be stopped, and is empty otherwise.
 static std::string AskSpawnedChildToQuit(httplib::Client& cli, SpawnedChild& child) {
-    return AskChildToQuit([&cli]() { return PostAppQuitBestEffort(cli); },
-                          []() { std::this_thread::sleep_for(std::chrono::seconds(1)); },
-                          [&child](int& code) { return PollSpawnedChild(child, code); });
+    std::string refusal = PostAppQuitBestEffort(cli);
+    SpawnQuitStep step = NextSpawnQuitStep(refusal, false, HasExited(child));
+    if (step == SpawnQuitStep::AskAgain) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        refusal = PostAppQuitBestEffort(cli);
+        step = NextSpawnQuitStep(refusal, true, HasExited(child));
+    }
+    return step == SpawnQuitStep::Stop ? refusal : std::string();
 }
 
 static void StopRefusingChild(SpawnedChild& child, const std::string& refusal) {

@@ -9,7 +9,6 @@
 
 #include <functional>
 #include <string>
-#include <vector>
 
 using smatchet::cli::detail::AwaitSpawnedChildExit;
 using smatchet::cli::detail::MakeChildDiedEnvelope;
@@ -82,54 +81,6 @@ TEST_CASE("only a crash fails a --spawn run whose command succeeded") {
     CHECK(ExitCodeForSpawnShutdown(SpawnShutdown::NotObservable) == smatchet::cli::detail::kExitOk);
 }
 
-TEST_CASE("AskChildToQuit: who has to be stopped, and who is asked again") {
-    using smatchet::cli::detail::AskChildToQuit;
-    struct Child {
-        std::vector<std::string> Answers;
-        SpawnedChildStatus Status;
-        int Asked;
-        int Paused;
-        std::string Ask() {
-            return AskChildToQuit([this]() { return Answers.at(static_cast<std::size_t>(Asked++)); },
-                                  [this]() {
-                                      CHECK(Asked == 1); // between the two requests
-                                      ++Paused;
-                                  },
-                                  [this](int& code) {
-                                      code = 139;
-                                      return Status;
-                                  });
-        }
-    };
-
-    Child takesIt{{""}, SpawnedChildStatus::Running, 0, 0};
-    CHECK(takesIt.Ask().empty());
-    CHECK(takesIt.Asked == 1);
-
-    Child refuses{{"HTTP 401"}, SpawnedChildStatus::Running, 0, 0};
-    CHECK(refuses.Ask() == "HTTP 401");
-    CHECK(refuses.Asked == 1);
-    CHECK(refuses.Paused == 0);
-
-    Child tooSoon{{"rate-limited", ""}, SpawnedChildStatus::Running, 0, 0};
-    CHECK(tooSoon.Ask().empty());
-    CHECK(tooSoon.Asked == 2);
-    CHECK(tooSoon.Paused == 1);
-
-    // Asked twice at most.
-    Child stillTooSoon{{"rate-limited", "rate-limited"}, SpawnedChildStatus::Running, 0, 0};
-    CHECK(stillTooSoon.Ask() == "rate-limited");
-    CHECK(stillTooSoon.Asked == 2);
-
-    // It refused, and ended by itself meanwhile: it may have crashed, and its exit code says so.
-    Child crashed{{"HTTP 401"}, SpawnedChildStatus::Exited, 0, 0};
-    CHECK(crashed.Ask().empty());
-
-    // Not known to be gone: the caller tries to stop it.
-    Child unseen{{"HTTP 401"}, SpawnedChildStatus::Unknown, 0, 0};
-    CHECK(unseen.Ask() == "HTTP 401");
-}
-
 TEST_CASE("ChildExitMemory reports an exit again although the OS hands it out once") {
     smatchet::cli::detail::ChildExitMemory memory;
     int queries = 0;
@@ -196,4 +147,20 @@ TEST_CASE("AppQuitRefusal: only an answer that says no is a refusal") {
     CHECK(AppQuitRefusal(0, none).empty());
     CHECK(AppQuitRefusal(200, none).empty());
     CHECK(AppQuitRefusal(200, {{"ok", "yes"}}).empty());
+}
+
+TEST_CASE("NextSpawnQuitStep: a refusal ends the child, a rate limit gets one more try") {
+    using smatchet::cli::detail::NextSpawnQuitStep;
+    using smatchet::cli::detail::SpawnQuitStep;
+    CHECK(NextSpawnQuitStep("HTTP 401", false, false) == SpawnQuitStep::Stop);
+    CHECK(NextSpawnQuitStep("rate-limited", false, false) == SpawnQuitStep::AskAgain);
+    CHECK(NextSpawnQuitStep("rate-limited", true, false) == SpawnQuitStep::Stop); // never a second wait
+    CHECK(NextSpawnQuitStep("HTTP 401", true, false) == SpawnQuitStep::Stop);
+
+    // It took the request or did not answer: a child that hangs must still be reported as not exiting.
+    CHECK(NextSpawnQuitStep("", false, false) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("", true, false) == SpawnQuitStep::Leave);
+    // One that ended by itself may have crashed: its exit code has to be looked at.
+    CHECK(NextSpawnQuitStep("HTTP 401", false, true) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("rate-limited", false, true) == SpawnQuitStep::Leave);
 }

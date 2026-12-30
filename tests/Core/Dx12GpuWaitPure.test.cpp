@@ -152,3 +152,10 @@ TEST_CASE("Dx12GpuWait: a stall is logged once, and one frame blocks the UI thre
     CHECK(logged == 1);
     CHECK(2 * kFrameWaitMs <= 100);
 }
+
+TEST_CASE("Dx12GpuWait: a resize that left no render targets is asked for again at any size") {
+    CHECK(NeedsResize(true, false)); // the window is back at its old size
+    CHECK(NeedsResize(false, false));
+    CHECK(NeedsResize(false, true));
+    CHECK_FALSE(NeedsResize(true, true));
+}

@@ -115,6 +115,11 @@ one entry for each intended difference:
   When the OLD build draws a scenario in more than one way from run to run (the report's notes
   say so), the entry may list the other measured differences in `other_draws`, each a `region`
   and `pixels`; any other difference is still unapproved.
+  One whose pictures nobody has opened also says `"not_seen": true`, and the report prints
+  `(not seen by anyone)` beside `DRAWN AS` whenever that measurement is the one that matched;
+  the key is removed when someone has looked and written what the pictures show into `why`.
+  A release run refuses a difference that matched such a draw; between two published releases
+  it is accepted, because there it can hide nothing about a candidate.
 - A difference that stays after later sessions is listed once, with those sessions; the entry
   repeats them in `also_in`. The same difference in one session more is another difference.
 - `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
@@ -219,6 +224,34 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **Guards for a local user are off.** The builds run with `--ephemeral`, as every scripted run does.
 - **Scenarios that write no image are listed, not run**, and the `imgui.*` and `ai.*` Lua
   bindings are compared by name only.
+- **The Lua globals are the ones a script can list or that the gate asks for by name.** A sandbox
+  offers what it allows (`error`, `pairs`, `print`, ...) through a lookup that `pairs` does not
+  list, and holds `false` for what it blocks. So the listing also asks for every global of
+  `tests/contracts/lua-api.snap` and Lua's own by name, and prints such a name's type with
+  `(by lookup, not listed)`; the type is always the one a script gets by that name. Listed and reachable are two facts, and a function that moves from
+  one to the other is a difference of its own, not a removal. A global outside that list that is
+  reachable by lookup only is not seen. The listing ends at the length the build states with it.
+- **The audit file is compared kind by kind, one writer after the other.** The lines of an
+  append-only `.jsonl` file are first grouped by their `source` (the order between two writers
+  is timing and is not compared); within that list each line is found as `<action>.<phase>#<n>`,
+  the n-th line of its kind. A line of a kind the other build never writes is one difference and
+  moves nothing; a line more of a kind both write, from any writer before the last of that kind,
+  still moves the later lines of that kind. The order of the lines both builds wrote is compared
+  within the grouped list.
+- **Key bindings are found by command and arguments**, as the product tells them apart, so a
+  binding added in the middle is one difference. A table that holds the same pair twice is
+  compared by position.
+- **After the replay the script waits for the result**, each wait bounded: the two creates at the
+  tracker and the queue empty (a failure otherwise), then a build that has sent nothing for three
+  seconds (a failure when that does not come within 60). The session then sends a sync of its own
+  before it lists anything: the sync at start may have listed the issues before the queue
+  delivered them, and only the next sync gives the new issues their status and fields. That a
+  build reads them back with no sync asked for is therefore not compared.
+- **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
+  act on a query typed into the grid and not saved yet, and no command types one. The step must
+  be refused with that reason and no other, and every report prints both as `REFUSAL ONLY` (or as
+  not in the candidate, for a build older than the commands): the saving path is compared by no
+  release gate. `differential-report.json` holds both lists as `refusal_only` and `drawn_as`.
 - **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
   are listed with their reason by `differential-run.py coverage`.
 

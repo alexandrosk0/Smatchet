@@ -59,17 +59,10 @@ std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope) {
     return "error";
 }
 
-std::string AskChildToQuit(const std::function<std::string()>& ask, const std::function<void()>& pause,
-                           const std::function<SpawnedChildStatus(int&)>& poll) {
-    std::string refusal = ask();
-    if (refusal == "rate-limited") { // it still accepts the parent, only not this soon
-        pause();
-        refusal = ask();
-    }
-    int exitCode = 0;
-    if (!refusal.empty() && poll(exitCode) == SpawnedChildStatus::Exited)
-        refusal.clear();
-    return refusal;
+SpawnQuitStep NextSpawnQuitStep(const std::string& refusal, bool askedAgain, bool childExited) {
+    if (refusal.empty() || childExited)
+        return SpawnQuitStep::Leave;
+    return refusal == "rate-limited" && !askedAgain ? SpawnQuitStep::AskAgain : SpawnQuitStep::Stop;
 }
 
 SpawnedChildStatus ChildExitMemory::Poll(const std::function<SpawnedChildStatus(int&)>& query, int& outExitCode) {

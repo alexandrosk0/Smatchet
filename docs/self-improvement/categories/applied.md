@@ -2733,6 +2733,69 @@ Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
 
+# Opening the cache while another process repairs it
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+A review with random overlapping runs (Linux) found a window that is older than #3487: one process repairs the local cache while another one has just opened the same file and holds no lock yet. `RebuildFreshAfterCorruption` moves the file aside, and the second process goes on in the renamed file (`LocalCacheManager::OpenAt_`), but SQLite looks for the `-wal` by the old name, which now belongs to the fresh file. Queued changes were then sent twice in some runs. Windows was not tested; an open file cannot be renamed there.
+
+## Proposed change
+
+After the first lock of an open, check that the path still names the file that was opened (device and inode), and open again if not. Test it with a second process that is stopped between its open and its first lock.
+
+## Resolution
+
+`lcm_detail::OpenDatabaseFile` takes the shared lock on the file handle before SQLite looks for a WAL, asks whether the file has moved, and opens the path again if so. The check comes before the first statement, not after it as proposed, because the first statement already reads the WAL. A related window in the repair is closed too: it no longer moves a `-wal` or `-shm` that a process made between its renames. Tests: "a database that is moved aside while it is being opened is not used any more" and "a session that starts between the two moves of a repair keeps what it queues" in `tests/Core/LocalCacheQueueSurvival.test.cpp`.
+
+# The test target does not define NOMINMAX
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+The product targets define `NOMINMAX` (`Source/Core/CMakeLists.txt`), `SmatchetTests` does not (`tests/CMakeLists.txt`). `std::min(` in two cache files therefore compiled in the product and failed in the Windows test build of #3487. The define inside such a file does not help when a header above it has included `windows.h` already. Linux builds cannot show it.
+
+## Proposed change
+
+Define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` for `SmatchetTests` on Windows, as the product targets do.
+
+## Resolution
+
+`tests/CMakeLists.txt` defines both for `SmatchetTests` on Windows.
+
+# The "Take over unsent changes" row: no drawn test, no busy cue
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-28
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+The review of the fix for #3454 and #3460 left two small points:
+
+1. **No test draws the row.** `DrawOlderQueueRow` (`Source/Core/src/Ui/SmatchetPreferencesUi_General.cpp`) offers the changes an older version queued. `AppControllerStartupCacheOpen.posix.test.cpp` covers the status and the function the click calls, but a change that stops the row from being drawn would pass every test, and the user would not be told of the changes.
+2. **The button stays enabled while a take-over runs.** A second click only gives the toast "The local cache is busy" (`takingOverOlderQueues_` refuses it, tested), and nothing on the row says that the first one is at work.
+
+## Proposed change
+
+A UI-engine (bucket-E) test that opens Preferences > General with an older file holding two queued changes, sees the row, clicks it and sees the row go. With it, disable the button and show a short text (English and French) while the take-over runs.
+
+## Resolution
+
+The button is off and "Taking over the changes..." stands beside it while `IAppSync::IsTakingOverOlderQueues()` holds. The UI test `LocalCacheNotice / OlderChangesRowTakesOverAndGoesAway` draws the row, clicks it with the older file in use and again when it is free, and sees it go. Its older file is empty, so that nothing gets into the test app's own queue; taking over real changes is covered by `AppControllerStartupCacheOpen.posix.test.cpp`.
+
 # Nothing fails when the text table holds the same key twice
 
 - **Category**: test
@@ -2848,6 +2911,28 @@ Queued comments and transitions have the same limit. A queued field edit may be 
 
 `draft.save` keeps an unsent issue where the Create issue window keeps its own, and never replaces a kept draft. `draft.list` says which drafts are kept (box, subject, size, time) and never returns a text. The upgrade matrix saves a draft with a build that has the commands and compares the listed sizes and the texts in `smatchet_drafts.json` after the upgrade, the downgrade, each quit and the uninstall. A build with a `draft.*` command the matrix does not use still fails its row. Until the next release is published only the downgrade row carries a draft, because v0.6.9 and v0.7.0 cannot make one.
 
+# A failed `ResizeBuffers` leaves the DX12 renderer without render targets
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`Dx12Bootstrap::Resize` (`Source/Standalone/Dx12Bootstrap.cpp`) releases the back buffers before `ResizeBuffers`. When that call fails, the render targets stay null and the next frame uses them.
+
+Found in the review of #3504.
+
+## Proposed change
+
+On failure recreate the targets of the old size, or skip frames until a later resize succeeds, and log the result once. Put the decision in `Dx12GpuWaitPure.h` and test it there.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): after a failed `ResizeBuffers` the renderer asks for the back buffers again, draws nothing when there are none, and retries on the next frame. A real failed call was not produced in a test.
+
 # No test covers the kept frame-latency signal in `Dx12Bootstrap::BeginFrame`
 
 - **Category**: test
@@ -2866,9 +2951,31 @@ Found in the review of #3504.
 
 Add `grep -q '!CheckDeviceLost() && !HoldsPacingSignal' <<<"$all"` to `tests/bats/dx12_bounded_waits.bats`, or move the condition into `DecideFrame` and test it there.
 
-## Resolution
+## Outcome
 
-2026-12-29: `tests/bats/dx12_bounded_waits.bats` ("a failed Present keeps its frame-latency signal") now also checks the condition in front of the wait. A text check, as for the rest of that file: it compiles only on Windows.
+Done in the same PR as the random-walk change (refs #3508): the check is in `tests/bats/dx12_bounded_waits.bats`.
+
+# Three paths of `QuitSpawnedChild` have no test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`scripts/dev/test-spawn-outcome.sh` covers a refused `app.quit` after a good run and after a timeout. The retry after `rate-limited`, the poll that keeps the exit code of a child that ended by itself, and the calls from the two `catch` blocks in `CliDispatch.cpp` were checked by reading only.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Put the decision (refusal, child state → retry, leave or stop) in a pure function in `Source/Standalone/CliSpawnExit.cpp` and test it in `tests/Core/CliSpawnExit.test.cpp`.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`, with tests. That the two `catch` blocks call the helper is still checked by reading only.
 
 # The UI monkey soak gets no dump of an app that changed its MCP token and then hung
 
@@ -2891,25 +2998,3 @@ An environment switch, set only by the soak script, that makes the CLI leave a r
 ## Resolution
 
 2026-12-29: `SMATCHET_SPAWN_KEEP_REFUSING_APP=1`, set by `scripts/ci/ui-monkey-soak.sh`, makes the CLI leave an app that refuses `app.quit` after a timeout running and print its process id; the script then dumps and ends it. Tested in `tests/bats/monkey_soak.bats` with stand-ins and in `scripts/dev/test-spawn-outcome.sh` with the real app.
-
-# Three paths of `QuitSpawnedChild` have no test
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-12-29
-- **Status**: applied
-- **Last-reviewed**: 2026-12-29
-
-## What happened
-
-`scripts/dev/test-spawn-outcome.sh` covers a refused `app.quit` after a good run and after a timeout. The retry after `rate-limited`, the poll that keeps the exit code of a child that ended by itself, and the calls from the two `catch` blocks in `CliDispatch.cpp` were checked by reading only.
-
-Found in the review of #3504.
-
-## Proposed change
-
-Put the decision (refusal, child state → retry, leave or stop) in a pure function in `Source/Standalone/CliSpawnExit.cpp` and test it in `tests/Core/CliSpawnExit.test.cpp`.
-
-## Resolution
-
-2026-12-29: The decision is `AskChildToQuit` in `Source/Standalone/CliSpawnExit.cpp`; `tests/Core/CliSpawnExit.test.cpp` covers the second request after `rate-limited`, the child that ended by itself, and one whose state is unknown. The two calls from the `catch` blocks in `CliDispatch.cpp` stay untested: they pass nothing but the connection to the same function.

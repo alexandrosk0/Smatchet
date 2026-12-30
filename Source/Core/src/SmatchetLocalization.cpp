@@ -953,6 +953,7 @@ const TranslationEntry kEntries[] = {
      u8"Une version antérieure de Smatchet a laissé %lld modification(s) non envoyée(s) dans %s. Seule cette ancienne "
      u8"version les envoie, sauf si vous les reprenez."},
     {"prefs.local_db.take_over", "Take over unsent changes", u8"Reprendre les modifications non envoyées"},
+    {"prefs.local_db.taking_over", "Taking over the changes...", u8"Reprise des modifications..."},
     {"prefs.local_db.take_over_tooltip",
      "Move them to this version's offline queue, which sends them. The older version lists them as failed and does not "
      "send them.",

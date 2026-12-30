@@ -428,6 +428,7 @@ class AppController : public IAppThreading,
     /// a worker behind the same gate as the first one; on success a full sync follows. Err when it cannot start.
     VoidResult StartReopenLocalCache() override;
     VoidResult StartTakeOverOlderQueues() override;
+    bool IsTakingOverOlderQueues() const override { return takingOverOlderQueues_; }
     /// TEST SEAM (headless AppController tests): the startup open for `dbPath` and cache key `cacheKey`, as
     /// `InitBackends` launches it, without a full `Initialize`. Raises the gate and sets the state to Opening. No
     /// production caller.

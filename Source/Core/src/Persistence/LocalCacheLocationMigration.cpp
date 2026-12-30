@@ -147,6 +147,10 @@ CandidateGate GateCandidate(const std::string& path, std::uintmax_t maxBytes, st
         why = "its journal is not one it can have written itself";
         return CandidateGate::Unreadable;
     }
+    if (WalBesideEmptyDatabase(path)) {
+        why = "its repair was cut short"; // a look at it would delete the WAL
+        return CandidateGate::Unreadable;
+    }
     if (!HasKnownFormat(path)) {
         why = "its file format is not known";
         return CandidateGate::Unreadable;
