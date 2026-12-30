@@ -12,9 +12,12 @@
 # in a test or does not exit are never tried again, because a clean second run would hide them.
 # An app that did not come up in time is: a slow runner does that too.
 #
+# Of an app that hangs, the stacks go to the log and a minidump is kept, before its driver ends it (Windows).
+#
 # Usage: bash scripts/ci/ui-fixture-suite.sh --exe <path/to/Smatchet.exe>
 # Env:   UI_FIXTURE_DRIVER_DIR (tests only: where the drivers are; default scripts/dev)
 #        UI_TEST_EXIT_SECS (how long an app may take to shut down; default 120)
+#        HANG_DUMP_DIR (where the minidumps go; default ui-monkey-dumps, the folder sanitizer-nightly.yml uploads)
 # Exit:  0 every driver passed · 1 at least one did not · 2 bad usage
 
 set -uo pipefail
@@ -74,6 +77,8 @@ ATTEMPTS=2
 SPAWN_LIMIT_MS=360000
 OUTER_LIMIT_SECS=480
 
+HANG_DUMP_DIR="${HANG_DUMP_DIR:-$REPO_ROOT/ui-monkey-dumps}"
+
 # shellcheck source=scripts/publish/lib/own-processes.sh
 . "$REPO_ROOT/scripts/publish/lib/own-processes.sh"
 
@@ -83,9 +88,22 @@ work="$(mktemp -d)" || { echo "ui-fixture-suite: mktemp -d failed" >&2; exit 1; 
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 SANITIZER_REPORT="$(sanitizer_report_pattern)"
 # What the CLI (CliDispatch.cpp) says when an app that had come up gives no result.
-NO_RESULT='scenario did not finish within expected time|no answer within [0-9]+ s|command dispatch failed after launch'
+# The last one is CliHelpAndAttach.cpp's: an app that was already running took the command.
+NO_RESULT='scenario did not finish within expected time|no answer within [0-9]+ s|command dispatch failed after launch|No answer from Smatchet at '
 
-# run_driver <attempt dir> <driver> <fixture> <filter>
+# What the driver kept of an app that hung, before it ended the app.
+show_hang() { cat "$1"/captures/hang-* >&2 2>/dev/null || true; }
+
+# show_port_holder <port>: which program listens there, so that a port the CLI could not use has a name in the log.
+show_port_holder() {
+    local pid
+    if ! command -v tasklist >/dev/null 2>&1; then return 0; fi
+    pid="$(netstat -ano -p TCP 2>/dev/null | tr -d '\r' \
+        | awk -v end=":$1" '$4 == "LISTENING" && substr($2, length($2) - length(end) + 1) == end { print $5; exit }')"
+    echo "ui-fixture: port $1 is held by: $(tasklist //FI "PID eq ${pid:-none}" //NH 2>/dev/null | tr -d '\r' | grep -v '^ *$' | head -n 1)"
+}
+
+# run_driver <attempt dir> <driver> <fixture> <filter> <process ids that ran before it>
 # The app writes its log to the temp folder, so each attempt gets one of its own.
 run_driver() {
     local tmp
@@ -98,6 +116,8 @@ run_driver() {
         # Each driver reads one of the first three.
         export SMATCHET_SPAWN_TIMEOUT_MS="$SPAWN_LIMIT_MS" UI_TEST_SPAWN_TIMEOUT_MS="$SPAWN_LIMIT_MS"
         export UI_TEST_CLI_TIMEOUT_MS="$SPAWN_LIMIT_MS" UI_TEST_TIMEOUT="$OUTER_LIMIT_SECS"
+        export UI_TEST_HANG_SCRIPT="$SCRIPT_DIR/dump-hung-app.sh" UI_TEST_HANG_EXE="$EXE" UI_TEST_HANG_KNOWN="$5"
+        export HANG_DUMP_DIR
         bash "$DRIVER_DIR/$2.sh"
     ) 2>&1 | tee "$1/driver.out"
     return "${PIPESTATUS[0]}"
@@ -115,12 +135,15 @@ for entry in "${DRIVERS[@]}"; do
         echo "ui-fixture: $name: attempt $attempt/$ATTEMPTS"
         before="$(pids_started_from "$EXE")"
         rc=0
-        run_driver "$dir" "$driver" "${fixture:-}" "${filter:-}" || rc=$?
+        run_driver "$dir" "$driver" "${fixture:-}" "${filter:-}" "$before" || rc=$?
         # An app that outlived its driver must not answer the next one.
         kill_started_from "$EXE" "$before"
         # A driver prints only the tail of what the CLI said; the captures have all of it.
         cat "$dir"/captures/capture-* >"$dir/cli.out" 2>/dev/null || true
         logs=("$dir"/Smatchet-spawn-*.log)
+        for port in $(sed -nE 's/^\[spawn\] a program holds .*:([0-9]+) but gives no HTTP answer.*/\1/p' "$dir/cli.out" | sort -u); do
+            show_port_holder "$port"
+        done
         launches="$(grep -ac '^\[spawn\] launching ephemeral instance on port ' "$dir/cli.out")"
         # With `abort_on_error=0` an app can report and still end with a clean count.
         reports="$(cat "$dir/driver.out" "$dir/cli.out" "${logs[@]}" 2>/dev/null \
@@ -139,6 +162,7 @@ for entry in "${DRIVERS[@]}"; do
         fi
         if grep -aq '^\[ui-test\] the app had not exited' "$dir/cli.out"; then
             echo "::error::ui-fixture: $name: $(grep -a -m 1 '^\[ui-test\] the app had not exited' "$dir/cli.out")" >&2
+            show_hang "$dir"
             status=hung
             break
         fi
@@ -147,6 +171,7 @@ for entry in "${DRIVERS[@]}"; do
             || grep -aqE 'WARN: hard timeout — .* was killed' "$dir/driver.out"; then
             echo "::error::ui-fixture: $name: a run gave no result; the end of the app's log:" >&2
             tail -q -n 40 "${logs[@]}" >&2 || true
+            show_hang "$dir"
             status="timeout"
             break
         fi
