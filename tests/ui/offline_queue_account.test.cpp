@@ -814,6 +814,30 @@ void RegisterIdentifiedUserKeepsDraftWindows(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDescBuf.data(), mention.c_str());
 
+        // A kept text of another site: its mention is a plain name here, and stays one after Linear answered.
+        const auto reopen = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+            return std::string(g_ui.quickCreateDescBuf.data());
+        };
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        smatchet::drafts::Put("quickcreate.mention_site", "popup", "another-site");
+        smatchet::drafts::Put("quickcreate.description", "popup", mention);
+        deps.SetCacheBackendKey(EarlyKey());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(reopen().find("mention:") == std::string::npos);
+        deps.SetCacheBackendKey(known);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.mention_site", "popup").c_str(), known.c_str());
+        IM_CHECK_NO_RET(KeptText("quickcreate.description", "popup").find("mention:") == std::string::npos);
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        const std::string shownAgain = reopen();
+        IM_CHECK_NO_RET(shownAgain.find("Ann") != std::string::npos);
+        IM_CHECK_NO_RET(shownAgain.find("mention:") == std::string::npos);
+
         LinearQueue::ShowKey("uitest-other");
         deps.SetCacheBackendKey(LinearQueue::WorkspaceKey());
         ctx->Yield(3);

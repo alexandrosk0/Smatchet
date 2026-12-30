@@ -2475,6 +2475,22 @@ void RegisterQuickCreateCreateOutcomes(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Fails later");
         IM_CHECK_NO_RET(g_ui.quickCreateError.find("Component is required.") != std::string::npos);
 
+        // Emptied while the create ran: no text comes back, so the next issue does not show that error.
+        std::promise<IssueCreateResult> emptied;
+        g_ui.quickCreateFuture = emptied.get_future();
+        g_ui.quickCreateInFlight = true;
+        DeactivateFieldForTest(ctx);
+        g_ui.quickCreateSummaryBuf[0] = '\0';
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        emptied.set_value(RefusedCreate());
+        ctx->Yield(2);
+        EraseQuickCreateDraftForTest();
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Another issue");
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Another issue");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+
         toasts.DismissAllLive();
         DeactivateFieldForTest(ctx);
         g_ui.showQuickCreateIssue = false;

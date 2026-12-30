@@ -168,6 +168,7 @@ void ForgetSyncedQuickCreateText() {
 // Everything the store keeps for this window, in one step.
 void EraseQuickCreateEntries() {
     smatchet::drafts::EraseAll(kQuickCreateDraftScope, smatchet::drafts::QuickCreateSurfaces());
+    s_quickCreateClosedError.clear(); // it was about that text
     ForgetSyncedQuickCreateText();
 }
 
@@ -184,6 +185,7 @@ void EraseShownQuickCreateEntries() {
     }
     smatchet::drafts::EraseShown(kQuickCreateDraftScope, shown, smatchet::drafts::QuickCreateTextSurfaces(),
                                  smatchet::drafts::QuickCreateNoteSurfaces());
+    s_quickCreateClosedError.clear(); // it was about that text
     ForgetSyncedQuickCreateText();
 }
 
@@ -450,10 +452,19 @@ void ResolveQuickCreateType(const AppController& app, UiDrawSession& d) {
     }
 }
 
-// The sync notices a changed text only, and the text can stay the same while its site gets another key.
+// The sync notices a changed text only, and the text can stay the same while its site gets another key. The text is
+// written with it: the kept one can still hold the mentions of the site it was first written for, which the field shows
+// as plain names. With nothing kept yet, or an emptied field, the sync writes or erases both. While a create runs the
+// kept text is the one being sent, and stays with the site it was written for.
 void KeepMentionSite(const UiDrawSession& d) {
-    if (d.quickCreateDescUserEdited && !s_quickCreateSyncSuspended) {
+    const std::string description = BufText(d.quickCreateDescBuf);
+    if (d.quickCreateInFlight || !d.quickCreateDescUserEdited || s_quickCreateSyncSuspended || description.empty() ||
+        s_quickCreateSyncedDescription.empty()) {
+        return;
+    }
+    if (smatchet::drafts::Put(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope, description)) {
         smatchet::drafts::Put(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope, s_quickCreateSiteKey);
+        s_quickCreateSyncedDescription = description;
     }
 }
 
@@ -643,7 +654,8 @@ void ReportCreateFailure(UiDrawSession& d, const std::string& error) {
     if (d.showQuickCreateIssue) {
         return;
     }
-    if (!s_quickCreateSyncSuspended) { // the caller's own text is not the kept one that comes back
+    // The caller's own text is not the kept one that comes back, and of emptied fields none does.
+    if (!s_quickCreateSyncSuspended && QuickCreateHasUserContent(d)) {
         s_quickCreateClosedError = error;
     }
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.quick_create", "Quick create"), error,

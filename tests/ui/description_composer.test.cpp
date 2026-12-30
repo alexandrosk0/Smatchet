@@ -223,6 +223,7 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         // What a second window kept, which no longer runs.
         const auto leaveBehind = [&waitReally] {
             smatchet::drafts::Put("quickcreate.summary", "popup.2", "Left behind");
+            smatchet::drafts::Put("quickcreate.maybe_created", "popup.2", "1"); // it ended during a create
             // Until the store has written it: another window's is read from the file.
             waitReally(std::chrono::milliseconds(2500));
         };
@@ -260,9 +261,11 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(OpenQuickCreate(ctx));
         IM_CHECK_NO_RET(comesUp());
         IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Left behind");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1"); // so the window warns
         IM_CHECK_NO_RET(!stillThere());
         CloseQuickCreate(ctx);
         smatchet::drafts::Erase("quickcreate.summary", "popup.2");
+        smatchet::drafts::Erase("quickcreate.maybe_created", "popup.2");
     };
 
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_LateDraftShowsInTheOpenWindow");

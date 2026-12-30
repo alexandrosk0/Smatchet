@@ -330,18 +330,6 @@ void AddOriginalValues(const CachedTicket& before, const IssueDraft& draft, std:
     }
 }
 
-// `text` cut to `maxBytes`, never inside a UTF-8 sequence, with "..." when something was cut.
-std::string CapText(const std::string& text, std::size_t maxBytes) {
-    if (text.size() <= maxBytes) {
-        return text;
-    }
-    std::size_t cut = maxBytes;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
-        --cut;
-    }
-    return text.substr(0, cut) + "...";
-}
-
 constexpr std::size_t kMaxReasonChars = 200;
 
 } // namespace
@@ -354,7 +342,7 @@ std::string AttachmentFailureSummary(const IssueCreateResult& result) {
     std::string name =
         smatchet::attachments::SanitizeFileName(ghc::filesystem::u8path(first.first).filename().u8string());
     std::string text = std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name +
-                       ": " + CapText(first.second, kMaxReasonChars);
+                       ": " + TruncateUtf8WithEllipsis(first.second, kMaxReasonChars);
     if (result.AttachmentsQueued > 0) {
         text += " Waiting in the offline queue to be sent: " + std::to_string(result.AttachmentsQueued) + ".";
     }
@@ -369,7 +357,8 @@ std::string PartialFailureSummary(const IssueCreateResult& result) {
     constexpr std::size_t kMaxValueChars = 60;
     const FieldStepFailure& first = result.FieldFailures.front();
     std::string text = std::to_string(result.FieldFailures.size()) + " field(s) not set: " + first.FieldName + " (" +
-                       CapText(first.ShownValue, kMaxValueChars) + "): " + CapText(first.Error.Detail, kMaxReasonChars);
+                       TruncateUtf8WithEllipsis(first.ShownValue, kMaxValueChars) +
+                       "): " + TruncateUtf8WithEllipsis(first.Error.Detail, kMaxReasonChars);
     if (result.FieldsQueued > 0) {
         text += " Waiting in the offline queue to be sent: " + std::to_string(result.FieldsQueued) + ".";
     }
