@@ -327,7 +327,7 @@ void CaseMissingSetting(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(ToastHas(kTitle, "1 Linear link(s) were not opened: set the team key"));
 }
 
-void CaseJiraPaneOpensJira(ImGuiTestContext* ctx, Sandbox& sb) {
+void CaseJiraPaneOpensJira(ImGuiTestContext* /*ctx*/, Sandbox& sb) {
     sb.Paste("https://github.com/acme/app/issues/7 https://lg-first.atlassian.net/browse/LG-9");
     const std::string paneId = sb.WaitForPane();
     TRACKER_LINK_REQUIRE(!paneId.empty());

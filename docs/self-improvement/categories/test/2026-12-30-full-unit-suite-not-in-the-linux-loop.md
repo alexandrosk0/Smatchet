@@ -18,7 +18,8 @@ The same push failed the bats job: a new `tests/support/` header was not in the 
 
 Make that one case Windows only or independent of the size of `wchar_t`, then name the target in the build guide as part of the check before a push.
 
-Two smaller gaps:
+Three smaller gaps:
 
 - Name `tests/bats/ui_test_driver_lib.bats` as a check for changes under `tests/support/` and `tests/ui/`.
 - That suite misses a header included by a relative path: `tests/ui/ai_prefs_autosave_flow.test.cpp` includes `../support/DrainDispatcher.h`, which is not in the list.
+- MSVC with `/W4` and `/WX` stops at an unused parameter (C4100); the Clang build leaves that warning out on purpose. One in `tests/ui/tracker_link_gesture.test.cpp` stopped the Windows UI build of the same PR. Compiling only the changed files with `-Wunused-parameter` finds it in a minute.
