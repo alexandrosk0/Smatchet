@@ -84,12 +84,6 @@ quarantine list or a commented-out line is not proven.
 
 The proof is by reading the sources. It does not run the test.
 
-The bounds above limit size, not time: a test file made of one very long line can take the
-check minutes. Such a file slows its own pull request's lane; in the release job it ends in a
-timeout, which refuses. The release gate reads the closed Issues once per look, page by page;
-an Issue that leaves that list between two pages can hide the one that moves up into its place
-until the next look.
-
 - **That the test fails on the defect.** That is what the review of the record's pull request is
   for. A test may pin the product (a case on the installer script) or the gate that catches the
   defect (a case on the upgrade matrix); a record that names only the second kind says so in
@@ -120,6 +114,13 @@ until the next look.
 - **A skip that is built at run time** (`eval`, a variable that holds the word), and **a skip
   from another file**: a helper that a bats file loads or sources, and a UI test that
   ends early with its own "SKIP:" line (the job "Every UI test runs in a lane" fails for that).
+
+The bounds above limit size, not time: a test file made of one very long line can take the
+check minutes. Such a file slows its own pull request's lane; in the release job it ends in a
+timeout, which refuses. The release gate reads the closed Issues page by page, once at the start
+and once more after a wait; an Issue that leaves that list between two pages can hide the one
+that moves up into its place until the next of these readings, or the next run. A bats file
+whose cases and functions close more braces than they open is refused whole.
 
 ## A security escape
 

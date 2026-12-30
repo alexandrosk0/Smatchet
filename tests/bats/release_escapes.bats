@@ -448,6 +448,12 @@ EOF
         _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\n    command -v zz || skip x'
         _refused 'tests/bats/pkg.bats: setup can skip every case (`command -v zz || skip x`)'
     done
+    # A closing brace that is a word or a pattern evens the count out early: such a file is refused.
+    for inner in '    x=${y:-}}' '    [[ $x != *} ]]' '    echo }'; do
+        _tree
+        _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\ncurl() {\n    echo hi\n}\ngit() {\n    echo hi\n    }\n    command -v zz || skip x'
+        _refused 'tests/bats/pkg.bats cannot be read for sure: its cases and functions close more braces than they open'
+    done
     # A helper that follows setup() and skips is not setup's, and a case that does not call it runs.
     _tree
     printf '%s\n' '_unused() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
@@ -961,6 +967,21 @@ EOF
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [[ "$output" == *'this one is "x\n::error::INJECTED'* ]] || { echo "$output"; false; }
     if grep -E $'^[[:space:]]*::|##\\[|\x1b' <<<"$output"; then false; fi
+    # A line of a test file that the check quotes: its carriage return does not reach the log.
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    false || skip x\r::error::INJECTED'
+    _check
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *'skip x ::error::INJECTED'* ]] || { echo "$output"; false; }
+    if grep -F $'\r' <<<"$output"; then false; fi
+    # What cannot be decided is said on one inert line as well.
+    _tree
+    printf '\377\n' > "$T/scripts/dev/test-"$'x\n::error::INJECTED'".sh"
+    _check
+    [ "$status" -eq 3 ] || { echo "status $status"; echo "$output"; false; }
+    if grep -E '^[[:space:]]*::' <<<"$output"; then false; fi
+    rm -f "$T/scripts/dev/test-"*INJECTED*
+    _tree
     # Text a valid record may hold (its reason) is printed with the marker broken up.
     _record 7 'del(.tests, .fixed_by) | .state = "open" | .reason = "The fix waits; the log said ##[add-mask] and more."'
     _check

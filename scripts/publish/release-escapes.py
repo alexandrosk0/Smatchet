@@ -252,11 +252,11 @@ def _no_duplicate_keys(pairs):
     return seen
 
 
-def _say(line):
+def _say(line, file=None):
     """Print one line of the report. Text of records is in it, so it is one line that no runner
     reads as a command: no control character, `##[` broken up, and no `::` at its start."""
     line = "".join(char if char.isprintable() else " " for char in line).replace("##[", "## [")
-    print(re.sub(r"^(\s*)::", r"\1: :", line))
+    print(re.sub(r"^(\s*)::", r"\1: :", line), file=file)
 
 
 def _shown(value):
@@ -1060,6 +1060,11 @@ def prove_bats(tree, path, name):
         return ["%s cannot be read as shell: at line %s a string, a substitution or a here-document is "
                 "still open where a case starts or the file ends, so no case of the file is proven"
                 % (path, ", ".join("%d" % number for number in lost[:5]))], None
+    if sum(_brace_depth(body) for _, _, body in units) < 0:
+        # A closing brace that is a word or a pattern would end a function early in the count.
+        return ["%s cannot be read for sure: its cases and functions close more braces than they open "
+                "(a `}` that is a word or a pattern, say), so where a function ends is a guess and no case "
+                "of the file is proven" % path], None
     # A case runs to the next case: a line inside it that looks like the start of a function (in
     # a here-document, say) does not end it, so a skip after such a line is still the case's.
     cases = []
@@ -1497,7 +1502,7 @@ def main(argv):
     try:
         return options.handler(options)
     except LedgerError as error:
-        print("release-escapes: cannot decide: %s" % error, file=sys.stderr)
+        _say("release-escapes: cannot decide: %s" % error, file=sys.stderr)
         return EXIT_ERROR
 
 
