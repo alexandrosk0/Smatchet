@@ -77,8 +77,10 @@ name: Release
 #   on it. prove-commit refuses while an issue names a published version and
 #   has no record, while a record is still open, and when a recorded test is no
 #   longer run in the commit under release (scripts/publish/release-escapes.py;
-#   scripts/publish/SIGNING.md, "Release escapes"). The one waiver is a manual
-#   run with a written reason that names each issue (allow_owed_escapes).
+#   scripts/publish/SIGNING.md, "Release escapes"). Its waiver is a manual run
+#   with a written reason that names each issue (allow_owed_escapes); it does
+#   not cover a recorded test that is gone. allow_unproven_commit, the override
+#   of the whole commit proof, records what is owed and refuses nothing.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the

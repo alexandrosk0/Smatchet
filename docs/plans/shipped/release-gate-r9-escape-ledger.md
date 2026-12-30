@@ -171,8 +171,8 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 ## Implementation log
 
 - `eb541c2` · characterization: four cases in `tests/bats/release_gate.bats` that pin what the commit proof does before it reads escapes.
-- Ledger and checker: `scripts/publish/release-escapes.py`, `tests/release-escapes/` (README and ten seeds), `tests/bats/release_escapes.bats` (23 cases), wrapper `scripts/dev/test-release-escapes-bats.sh`.
-- Gate: `release-gate.py` (`collect_escapes`, `_judge_escapes`, `--allow-owed-escapes`, command `escapes`), `release-gate.json` § `release_escapes`, the stand-in `fake-gh.py` (closed issues, releases, a call log), 13 `escapes:` cases in `release_gate.bats`.
+- Ledger and checker: `scripts/publish/release-escapes.py`, `tests/release-escapes/` (README and ten seeds), `tests/bats/release_escapes.bats`, wrapper `scripts/dev/test-release-escapes-bats.sh`.
+- Gate: `release-gate.py` (`collect_escapes`, `_judge_escapes`, `--allow-owed-escapes`, command `escapes`), `release-gate.json` § `release_escapes`, the stand-in `fake-gh.py` (closed issues, releases, a call log), the `escapes:` cases in `release_gate.bats`.
 - Workflow: input `allow_owed_escapes`, its env and argument in `prove-commit`; lint pins and the shape case in the same commit.
 - Docs: `SIGNING.md` "Release escapes", the audit's R9 row, `testing-surface.md`.
 - Seeds, from a read-only `escapes` run against the repository and a trace of each issue: closed #3024, #3288, #3304 (R2, package contents), #3449 (R3), #3169, #3511 (gate `none`); open #3168, #3525 (no fix), #3482, #3454 (a person's decision). No release gate existed when 0.7.0 was published, so every record has `gate_existed: false`.
@@ -184,7 +184,10 @@ Changes after the plan review on Opus (each was a finding of that review or of t
 - **Closed issues are read from a fixed date**, `release_escapes.closed_since` in the manifest (the day v0.6.9 was published), not "since the newest release": a window relative to the release forgets a debt at the next one.
 - **A version counts when it has a public release or a fixture set**, so a withdrawn release still counts.
 - **`not-an-escape` and `no-test-possible` need `owner` and `decided`**; the seeding session set neither state. #3454, which the plan expected as `not-an-escape`, is seeded `open` with the reading in its reason.
-- **The private form holds `schema`, `visibility`, `reference` only.**
+- **The private form holds a reference and a state, and is not a way out of the gate** (the coordinator's point, after the plan): open refuses, closed needs a named person and a date because its test may not be nameable in public, nothing about the defect is accepted, and a public record cannot be turned private.
+- **Issues a scheduled lane filed are R7's and are not counted by R9**, open or closed.
+- **An issue that is open again while its record is closed is owed** (code review): a record otherwise settled its issue for good.
+- **After the two reviews on Opus the proof was tightened**: a skip behind a helper, in a case arm or after a here-document; `setup` in other spellings; a wrapper with a bats filter; doctest decorators on the suite or without the namespace; the snapshot's reader case; a lane step with `if:` or `continue-on-error`; closed to `no-test-possible`. #3449 gained a static case on the installer script, since its two matrix cases pin the gate and not the product.
 - **Proof of a test is stricter than "listed"**: doctest by the target's own source list (the lane follows the target), UI by the registry call and the literal name, snapshot by a fixed reader table.
 - **`--base` also refuses** closed to `not-an-escape` and fewer tests on a closed record.
 - **No `--selftest`**: the bats suite is the test, and the orphan-bats gate keeps it in the lane.

@@ -42,13 +42,24 @@ name: Build and test
 jobs:
   windows-msvc:
     name: Windows + MSVC
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     steps:
+      - name: Upload the log
+        if: failure()
+        continue-on-error: true
+        run: echo upload
       - name: Run ctest (MSVC)
         run: ctest --output-on-failure --no-tests=error
   bucket-e-ui-tests:
     name: Bucket-E UI tests (Mesa headless GL)
     steps:
+      - name: Run the UI suite
+        id: run-bucket-e
+        continue-on-error: true
+        run: ./ui-tests
       - name: verdict
+        if: always()
         run: |
           if [ "$status" = "fail" ]; then
             exit 1
@@ -107,7 +118,7 @@ EOF
     cp "$T/tests/Core/Thing.test.cpp" "$T/tests/Core/Tsan.test.cpp"
     cp "$T/tests/Core/Thing.test.cpp" "$T/tests/Core/Commented.test.cpp"
     printf 'add_executable(SmatchetLuaTests\n    lua_main.cpp\n)\n' > "$T/tests/Lua/CMakeLists.txt"
-    printf 'TEST_CASE("contract snapshot: commands") { surface.FileName = "commands.snap"; }\n' \
+    printf 'TEST_CASE("contract snapshot: command names, aliases, flags and argument schemas") { surface.FileName = "commands.snap"; }\n' \
         > "$T/tests/Commands/CommandContractSnapshot.posix.test.cpp"
     printf '# header\ncommand pane.new {}\ncommand view.save {}\n' > "$T/tests/contracts/commands.snap"
     printf 'command app.x {}\n' > "$T/tests/contracts/commands-app.snap"
@@ -185,6 +196,27 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     [[ "$output" == *"release-escapes: OK"* ]]
 }
 
+@test "the records the README shows are in the form the checker accepts" {
+    run python3 - "$ESCAPES" "$REPO_ROOT/tests/release-escapes/README.md" <<'EOF'
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("release_escapes", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+blocks = re.findall(r"```json\n(.*?)```", open(sys.argv[2], encoding="utf-8").read(), re.DOTALL)
+names = ["3288.json", "private-1.json", "private-2.json"]
+if len(blocks) != len(names):
+    sys.exit("the README has %d json blocks, the test knows %d" % (len(blocks), len(names)))
+for name, block in zip(names, blocks):
+    record, problems = module.parse_record(block, name)
+    if problems:
+        sys.exit("%s: %s" % (name, "; ".join(problems)))
+kinds = set(re.findall(r"^\| `([a-z-]+)` \| ", open(sys.argv[2], encoding="utf-8").read(), re.MULTILINE))
+if not set(module.TEST_KINDS) <= kinds:
+    sys.exit("the README does not name every kind: %s" % sorted(set(module.TEST_KINDS) - kinds))
+EOF
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "the reminder names the owed issues by number and carries no text of a record" {
     _record 7 '.'
     _record 8 '.state = "open" | del(.tests) | .reason = "Owed: a test, see ##[error] and <b>this</b>."'
@@ -249,9 +281,50 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     _ok
 }
 
+@test "bats: a skip behind a helper, in a case arm, or after a brace in a here-document is refused" {
+    # A helper of the file that skips, called by the case; and one that reaches it through another.
+    printf '%s\n' '_need_x() { [ -n "$X" ] || skip "no X"; }' '_prepare() {' '    _need_x' '}' >> "$T/tests/bats/pkg.bats"
+    _ok
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    _need_x\n    [ -f Scripts/a.lua ]'
+    _refused 'the case "a package holds the scripts" can skip itself: it calls _need_x'
+    _sub tests/bats/pkg.bats $'    _need_x\n    [ -f Scripts/a.lua ]' $'    _prepare\n    [ -f Scripts/a.lua ]'
+    _refused 'it calls _prepare (it calls _need_x, which can skip)'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    case "$(uname)" in\n        Linux) ;;\n        *) skip "linux only" ;;\n    esac'
+    _refused 'can skip itself (`*) skip "linux only" ;;`)'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    cat > "$T/x.sh" <<EOF\nf() {\n}\nEOF\n    skip "after the brace"'
+    _refused 'can skip'
+    # setup written another way, and a setup that skips through a helper.
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'setup () {\n    skip "all of it"'
+    _refused 'setup can skip every case (`skip "all of it"`)'
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'function setup {\n    skip "all of it"'
+    _refused 'setup can skip every case'
+    _tree
+    printf '%s\n' '_need_x() { [ -n "$X" ] || skip "no X"; }' >> "$T/tests/bats/pkg.bats"
+    _sub tests/bats/pkg.bats '    # skip "in a comment"' '    _need_x'
+    _refused 'setup can skip every case (it calls _need_x, which can skip)'
+    _tree
+    printf '%s\n' 'setup_file() {' '    [ -d /opt/tool ] || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
+    _refused 'setup_file can skip every case'
+}
+
+@test "bats: a wrapper that hands bats a filter does not show the case runs" {
+    _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' 'bats --filter "another" "$BATS_FILE"'
+    _refused 'is run only by test-pkg-bats.sh, which hands bats a filter'
+    _tree
+    _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' 'bats -f another "$BATS_FILE"'
+    _refused 'hands bats a filter'
+    # A second wrapper that runs the whole file is enough.
+    printf 'bats --tap tests/bats/pkg.bats\n' > "$T/scripts/dev/test-pkg-all-bats.sh"
+    _ok
+}
+
 @test "bats: a setup that can skip every case is refused unless it is a known guard" {
     _sub tests/bats/pkg.bats '    # skip "in a comment"' '    [ "$(date +%Y)" = 2026 ] || skip "the fixture no longer applies"'
-    _refused 'setup() can skip every case'
+    _refused 'setup can skip every case'
     _tree
     _sub tests/bats/pkg.bats '    # skip "in a comment"' '    [ $(( BATS_TEST_NUMBER % ${PKG_SHARD#*/} )) -eq "${PKG_SHARD%/*}" ] || skip "runs in another shard"'
     _ok
@@ -287,6 +360,25 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     _tree
     _sub .github/workflows/agentic-selftests.yml 'name: Agentic self-tests (bats)' 'name: Agentic self-tests'
     _refused 'the lane that runs it is gone'
+    # A step that is skipped, or whose failure is masked, leaves the job green.
+    _tree
+    _sub .github/workflows/agentic-selftests.yml '        run: bash scripts/dev/run-selftests-parallel.sh' $'        if: false\n        run: bash scripts/dev/run-selftests-parallel.sh'
+    _refused 'in a step that carries `if: false`'
+    _tree
+    _sub .github/workflows/agentic-selftests.yml '        run: bash scripts/dev/run-selftests-parallel.sh' $'        run: bash scripts/dev/run-selftests-parallel.sh\n        continue-on-error: true'
+    _refused 'in a step that carries `continue-on-error: true`'
+    _tree
+    _sub .github/workflows/agentic-selftests.yml '    name: Agentic self-tests (bats)' $'    name: Agentic self-tests (bats)\n    continue-on-error: true'
+    _refused 'carries `continue-on-error: true`, so a failure does not fail it'
+    _tree
+    _sub .github/workflows/agentic-selftests.yml '    name: Agentic self-tests (bats)' $'    name: Agentic self-tests (bats)\n    if: github.event_name == \'push\''
+    _refused 'carries the condition `if: github.event_name == '"'"'push'"'"'`, which is not the reviewed one'
+    _tree
+    _sub .github/workflows/build-and-test.yml "    if: \${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}" '    if: false'
+    _refused 'the job "Windows + MSVC" of build-and-test.yml carries the condition `if: false`'
+    _tree
+    _sub .github/workflows/build-and-test.yml $'        if: always()\n        run: |\n          if [ "$status"' $'        if: success()\n        run: |\n          if [ "$status"'
+    _refused 'in a step that carries `if: success()`'
     _tree
     jq 'del(.workflows.checked["agentic-selftests.yml"])' "$REPO_ROOT/scripts/publish/release-gate.json" > "$T/scripts/publish/release-gate.json"
     _refused 'agentic-selftests.yml is not a workflow the release gate reads'
@@ -352,6 +444,48 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     _refused 'so ctest does not run SmatchetTests'
 }
 
+@test "doctest: a decorator without its namespace, or on the suite, is refused" {
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '"its fields") {' '"its fields" * skip()) {'
+    _refused 'carries doctest::skip'
+    _tree
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '#include "doctest.h"' $'#include "doctest.h"\nTEST_SUITE_BEGIN("things" * doctest::skip());'
+    _refused 'a test suite of the file carries doctest::skip'
+    _tree
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '#include "doctest.h"' $'#include "doctest.h"\nTEST_SUITE("things" * doctest::may_fail()) {\n}'
+    _refused 'a test suite of the file carries doctest::may_fail'
+    # A suite that only has a name changes nothing.
+    _tree
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '#include "doctest.h"' $'#include "doctest.h"\nTEST_SUITE_BEGIN("things * skip()");'
+    _ok
+}
+
+@test "ui: a test in a register function the registry does not call is refused" {
+    _only ui
+    cat >> "$T/tests/ui/pane.test.cpp" <<'EOF'
+extern "C" void SmatchetRegisterPaneExtraTests(ImGuiTestEngine* engine) {
+    IM_REGISTER_TEST(engine, "Pane", "Extra");
+}
+void Loose(ImGuiTestEngine* engine) {
+    IM_REGISTER_TEST(engine, "Pane", "Loose");
+}
+EOF
+    _ok
+    _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Extra"}]'
+    _refused 'ui_tests_registry.cpp does not call SmatchetRegisterPaneExtraTests'
+    _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Loose"}]'
+    _refused 'is registered outside a SmatchetRegister'
+    # A name with a blank in it is found in the list of tests no lane runs.
+    _sub tests/ui/pane.test.cpp '"KeepsItsView"' '"Keeps its view"'
+    _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Keeps its view"}]'
+    _ok
+    printf 'Pane/Keeps its view  # hangs\n' >> "$T/tests/ui/not-run-in-ci.txt"
+    _refused 'not-run-in-ci.txt lists Pane/Keeps its view'
+}
+
 @test "ui: a test that is gone, has a built name, is not compiled or not registered is refused" {
     _only ui
     _sub tests/ui/pane.test.cpp '"KeepsItsView"' '"KeepsItsLayout"'
@@ -367,7 +501,7 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     _tree
     _only ui
     _sub tests/ui/ui_tests_registry.cpp '    SmatchetRegisterPaneTests(engine);' '    // SmatchetRegisterPaneTests(engine);'
-    _refused 'calls none of the file'"'"'s register functions (SmatchetRegisterPaneTests)'
+    _refused 'ui_tests_registry.cpp does not call SmatchetRegisterPaneTests'
     _tree
     _only ui
     printf 'Pane/KeepsItsView  # hangs under Mesa\n' >> "$T/tests/ui/not-run-in-ci.txt"
@@ -386,6 +520,18 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     _only contract-snapshot
     _sub tests/CMakeLists.txt '        Commands/CommandContractSnapshot.posix.test.cpp' ''
     _refused 'is in the source list of no test program'
+    # The case that compares the snapshot is held like any recorded doctest.
+    _tree
+    _only contract-snapshot
+    _sub tests/Commands/CommandContractSnapshot.posix.test.cpp 'argument schemas")' 'argument schemas" * doctest::skip())'
+    _refused 'CommandContractSnapshot.posix.test.cpp: the case "contract snapshot: command names, aliases, flags and argument schemas" carries doctest::skip'
+    _tree
+    _only contract-snapshot
+    printf '// "commands.snap" TEST_CASE("contract snapshot: command names, aliases, flags and argument schemas")\n' > "$T/tests/Commands/CommandContractSnapshot.posix.test.cpp"
+    _refused 'has no case named "contract snapshot: command names'
+    _tree
+    _record 7 '.tests = [{kind: "contract-snapshot", path: "tests/contracts/commands.snap", name: "# header"}]'
+    _refused '`# header` is a comment line of tests/contracts/commands.snap'
     _record 7 '.tests = [{kind: "contract-snapshot", path: "tests/contracts/commands-app.snap", name: "command app.x {}"}]'
     _refused 'is compared by a UI test: name that test'
     _record 7 '.tests = [{kind: "contract-snapshot", path: "tests/contracts/unknown.snap", name: "x"}]'
@@ -410,10 +556,10 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     bad '.gate = "R9"' '"gate" must be the release gate'
     bad '.gate_existed = "no"' '"gate_existed" must be true or false'
     bad '.fixed_by = ["#5"]' '"fixed_by" must be a list of pull request numbers'
-    bad '.severity = "high"' 'unknown field(s): severity'
+    bad '.severity = "high"' 'unknown field(s): "severity"'
     bad '.tests = []' 'a closed record names 1 to 8 tests'
     bad 'del(.tests)' 'a closed record names 1 to 8 tests'
-    bad '.tests[0].kind = "manual"' 'unknown kind '"'"'manual'"'"''
+    bad '.tests[0].kind = "manual"' 'unknown kind "manual"'
     bad '.tests[0].path = "tests/bats/../../etc/passwd.bats"' 'is not a path of a bats test'
     bad '.tests[0].path = "scripts/dev/x.bats"' 'is not a path of a bats test'
     bad '.tests[0].lane = "x"' 'must hold exactly kind, path and name'
@@ -441,13 +587,13 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
 
 @test "a file that is not a record, a repeated key, and a missing ledger are refused" {
     printf 'notes\n' > "$T/tests/release-escapes/notes.txt"
-    _refused 'tests/release-escapes/notes.txt: not a record'
+    _refused 'tests/release-escapes/"notes.txt": not a record'
     rm "$T/tests/release-escapes/notes.txt"
     cp "$T/tests/release-escapes/7.json" "$T/tests/release-escapes/07.json"
-    _refused '07.json: not a record'
+    _refused '"07.json": not a record'
     rm "$T/tests/release-escapes/07.json"
     printf '{"schema": 1, "issue": 7, "state": "open", "state": "closed"}\n' > "$T/tests/release-escapes/7.json"
-    _refused "the key 'state' is given twice"
+    _refused 'a key is given twice'
     printf '[]\n' > "$T/tests/release-escapes/7.json"
     _refused 'a record is a JSON object'
     printf '# Release escapes\n' > "$T/tests/release-escapes/README.md"
@@ -459,28 +605,68 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     [[ "$output" == *"the ledger directory tests/release-escapes is missing"* ]]
 }
 
-@test "a private record holds a reference and nothing else" {
-    printf '{"schema": 1, "visibility": "private", "reference": "GHSA-abcd-1234-efgh"}\n' > "$T/tests/release-escapes/private-1.json"
-    printf '{"schema": 1, "visibility": "private", "reference": "SECURITY-2026-12-30"}\n' > "$T/tests/release-escapes/private-2.json"
-    _ok
+@test "a private record holds a reference and a state, and is owed while it is open" {
+    _private() { jq -n "{schema: 1, visibility: \"private\", reference: \"$2\", state: \"open\"} | $3" > "$T/tests/release-escapes/private-$1.json"; }
+    _private 1 GHSA-abcd-1234-efgh '.'
+    _private 2 SECURITY-2026-12-30 '.state = "closed" | .owner = "some-owner" | .decided = "2026-12-30"'
+    run python3 "$ESCAPES" check --root "$T" --summary-file "$T/summary.md"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"owed    private-1: private (GHSA-abcd-1234-efgh), open."* ]] || { echo "$output"; false; }
+    [[ "$output" == *"3 record(s), 4 test(s) proven, 1 owed"* ]]
+    grep -qF '**1 owed.**' "$T/summary.md"
+    grep -qF 'record: private-1.' "$T/summary.md"
     run python3 "$ESCAPES" report --root "$T"
-    [[ "$output" == *"private (2)"*"private-1: private (GHSA-abcd-1234-efgh). Its test is not named here and not checked by this script."* ]] || { echo "$output"; false; }
+    [[ "$output" == *"private (2)"*"private-2: private (SECURITY-2026-12-30), closed. some-owner vouched for its test on 2026-12-30; this script does not see it."* ]] || { echo "$output"; false; }
+    # Closed is a person's word: by name and date. Open has neither.
+    _private 2 SECURITY-2026-12-30 '.state = "closed"'
+    _refused 'private-2.json: "owner" must be the GitHub login' '"decided" must be the date'
+    _private 2 SECURITY-2026-12-30 '.owner = "some-owner"'
+    _refused 'an open record has no "owner"'
+    _private 2 SECURITY-2026-12-30 'del(.state)'
+    _refused '"state" of a private record must be one of open, closed'
+    _private 2 SECURITY-2026-12-30 '.state = "not-an-escape"'
+    _refused '"state" of a private record must be one of open, closed'
+    rm "$T/tests/release-escapes/private-2.json"
+    # Nothing about the defect: no other key, and the names of such keys are not repeated.
     local extra
-    for extra in '"versions": ["1.2.3"]' '"what_escaped": "A token is written to the log file."' '"state": "open"' '"tests": []' '"issue": 5'; do
-        printf '{"schema": 1, "visibility": "private", "reference": "CVE-2026-12345", %s}\n' "$extra" > "$T/tests/release-escapes/private-1.json"
-        _refused 'a private record holds only reference, schema, visibility'
+    for extra in '.versions = ["1.2.3"]' '.what_escaped = "A token is written to the log file."' '.tests = []' '.issue = 5' '.["heap overflow in the importer"] = 1'; do
+        _private 1 CVE-2026-12345 "$extra"
+        _refused 'a private record holds only decided, owner, reference, schema, state, visibility; remove the 1 other key(s)'
+        if grep -E 'heap overflow|what_escaped|A token' <<<"$output"; then false; fi
     done
+    printf '{"schema": 1, "visibility": "private", "heap overflow": 1, "heap overflow": 2}\n' > "$T/tests/release-escapes/private-1.json"
+    _refused 'private-1.json: not readable as JSON: "a key is given twice'
+    if grep -F 'heap overflow' <<<"$output"; then false; fi
     for extra in 'the token leak in the log' 'GHSA-abcd-1234-efgh: path traversal in the importer' ''; do
-        jq -n --arg r "$extra" '{schema: 1, visibility: "private", reference: $r}' > "$T/tests/release-escapes/private-1.json"
+        _private 1 "$extra" '.'
         _refused '"reference" must be an advisory id'
+        if grep -E 'token leak|path traversal' <<<"$output"; then false; fi
     done
     # The private form under an issue's name, and a public record under a private name.
-    printf '{"schema": 1, "visibility": "private", "reference": "CVE-2026-12345"}\n' > "$T/tests/release-escapes/9.json"
-    rm "$T/tests/release-escapes/private-1.json"
+    _private 1 CVE-2026-12345 '.'
+    mv "$T/tests/release-escapes/private-1.json" "$T/tests/release-escapes/9.json"
     _refused '9.json: a private record is named private-<n>.json'
     rm "$T/tests/release-escapes/9.json"
     cp "$T/tests/release-escapes/7.json" "$T/tests/release-escapes/private-3.json"
     _refused 'private-3.json: a private record is named private-<n>.json'
+}
+
+@test "text a record's author chose is printed on one line, quoted" {
+    jq '.["x\n::error::pwn | <b>"] = 1' "$T/tests/release-escapes/7.json" > "$T/tests/release-escapes/8.json.tmp"
+    mv "$T/tests/release-escapes/8.json.tmp" "$T/tests/release-escapes/7.json"
+    : > "$T/tests/release-escapes/"$'a\n::warning::b.json'
+    _check
+    [ "$status" -eq 1 ]
+    if grep -nE '^[[:space:]]*::' <<<"$output"; then false; fi
+    [[ "$output" == *'unknown field(s): "x\n::error::pwn | <b>"'* ]] || { echo "$output"; false; }
+    [[ "$output" == *'tests/release-escapes/"a\n::warning::b.json": not a record'* ]] || { echo "$output"; false; }
+    rm "$T/tests/release-escapes/"$'a\n::warning::b.json'
+    _record 7 '.tests[0].kind = ["bats"]'
+    _refused 'tests[0]: unknown kind'
+    _record 7 '.state = "no-test-possible" | del(.tests) | .reason = "Needs a GPU no runner has." | .owner = "some-owner" | .decided = "2026-99-99"'
+    _refused '"decided" must be the date of the decision'
+    python3 -c 'print("[" * 100000 + "]" * 100000)' > "$T/tests/release-escapes/7.json"
+    _refused '7.json: not readable as JSON'
 }
 
 # ---------------------------------------------------------------- what a change may not take away
@@ -502,6 +688,23 @@ _history() {
     [[ "$output" == *"tests/release-escapes/8.json was deleted. A record of a release escape is never removed"* ]] || { echo "$output"; false; }
     # Without --base nothing compares, which is why the pull-request case passes it.
     _ok
+}
+
+@test "history: a closed record turned into no-test-possible, or a record made private, is refused" {
+    _history
+    _record 7 '.state = "no-test-possible" | del(.tests) | .reason = "It cannot be driven from a test." | .owner = "some-owner" | .decided = "2026-12-30"'
+    _commit "drop the tests"
+    _check --base develop
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *'7.json was closed with a test and is now "no-test-possible"'* ]] || { echo "$output"; false; }
+    git -C "$T" checkout -q develop -- tests/release-escapes/7.json
+    # A private record cannot take the place of a public one: the public one would have to go.
+    git -C "$T" mv tests/release-escapes/8.json tests/release-escapes/private-1.json
+    jq -n '{schema: 1, visibility: "private", reference: "SECURITY-2026-12-30", state: "closed", owner: "some-owner", decided: "2026-12-30"}' > "$T/tests/release-escapes/private-1.json"
+    _commit "make it private"
+    _check --base develop
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"tests/release-escapes/8.json was deleted"* ]] || { echo "$output"; false; }
 }
 
 @test "history: a closed record turned into not-an-escape, or left closed with fewer tests, is refused" {

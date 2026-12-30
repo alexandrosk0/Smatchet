@@ -41,6 +41,7 @@ selftest: asserts-failure
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -80,25 +81,31 @@ PUBLIC_FIELDS = {
     "schema", "issue", "versions", "state", "what_escaped", "root_cause", "gate", "gate_existed",
     "tests", "reason", "owner", "decided", "fixed_by",
 }
-PRIVATE_FIELDS = {"schema", "visibility", "reference"}
+PRIVATE_FIELDS = {"schema", "visibility", "reference", "state", "owner", "decided"}
+PRIVATE_STATES = ("open", "closed")
 TEST_FIELDS = {"kind", "path", "name"}
 
 BUILD_AND_TEST = "build-and-test.yml"
 SELFTESTS = "agentic-selftests.yml"
 # Where each list of tests is run: (workflow file, job name, lines of the job that must be there
-# word for word, indentation aside). A lane that stops running its list fails every record of
-# the kind, which is the point: the record's test would no longer run anywhere.
-LANE_BATS = (SELFTESTS, "Agentic self-tests (bats)", ("run: bash scripts/dev/run-selftests-parallel.sh",))
-LANE_CTEST = (BUILD_AND_TEST, "Windows + MSVC", ("run: ctest --output-on-failure --no-tests=error",))
+# word for word, indentation aside, the one `if:` the job may carry or None). A lane that stops
+# running its list fails every record of the kind, which is the point: the record's test would
+# no longer run anywhere. The step that holds such a line may carry no `continue-on-error` and
+# no `if:` but `always()`, and the job no `continue-on-error`: a step that is skipped or whose
+# failure is masked leaves the job green.
+CODE_CHANGED = "if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}"
+LANE_BATS = (SELFTESTS, "Agentic self-tests (bats)", ("run: bash scripts/dev/run-selftests-parallel.sh",), None)
+LANE_CTEST = (BUILD_AND_TEST, "Windows + MSVC", ("run: ctest --output-on-failure --no-tests=error",), CODE_CHANGED)
 LANE_POSIX = (BUILD_AND_TEST, "Mobile — POSIX core compile gate (Linux clang)",
-              ("./build/posix-core-check/tests/SmatchetCommandsTests",))
+              ("./build/posix-core-check/tests/SmatchetCommandsTests",), CODE_CHANGED)
 # The UI run step may fail without failing its job, so the line that turns a failed run into a
 # failed job is pinned with it, and so is the job that fails for a test no lane ran.
 LANES_UI = (
-    (BUILD_AND_TEST, "Bucket-E UI tests (Mesa headless GL)", ('if [ "$status" = "fail" ]; then',)),
+    (BUILD_AND_TEST, "Bucket-E UI tests (Mesa headless GL)", ('if [ "$status" = "fail" ]; then',), None),
     (BUILD_AND_TEST, "Every UI test runs in a lane",
-     ("run: python3 scripts/ci/ui-test-coverage.py --records ui-test-records --allow tests/ui/not-run-in-ci.txt",)),
+     ("run: python3 scripts/ci/ui-test-coverage.py --records ui-test-records --allow tests/ui/not-run-in-ci.txt",), None),
 )
+STEP_IF_OK = ("if: always()", "if: ${{ always() }}")
 # CMake target -> (the file that lists its sources, the directory its paths are relative to,
 # the line that hands it to ctest or None, its lane).
 DOCTEST_TARGETS = {
@@ -115,16 +122,22 @@ TEST_ALL = "scripts/dev/test-all.sh"
 WRAPPER_DIR = "scripts/dev"
 # The test that compares each snapshot with what the code registers. A snapshot of the app
 # profile (`*-app.snap`) is read by a UI test: such a record names that UI test.
+_COMMANDS = "tests/Commands/CommandContractSnapshot.posix.test.cpp"
+_REQUESTS = "tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp"
+_LUA = "tests/Lua/LuaApiContractSnapshot.test.cpp"
+# snapshot file -> (the test file that compares it, the case that does). The case is proven
+# like a doctest a record names: a snapshot whose reader is skipped pins nothing.
 SNAPSHOT_READERS = {
-    "commands.snap": "tests/Commands/CommandContractSnapshot.posix.test.cpp",
-    "mcp-tools.snap": "tests/Commands/CommandContractSnapshot.posix.test.cpp",
-    "config-keys.snap": "tests/Commands/ConfigContractSnapshot.posix.test.cpp",
-    "lua-api.snap": "tests/Lua/LuaApiContractSnapshot.test.cpp",
-    "lua-api-ui.snap": "tests/Lua/LuaApiContractSnapshot.test.cpp",
-    "requests-github.snap": "tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp",
-    "requests-jira.snap": "tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp",
-    "requests-linear.snap": "tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp",
-    "requests-plane.snap": "tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp",
+    "commands.snap": (_COMMANDS, "contract snapshot: command names, aliases, flags and argument schemas"),
+    "mcp-tools.snap": (_COMMANDS, "contract snapshot: MCP tool names, visibility and input schemas"),
+    "config-keys.snap": ("tests/Commands/ConfigContractSnapshot.posix.test.cpp",
+                         "contract snapshot: config keys, types and defaults"),
+    "lua-api.snap": (_LUA, "contract snapshot: the Lua API is the checked-in one"),
+    "lua-api-ui.snap": (_LUA, "contract snapshot: the UI-side Lua API is the checked-in one"),
+    "requests-github.snap": (_REQUESTS, "contract snapshot: GitHub request shapes"),
+    "requests-jira.snap": (_REQUESTS, "contract snapshot: Jira request shapes"),
+    "requests-linear.snap": (_REQUESTS, "contract snapshot: Linear request shapes"),
+    "requests-plane.snap": (_REQUESTS, "contract snapshot: Plane request shapes"),
 }
 PATH_OF_KIND = {
     "bats": re.compile(r"^tests/bats/[A-Za-z0-9_.-]+\.bats\Z"),
@@ -140,10 +153,19 @@ BATS_SETUP_SKIP_OK = re.compile(
     r"^(?:command -v [A-Za-z0-9_.-]+ >/dev/null 2>&1 \|\| skip \"[^\"]*\""
     r"|python3 -c 'import yaml' 2>/dev/null \|\| skip \"[^\"]*\""
     r"|\[ \$\(\( BATS_TEST_NUMBER % \$\{[A-Z_]+_SHARD#\*/\} \)\) -eq \"\$\{[A-Z_]+_SHARD%/\*\}\" \] \|\| skip \"runs in another shard\")\Z")
-BATS_SKIP = re.compile(r"(?:^|[;&|{(]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
+BATS_SKIP = re.compile(r"(?:^|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
+# Where a unit of a bats file starts: a case, or a shell function. A unit runs to the next start,
+# so a `}` inside a here-document does not end it early.
+BATS_CASE = re.compile(r'^@test "(.*)" \{\s*$')
+BATS_FUNCTION = re.compile(r"^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_:-]*)\s*(?:\(\s*\))?|([A-Za-z_][A-Za-z0-9_:-]*)\s*\(\s*\))\s*(?:\{.*)?$")
+BATS_HOOKS = ("setup", "setup_file")
+# A wrapper that hands bats a filter runs some of the file's cases, and which is not read here.
+BATS_FILTERED = re.compile(r"\bbats\b[^\n|;&]*\s(?:-f|--filter|--filter-tags|--filter-status)(?:[\s=]|$)", re.MULTILINE)
 DOCTEST_DECLARATION = re.compile(
     r"(?<![A-Za-z0-9_])(SMATCHET_QUARANTINED_TEST_CASE|TEST_CASE_FIXTURE|TEST_CASE_TEMPLATE|TEST_CASE)\s*\(")
-DOCTEST_OFF = re.compile(r"doctest\s*::\s*(skip|may_fail|should_fail|expected_failures)\b")
+# A decorator that lets a failing case pass, with or without the namespace (`* skip()`).
+DOCTEST_OFF = re.compile(r"(?:doctest\s*::\s*|\*\s*)(skip|may_fail|should_fail|expected_failures)\b")
+DOCTEST_SUITE = re.compile(r"(?<![A-Za-z0-9_])TEST_SUITE(?:_BEGIN)?\s*\(")
 # Inside a case, a quarantined check only warns when it fails (tests/support/QuarantineTestCase.h).
 DOCTEST_SOFT_CHECK = re.compile(r"\bSMATCHET_QT_[A-Z_]+\s*\(")
 UI_DECLARATION = re.compile(r"(?<![A-Za-z0-9_])IM_REGISTER_TEST\s*\(")
@@ -201,9 +223,30 @@ def _no_duplicate_keys(pairs):
     seen = {}
     for key, value in pairs:
         if key in seen:
-            raise ValueError("the key %r is given twice" % key)
+            # The key is not shown: in a private record nothing but the reference is public.
+            raise ValueError("a key is given twice")
         seen[key] = value
     return seen
+
+
+def _shown(value):
+    """Text a record's author chose (a key, a file name), safe on one line of a report."""
+    return json.dumps(str(value)[:80], ensure_ascii=True)
+
+
+def _decision_problems(record):
+    """A decision that ends an obligation without a test the script can prove is a person's."""
+    problems = []
+    if not isinstance(record.get("owner"), str) or not LOGIN.match(record["owner"]):
+        problems.append("\"owner\" must be the GitHub login of the person who made this decision")
+    decided = record.get("decided")
+    try:
+        if not isinstance(decided, str) or not DATE.match(decided):
+            raise ValueError
+        datetime.date(int(decided[:4]), int(decided[5:7]), int(decided[8:]))
+    except ValueError:
+        problems.append("\"decided\" must be the date of the decision, YYYY-MM-DD")
+    return problems
 
 
 def _is_int(value):
@@ -223,17 +266,26 @@ def _prose_problem(value, field):
 
 def _private_problems(record):
     problems = []
-    extra = sorted(set(record) - PRIVATE_FIELDS)
+    extra = set(record) - PRIVATE_FIELDS
     if extra:
-        # Nothing about a security escape is written here: the record points at the report.
-        problems.append("a private record holds only %s; remove %s"
-                        % (", ".join(sorted(PRIVATE_FIELDS)), ", ".join(extra)))
+        # Nothing about a security escape is written here, and nothing of it is repeated in a
+        # log: the record points at the report.
+        problems.append("a private record holds only %s; remove the %d other key(s)"
+                        % (", ".join(sorted(PRIVATE_FIELDS)), len(extra)))
     if record.get("visibility") != "private":
         problems.append("\"visibility\" must be \"private\"")
     reference = record.get("reference")
     if not isinstance(reference, str) or not PRIVATE_REFERENCE.match(reference):
         problems.append("\"reference\" must be an advisory id (GHSA-xxxx-xxxx-xxxx, CVE-YYYY-N) or "
                         "SECURITY-YYYY-MM-DD: where the private report is, and nothing about it")
+    state = record.get("state")
+    if state not in PRIVATE_STATES:
+        problems.append("\"state\" of a private record must be one of %s" % ", ".join(PRIVATE_STATES))
+    elif state == "closed":
+        # The test may not be nameable in public, so a person vouches for it.
+        problems.extend(_decision_problems(record))
+    else:
+        problems.extend("an open record has no \"%s\"" % field for field in ("owner", "decided") if field in record)
     return problems
 
 
@@ -248,11 +300,11 @@ def _tests_problems(tests):
             problems.append("%s must hold exactly kind, path and name" % where)
             continue
         kind, path, name = test["kind"], test["path"], test["name"]
-        if kind not in PATH_OF_KIND:
-            problems.append("%s: unknown kind %r (known: %s)" % (where, kind, ", ".join(TEST_KINDS)))
+        if not isinstance(kind, str) or kind not in PATH_OF_KIND:
+            problems.append("%s: unknown kind %s (known: %s)" % (where, _shown(kind), ", ".join(TEST_KINDS)))
             continue
         if not isinstance(path, str) or not PATH_OF_KIND[kind].match(path) or ".." in path:
-            problems.append("%s: %r is not a path of a %s test" % (where, path, kind))
+            problems.append("%s: %s is not a path of a %s test" % (where, _shown(path), kind))
         if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 400 \
                 or any(unicodedata.category(char).startswith("C") for char in name):
             problems.append("%s: \"name\" must be the test's name, on one line" % where)
@@ -267,7 +319,7 @@ def _public_problems(record, stem):
     problems = []
     extra = sorted(set(record) - PUBLIC_FIELDS)
     if extra:
-        problems.append("unknown field(s): %s" % ", ".join(extra))
+        problems.append("unknown field(s): %s" % ", ".join(_shown(key) for key in extra[:8]))
     if not _is_int(record.get("issue")) or str(record["issue"]) != stem:
         problems.append("\"issue\" must be the issue number, and the file is named after it (%s.json)" % stem)
     versions = record.get("versions")
@@ -303,11 +355,7 @@ def _public_problems(record, stem):
     if problem:
         problems.append(problem + (": what is still missing" if state == "open" else ": why"))
     if state in ("no-test-possible", "not-an-escape"):
-        # A decision that ends the obligation without a test is a person's, by name and date.
-        if not isinstance(record.get("owner"), str) or not LOGIN.match(record["owner"]):
-            problems.append("\"owner\" must be the GitHub login of the person who made this decision")
-        if not isinstance(record.get("decided"), str) or not DATE.match(record["decided"]):
-            problems.append("\"decided\" must be the date of the decision, YYYY-MM-DD")
+        problems.extend(_decision_problems(record))
     else:
         for field in ("owner", "decided"):
             if field in record:
@@ -320,8 +368,10 @@ def parse_record(text, file_name):
     stem = file_name[:-len(".json")]
     try:
         record = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except RecursionError:
+        return None, ["not readable as JSON: nested too deeply"]
     except ValueError as error:
-        return None, ["not readable as JSON: %s" % error]
+        return None, ["not readable as JSON: %s" % _shown(error)]
     if not isinstance(record, dict):
         return None, ["a record is a JSON object"]
     problems = []
@@ -356,8 +406,8 @@ def load_ledger(root, ledger=LEDGER_DIR):
         if name == README:
             continue
         if not RECORD_NAME.match(name) or not os.path.isfile(os.path.join(directory, name)):
-            problems.append("%s: not a record (records are <issue>.json or private-<n>.json, plus %s)"
-                            % (relative, README))
+            problems.append("%s/%s: not a record (records are <issue>.json or private-<n>.json, plus %s)"
+                            % (ledger, _shown(name), README))
             continue
         record, found = parse_record(read_text(root, relative), name)
         problems.extend("%s: %s" % (relative, problem) for problem in found)
@@ -537,15 +587,62 @@ def _load_manifest(root):
 
 
 def _job_lines(workflow_text, job_name):
-    """The lines of the job with that `name:`, comments removed and stripped, or None."""
+    """The lines of the job with that `name:`, comments removed, indentation kept, or None."""
     lines = strip_hash_comments(workflow_text).split("\n")
     starts = [index for index, line in enumerate(lines) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line)]
     for position, start in enumerate(starts):
         end = starts[position + 1] if position + 1 < len(starts) else len(lines)
-        body = [line.strip() for line in lines[start + 1:end]]
-        if "name: %s" % job_name in body or "name: \"%s\"" % job_name in body:
+        body = [line.rstrip() for line in lines[start + 1:end]]
+        stripped = [line.strip() for line in body]
+        if "name: %s" % job_name in stripped or "name: \"%s\"" % job_name in stripped:
             return body
     return None
+
+
+def _masks(line):
+    """Whether a stripped workflow line switches a step or job off or hides its failure."""
+    if line.startswith("continue-on-error:"):
+        return line != "continue-on-error: false"
+    return line.startswith("if:") and line not in STEP_IF_OK
+
+
+def _lane_step_problems(body, evidence, job_if):
+    """Why the job's lines do not show that `evidence` runs and can fail the job."""
+    stripped = [line.strip() for line in body]
+    try:
+        steps_at = stripped.index("steps:")
+    except ValueError:
+        return ["has no `steps:`"]
+    problems = []
+    for line in stripped[:steps_at]:
+        if line.startswith("continue-on-error:") and line != "continue-on-error: false":
+            problems.append("carries `%s`, so a failure does not fail it" % line)
+        elif line.startswith("if:") and line != job_if:
+            problems.append("carries the condition `%s`, which is not the reviewed one%s"
+                            % (line[:160], " (`%s`)" % job_if if job_if else ""))
+    step_lines = body[steps_at + 1:]
+    first = next((line for line in step_lines if line.strip().startswith("- ")), None)
+    if first is None:
+        return problems + ["has no step"]
+    indent = len(first) - len(first.lstrip())
+    starts = [index for index, line in enumerate(step_lines)
+              if line.startswith(" " * indent + "- ") and len(line) - len(line.lstrip()) == indent]
+    for wanted in evidence:
+        holders = []
+        for position, start in enumerate(starts):
+            end = starts[position + 1] if position + 1 < len(starts) else len(step_lines)
+            raw = [" " * (indent + 2) + step_lines[start].strip()[2:].strip()] + step_lines[start + 1:end]
+            if wanted in [line.strip() for line in raw]:
+                holders.append(raw)
+        if not holders:
+            problems.append("no longer has the line `%s`, so nothing shows it runs the test" % wanted)
+        for raw in holders:
+            # Only the step's own keys: a deeper line is the text of its script.
+            for line in raw:
+                if len(line) - len(line.lstrip()) == indent + 2 and _masks(line.strip()):
+                    problems.append("runs `%s` in a step that carries `%s`: a step that is skipped or whose "
+                                    "failure is masked leaves the job green" % (wanted[:80], line.strip()[:120]))
+    return problems
 
 
 class Tree:
@@ -566,7 +663,7 @@ class Tree:
         """(description, problems) of a lane: its job and lines exist, and a release reads it."""
         if lane in self._lanes:
             return self._lanes[lane]
-        workflow, job, evidence = lane
+        workflow, job, evidence, job_if = lane
         described = "%s, job \"%s\"" % (workflow, job)
         problems = []
         text = self.text(".github/workflows/" + workflow)
@@ -574,10 +671,8 @@ class Tree:
         if body is None:
             problems.append("the lane that runs it is gone: no job \"%s\" in .github/workflows/%s" % (job, workflow))
         else:
-            for line in evidence:
-                if line not in body:
-                    problems.append("the job \"%s\" of %s no longer has the line `%s`, so nothing shows it runs the test"
-                                    % (job, workflow, line))
+            problems.extend("the job \"%s\" of %s %s" % (job, workflow, problem)
+                            for problem in _lane_step_problems(body, evidence, job_if))
         workflows = self.manifest["workflows"]
         if workflow in workflows["required"]:
             if job not in (workflows["required"][workflow].get("required_jobs") or []):
@@ -593,39 +688,100 @@ class Tree:
 # --------------------------------------------------------------------------- the proof, per kind
 
 
-def _bats_block(lines, header):
-    """The body lines of the block that starts with the line `header`, or None."""
-    if header not in lines:
-        return None
-    start = lines.index(header)
-    for end in range(start + 1, len(lines)):
-        if lines[end] == "}":
-            return lines[start + 1:end]
-    return None
+def _bats_units(lines):
+    """The file cut at every case and function start: [(kind, name, body lines)], where kind is
+    "case" or "function". What stands before the first start is left out; what follows a unit up
+    to the next start belongs to it, so nothing that can skip is between two units unseen."""
+    starts = []
+    for index, line in enumerate(lines):
+        case = BATS_CASE.match(line)
+        if case:
+            starts.append((index, "case", case.group(1)))
+            continue
+        function = BATS_FUNCTION.match(line)
+        if function:
+            starts.append((index, "function", function.group(1) or function.group(2)))
+    units = []
+    for position, (index, kind, name) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
+        units.append((kind, name, strip_hash_comments("\n".join(lines[index:end])).split("\n")))
+    return units
+
+
+def _bats_skips(body, hook):
+    """The lines of a unit that skip. In setup() and setup_file() the known guards are allowed."""
+    found = []
+    for line in body:
+        line = line.strip()
+        if BATS_SKIP.search(line) and not (hook and BATS_SETUP_SKIP_OK.match(line)):
+            found.append(line)
+    return found
+
+
+def _bats_skipping_functions(units):
+    """name -> why, for every function of the file that can skip, directly or through another."""
+    bodies = {}
+    for kind, name, body in units:
+        if kind == "function":
+            bodies.setdefault(name, []).extend(body[1:] if len(body) > 1 else [])
+            # A one-line function keeps its body on the line of its name.
+            bodies[name].append(body[0].split("{", 1)[1] if "{" in body[0] else "")
+    skipping = {}
+    for name, body in bodies.items():
+        direct = _bats_skips(body, name in BATS_HOOKS)
+        if direct:
+            skipping[name] = "`%s`" % direct[0][:120]
+    changed = True
+    while changed:
+        changed = False
+        for name, body in bodies.items():
+            if name in skipping:
+                continue
+            text = "\n".join(body)
+            for other in sorted(skipping):
+                if other != name and _calls(text, other):
+                    skipping[name] = "it calls %s, which can skip" % other
+                    changed = True
+                    break
+    return skipping
+
+
+def _calls(text, function):
+    return re.search(r"(?<![A-Za-z0-9_:-])%s(?![A-Za-z0-9_:-])" % re.escape(function), text) is not None
 
 
 def prove_bats(tree, path, name):
     text = tree.text(path)
     if text is None:
         return ["%s does not exist" % path], None
-    lines = text.split("\n")
-    header = "@test \"%s\" {" % name
-    count = lines.count(header)
-    if count != 1:
-        return ["%s has %s case named \"%s\" (a line `%s`)" % (path, "no" if count == 0 else "%d" % count, name, header)], None
+    units = _bats_units(text.split("\n"))
+    # A case runs to the next case: a line inside it that looks like the start of a function (in
+    # a here-document, say) does not end it, so a skip after such a line is still the case's.
+    cases = []
+    for position, (kind, unit_name, body) in enumerate(units):
+        if kind == "case" and unit_name == name:
+            whole = list(body)
+            for later_kind, _, later_body in units[position + 1:]:
+                if later_kind == "case":
+                    break
+                whole.extend(later_body)
+            cases.append(whole)
+    if len(cases) != 1:
+        return ["%s has %s case named \"%s\" (a line `@test \"%s\" {`)"
+                % (path, "no" if not cases else "%d" % len(cases), name, name)], None
     problems = []
-    body = _bats_block(lines, header)
-    if body is None:
-        return ["%s: the case \"%s\" has no closing `}` line" % (path, name)], None
-    for line in strip_hash_comments("\n".join(body)).split("\n"):
-        if BATS_SKIP.search(line.strip()):
-            problems.append("%s: the case \"%s\" can skip itself (`%s`); a skipped case passes without testing"
-                            % (path, name, line.strip()[:120]))
-    for header_line in ("setup() {", "setup_file() {"):
-        for line in strip_hash_comments("\n".join(_bats_block(lines, header_line) or [])).split("\n"):
-            if BATS_SKIP.search(line.strip()) and not BATS_SETUP_SKIP_OK.match(line.strip()):
-                problems.append("%s: %s can skip every case (`%s`), and it is not one of the known guards "
-                                "(a missing tool, the shard filter)" % (path, header_line[:-2], line.strip()[:120]))
+    skipping = _bats_skipping_functions(units)
+    body = cases[0][1:]
+    for line in _bats_skips(body, False):
+        problems.append("%s: the case \"%s\" can skip itself (`%s`); a skipped case passes without testing"
+                        % (path, name, line[:120]))
+    for function in sorted(skipping):
+        if function in BATS_HOOKS:
+            problems.append("%s: %s can skip every case (%s), and it is not one of the known guards "
+                            "(a missing tool, the shard filter)" % (path, function, skipping[function]))
+        elif _calls("\n".join(body), function):
+            problems.append("%s: the case \"%s\" can skip itself: it calls %s (%s)"
+                            % (path, name, function, skipping[function]))
     test_all = tree.text(TEST_ALL)
     denied = re.search(r"^CI_SKIP_RE='([^']*)'\s*$", test_all or "", re.MULTILINE)
     if denied is None:
@@ -635,6 +791,7 @@ def prove_bats(tree, path, name):
     except re.error as error:
         raise LedgerError("CI_SKIP_RE in %s is not readable as a pattern: %s" % (TEST_ALL, error))
     wrappers = []
+    filtered = []
     try:
         names = sorted(os.listdir(_inside(tree.root, WRAPPER_DIR)))
     except OSError as error:
@@ -644,10 +801,14 @@ def prove_bats(tree, path, name):
         if not (wrapper.startswith("test-") and wrapper.endswith(".sh")):
             continue
         content = tree.text("%s/%s" % (WRAPPER_DIR, wrapper))
-        if content is not None and needle.search(strip_hash_comments(content)):
-            wrappers.append(wrapper)
+        content = strip_hash_comments(content) if content is not None else ""
+        if needle.search(content):
+            (filtered if BATS_FILTERED.search(content) else wrappers).append(wrapper)
     running = [wrapper for wrapper in wrappers if not denied.fullmatch(wrapper[:-len(".sh")])]
-    if not wrappers:
+    if not wrappers and filtered:
+        problems.append("%s is run only by %s, which hands bats a filter: which cases it runs is not read here"
+                        % (path, ", ".join(filtered)))
+    elif not wrappers:
         problems.append("%s is run by no wrapper: no %s/test-*.sh names it, so no lane runs it" % (path, WRAPPER_DIR))
     elif not running:
         problems.append("%s is run only by %s, which CI leaves out (CI_SKIP_RE in %s)"
@@ -722,6 +883,13 @@ def prove_doctest(tree, path, name):
     switched = DOCTEST_OFF.search(masked[masked.rfind(macro, 0, close):close] + decorators)
     if switched:
         problems.append("%s: the case \"%s\" carries doctest::%s, so it does not fail the run" % (path, name, switched.group(1)))
+    for suite in DOCTEST_SUITE.finditer(masked):
+        suite_close = _matching(masked, suite.end() - 1, "(", ")")
+        switched = DOCTEST_OFF.search(masked[suite.end():suite_close if suite_close > 0 else len(masked)])
+        if switched:
+            problems.append("%s: a test suite of the file carries doctest::%s, which its cases inherit"
+                            % (path, switched.group(1)))
+            break
     body_end = _matching(masked, brace, "{", "}") if brace >= 0 else -1
     if body_end < 0:
         problems.append("%s: the case \"%s\" has no body" % (path, name))
@@ -741,6 +909,7 @@ def prove_ui(tree, path, name):
         return ["a UI test is named Group/Name, as in IM_REGISTER_TEST(engine, \"Group\", \"Name\"): %r" % name], None
     masked = mask_cpp(text)
     found = 0
+    at = -1
     for match in UI_DECLARATION.finditer(masked):
         close = _matching(masked, match.end() - 1, "(", ")")
         commas = _split_arguments(masked, match.end(), close - 1) if close > 0 else []
@@ -750,6 +919,7 @@ def prove_ui(tree, path, name):
         second, _ = _literals(text, masked, commas[1] + 1, close - 1)
         if first == group and second == test:
             found += 1
+            at = match.start()
     if found != 1:
         return ["%s registers %s test \"%s\" with both names written out (IM_REGISTER_TEST(engine, \"%s\", \"%s\")); "
                 "a test whose name is built at run time cannot be named by a record"
@@ -762,15 +932,20 @@ def prove_ui(tree, path, name):
                for source in sources):
         problems.append("%s is not in %s of %s, so it is not compiled" % (path, UI_SOURCES_VARIABLE, UI_CMAKE))
     registry = mask_cpp(_require_text(tree.root, UI_REGISTRY, "it registers the UI tests"))
-    functions = UI_REGISTER_FUNCTION.findall(masked)
-    called = [function for function in functions
-              if re.search(r"^\s*%s\s*\(\s*\w+\s*\)\s*;" % re.escape(function), registry, re.MULTILINE)]
-    if not called:
-        problems.append("%s: %s calls none of the file's register functions (%s), so its tests are never registered"
-                        % (path, UI_REGISTRY, ", ".join(functions) or "it defines none"))
+    # The register function whose body holds this registration, and no other of the file.
+    enclosing = None
+    for function in UI_REGISTER_FUNCTION.finditer(masked):
+        if function.end() - 1 < at < _matching(masked, function.end() - 1, "{", "}"):
+            enclosing = function.group(1)
+    if enclosing is None:
+        problems.append("%s: the test \"%s\" is registered outside a SmatchetRegister...(ImGuiTestEngine*) function, "
+                        "so %s cannot be shown to register it" % (path, name, UI_REGISTRY))
+    elif not re.search(r"^\s*%s\s*\(\s*\w+\s*\)\s*;" % re.escape(enclosing), registry, re.MULTILINE):
+        problems.append("%s: %s does not call %s, so the test \"%s\" is never registered"
+                        % (path, UI_REGISTRY, enclosing, name))
     not_run = tree.text(UI_NOT_RUN) or ""
     for line in strip_hash_comments(not_run).split("\n"):
-        if line.split()[:1] == [name]:
+        if line.strip() == name:
             problems.append("%s lists %s: no CI lane runs it" % (UI_NOT_RUN, name))
     described = []
     for lane in LANES_UI:
@@ -791,8 +966,11 @@ def prove_snapshot(tree, path, name):
     if reader is None:
         return ["%s has no known reader: add the test that compares it to SNAPSHOT_READERS in release-escapes.py"
                 % path], None
+    reader, case = reader
     problems = []
-    if name not in [line.rstrip("\r") for line in text.split("\n")]:
+    if name.startswith("#"):
+        problems.append("`%s` is a comment line of %s, which pins nothing" % (name, path))
+    elif name not in [line.rstrip("\r") for line in text.split("\n")]:
         problems.append("%s has no line `%s`: the snapshot no longer pins it" % (path, name))
     reader_text = tree.text(reader)
     stem = file_name[:-len(".snap")]
@@ -802,8 +980,9 @@ def prove_snapshot(tree, path, name):
         return problems, None
     if '"%s' % prefix not in reader_text:
         problems.append("%s no longer names %s, so nothing compares the snapshot" % (reader, file_name))
-    _, described, registration = _doctest_registration(tree, reader)
-    return problems + registration, described
+    # The case that does the comparison is held to what a doctest a record names is held to.
+    case_problems, described = prove_doctest(tree, reader, case)
+    return problems + case_problems, described
 
 
 PROVERS = {"bats": prove_bats, "doctest": prove_doctest, "ui": prove_ui, "contract-snapshot": prove_snapshot}
@@ -869,9 +1048,9 @@ def check_history(root, base, records, ledger=LEDGER_DIR):
         after = now.get(name)
         if before is None or found or after is None or before["private"] or after["private"]:
             continue  # unreadable before, or not valid now: `check` reports the latter itself
-        if before["state"] == "closed" and after["state"] == "not-an-escape":
-            problems.append("%s was closed with a test and is now \"not-an-escape\". An escape that had a test "
-                            "stays one; if the test is wrong, the record is open again" % path)
+        if before["state"] == "closed" and after["state"] in ("not-an-escape", "no-test-possible"):
+            problems.append("%s was closed with a test and is now \"%s\". An escape that had a test keeps one; "
+                            "if the test is wrong, the record is open again" % (path, after["state"]))
         if before["state"] == "closed" and after["state"] == "closed" and len(after["tests"]) < len(before["tests"]):
             problems.append("%s names fewer tests than before (%d, was %d). A closed record does not lose a "
                             "test; replace it, or set the record to open with the reason"
@@ -885,7 +1064,10 @@ def check_history(root, base, records, ledger=LEDGER_DIR):
 def describe(record):
     """One line about a record, for the report and for the release gate."""
     if record["private"]:
-        return "%s: private (%s). Its test is not named here and not checked by this script." % (record["id"], record["reference"])
+        line = "%s: private (%s), %s." % (record["id"], record["reference"], record["state"])
+        if record["state"] == "closed":
+            line += " %s vouched for its test on %s; this script does not see it." % (record["owner"], record["decided"])
+        return line
     line = "#%d (%s): %s" % (record["issue"], ", ".join(record["versions"]), record["state"])
     if record["state"] == "closed":
         line += ", %d test(s)." % len(record["tests"])
@@ -903,7 +1085,8 @@ def _remind(path, owed, problem_count):
     lines = ["### Release escapes (release gate R9)", ""]
     if owed:
         lines.append("**%d owed.** The next release is refused until each has its test named in its record: %s."
-                     % (len(owed), ", ".join("#%d" % record["issue"] for record in owed)))
+                     % (len(owed), ", ".join("record: %s" % record["id"] if record["private"] else "#%d" % record["issue"]
+                                  for record in owed)))
     else:
         lines.append("No release escape is owed.")
     if problem_count:
@@ -925,7 +1108,7 @@ def cmd_check(options):
         problems.extend(check_history(options.root, options.base, records))
     for record_id, kind, path, name, lane in proven:
         print("proven  #%s  %s  %s  \"%s\"  -- %s" % (record_id, kind, path, name, lane))
-    owed = [record for record in records if not record["private"] and record["state"] == "open"]
+    owed = [record for record in records if record["state"] == "open"]
     for record in owed:
         print("owed    " + describe(record))
     if options.summary_file:

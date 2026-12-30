@@ -103,7 +103,7 @@ def main(argv):
         for issue in snapshot.get("closed_issues" if closed else "open_issues", []):
             item = {"number": issue.get("number"), "title": issue.get("title"),
                     "user": {"login": issue.get("author")}, "updated_at": issue.get("updated_at"),
-                    "html_url": issue.get("html_url"), "state": "closed" if closed else "open",
+                    "html_url": issue.get("html_url"), "state": issue.get("state", "closed" if closed else "open"),
                     "body": issue.get("body"), "labels": [{"name": name} for name in issue.get("labels", [])]}
             for key in ("state_reason", "closed_at", "created_at"):
                 if key in issue:

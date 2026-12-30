@@ -108,6 +108,21 @@ abs_path() { printf "%s\n" "$1"; }
     [[ "$scripts" == *uninsneveruninstall* ]]
 }
 
+@test "the uninstaller holds every Lua script open before it works through its log (#3449)" {
+    # Read from the installer script: what the upgrade matrix proves with real installers, pinned
+    # where every pull request runs. A held file cannot be deleted, so the scripts an old uninstall
+    # log still names stay.
+    local iss="scripts/publish/installer/SmatchetStandalone.iss" step
+    grep -Fq "Dir := ExpandConstant('{app}\Scripts\');" "$iss"
+    grep -Fq "if not FindFirst(Dir + '*.lua', Found) then" "$iss"
+    grep -Fq 'HeldScripts[Count] := TFileStream.Create(Dir + Found.Name, fmOpenRead or fmShareDenyNone);' "$iss"
+    # A script that cannot be held ends the uninstall before anything is removed.
+    grep -A12 -F 'HeldScripts[Count] := TFileStream.Create(' "$iss" | grep -Eq '^ +Abort;$'
+    # It happens at the step before the first entry of the log, and the files are let go afterwards.
+    step="$(grep -A7 -F 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);' "$iss" | tr -s ' \n' ' ')"
+    [[ "$step" == *'begin if CurUninstallStep = usUninstall then HoldScripts else if CurUninstallStep = usPostUninstall then ReleaseScripts; end;'* ]] || { echo "$step"; false; }
+}
+
 @test "the Unreal plugin installs into a project reached through a symbolic link (#3290)" {
     mkdir -p "$BATS_TEST_TMPDIR/real" "$BATS_TEST_TMPDIR/plugin"
     : > "$BATS_TEST_TMPDIR/real/Game.uproject"

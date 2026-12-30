@@ -297,7 +297,9 @@ Things to know before tagging:
 - **Release escapes are found by what issues say.** The gate reads the title and the body of
   an issue, not its comments, and counts a version only when it is written out (`0.7.0`,
   `v0.7.0`). A regression reported without a version number, in a comment, or outside GitHub is
-  not seen until someone writes its record. Closed issues are read from
+  not seen until someone writes its record. Pull requests are not read. An issue that has a
+record is not read again for the versions it names; only its being open again while the record
+is `closed` is noticed. Closed issues are read from
   `release_escapes.closed_since` in `release-gate.json` on (2026-08-05, the day v0.6.9 was
   published); an issue closed as "not planned" or as a duplicate is not counted and is named in
   the run summary. The test a record names is proven to exist and to be run by a lane, by reading
@@ -476,8 +478,13 @@ counts as published when it has a public release or a fixture set under
 5. If the gate named in the record exists and missed it, the record's pull request also says
    what changes in that gate. A record with `gate` set to `none` is a gap in the contract; it is
    listed in [`TESTING_INFRA_AUDIT.md`](../../docs/audits/TESTING_INFRA_AUDIT.md) § 6.
-6. A vulnerability goes through [`SECURITY.md`](../../SECURITY.md). Its record is the private
-   form: a reference, and nothing about the defect.
+6. A vulnerability goes through [`SECURITY.md`](../../SECURITY.md), and nothing about it is
+   written into a record, a pull request or an issue. Its record is the private form: a
+   reference and a state, added with the fix or when the advisory is published; `closed` there is
+   the word of the person named in it, since the test may not be nameable in public. If it was
+   reported in a public issue, do not write that issue's record: move the report to a private
+   advisory and close the issue as "not planned"
+   ([README](../../tests/release-escapes/README.md#a-security-escape)).
 
 `python3 scripts/publish/release-gate.py escapes --repo <owner>/<name>` lists what a release
 would be refused for today, without starting anything. `python3 scripts/publish/release-escapes.py
@@ -488,9 +495,24 @@ report` prints the records.
 | Found | Waived by `allow_owed_escapes` |
 |---|---|
 | An issue names a published version and has no record | yes, when the reason names it as `#N` |
-| A record is `open` | yes, the same way |
+| A record is `open` | yes, the same way (a private record by its file name, `private-1`) |
+| An issue is open again while its record is `closed` | yes, the same way |
 | A record is malformed, or a test it names is gone, renamed, can skip, or is not run by a lane the release reads | no: fix the record or put the test back |
 | The issues or the releases cannot be read | no: the run ends "could not decide" (exit code 3) |
+
+`allow_owed_escapes` is the waiver of this gate. The override of the whole commit proof,
+`allow_unproven_commit` ([Overriding the commit proof](#overriding-the-commit-proof)), is above
+it as it is above every check of `prove-commit`: such a run lists everything in the table, the
+last two rows included, records who asked and why, and refuses nothing.
+
+**Issues a scheduled lane filed** (gate R7: the lanes' author and one of the lanes' titles) are
+not counted here, open or closed. Their text is a log, and a version in a log is not a report
+against that version. While one is open it refuses the release by R7's rule.
+
+**More than a hundred owed.** A report lists the first hundred and counts the rest;
+`release-gate.py escapes` lists all. A reason of 500 characters cannot name that many, so settle
+them in bulk first: a request or a question by its label, what is not a report by closing it as
+"not planned".
 
 **Releasing with an escape owed.** Start the run by hand with `allow_owed_escapes` set to the
 reason: one sentence of 15 to 500 characters that names every owed issue as `#N`. A reason that
@@ -499,8 +521,9 @@ The run summary records who asked, the reason and each issue. A tag push has no 
 cannot waive. The ledger that is read is the one in the tagged commit.
 
 **Keeping `closed_since` current.** The list of closed issues that GitHub returns holds pull
-requests too, about 1,500 entries from 2026-08-05 to the end of 2026, and the gate reads at most
-5,000. Beyond that it ends "could not decide" and says so. Before then, move
+requests too, and everything closed earlier that was touched since: about 1,500 entries from
+2026-08-05 to the end of 2026. The gate reads at most 5,000 (and at most 5,000 open ones).
+Beyond that it ends "could not decide" and says so; it never decides on a list that was cut. Before then, move
 `release_escapes.closed_since` in `release-gate.json` forward to a day before which every closed
 issue that names a published version has its record (`release-gate.py escapes` shows none owed).
 Records stay in force whatever the date is. An issue closed before the date and edited afterwards
@@ -530,6 +553,9 @@ that cannot wait for a lane that is broken for a reason unrelated to the product
 push, and it does not skip `verify-shipped`, `verify-release-tests`, `verify-upgrade`, `verify-differential` or `capture-fixtures`: nothing
 skips those. The refusal while an earlier release has no fixture set stays too: merge its `release-fixtures/<tag>`
 branch and tag a commit that has it.
+The override covers the release escapes of gate R9 as well: owed records, a recorded test that is
+gone and a list that could not be read are printed in the run summary and do not refuse. To
+release with an escape owed and every other check kept, use `allow_owed_escapes` instead.
 
 It picks the signing identity itself: **Azure Trusted Signing** when the
 `SMATCHET_TRUSTED_SIGNING_*` repository *variables* are configured, otherwise the
