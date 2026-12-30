@@ -479,11 +479,14 @@ TEST_CASE("Issue create: a failed create belongs to the Linear account it was su
     CHECK(app->LatchPendingActionTarget().QueuedAccount == mark);
 
     if (queuedByTheCreate) {
-        REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
+        const IssueCreateResult result = app->CreateOrQueueIssueAsync(DraftForCreate()).get();
+        REQUIRE(result.QueuedOfflineId > 0);
+        CHECK(result.HeldForAccount); // the toast says that it waits for the settings, not for the network
+        CHECK_FALSE(result.HeldForSite);
         const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();
         REQUIRE(queued.size() == 1u);
         CHECK(queued[0].Payload.find(mark) != std::string::npos);
-    } else { // the caller queues it afterwards, as Quick Create does
+    } else { // the caller may queue it afterwards
         const IssueCreateResult result = app->CreateIssueAsync(DraftForCreate()).get();
         CHECK(result.QueuedAccount == mark);
         CHECK(IsOfflineQueueableFailure(result));

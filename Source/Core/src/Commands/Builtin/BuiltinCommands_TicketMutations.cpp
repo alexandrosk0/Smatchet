@@ -1103,8 +1103,8 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
     c.DryRunSupported = true;
     c.Description =
         "Writes `field` on every ticket in `ids` (each is saved, or queued offline, and audited like ticket.set_field; "
-        "on Linear, up to 50 tickets go out in one request). `mode` add / remove merges `values` into the current set "
-        "of a "
+        "on Linear up to 50 tickets, and on Jira Cloud up to 200, go out in one request). `mode` add / remove merges "
+        "`values` into the current set of a "
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
         "Returns {rows:[{id, state: saved|queued|failed|unconfirmed|skipped, message?, offlineId?}], saved, "
         "queued, failed, unconfirmed, skipped, jobId (when a row was written)}; an unconfirmed ticket was sent but the "
