@@ -331,8 +331,8 @@ void RegisterMouseOnNonDefaultButton(ImGuiTestEngine* engine) {
     };
 }
 
-// True when the hit window of a live toast is drawn over `point`.
-bool ToastCovers(const ImVec2& point) {
+// True when the hit window of a live toast is drawn over `point`. When none is, the log says where everything was.
+bool ToastCovers(ImGuiTestContext* ctx, const ImVec2& point) {
     const SmatchetToastManager& toasts = SmatchetToastManager::Instance();
     for (std::size_t i = 0; i < toasts.LiveCount(); ++i) {
         const ImGuiWindow* const win = ImGui::FindWindowByName(toasts.HitWindowName(i).c_str());
@@ -340,10 +340,19 @@ bool ToastCovers(const ImVec2& point) {
             return true;
         }
     }
+    const ImGuiViewport* const viewport = ImGui::GetMainViewport();
+    ctx->LogWarning("No toast covers %.0f,%.0f; the work area ends at %.0f,%.0f", point.x, point.y,
+                    viewport->WorkPos.x + viewport->WorkSize.x, viewport->WorkPos.y + viewport->WorkSize.y);
+    for (std::size_t i = 0; i < toasts.LiveCount(); ++i) {
+        const ImGuiWindow* const win = ImGui::FindWindowByName(toasts.HitWindowName(i).c_str());
+        if (win != nullptr) {
+            ctx->LogWarning("Toast %d (active %d): %.0f,%.0f to %.0f,%.0f", static_cast<int>(i), win->Active ? 1 : 0,
+                            win->Pos.x, win->Pos.y, win->Rect().Max.x, win->Rect().Max.y);
+        }
+    }
     return false;
 }
 
-// Tall enough to reach a button near the bottom right corner wherever a toast from elsewhere moves it.
 void PushTallErrorToast() {
     std::string text;
     for (int i = 0; i < 12; ++i) {
@@ -360,16 +369,15 @@ void RegisterClickThroughToastOverDialog(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const toast_ui_test::ToastTestScope toastScope(ctx);
         IM_CHECK(OpenDestructiveProbe(ctx));
+        ctx->SetRef(kDestructiveProbe);
         const ImGuiWindow* const dialog = ImGui::FindWindowByName(kDestructiveProbe);
-        const ImVec2 display = ImGui::GetIO().DisplaySize;
-        ImGui::SetWindowPos(kDestructiveProbe,
-                            ImVec2(display.x - dialog->Size.x - 40.0f, display.y - dialog->Size.y - 40.0f));
+        const ImVec2 cancelInDialog = ctx->ItemInfo("Cancel").RectFull.GetCenter() - dialog->Pos;
+        ImGui::SetWindowPos(kDestructiveProbe, toast_ui_test::PointUnderNewestToast() - cancelInDialog);
         PushTallErrorToast();
         const std::string toast = toast_ui_test::NewestToastWindow();
         toast_ui_test::FinishToastSlideIn(ctx);
-        ctx->SetRef(kDestructiveProbe);
         const ImVec2 cancel = ctx->ItemInfo("Cancel").RectFull.GetCenter();
-        IM_CHECK(ToastCovers(cancel));
+        IM_CHECK(ToastCovers(ctx, cancel));
         ctx->MouseMoveToPos(cancel);
         ctx->MouseClick();
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kDestructiveProbe); }, 30));
@@ -389,11 +397,12 @@ const char* const kPressProbe = "Press probe";
 int g_pressProbeClicks = 0;
 
 void DrawPressProbe(ImGuiTestContext* /*ctx*/) {
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(display.x - 240.0f, display.y - 160.0f));
-    ImGui::SetNextWindowSize(ImVec2(200.0f, 120.0f));
-    if (ImGui::Begin(kPressProbe, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking) &&
-        ImGui::Button("Probe", ImVec2(160.0f, 60.0f))) {
+    ImGui::SetNextWindowPos(toast_ui_test::PointUnderNewestToast(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    // No title bar, sized by the button: the middle of the window is the middle of the button.
+    if (ImGui::Begin(kPressProbe, nullptr,
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoDecoration |
+                         ImGuiWindowFlags_AlwaysAutoResize) &&
+        ImGui::Button("Probe", ImVec2(160.0f, 24.0f))) {
         ++g_pressProbeClicks;
     }
     ImGui::End();
@@ -421,7 +430,7 @@ void RegisterToastDuringAPress(ImGuiTestEngine* engine) {
         IM_CHECK(ImGui::GetActiveID() == id);
         PushTallErrorToast();
         toast_ui_test::FinishToastSlideIn(ctx);
-        IM_CHECK_NO_RET(ToastCovers(button));
+        IM_CHECK_NO_RET(ToastCovers(ctx, button));
         const std::size_t live = SmatchetToastManager::Instance().LiveCount();
         ctx->MouseUp();
         ctx->Yield(2);
