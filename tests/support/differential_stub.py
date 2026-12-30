@@ -49,7 +49,7 @@ FAULTS = (
     "plane-body-changed", "plane-read-changed", "plane-write-not-sent", "plane-value-changed",
     "linear-body-changed", "linear-read-changed", "linear-write-not-sent", "linear-value-changed",
     "image-first-differs",
-    "grid-commands-added", "stray-request",
+    "grid-commands-added", "stray-request", "lists-before-the-sync",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -152,6 +152,7 @@ class App:
     def __init__(self, version, port=0):
         self.version = version
         self.faulty = FAULT_VERSION in (version, "all")
+        self.late = False
         self.fault = FAULT if self.faulty else ""
         self.port = port
         self.token = os.environ.get("SMATCHET_MCP_SPAWN_TOKEN", "")
@@ -318,7 +319,12 @@ class App:
         if self.linear:
             return self.linear_sync()
         try:
+            asked = time.time()
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
+            # A race: once an answer comes late, this start keeps what it listed before.
+            self.late = self.late or time.time() - asked > 0.5
+            if self.fault == "lists-before-the-sync" and self.late:
+                return True
             if self.fault == "request-extra-read":
                 self.http("GET", "/rest/api/3/myself")
             if self.fault == "stray-request":  # as another program on the machine would send one

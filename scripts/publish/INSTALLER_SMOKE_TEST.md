@@ -72,8 +72,8 @@ kept), three columns of the queue tables that move with each replay tick, the or
 threads wrote to the audit log (each source's own order is compared, a change of order between
 the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
 it again at start or not; many repeats still show, and the first GitHub session, which has none,
-is compared), the permission rows the build saves for GitHub (it makes one only if it draws a new
-issue before the next sync), the tracker key a row
+is compared), the permission rows the build saves for a new issue of GitHub or Plane (it makes one only if it
+draws the issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as
@@ -226,8 +226,12 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   A request without it came from another program on the machine, or from a build that lost its token. It
   is reported as a problem of the run, not as a difference, and is not in the record. The app also fetches
   priority icons without a credential, so an issue of the Jira stand-in must not have a priority.
-- **The `updated` time of a stand-in issue never moves**, not even after a write, so nothing here shows
-  how a build reacts to an issue that someone else changed.
+- **The `updated` time of a stand-in issue moves on by a second with each edit and comment the build itself
+  sends.** Nobody else writes, so nothing here shows how a build reacts to an issue that someone else changed.
+- **A build that does not behave the same from run to run** shows a difference by chance. `run --repeat-candidate`
+  (the draft run uses it) drives the candidate a second time, holds back the first answer to a search in each
+  replay session, and lists every place where the two records differ: as a failure, or with `--draft` as a
+  warning. One more run finds a race that shows often, not every race; the pictures are left out.
 - **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.
   Both builds run with the update check off and no AI provider configured.
 - **Some files are named, not read**: logs, images, crash dumps, and everything under `perf/`,

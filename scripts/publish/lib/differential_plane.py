@@ -6,8 +6,8 @@ builds that send the same requests get the same answers.
 
 `expand`, `fields` and `sequence_id__in` are honoured: the client reads an id and an expanded object on
 different paths. Lists come whole, in one page. A written value is taken as it is, where Plane refuses a state
-or a person that is not an id: the write is recorded either way, and is what is compared. A route it does not know gets 404 and is recorded like the rest, so a route a newer build
-starts to need shows as a difference.
+or a person that is not an id: the write is recorded either way, and is what is compared. A route it does not
+know gets 404 and is recorded like the rest, so a route a newer build starts to need shows as a difference.
 
 Standard library only.
 """
@@ -72,7 +72,7 @@ class DifferentialPlane(recording_jira.RecordingTracker):
         item = {"id": "22222222-aaaa-4bbb-8ccc-%012d" % number, "sequence_id": number, "project": PROJECT_ID,
                 "workspace": WORKSPACE, "name": "", "state": STATES[0]["id"], "priority": "none", "labels": [],
                 "assignees": [], "parent": None, "description_html": "<p></p>", "start_date": None, "target_date": None,
-                "created_at": FIXED_TIME, "updated_at": FIXED_TIME, "created_by": USER["id"]}
+                "created_at": FIXED_TIME, "writes": 0, "created_by": USER["id"]}
         self._issues.append(item)
         self._change(item, body)
         return item
@@ -87,7 +87,9 @@ class DifferentialPlane(recording_jira.RecordingTracker):
 
     @staticmethod
     def _shown(item, query):
-        shown = dict(item, description_stripped=re.sub(r"<[^>]*>", "", item["description_html"] or ""))
+        shown = dict(item, description_stripped=re.sub(r"<[^>]*>", "", item["description_html"] or ""),
+                     updated_at=recording_jira.moved_on(FIXED_TIME, item["writes"]))
+        del shown["writes"]
         expand = {name for value in query.get("expand", []) for name in value.split(",")}
         if "state" in expand:
             shown["state"] = one_of(STATES, item["state"])
@@ -101,6 +103,10 @@ class DifferentialPlane(recording_jira.RecordingTracker):
             shown["assignee_details"] = shown["assignees"]
         fields = {name for value in query.get("fields", []) for name in value.split(",") if name}
         return {name: shown[name] for name in shown if name in fields} if fields else shown
+
+    @staticmethod
+    def _is_search(method, path, body):
+        return method == "GET" and path == PROJECT_ROOT + "/work-items"
 
     def _answer(self, method, path, query, body):
         with self._lock:
@@ -141,11 +147,13 @@ class DifferentialPlane(recording_jira.RecordingTracker):
             return 200, self._shown(item, query)
         if part == "" and method == "PATCH":
             self._change(item, body)
+            item["writes"] += 1
             return 200, self._shown(item, {})
         if part in ("/comments", "/activities") and method == "GET":
             return 200, page([])
         if part == "/comments" and method == "POST":
             self._notes += 1
+            item["writes"] += 1
             return 201, {"id": "77777777-aaaa-4bbb-8ccc-%012d" % self._notes, "comment_html": body.get("comment_html"),
                          "actor": USER["id"], "created_at": FIXED_TIME, "updated_at": FIXED_TIME}
         return 404, {"detail": "Not found."}
