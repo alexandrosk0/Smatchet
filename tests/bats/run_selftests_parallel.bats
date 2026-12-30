@@ -180,5 +180,5 @@ echo 'Passed: 0  Failed: 1'; exit 1"
     [ "$(grep -cE '^ +run: bash scripts/dev/run-selftests-parallel\.sh$' "$wf")" -eq 1 ]
     [ "$(grep -cE '^    name: Agentic self-tests \(bats\)$' "$wf")" -eq 1 ]
     [ "$(grep -cE 'continue-on-error|^ +(- )?if:' "$wf")" -eq 0 ]
-    [ "$(grep -cE '^    timeout-minutes: 25$' "$wf")" -eq 1 ]
+    [ "$(grep -cE '^    timeout-minutes: 40$' "$wf")" -eq 1 ]
 }
