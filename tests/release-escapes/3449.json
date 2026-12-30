@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "issue": 3449,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "A user who installed 0.6.9 or older, edited Scripts\\SmatchetHooks.lua, upgraded and later uninstalls loses the edited script: the uninstaller deletes it.",
+  "root_cause": "Installers up to 0.6.9 wrote the Lua scripts into the uninstall log, which outlives upgrades, and nothing in the 0.7.0 installer took them out again. Read in the installer script at tag v0.7.0 and in #3472, which keeps each script open during the uninstall.",
+  "gate": "R3",
+  "gate_existed": false,
+  "fixed_by": [
+    3472
+  ],
+  "tests": [
+    {
+      "kind": "bats",
+      "path": "tests/bats/release_upgrade_matrix.bats",
+      "name": "an uninstaller that deletes only the scripts the uninstall log of 0.6.9 names fails (#3449)"
+    },
+    {
+      "kind": "bats",
+      "path": "tests/bats/release_upgrade_matrix.bats",
+      "name": "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: every script, the ones 0.6.9 installed included"
+    }
+  ]
+}
