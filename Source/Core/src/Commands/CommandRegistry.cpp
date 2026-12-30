@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -185,7 +186,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             out = in;
             return true;
         }
-        if (in.is_number_integer() || in.is_number_float() || in.is_boolean()) {
+        // A NaN (0/0 in Lua) would become the text "null".
+        const bool finite = !in.is_number_float() || std::isfinite(in.get<double>());
+        if ((in.is_number() && finite) || in.is_boolean()) {
             out = in.dump();
             return true;
         }

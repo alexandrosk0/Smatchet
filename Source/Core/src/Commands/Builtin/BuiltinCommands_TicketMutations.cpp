@@ -486,10 +486,6 @@ CommandResult StartSetFields(IAppTicketMutations& app, const CommandContext& ctx
     entries.reserve(fieldsMap.size());
     bool anyKnown = false;
     for (const auto& kv : fieldsMap.items()) {
-        if (DumpsAsNull(kv.value())) {
-            return CommandResult::Failure(ErrorCode::ValidationError, "The value for field '" + kv.key() +
-                                                                          "' cannot be read. Nothing was written.");
-        }
         FieldsEntry entry;
         entry.FieldId = kv.key();
         entry.Field = app.FindFieldSnapshotById(kv.key());
@@ -539,6 +535,13 @@ static void RegisterSetFieldsCommand(CommandRegistry& reg, IAppTicketMutations& 
                         if (!fieldsMap.is_object()) {
                             return CommandResult::Failure(ErrorCode::ValidationError,
                                                           "'fields' must be a JSON object of {fieldId: value}.");
+                        }
+                        for (const auto& kv : fieldsMap.items()) {
+                            if (DumpsAsNull(kv.value())) {
+                                return CommandResult::Failure(ErrorCode::ValidationError,
+                                                              "The value for field '" + kv.key() +
+                                                                  "' cannot be read. Nothing was written.");
+                            }
                         }
                         if (ctx.DryRun) {
                             return CommandResult::Success({{"wouldDo", {{"ticket", id}, {"fields", fieldsMap}}}});

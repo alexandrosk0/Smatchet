@@ -1783,9 +1783,17 @@ TEST_CASE("ticket.set_field_bulk takes an empty Lua table for values left out, n
 
     args["values"] = nlohmann::json::array({std::numeric_limits<double>::quiet_NaN()}); // 0/0 in Lua
     CHECK(reg.Dispatch("ticket.set_field_bulk", args, ctx).Error.Code == ErrorCode::ValidationError);
-    r = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", {{"labels", nullptr}}}}, ctx);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    r = reg.Dispatch("ticket.set_field", {{"id", "PROJ-1"}, {"field", "labels"}, {"value", nan}}, ctx);
     REQUIRE_FALSE(r.Ok);
     CHECK(r.Error.Code == ErrorCode::ValidationError);
+    for (const bool dryRun : {false, true}) { // the preview refuses what the write would
+        ctx.DryRun = dryRun;
+        r = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", {{"labels", nullptr}}}}, ctx);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+    }
+    ctx.DryRun = false;
 
     nlohmann::json noIds = args;
     noIds["values"] = nlohmann::json::array({"a"});
