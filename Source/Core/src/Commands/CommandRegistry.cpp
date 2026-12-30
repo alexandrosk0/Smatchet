@@ -168,6 +168,18 @@ template <typename Parse> bool CoerceNumberText(const std::string& text, Parse p
     }
 }
 
+// For a ParamSpec::JsonArray argument.
+bool CheckJsonArray(nlohmann::json& value, bool orString, std::string& outErr) {
+    if (value.is_object() && value.empty()) {
+        value = nlohmann::json::array(); // an empty Lua table converts to {}
+    }
+    if (!value.is_array() && !(orString && value.is_string())) {
+        outErr = "expected a JSON array";
+        return false;
+    }
+    return true;
+}
+
 bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& out, std::string& outErr) {
     switch (type) {
     case ParamType::String: {
@@ -290,7 +302,8 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
         }
         nlohmann::json coerced;
         std::string err;
-        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err)) {
+        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err) ||
+            (p.JsonArray && !CheckJsonArray(coerced, p.JsonArrayOrString, err))) {
             CommandResult r = CommandResult::Failure(ErrorCode::ValidationError, "Argument '" + p.Name + "' for '" +
                                                                                      snapshot.Name + "': " + err + ".");
             r.Error.Details = std::make_shared<nlohmann::json>(nlohmann::json{{"param", p.Name}, {"reason", err}});

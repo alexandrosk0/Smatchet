@@ -42,7 +42,10 @@ struct ParamSpec {
     std::shared_ptr<nlohmann::json> Default; ///< null ptr when no default
     std::vector<std::string> Enum;           ///< empty unless the param is enum-restricted
     /// A ParamType::Json param whose value is a list: the published schema says "array", not "object".
+    /// The registry refuses anything else, so a handler never takes an unreadable list for one that was left out.
     bool JsonArray = false;
+    /// With JsonArray: the handler also reads a string, so the registry lets one through.
+    bool JsonArrayOrString = false;
     /// Optional numeric bounds for Int/Number params (null ptr == unbounded). Enforced
     /// in ValidateAndResolveArgs after coercion; out-of-range yields ValidationError.
     std::shared_ptr<long long> MinInt;

@@ -2884,6 +2884,30 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         CHECK(autom.LastIds == std::vector<std::string>{"B-1", "B-2"});
     }
     {
+        // Ids that cannot be read are refused. Taken for "none", they would run the script on every ticket here.
+        autom.LastProcessAll = false;
+        const nlohmann::json unreadable[] = {nlohmann::json{{"id", "A-1"}},
+                                             nlohmann::json(7),
+                                             nlohmann::json(true),
+                                             nlohmann::json::array({nlohmann::json{{"id", "A-1"}}}),
+                                             nlohmann::json::array({"A-1", nullptr}),
+                                             nlohmann::json("\" , \"")};
+        for (const nlohmann::json& ids : unreadable) {
+            CAPTURE(ids.dump());
+            const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", ids}, {"process_all", true}};
+            const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+        }
+        CHECK_FALSE(autom.LastProcessAll);
+    }
+    {
+        // An empty Lua table arrives as {}: no ids.
+        const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", nlohmann::json::object()}};
+        REQUIRE(reg.Dispatch("automation.run-script", args, ctx).Ok);
+        CHECK(autom.LastIds.empty());
+    }
+    {
         const nlohmann::json args = {{"script", "Auto.lua"}, {"process_all", true}};
         const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
         REQUIRE(r.Ok);
