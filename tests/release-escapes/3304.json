@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "issue": 3304,
+  "versions": [
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "The 0.7.0 portable zips and the installer hold Smatchet's own LICENSE and no third-party notices, although the program links MIT and zlib code whose licences ask for the notice in every copy.",
+  "root_cause": "The staging step copied LICENSE and README.md only; THIRD_PARTY_LICENSES.md went into no package. Read in the release script at tag v0.7.0 and in the diff of #3350, which adds the copy.",
+  "gate": "R2",
+  "gate_existed": false,
+  "fixed_by": [
+    3350
+  ],
+  "tests": [
+    {
+      "kind": "bats",
+      "path": "tests/bats/release_package_contents.bats",
+      "name": "a package holds the third-party notices, and none is made without them (#3304)"
+    }
+  ]
+}
