@@ -33,6 +33,10 @@ name: Sanitizer nightly
 # that executed nothing. Both jobs therefore assert what they claim: the built
 # rig must import the ASan runtime (the clang rig also the UBSan handlers), and
 # its own summary must report at least one test case, or the job fails.
+#
+# The MSVC jobs run the rig through scripts/ci/run-doctest-shards.py: several
+# processes at once, each case counted, and a verdict line at the end whatever
+# happened, a rig stopped at its time limit included (Issue #3400).
 
 on:
   schedule:
@@ -313,15 +317,24 @@ jobs:
             exit 1
           fi
 
-      # The rig is run directly rather than through ctest, as the per-PR job does:
-      # the exe is the instrumented surface, and its own output is what the
-      # assertions below read. abort_on_error=0 so a stray abort() surfaces with a
-      # stack, not an opaque SIGABRT.
+      # The exe is the instrumented surface, so it is run itself rather than
+      # through ctest, as the per-PR job does. abort_on_error=0 so a stray abort()
+      # surfaces with a stack, not an opaque SIGABRT.
       #
-      # The step has its own timeout because a direct run has none of ctest's: a
-      # deadlocked rig would otherwise sit until the job-level timeout, which
-      # CANCELS the job — and a cancelled job files no Issue. A step timeout is a
-      # failure. The rig takes 15 to 30 minutes: 20 stopped it in the middle of its tests.
+      # It runs as 16 ranges of test cases, 4 processes at a time
+      # (scripts/ci/run-doctest-shards.py). As one process this Debug build took
+      # 8 minutes on 2026-12-16 and 31 on 2026-12-30, about two minutes more a
+      # day, and the 20-minute limit the step then had stopped it in the middle
+      # of its tests three nights running (#3400). The same exe as 16 ranges took
+      # 13 minutes where one process took 27 (run 52209629381). The runner passes
+      # only when every case reported an end, lists the slowest cases, and
+      # prints a verdict line the Issue step reads.
+      #
+      # Two limits. The runner's 35 minutes comes first: it stops the rig, names
+      # the ranges that were still running and says "time-limit". The step's 40
+      # is behind it for a runner that hangs itself; a step that is stopped
+      # prints nothing more, which is what #3400 was. Both are failures; the
+      # job-level limit CANCELS the job, and a cancelled job files no Issue.
       - name: Run the instrumented doctest rig (ASan)
         shell: bash
         timeout-minutes: 40
@@ -330,12 +343,7 @@ jobs:
           ASAN_OPTIONS: abort_on_error=0
         run: |
           set -o pipefail
-          ./tests/SmatchetTests.exe 2>&1 | tee ../../rig-msvc-asan.log
-          # A run that reports no test case is a failure, never a pass.
-          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-msvc-asan.log; then
-            echo "::error::the doctest rig exited 0 without reporting a single test case."
-            exit 1
-          fi
+          python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 4 --shards 16 --timeout-minutes 35 2>&1 | tee ../../rig-msvc-asan.log
 
       - name: Surface sanitizer report in job summary
         if: failure()
@@ -346,7 +354,7 @@ jobs:
           if [ -f rig-msvc-asan.log ]; then
             grep -a -A 30 'ERROR: AddressSanitizer' rig-msvc-asan.log \
               | head -120 >> "$GITHUB_STEP_SUMMARY" || true
-            grep -a -E '^\[doctest\] (test cases|assertions):' rig-msvc-asan.log \
+            grep -a -E '^(::error::|[0-9]+ of [0-9]+ test cases ran|doctest-shards: verdict=)' rig-msvc-asan.log \
               >> "$GITHUB_STEP_SUMMARY" || true
           fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -360,12 +368,16 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
-          # Four ways this job fails, and they want different owners:
+          # Five ways this job fails, and they want different owners:
           #   compile failure        the build never produced a rig        (BUILD BREAK)
           #   ASan report            a memory-safety finding               (the lane's purpose)
+          #   out of time            the runner stopped the rig at its limit (TIME LIMIT)
           #   a test failed          doctest reached its summary, no report (TEST FAILURE)
           #   none of the above      the rig never reached a verdict        (HARNESS BREAK)
           # Match only Ninja's FAILURE markers for the compile (see the clang job).
+          # The two middle rows read the verdict line scripts/ci/run-doctest-shards.py
+          # ends with. A report comes first: the range it ended has no summary, so
+          # the runner alone would call it no verdict.
           build_log="build-msvc-asan.log"
           rig_log="rig-msvc-asan.log"
           if [ -f "$build_log" ] && \
@@ -392,7 +404,21 @@ jobs:
           See the job summary for the report. This is the safety-net gate from
           gate-enforcement-hardening § Slice 4 — a sanitizer regression has landed
           on develop."
-          elif grep -a -qsE '^\[doctest\] test cases: +[1-9]' "$rig_log"; then
+          elif grep -a -qs '^doctest-shards: verdict=time-limit' "$rig_log"; then
+            title="Sanitizer nightly TIME LIMIT (the MSVC doctest rig was stopped at its time limit, not a sanitizer finding)"
+            label="build-break"
+            body="The nightly instrumented doctest rig on \`develop\` (job
+          \`sanitizer-nightly-rig\`, MSVC ASan) was still running when
+          \`scripts/ci/run-doctest-shards.py\` reached its time limit, with no
+          AddressSanitizer report. The run names the ranges of test cases that had
+          not finished and lists the slowest cases; a test that hangs shows as one
+          range that never ends, a rig that has grown too slow as several.
+
+          Run: ${RUN_URL}
+
+          Make the slow cases cheaper or find the hang. A longer limit needs a
+          measured reason. The lane proves nothing meanwhile."
+          elif grep -a -qs '^doctest-shards: verdict=test-failure' "$rig_log"; then
             title="Sanitizer nightly TEST FAILURE (no sanitizer report)"
             label="bug"
             body="A test failed in the nightly instrumented doctest rig on \`develop\`
@@ -408,8 +434,9 @@ jobs:
             label="build-break"
             body="The nightly instrumented doctest rig on \`develop\` (job
           \`sanitizer-nightly-rig\`, MSVC ASan) failed without a compile error, an
-          AddressSanitizer report or a doctest summary — it never started, was not
-          instrumented, ran no test case, or died without a report. This is a broken
+          AddressSanitizer report, a time limit reached by the runner or a doctest
+          summary — it never started, was not instrumented, ran no test case, died
+          without a report, or the step itself was stopped. This is a broken
           harness until shown otherwise, and the lane proves nothing meanwhile.
 
           Run: ${RUN_URL}
@@ -478,6 +505,9 @@ jobs:
             fi
           done
 
+      # In ranges, as in the job above and for its reason: as one process this
+      # rig took 31 minutes on 2026-12-29 and 35 on 2026-12-30 of the step's 45.
+      # The runner's limit comes first, so a rig out of time ends with a verdict.
       - name: Run the instrumented doctest rig (ASan, all features)
         shell: bash
         timeout-minutes: 45
@@ -486,11 +516,7 @@ jobs:
           ASAN_OPTIONS: abort_on_error=0
         run: |
           set -o pipefail
-          ./tests/SmatchetTests.exe 2>&1 | tee ../../rig-msvc-asan-all.log
-          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-msvc-asan-all.log; then
-            echo "::error::the doctest rig exited 0 without reporting a single test case."
-            exit 1
-          fi
+          python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 4 --shards 16 --timeout-minutes 40 2>&1 | tee ../../rig-msvc-asan-all.log
 
       - name: Run the instrumented Lua rig (ASan)
         shell: bash
@@ -516,7 +542,8 @@ jobs:
             for log in rig-msvc-asan-all.log rig-lua-msvc-asan.log; do
               [ -f "$log" ] || continue
               grep -a -A 30 'ERROR: AddressSanitizer' "$log" | head -120 || true
-              grep -a -E '^\[doctest\] (test cases|assertions):' "$log" || true
+              # The Lua rig prints doctest's summary; the runner of the other rig its own lines.
+              grep -a -E '^(\[doctest\] (test cases|assertions):|::error::|[0-9]+ of [0-9]+ test cases ran|doctest-shards: verdict=)' "$log" | tail -n 40 || true
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -544,7 +571,7 @@ jobs:
 
           Run: ${RUN_URL}
 
-          The job summary has the AddressSanitizer report when there is one. Without a report it is a test that failed under the sanitizer build, or a rig that reached no verdict; the run log says which."
+          The job summary has the AddressSanitizer report when there is one. Without a report it is a test that failed under the sanitizer build, a rig stopped at its time limit, or one that reached no verdict; the \`doctest-shards: verdict=\` line of the run log says which."
           fi
           bash scripts/ci/nightly-issue.sh --title "$title" --label "$label" --body "$body"
 
