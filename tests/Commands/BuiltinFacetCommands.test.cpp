@@ -57,6 +57,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -1780,6 +1781,12 @@ TEST_CASE("ticket.set_field_bulk takes an empty Lua table for values left out, n
     REQUIRE_FALSE(r.Ok);
     CHECK(r.Error.Code == ErrorCode::ValidationError);
 
+    args["values"] = nlohmann::json::array({std::numeric_limits<double>::quiet_NaN()}); // 0/0 in Lua
+    CHECK(reg.Dispatch("ticket.set_field_bulk", args, ctx).Error.Code == ErrorCode::ValidationError);
+    r = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", {{"labels", nullptr}}}}, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+
     nlohmann::json noIds = args;
     noIds["values"] = nlohmann::json::array({"a"});
     noIds["ids"] = nlohmann::json::object();
@@ -2960,7 +2967,8 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     {
         // Ids that cannot be read are refused. Taken for "none", they would run the script on every ticket here.
         autom.LastProcessAll = false;
-        const nlohmann::json unreadable[] = {nlohmann::json{{"id", "A-1"}},
+        const nlohmann::json unreadable[] = {nlohmann::json::array({18446744073709551615ull}), // not as -1
+                                             nlohmann::json{{"id", "A-1"}},
                                              nlohmann::json(7),
                                              nlohmann::json(true),
                                              nlohmann::json::array({nlohmann::json{{"id", "A-1"}}}),

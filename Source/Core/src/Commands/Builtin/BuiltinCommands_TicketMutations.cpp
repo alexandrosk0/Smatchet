@@ -33,6 +33,7 @@
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -472,6 +473,11 @@ OutcomeToast SetFieldsToast(const std::string& id, const nlohmann::json& data) {
             ToastType::Warning};
 }
 
+// Would be written as the text "null": null itself, or a number that JSON has no form for (a Lua 0/0).
+bool DumpsAsNull(const nlohmann::json& v) {
+    return v.is_null() || (v.is_number_float() && !std::isfinite(v.get<double>()));
+}
+
 CommandResult StartSetFields(IAppTicketMutations& app, const CommandContext& ctx, const LanePtr& lane,
                              const std::string& id, const nlohmann::json& fieldsMap) {
     // Every field is resolved before the latch and the first write: the lookup reads the focused pane's catalog, and
@@ -480,6 +486,10 @@ CommandResult StartSetFields(IAppTicketMutations& app, const CommandContext& ctx
     entries.reserve(fieldsMap.size());
     bool anyKnown = false;
     for (const auto& kv : fieldsMap.items()) {
+        if (DumpsAsNull(kv.value())) {
+            return CommandResult::Failure(ErrorCode::ValidationError, "The value for field '" + kv.key() +
+                                                                          "' cannot be read. Nothing was written.");
+        }
         FieldsEntry entry;
         entry.FieldId = kv.key();
         entry.Field = app.FindFieldSnapshotById(kv.key());
@@ -603,7 +613,7 @@ std::string ParseBulkArgs(const nlohmann::json& args, BulkCommandArgs& out) {
     const nlohmann::json valuesJson = args.value("values", nlohmann::json());
     if (valuesJson.is_array()) {
         for (const nlohmann::json& v : valuesJson) {
-            if (v.is_null() || v.is_structured()) {
+            if (DumpsAsNull(v) || v.is_structured()) {
                 return "Every entry of 'values' must be a string, a number or a boolean.";
             }
             out.Picked.push_back(v.is_string() ? v.get<std::string>() : v.dump());
