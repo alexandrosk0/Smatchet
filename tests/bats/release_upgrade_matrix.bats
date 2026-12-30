@@ -214,6 +214,55 @@ PY
     _fails_with lose-config "every setting keeps its value -- the old build's data differs: logMinLevel changed from debug to info"
 }
 
+@test "a published build whose new pane goes back to its first view gets the view selected again, and the matrix passes" {
+    STUB_FAULT=old-pane-goes-back _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: v0.7.0: the new pane went back to its first view; the new view is selected again"* ]] || { echo "$output"; false; }
+}
+
+@test "a build whose pane does not take the new view when it is selected either fails" {
+    _fails_with pane-never-follows "the new pane shows the new view and \`main\` keeps another view -- not within"
+}
+
+@test "a candidate that cannot read the saved tracker token fails: only the first build of a row is handed one" {
+    _fails_with token-lost "it answered 0 request(s) of this session, and refused 0 without the user's token"
+    [[ "$output" == *"[upgrade from v0.7.0] FAIL: candidate replay: the tracker receives 2 queued create(s)"* ]] || { echo "$output"; false; }
+}
+
+@test "a candidate that sends a wrong token fails, and the token is not printed" {
+    _fails_with token-garbled "[upgrade from v0.7.0] FAIL: no request was sent without the user's tracker token -- "
+    [[ "$output" != *"upgrade-matrix-fixture-token"* ]]
+    ! grep -q "upgrade-matrix-fixture-token" "$W/work/upgrade-matrix-report.json"
+}
+
+@test "a candidate that drops the saved tracker token as its replay session quits fails, though it lists its cached issues" {
+    _fails_with token-lost-at-replay-quit "[upgrade from v0.7.0] FAIL: candidate second start: the build reads the tracker with the token that was saved"
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate second start: the build syncs the tracker's issues"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate: each queued create is sent once"* ]] || { echo "$output"; false; }
+}
+
+@test "a candidate that saves its token for another site as its replay session quits fails" {
+    _fails_with token-site-lost-at-replay-quit "[upgrade from v0.7.0] FAIL: candidate second start: the build reads the tracker with the token that was saved"
+}
+
+@test "a candidate that drops the saved tracker token at its last quit fails" {
+    _fails_with token-lost-at-last-quit "[upgrade from v0.7.0] FAIL: candidate: the last quit left the tracker token in the settings file"
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate: the last quit left every saved setting as it was"* ]] || { echo "$output"; false; }
+}
+
+@test "an older build that loses the token the candidate saved fails the downgrade" {
+    _fails_with old-loses-token "[downgrade to v0.7.0] FAIL: v0.7.0 online: the build syncs the tracker's issues"
+}
+
+@test "a row whose first build saves no tracker token fails: it could not show that one is kept" {
+    _fails_with token-not-saved "v0.7.0 saved the tracker token with its settings -- smatchet_config.json has no token"
+    [[ "$output" != *"PASS  "* ]]
+}
+
+@test "a candidate that saves the token for another site than the one in use fails" {
+    _fails_with token-of-other-site "candidate saved the token for the site in use -- it is saved for 'http://other.invalid'"
+}
+
 @test "a build that does not exit with code 0 fails, whatever else it got right" {
     _fails_with exit-nonzero "the build exits with code 0 -- the build exited with code 3"
     [[ "$output" == *"did not run to its end"* ]]
