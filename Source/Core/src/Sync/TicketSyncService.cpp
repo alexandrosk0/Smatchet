@@ -998,6 +998,21 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
 }
 
 namespace {
+/// The settings file can still hold the query of the view shown before, since the two files are written one after the
+/// other. For a view that names its issues that query would list something else, so the view's own one counts.
+void UseQueryOfNamedActiveView(const ViewsStore& views, TrackerConfig& cfg) {
+    for (const ViewDefinition& view : views.Views) {
+        if (view.Id == views.ActiveViewId) {
+            const smatchet::named_view::NamedView named =
+                smatchet::named_view::ReadNamedView(cfg.TrackerType, view.Jql);
+            if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+                cfg.JqlQuery = view.Jql;
+            }
+            return;
+        }
+    }
+}
+
 /// Lowers the count of saved-views reads in flight when the last copy goes (see SyncWithBackendLoadingViews_).
 struct ViewsLoadCount {
     explicit ViewsLoadCount(std::shared_ptr<std::atomic<int>> count) : count_(std::move(count)) {}
@@ -1040,6 +1055,9 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
         // A missing config file loads as the defaults, the same as sync.full.
         TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
         ViewsStore views = haveViews ? viewsGiven : ConfigManager::LoadViewsOrBootstrap(cfg);
+        if (!haveCfg) {
+            UseQueryOfNamedActiveView(views, cfg);
+        }
         if (alive->load()) { // a destroyed service has nothing to sync, and its deps may be gone
             try {
                 // May wait for the network. Without an answer the sync goes ahead under the API key's own cache key.

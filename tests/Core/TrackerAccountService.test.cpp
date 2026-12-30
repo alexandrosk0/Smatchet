@@ -234,6 +234,67 @@ TEST_CASE("Tracker account: the connection check of the live key saves the accou
     CHECK(saved[0].WorkspaceHash == account::IdHashOf("workspace", "org-1"));
     CHECK(saved[0].UserHash == account::IdHashOf("user", "user-1"));
     CHECK(saved[0].WorkspaceUrlName == "acme");
+
+    TrackerAccountIdentity renamed = Someone(); // a later check of the known key (#3518)
+    renamed.WorkspaceUrlName = "acme-corp";
+    client->SetReachabilityAccount(renamed);
+    TrackerConfig known = cfg;
+    known.LinearAccounts = saved;
+    CHECK(WaitFor([&] {
+        monitor.RequestProbeNow();
+        monitor.TickTrackerConnectivityMonitor(known);
+        return ConfigManager::Load().LinearAccounts.at(0).WorkspaceUrlName == "acme-corp";
+    }));
+}
+
+TEST_CASE("Tracker account: the connection check follows a renamed Linear workspace (#3518)") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = LinearConfig("key");
+    smatchet::sync::NoteProbedAccount(cfg, Someone());
+    cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+    REQUIRE(cfg.LinearAccounts.size() == 1u);
+    TrackerConfig live = cfg; // the settings of the running app, which never read the file again
+    const std::string rowsKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    TrackerAccountIdentity now = Someone();
+    std::string expected = "acme-corp";
+    SUBCASE("a new address is taken over") { now.WorkspaceUrlName = expected; }
+    SUBCASE("an answer without an address keeps the one that is known") {
+        now.WorkspaceUrlName.clear();
+        expected = "acme";
+    }
+    SUBCASE("an address that cannot be one is not taken") {
+        now.WorkspaceUrlName = "acme/../x";
+        expected = "acme";
+    }
+    SUBCASE("a far too long address is not taken") {
+        now.WorkspaceUrlName.assign(account::kMaxTextBytes + 1, 'a');
+        expected = "acme";
+    }
+    SUBCASE("another workspace under the same key is not believed") {
+        now.WorkspaceUrlName = expected;
+        now.WorkspaceId = "org-2";
+        expected = "acme";
+    }
+    SUBCASE("another user under the same key is not believed") {
+        now.WorkspaceUrlName = expected;
+        now.UserId = "user-2";
+        expected = "acme";
+    }
+    SUBCASE("another tracker changes nothing") {
+        now.WorkspaceUrlName = expected;
+        cfg.TrackerType = "Jira";
+        expected = "acme";
+    }
+    smatchet::sync::NoteProbedAccount(cfg, now);
+    cfg.TrackerType = "Linear";
+    cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+    REQUIRE(cfg.LinearAccounts.size() == 1u);
+    CHECK(cfg.LinearAccounts[0].WorkspaceUrlName == expected);
+    CHECK(smatchet::cache_keys::LinearIssueUrlPrefix(cfg) == "https://linear.app/" + expected + "/");
+    CHECK(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == rowsKey); // the saved rows stay reachable
+    CHECK(ConfigManager::AdoptLinearAccounts(live) == (expected != "acme"));
+    CHECK(smatchet::cache_keys::LinearIssueUrlPrefix(live) == "https://linear.app/" + expected + "/");
+    CHECK_FALSE(ConfigManager::AdoptLinearAccounts(live)); // once
 }
 
 TEST_CASE("Tracker account: the sync goes ahead when the question itself throws") {

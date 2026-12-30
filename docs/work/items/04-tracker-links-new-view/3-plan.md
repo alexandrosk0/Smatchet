@@ -232,7 +232,14 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 
 ## Implementation log
 
-*(filled after each slice)*
+PR 1, branch `claude/parity-s12-named-views`:
+
+- **S0a** `fcded3f96`: tests only, on the read paths this item changes.
+- **S1** `2365fbb6a`: the place of a view, the query of a view that names its issues, the rule for a pane's saved rows.
+- **S3 and S4** `e1f9f70f9`: GitHub and Plane read such a view by key.
+- `85c903916`: merge of develop with the Linear accounts of #3441.
+- **S2** `0995b9170`: Linear.
+- The last commit follows a renamed Linear workspace, gives a sync without a config the query of such a view, and refuses a Linear key with an underscore.
 
 ## Deviations from plan
 
@@ -252,6 +259,14 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 - **S2, the query that counts:** Linear prefers the text the view was saved with. For a view that names its issues, the query of the settings counts, as on the other trackers.
 - **`JqlHasConditionOn` is on the safe side:** an old hand-written view that has both a `key in (…)` list and an unquoted value `place`, or a text such as `"place: foo"`, is refused as changed.
 
+- **After S2, a renamed Linear workspace:** the connection check now saves the new address, since a view's place is made of it. Before, the first answer for an API key was kept for good. Only the address follows: an answer that names another workspace or user for a known key is ignored. A view of links made before the rename is then refused, also offline, and its links must be opened again. Rows and field edits of an app version from before #3441 that were not taken over yet stay where they are, since only their old address proves whose they are.
+- **After S2, a sync without a config** (`sync.incremental`, `sync.full`): the settings file can still hold the query of the view shown before. When the active view names its issues, its own query counts. An ordinary view behaves as before.
+
 ## Verification (actual)
 
-*(filled after each slice)*
+PR 1:
+
+- **Unit and scripted-server tests** cover A6 to A9 and A13 for the three trackers: see `NamedIssueView`, `NamedIssueSync`, `PaneRowRule`, `TrackerWebAddressPure`, `GitHubNamedIssues`, `PlaneRefresh` and `LinearRefresh` in `tests/Core/`, and the pane cases in the two `AppControllerPane…posix` files. Results are in the PR.
+- **Broken on purpose:** each guard of the three clients was removed once, and a test failed. One exception: the cancel check in `AdoptProjectOfNamedView` covers a race no test reaches.
+- **Reviews:** `code-review` and `security-review` of every slice; no finding above Low is open.
+- **Not checked:** nothing ran against a live tracker (A12). The criteria about pasted links (A1 to A5, A10, A11) belong to PR 2.

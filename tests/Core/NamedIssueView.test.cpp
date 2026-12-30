@@ -175,6 +175,7 @@ TEST_CASE("Named view: Linear queries") {
              GitHubQuery("\"ENG-07\"", kLinearPlace),
              GitHubQuery("\"OPS-7\"", kLinearPlace), // another team
              GitHubQuery("\"NG-7\"", kLinearPlace),
+             GitHubQuery("\"ENG_X-7\"", "linear.app/acme/eng_x"), // no team key of Linear
              GitHubQuery("\"acme/app#7\"", kLinearPlace),
              GitHubQuery("\"99999999-aaaa-bbbb-cccc-000000000001\"", kLinearPlace),
              GitHubQuery("\"ENG-7\"", ""),

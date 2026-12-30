@@ -52,13 +52,14 @@ bool IsGitHubKeyIn(const std::string& key, const std::string& place) {
     return EndsWithAscii(place, repository);
 }
 
-/// `key` is "PROJ-n", in upper case, as Plane and Linear write it.
-bool IsProjectKey(const std::string& key) {
+/// `key` is "PROJ-n", in upper case, as Plane and Linear write it. A Linear team key has no underscore.
+bool IsProjectKey(const std::string& key, bool underscoreAllowed) {
     const std::size_t dash = key.rfind('-');
     const std::string project = plane::PlaneProjectIdentifierOfKey(key);
     return !project.empty() && project.size() <= kMaxProjectBytes && IsIssueNumber(key.substr(dash + 1)) &&
-           std::all_of(project.begin(), project.end(),
-                       [](char c) { return IsDigit(c) || (c >= 'A' && c <= 'Z') || c == '_'; });
+           std::all_of(project.begin(), project.end(), [underscoreAllowed](char c) {
+               return IsDigit(c) || (c >= 'A' && c <= 'Z') || (c == '_' && underscoreAllowed);
+           });
 }
 
 bool KeyFits(Kind kind, const std::string& key, const std::string& place) {
@@ -66,7 +67,7 @@ bool KeyFits(Kind kind, const std::string& key, const std::string& place) {
         return IsGitHubKeyIn(key, place);
     }
     // The team of a Linear key is part of the place; the project of a Plane key is not.
-    return IsProjectKey(key) &&
+    return IsProjectKey(key, kind == Kind::Plane) &&
            (kind != Kind::Linear || EndsWithAscii(place, "/" + ToLowerAsciiCopy(key.substr(0, key.rfind('-')))));
 }
 
