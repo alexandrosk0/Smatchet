@@ -259,8 +259,9 @@ bool IsInlineTagAt(const std::string& in, std::size_t pos) {
     return (kind == TagKind::Inline && name != "source") || kind == TagKind::LineBreak || kind == TagKind::Image;
 }
 
-// Whether a line whose text starts at `pos` can only go on with the paragraph before it: it is not blank and starts no
-// quote, list item, heading, rule, table, fence or HTML block.
+// Whether a line whose text starts at `pos` surely goes on with the paragraph before it: it is not blank and starts no
+// quote, list item, heading, rule, table, fence or HTML block. False also when in doubt, so use it only where that
+// shows more text, not less.
 bool IsPlainLineAt(const std::string& in, std::size_t pos) {
     if (pos >= in.size() || in[pos] == '\n' || in[pos] == '>' || ListMarkerLength(in, pos) != 0 ||
         IsHeadingAt(in, pos) || in.compare(pos, 3, "```") == 0 || in.compare(pos, 3, "~~~") == 0) {
@@ -386,9 +387,10 @@ class Converter {
             definitions_.clear();
         } else {
             // Right after text, only a list that starts at 1 is one.
-            startsNoItem_ = lead.listItem && openText_ && quotedText_ == lead.quoted &&
-                            std::isdigit(static_cast<unsigned char>(line[lead.marker])) != 0 &&
-                            !StartsAtOne(line, lead.marker);
+            numberAfterLine_ = lead.listItem && !afterBlank_ &&
+                               std::isdigit(static_cast<unsigned char>(line[lead.marker])) != 0 &&
+                               !StartsAtOne(line, lead.marker);
+            startsNoItem_ = numberAfterLine_ && openText_ && quotedText_ == lead.quoted;
             if (lead.listItem && !startsNoItem_) {
                 inList_ = true;
             } else if (afterBlank_ && lead.indent == 0) {
@@ -402,6 +404,7 @@ class Converter {
         openText_ =
             !blank && !inList_ && !inTable_ && !inHtmlBlock_ && (startsNoItem_ || IsPlainLineAt(line, lead.text));
         startsNoItem_ = !blank && startsNoItem_;
+        numberAfterLine_ = !blank && numberAfterLine_;
         quotedText_ = lead.quoted;
     }
 
@@ -474,7 +477,9 @@ class Converter {
         if (commentEnd_ < from) {
             commentEnd_ = in_.find("-->", from);
         }
-        if (!AtInputLineStart() && (commentEnd_ >= ParagraphEnd(pos_) || !StaysInBlock(commentEnd_))) {
+        // Behind a number that may be text, it is taken for one within a line: that hides nothing GitHub shows.
+        const bool mayBeText = numberAfterLine_ && pos_ <= lineEnd_;
+        if ((mayBeText || !AtInputLineStart()) && (commentEnd_ >= ParagraphEnd(pos_) || !StaysInBlock(commentEnd_))) {
             return false;
         }
         BreakLinkTarget();
@@ -980,11 +985,12 @@ class Converter {
     bool removedInParagraph_ = false;            // a tag or comment
     std::size_t htmlBlockColumn_ = 0;            // a line further left has left the list item the HTML block is in
     bool htmlBlockQuoted_ = false;
-    bool openText_ = false;     // the line before is text outside a list, which the next line may go on with
-    bool quotedText_ = false;   // and it is in a quote
-    bool startsNoItem_ = false; // the input line starts like a list item, but goes on with the text before it
-    bool inHeading_ = false;    // the input line is a heading
-    std::size_t lineEnd_ = 0;   // where the input line NoteLine saw last ends
+    bool openText_ = false;        // the line before is text outside a list, which the next line may go on with
+    bool quotedText_ = false;      // and it is in a quote
+    bool startsNoItem_ = false;    // the input line starts like a list item, but goes on with the text before it
+    bool numberAfterLine_ = false; // it starts with a number other than 1, right below another line
+    bool inHeading_ = false;       // the input line is a heading
+    std::size_t lineEnd_ = 0;      // where the input line NoteLine saw last ends
     std::array<std::size_t, 2> blockEnds_{{0, 0}}; // see BlockEnd
     bool inHtmlBlock_ = false;                     // see ReadTagHere
     std::size_t removedEnd_ = 0;                   // where the last one ended in the input

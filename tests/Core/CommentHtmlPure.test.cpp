@@ -176,7 +176,7 @@ TEST_CASE("CommentHtmlToMarkdown drops markup and keeps the text (#3168)") {
         {"hi <!--\nshown|-->q\n-|-\n", "hi <!--\nshown|-->q\n-|-\n"},
         {"```a`b<div>\nc```", "```a`b<div>\nc```"},
         {"Steps:\n1) <!-- \n\nhidden --> a", "Steps:\n1)  a"},
-        {"- a\n3) <!-- \n\nhidden --> a", "- a\n3)  a"},
+        {"- a\n3) <!-- hidden\nhidden --> a", "- a\n3)  a"},
         {"- - <b></b>~~~shown\nrest", "- - \\~~~shown\nrest"},
         {"> - 1. <b></b>```shown\nrest", "> - 1. \\```shown\nrest"},
         {"- - <b></b>- shown", "- - \\- shown"},
@@ -188,6 +188,16 @@ TEST_CASE("CommentHtmlToMarkdown drops markup and keeps the text (#3168)") {
         {"a|b\n-|-\n2. a\n\n    <b>y</b>", "a|b\n-|-\n2. a\n\n    y"},
         {"<div>\nx\n2. a\n\n    <b>y</b>", "x\n2. a\n\n    y"},
         {"text\n01. a\n\n    <b>y</b>", "text\n01. a\n\n    y"},
+        // A number below a line that may be text: its comment hides no more than one within a line.
+        {"- a\n  2. <!--\n\nshown", "- a\n  2. <!--\n\nshown"},
+        {"1. a\n   3. <!--\n\nshown", "1. a\n   3. <!--\n\nshown"},
+        {"- a\n# h\ntext\n2. <!--\n\nshown", "- a\n# h\ntext\n2. <!--\n\nshown"},
+        {"> - a\n>\n> text\n> 2. <!--\n\nshown", "> - a\n>\n> text\n> 2. <!--\n\nshown"},
+        {"**\n2. <!--\n\nshown", "**\n2. <!--\n\nshown"},
+        {"<x@y.z> a\n2. <!--\n\nshown", "<x@y.z> a\n2. <!--\n\nshown"},
+        {"```a`b\n2. <!--\n\nshown", "\\```a`b\n2. <!--\n\nshown"},
+        {"1. a\n2. <!-- hidden --> b", "1. a\n2.  b"},
+        {"1. a\n\n2. <!--\n\nhidden --> b", "1. a\n\n2.  b"},
         {"", ""},
     };
     for (const Case& c : cases) {
