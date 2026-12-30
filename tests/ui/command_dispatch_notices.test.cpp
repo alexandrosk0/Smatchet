@@ -252,6 +252,16 @@ void CheckMenuExit(ImGuiTestContext* ctx, AppController&) {
     IM_CHECK_NO_RET(!WindowIsLive(kConfirmTitle)); // the click is the answer
 }
 
+// The installer starts before the app is asked to quit, so while a test holds quit requests (the UI monkey) an update
+// must not get that far. The refusal comes before anything is fetched.
+void CheckUpdateUnderHold(ImGuiTestContext*, AppController& app) {
+    SmatchetUiTestHoldQuitRequests(true);
+    const VoidResult result =
+        app.DownloadAndLaunchInstallerUpdate("https://example.invalid/x-windows-setup.exe", "x-windows-setup.exe");
+    IM_CHECK_EQ_NO_RET(SmatchetUiTestHoldQuitRequests(false), 1);
+    IM_CHECK_NO_RET(!result.has_value());
+}
+
 using CheckFn = void (*)(ImGuiTestContext*, AppController&);
 
 template <CheckFn Check> void RunWithApp(ImGuiTestContext* ctx) {
@@ -273,6 +283,8 @@ extern "C" void SmatchetRegisterCommandDispatchNoticesTests(ImGuiTestEngine* eng
     IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_SaysHowItEnded")->TestFunc = RunWithApp<CheckEndings>;
     IM_REGISTER_TEST(engine, "CommandDispatch", "Shortcut_OpensSettings")->TestFunc = RunWithApp<CheckUiShortcuts>;
     IM_REGISTER_TEST(engine, "CommandDispatch", "MenuExit_AsksTheAppToQuit")->TestFunc = RunWithApp<CheckMenuExit>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "Update_IsNotStartedWhileATestHoldsTheApp")->TestFunc =
+        RunWithApp<CheckUpdateUnderHold>;
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

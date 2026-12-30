@@ -5,7 +5,8 @@
 #   crash:  a run whose app exits with code 77 after its result was written is
 #           reported as `child-died` with that code, and prints no ok:true result.
 #   refuse: an app that no longer accepts the CLI's token, so not its app.quit either, is
-#           stopped, not left running, after a run that worked and after one that timed out.
+#           stopped, not left running, after a run that worked and after one that timed out,
+#           unless SMATCHET_SPAWN_KEEP_REFUSING_APP=1 asks to leave the latter alone.
 #   cancel: `scenario.cancel` in the middle of a UI test leaves the app running, and
 #           the app prints the partial result with the name of the test it stopped.
 #   attach: `--spawn` says so when it uses that running app instead of launching one.
@@ -31,6 +32,7 @@ RUN_TIMEOUT="${UI_TEST_TIMEOUT:-120}"
 checks_ok=0
 checks_bad=0
 APP_PID=""
+KEPT_PID=""
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -46,9 +48,20 @@ stop_app() {
     wait "$APP_PID" 2>/dev/null || true
     APP_PID=""
 }
+# The app a --spawn run was told to leave alone. Its id is a Windows one there, which bash's kill does not know.
+stop_kept_app() {
+    [ -n "$KEPT_PID" ] || return 0
+    if command -v taskkill >/dev/null 2>&1; then
+        MSYS_NO_PATHCONV=1 taskkill /F /PID "$KEPT_PID" >/dev/null 2>&1 || true
+    else
+        kill "$KEPT_PID" 2>/dev/null || true
+    fi
+    KEPT_PID=""
+}
 finish() {
     local rc=$?
     stop_app
+    stop_kept_app
     # A pinned profile is the caller's and stays.
     [ -n "${SMATCHET_UI_TEST_HOME:-}" ] || rm -rf "$UI_TEST_HOME" 2>/dev/null || true
     exit "$rc"
@@ -102,6 +115,23 @@ ok=1
 if [ "$UI_TEST_RC" -eq 8 ] && says 'app.quit was refused \(HTTP 401\)' && ! says '"ok":true'; then ok=0; fi
 check "a run that times out says that its app refused app.quit (exit $UI_TEST_RC)" "$ok"
 check_refuser_gone "the app that refused after a timeout is gone"
+
+# The switch of scripts/ci/ui-monkey-soak.sh, which wants a dump of such an app before it ends it.
+SMATCHET_SPAWN_KEEP_REFUSING_APP=1 SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token-and-run-on \
+    ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=RunsOnWithAChangedMcpToken --timeout=6000 --spawn --yes --mcp-port="$((PORT + 5))"
+KEPT_PID="$(sed -n 's/.*is left running (pid \([1-9][0-9]*\)).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+kept_port="$(sed -n 's/.*launching ephemeral instance on port \([0-9]*\).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && [ -n "$KEPT_PID" ] && ! says 'app.quit was refused'; then ok=0; fi
+check "a run that times out leaves such an app alone when told to (exit $UI_TEST_RC)" "$ok"
+if [ -n "$KEPT_PID" ]; then
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --yes --mcp-port="$kept_port"
+    ok=1
+    if [ "$UI_TEST_RC" -ne 6 ]; then ok=0; fi # it refuses this call too, but it answers
+    check "the app that was left alone still runs (exit $UI_TEST_RC)" "$ok"
+    stop_kept_app
+fi
 
 echo "[test-spawn-outcome] cancel in the middle of a test ..."
 app_log="$UI_TEST_HOME/app.out"

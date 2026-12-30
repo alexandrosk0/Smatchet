@@ -8,6 +8,7 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/CacheBackendKeyPure.h"
+#include "DraftStore.h"
 #include "GridContextDepsAdapter.h"
 #include "GridPane.h"
 #include "ISyncCache.h"
@@ -744,6 +745,144 @@ void RegisterIdentifiedUserKeepsEdits(ImGuiTestEngine* engine) {
     };
 }
 
+std::string KeptText(const char* surface, const std::string& scope) {
+    smatchet::drafts::DraftEntry entry;
+    return smatchet::drafts::Get(surface, scope, entry) ? entry.Text : std::string();
+}
+
+/// The same for the windows a new issue or a comment is written in: they stay with their pane, and wait only once
+/// another user's rows are in it.
+void RegisterIdentifiedUserKeepsDraftWindows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "IdentifiedUser_KeepsTheDraftAndCommentWindows");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        GridContextDepsAdapter deps(queue.App());
+        const std::string before = deps.CacheBackendKey();
+        deps.SetCacheBackendKey(EarlyKey());
+        ctx->Yield(3);
+        const std::string paneId = g_ui.focusedPaneId;
+        ForgetNewIssueRowDraft();
+        const std::string earlyRow = NewIssueRowDraftScope(queue.App());
+        smatchet::drafts::Put("newissue.row", earlyRow, R"({"project":"ENG","fields":{"summary":"Typed early"}})");
+        const std::string mention = "Ask [@Ann](mention:ann-id)";
+        smatchet::drafts::Put("quickcreate.mention_site", "popup", EarlyKey());
+        smatchet::drafts::Put("quickcreate.description", "popup", mention);
+        g_ui.newIssueDraft = IssueDraft{};
+        g_ui.newIssueDraftActive = true;
+        g_ui.newIssueFocusSummaryPending = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(!TellNewIssueRowIsBusy(queue.App(), g_ui));
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+
+        const std::string known = LinearQueue::WorkspaceKey();
+        std::promise<IssueCreateResult> running;
+        g_ui.newIssueCreateFuture = running.get_future();
+        g_ui.newIssueCreateInFlight = true; // what Submit does
+        deps.SetCacheBackendKey(known);     // Linear answered: the same user
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(NewIssueRowClosesWithView(queue.App(), g_ui, paneId)); // not locked while its create runs
+        IM_CHECK_NO_RET(KeptText("newissue.row", earlyRow).find("Typed early") != std::string::npos);
+        IssueCreateResult lost;
+        lost.Error = "no answer";
+        lost.ReplayMayDuplicate = true;
+        running.set_value(lost);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 60));
+        ctx->Yield(3);
+        const char* const move = "//Quick Create Issue/Move to the active tracker";
+        IM_CHECK_NO_RET(!ctx->ItemExists(move));
+        IM_CHECK_NO_RET(!TellNewIssueRowIsBusy(queue.App(), g_ui));
+        IM_CHECK_NO_RET(NewIssueRowClosesWithView(queue.App(), g_ui, paneId));
+        // What was typed is found under the new key by the next open, mentions included.
+        const std::string knownRow = NewIssueRowDraftScope(queue.App());
+        IM_CHECK_NO_RET(KeptText("newissue.row", knownRow).find("Typed early") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("newissue.row", earlyRow).c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("newissue.row.maybe_created", knownRow).c_str(), "1");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("newissue.row.maybe_created", earlyRow).c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.mention_site", "popup").c_str(), known.c_str());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDescBuf.data(), mention.c_str());
+        // Closed before Linear answered, opened again after it.
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        smatchet::drafts::Put("quickcreate.mention_site", "popup", EarlyKey());
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDescBuf.data(), mention.c_str());
+
+        // A kept text of another site: its mention is a plain name here, and stays one after Linear answered.
+        const auto reopen = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+            return std::string(g_ui.quickCreateDescBuf.data());
+        };
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        smatchet::drafts::Put("quickcreate.mention_site", "popup", "another-site");
+        smatchet::drafts::Put("quickcreate.description", "popup", mention);
+        deps.SetCacheBackendKey(EarlyKey());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(reopen().find("mention:") == std::string::npos);
+        deps.SetCacheBackendKey(known);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.mention_site", "popup").c_str(), known.c_str());
+        IM_CHECK_NO_RET(KeptText("quickcreate.description", "popup").find("mention:") == std::string::npos);
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        const std::string shownAgain = reopen();
+        IM_CHECK_NO_RET(shownAgain.find("Ann") != std::string::npos);
+        IM_CHECK_NO_RET(shownAgain.find("mention:") == std::string::npos);
+
+        LinearQueue::ShowKey("uitest-other");
+        deps.SetCacheBackendKey(LinearQueue::WorkspaceKey());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(ctx->ItemExists(move));
+        IM_CHECK_NO_RET(TellNewIssueRowIsBusy(queue.App(), g_ui));
+        g_ui.showQuickCreateIssue = false;
+        g_ui.newIssueDraftActive = false;
+        g_ui.newIssueFocusSummaryPending = false;
+        g_ui.newIssueDraft = IssueDraft{};
+        ForgetNewIssueRowDraft();
+        smatchet::drafts::Erase("newissue.row", knownRow);
+        smatchet::drafts::Erase("newissue.row.maybe_created", knownRow);
+        smatchet::drafts::Erase("quickcreate.mention_site", "popup");
+        smatchet::drafts::Erase("quickcreate.description", "popup");
+
+        LinearQueue::ShowKey("uitest-key");
+        deps.SetCacheBackendKey(EarlyKey());
+        ctx->Yield(3);
+        OpenCommentsModal(queue.App(), "ENG-74", std::string(), CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->ActiveId != 0; }, 60));
+        ctx->KeyChars("Not sent yet");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("comments", EarlyKey() + "|ENG-74").c_str(), "Not sent yet");
+        deps.SetCacheBackendKey(known);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PaneKey.c_str(), known.c_str());
+        IM_CHECK_STR_EQ_NO_RET(KeptText("comments", known + "|ENG-74").c_str(), "Not sent yet");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("comments", EarlyKey() + "|ENG-74").c_str(), "");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("comments", known + "|ENG-74").c_str(), "");
+        ImGui::ClearActiveID();
+        LinearQueue::ShowKey("uitest-other");
+        deps.SetCacheBackendKey(LinearQueue::WorkspaceKey());
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PaneKey.c_str(), known.c_str());
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GetCommentsModalSnapshotForTests().Active; }, 60));
+        LinearQueue::ShowKey("uitest-key");
+        deps.SetCacheBackendKey(before);
+        ctx->Yield(2);
+    };
+}
+
 /// Saving another user's key takes the notifications of the first one away, but not those the save itself raises.
 void RegisterSaveKeepsItsOwnNotices(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "SavingAnotherUsersKey_KeepsTheNoticeOfTheSave");
@@ -810,6 +949,7 @@ extern "C" void SmatchetRegisterOfflineQueueAccountTests(ImGuiTestEngine* engine
     RegisterOtherUserSeesNothing(engine);
     RegisterGridFollowsTheUser(engine);
     RegisterIdentifiedUserKeepsEdits(engine);
+    RegisterIdentifiedUserKeepsDraftWindows(engine);
     RegisterSaveKeepsItsOwnNotices(engine);
     RegisterPendingCommentsOfThePane(engine);
 }

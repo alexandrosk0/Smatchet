@@ -204,6 +204,7 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
             dup.title = addRequest.targetTitle;
             dup.titleOverridden = true;
         }
+        dup.viewRunOwed = addRequest.targetViewRun;
         outcome.CreatedPaneId = dup.id;
         panes.push_back(dup); // invalidates `src` — done reading it above
         focusedPaneId = panes.back().id;
@@ -213,6 +214,110 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
     }
 
     return outcome;
+}
+
+bool ViewIsForRequestedPane(const PaneAddRequest& addRequest, const std::string& viewId) {
+    return !addRequest.sourceId.empty() && !viewId.empty() && addRequest.targetViewId == viewId;
+}
+
+namespace {
+
+/// The tracker the requested pane opens on. A request whose source is gone duplicates the first pane.
+const std::string& RequestedBackend(const std::vector<GridPane>& panes, const PaneAddRequest& request) {
+    if (!request.targetBackendKey.empty()) {
+        return request.targetBackendKey;
+    }
+    const GridPane* const source = FindGridPaneById(panes, request.sourceId);
+    return (source != nullptr ? *source : panes.front()).backendKey;
+}
+
+/// The pane the focus is leaving: the one the last frame was drawn with. Null when there is none.
+GridPane* PaneBeingLeft(std::vector<GridPane>& panes, const std::string& focusedPaneId) {
+    const auto it = std::find_if(panes.begin(), panes.end(), [&focusedPaneId](const GridPane& pane) {
+        return pane.focused && pane.id != focusedPaneId;
+    });
+    return it == panes.end() ? nullptr : &*it;
+}
+
+bool TakesPickedView(const std::vector<GridPane>& panes, const PaneAddRequest& request,
+                     const std::string& viewsBackendKey) {
+    // A request that switches the Jira site, or opens dropped links, names the view it is for.
+    return !request.sourceId.empty() && !request.viewIsFixed && request.targetJiraDomain.empty() &&
+           PaneViewSelfRepairAllowed(RequestedBackend(panes, request), viewsBackendKey);
+}
+
+/// A later plain run must not weaken a full one that is still owed.
+void Owe(PaneViewRun& owed, PaneViewRun run) {
+    if (owed != PaneViewRun::Full) {
+        owed = run;
+    }
+}
+
+} // namespace
+
+bool GiveViewToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId, PaneAddRequest& addRequest,
+                           bool focusReassigned, const std::string& viewId, const std::string& viewsBackendKey) {
+    if (panes.empty() || viewId.empty()) {
+        return false;
+    }
+    if (TakesPickedView(panes, addRequest, viewsBackendKey)) {
+        addRequest.targetViewId = viewId;
+        Owe(addRequest.targetViewRun, PaneViewRun::Changed);
+        return true;
+    }
+    if (!focusReassigned) {
+        return false;
+    }
+    for (GridPane* const pane : {FindGridPaneById(panes, focusedPaneId), PaneBeingLeft(panes, focusedPaneId)}) {
+        if (pane != nullptr && PaneViewSelfRepairAllowed(pane->backendKey, viewsBackendKey)) {
+            pane->viewId = viewId;
+            Owe(pane->viewRunOwed, PaneViewRun::Changed);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OweRefreshToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId, PaneAddRequest& addRequest,
+                             bool focusReassigned, const std::string& viewId, const std::string& viewsBackendKey,
+                             PaneViewRun run) {
+    if (addRequest.targetViewRun != PaneViewRun::None && ViewIsForRequestedPane(addRequest, viewId)) {
+        Owe(addRequest.targetViewRun, run);
+        return true;
+    }
+    GridPane* const left = focusReassigned ? PaneBeingLeft(panes, focusedPaneId) : nullptr;
+    if (left == nullptr) {
+        return false; // no other pane is involved: a sync reaches the pane that has the focus
+    }
+    std::vector<GridPane*> candidates = {FindGridPaneById(panes, focusedPaneId), left};
+    for (GridPane& pane : panes) {
+        candidates.push_back(&pane); // a script can have picked the view for a pane and moved on from it
+    }
+    for (GridPane* const pane : candidates) {
+        if (pane != nullptr && pane->viewId == viewId && PaneViewSelfRepairAllowed(pane->backendKey, viewsBackendKey)) {
+            Owe(pane->viewRunOwed, run);
+            break;
+        }
+    }
+    return true; // also when no pane shows the view: a sync would run its query in the pane being left
+}
+
+void CarryPickedView(std::vector<GridPane>& panes, const std::string& focusedPaneId, const PaneAddRequest& pending,
+                     PaneAddRequest& next) {
+    if (panes.empty() || pending.sourceId.empty() || pending.targetViewRun == PaneViewRun::None) {
+        return;
+    }
+    const std::string& backend = RequestedBackend(panes, pending);
+    if (next.targetViewId.empty() && RequestedBackend(panes, next) == backend) {
+        next.targetViewId = pending.targetViewId;
+        next.targetViewRun = pending.targetViewRun;
+        return;
+    }
+    GridPane* const focused = FindGridPaneById(panes, focusedPaneId);
+    if (focused != nullptr && focused->backendKey == backend) {
+        focused->viewId = pending.targetViewId;
+        Owe(focused->viewRunOwed, pending.targetViewRun);
+    }
 }
 
 void PushClosedPanes(std::vector<ClosedPaneDescriptor>& stack, const std::vector<ClosedPaneDescriptor>& closed) {

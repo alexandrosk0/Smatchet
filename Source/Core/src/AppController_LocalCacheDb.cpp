@@ -976,23 +976,37 @@ bool AppController::Impl::CollectStagedReferences(std::set<std::string>& out) {
     return cache && !cache->CorruptionSuspected() && smatchet::sync::CollectStagedReferences(*cache, out);
 }
 
+bool AppController::Impl::CollectStagedReferencesForCleanup(std::set<std::string>& out) {
+    // Drafts first: a posted comment is queued before its draft is erased, so its files are seen on one side.
+    return smatchet::sync::CollectStagedReferencesInDrafts(out) && CollectStagedReferences(out);
+}
+
 void AppController::Impl::StartStagedAttachmentSweep() {
     if (!attachmentStaging_) {
         return;
     }
     try {
         app_.LaunchBackgroundTask([this]() {
-            /* PILLAR2_WORKER_ONLY */ // est-latency: eight small table reads and one directory scan, ~20 ms
+            /* PILLAR2_WORKER_ONLY */ // est-latency: ~20 ms of small reads, after up to 10 s of waiting for the drafts
             const smatchet::persistence::LocalCacheStatus status = app_.GetLocalCacheStatus();
-            const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache);
+            std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache);
             if (cache && status.State == smatchet::persistence::LocalCacheState::Ready && !status.UsingLegacyPath) {
                 std::set<std::string> named;
                 (void)smatchet::sync::CollectStagedReferences(*cache, named); // each one it could read counts
                 attachmentStaging_->AdoptReferenced(named);
             }
+            cache.reset(); // a recreate waits for every holder: do not keep it over the wait below
+            // The cache can be open before the first frame has started the draft store, or before its file was read.
+            const std::chrono::steady_clock::time_point giveUp =
+                std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            std::set<std::string> inDrafts;
+            while (!smatchet::sync::CollectStagedReferencesInDrafts(inDrafts) && !app_.IsShuttingDown() &&
+                   std::chrono::steady_clock::now() < giveUp) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
             std::size_t removed = 0;
             if (!attachmentStaging_->SweepUnused(TimeNowPure::NowUnixSeconds(), removed)) {
-                LOG_TRACE("staged attachments: sweep skipped (the queues cannot be read in full)");
+                LOG_TRACE("staged attachments: sweep skipped (the queues or the drafts cannot be read in full)");
                 return;
             }
             LOG_TRACE("staged attachments: sweep removed %zu", removed);

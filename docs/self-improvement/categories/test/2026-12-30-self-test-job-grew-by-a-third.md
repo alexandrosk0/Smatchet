@@ -12,7 +12,8 @@
   accident, let each defect case name the rows that must catch it, and keep the full matrix for the passing cases and for
   every case about the row count, the order of rows or the report. A downgrade row needs the upgrade row of its release:
   alone it fails without any defect. Prove it by listing, before and after, the check each case
-  fails on. (2) Start the suites that split themselves first in `run-selftests-parallel.sh`, and keep it only if a full run
-  gets measurably shorter.
+  fails on. (2) Start the suites that split themselves first in `run-selftests-parallel.sh`. Measured in one
+  container with four cores: a full run took 712 seconds instead of 809. The agent layer holds the canonical copy of that
+  script, so the change goes there first and the host copy follows with the pointer.
   Status: open
   Last-reviewed: 2026-12-30

@@ -846,6 +846,21 @@ bool List(std::vector<DraftInfo>& out) {
     return true;
 }
 
+bool ListTexts(const std::string& surface, std::vector<std::string>& texts) {
+    texts.clear();
+    StoreState& s = State();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!ReadyLocked(s)) {
+        return false;
+    }
+    s.map.ForEach([&surface, &texts](const std::string& kept, const std::string&, const DraftEntry& entry) {
+        if (kept == surface) {
+            texts.push_back(entry.Text);
+        }
+    });
+    return true;
+}
+
 bool TakeLeftBehindNewIssue() {
     StoreState& s = State();
     bool taken = false;

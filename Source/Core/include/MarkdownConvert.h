@@ -56,6 +56,14 @@ std::string MarkdownToHtml(const std::string& md);
 /// preserve the original HTML verbatim instead of trusting the lossy conversion.
 std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr);
 
+/// True when `text` is taken for HTML rather than Markdown where a value can be either (Plane's description): it
+/// starts with `<` and has a closing tag, which typed Markdown essentially never does.
+bool IsRawHtml(const std::string& text);
+
+/// Text the user edited as HTML, in a form IsRawHtml recognizes: unchanged when it already is, else inside a
+/// `<div>`, so leading text or a lone `<br/>` does not get it converted as Markdown. Blank text stays as it is.
+std::string AsRawHtml(const std::string& html);
+
 /// For a tracker that takes Markdown and has its own way to write a mention: copies `md`, calling
 /// `write(plainName, id, next, out)` for every mention token outside code, to append what stands in its place.
 /// `plainName` is `@Display Name` as written, `next` the byte after the token (0 at the end), `out` the text so far.

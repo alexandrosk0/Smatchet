@@ -112,6 +112,8 @@ one entry for each intended difference:
   entry has a `region` (left, top, right, bottom) and `pixels` in their place: the region must
   contain the changed pixels and be no more than 16 pixels wider on any side, and the number of
   changed pixels must be within a quarter of `pixels` (or within 8, and never by more than 200).
+  The report lists where the pixels of an unapproved difference are, the largest place first, and which
+  places lie outside the approved region. The entry itself checks the region and the number only.
   When the OLD build draws a scenario in more than one way from run to run (the report's notes
   say so), the entry may list the other measured differences in `other_draws`, each a `region`
   and `pixels`; any other difference is still unapproved.
@@ -253,9 +255,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **After the replay the script waits for the result**, each wait bounded: the two creates at the
   tracker and the queue empty (a failure otherwise), then a build that has sent nothing for three
   seconds (a failure when that does not come within 60). The session then sends a sync of its own
-  before it lists anything: the sync at start may have listed the issues before the queue
-  delivered them, and only the next sync gives the new issues their status and fields. That a
-  build reads them back with no sync asked for is therefore not compared.
+  before it lists anything: a build from before the read-back (#3511) shows the new issues without
+  status and fields until the next sync, and the one at start may have come before the queue
+  delivered them. That a build reads them back with no sync asked for is therefore not compared.
 - **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
   act on a query typed into the grid and not saved yet, and no command types one. The step must
   be refused with that reason and no other, and every report prints both as `REFUSAL ONLY` (or as

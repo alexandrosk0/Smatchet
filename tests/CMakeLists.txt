@@ -5,6 +5,7 @@ include(FetchContent)
 # builds / supply chain) — same content the floating tag points to today, zero
 # behaviour change. Lightweight tag; resolved via:
 # git ls-remote https://github.com/doctest/doctest.git refs/tags/v2.4.11
+smatchet_fetch_status("Fetching doctest...")
 FetchContent_Declare(doctest
     GIT_REPOSITORY https://github.com/doctest/doctest.git
     GIT_TAG ae7a13539fb71f270b87eb2e874fbac80bc8dda2  # doctest v2.4.11
@@ -704,6 +705,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImageDimensionsPure.cpp"
         Core/Win32ClipboardAttachments.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32ClipboardAttachments.cpp"
+        # The new-issue row's draft as it is sent (Ui/NewIssueDraftPure.h) — header-only.
+        Core/NewIssueDraftPure.test.cpp
     )
     target_include_directories(SmatchetTsanTests PRIVATE
         _helpers
@@ -2560,6 +2563,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/Scenarios/UiTestOutcomeFormat.cpp"
     # Keyboard equivalents for pointer gestures (docs/plans/input-ux-w2-gesture-keys.md) — header-only latch.
     Core/GestureKeysPure.test.cpp
+    # The new-issue row's draft as it is sent (Ui/NewIssueDraftPure.h) — header-only.
+    Core/NewIssueDraftPure.test.cpp
 )
 
 # Whisper dictation router — link the production TU that matches the parent

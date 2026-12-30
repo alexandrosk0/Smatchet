@@ -411,7 +411,7 @@
                 "_smatchet-clang-linux-base"
             ],
             "displayName": "Ninja Core Tests (Linux Clang, no sanitizer)",
-            "description": "Fast headless Linux Clang build of the curated ImGui-free Core unit-test subset (the SmatchetTsanTests target) WITHOUT a sanitizer — the runnable unit signal for a linux-container environment (finding C3 / Proposal P6), where the MSVC test presets and the doctest UI rig are [n/a] (project.config.json § environments). Same feature-OFF set as ninja-tsan-linux (SMATCHET_BUILD_APP=OFF -> no GLFW/ImGui/Lua/whisper/X11/OpenGL), minus TSan, so it builds + runs fast. doctest resolves via git clone, so no release-tarball egress is needed.",
+            "description": "Fast headless Linux Clang build of the curated ImGui-free Core unit-test subset (the SmatchetTsanTests target) WITHOUT a sanitizer — the runnable unit signal for a linux-container environment (finding C3 / Proposal P6), where the MSVC test presets and the doctest UI rig are [n/a] (project.config.json § environments). Same feature-OFF set as ninja-tsan-linux (SMATCHET_BUILD_APP=OFF -> no GLFW/ImGui/Lua/whisper/X11/OpenGL), minus TSan, so it builds + runs fast. The one release archive it downloads is nlohmann/json; every other dependency is a git clone.",
             "binaryDir": "${sourceDir}/build/ninja-test-linux",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",

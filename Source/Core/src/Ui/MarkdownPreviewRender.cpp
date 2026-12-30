@@ -4,6 +4,7 @@
 #include "CppSyntaxHighlight.h"
 #include "ExternalUrlOpen.h"
 #include "MarkdownConvert.h"
+#include "MarkdownTableCellPure.h"
 #include "SelectableTextRun.h"
 #include "SmatchetImGuiFonts.h"
 #include "Logger.h"
@@ -548,6 +549,15 @@ static int PreviewText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void
     if (type == MD_TEXT_SOFTBR) {
         // Soft break — collapse to a space; matches HTML rendering.
         PreviewAppendRunBytes(s, " ", 1);
+        return 0;
+    }
+    if (s.tableDepth == 1 && type == MD_TEXT_NORMAL) {
+        MarkdownTableCell::SplitAtBreaks(
+            text, size,
+            [&s](const char* piece, std::size_t length) {
+                PreviewAppendRunBytes(s, piece, static_cast<MD_SIZE>(length));
+            },
+            [&s](bool) { PreviewAppendRunBytes(s, "\n", 1); });
         return 0;
     }
     PreviewAppendRunBytes(s, text, size);

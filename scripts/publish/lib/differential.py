@@ -87,6 +87,10 @@ IMAGE_TOLERANCE = 4
 IMAGE_NOISE_CAP = 0.005
 # An approved image region may be this much larger than the box of the pixels that differ, per side.
 IMAGE_REGION_MARGIN = 16
+# The report groups the pixels that differ into places: cells of this many pixels, joined where they touch. It names
+# this many places of an image, the largest first.
+IMAGE_PLACE_CELL = 16
+IMAGE_PLACES_SHOWN = 4
 # The same read request sent this many times more often by one build (and at least this many more
 # times) is a difference. Below that it is timing: a poll that fired once more.
 READ_COUNT_RATIO = 3
@@ -1100,6 +1104,29 @@ def differing_pixels(left, right, tolerance):
     return found
 
 
+def pixel_places(pixels, width):
+    """Where the differing pixels are: one {"region", "count"} per group of touching cells, the largest first."""
+    cells = {}
+    for index in pixels:
+        x, y = index % width, index // width
+        cell = (x // IMAGE_PLACE_CELL, y // IMAGE_PLACE_CELL)
+        box = cells.get(cell)
+        cells[cell] = [x, y, x, y, 1] if box is None else [min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y), box[4] + 1]
+    places = []
+    while cells:
+        start = next(iter(cells))
+        waiting, left, top, right, bottom, count = [(start, cells.pop(start))], width, float("inf"), 0, 0, 0
+        while waiting:
+            (column, row), box = waiting.pop()
+            left, top, right, bottom = min(left, box[0]), min(top, box[1]), max(right, box[2]), max(bottom, box[3])
+            count += box[4]
+            for near in [(column + dx, row + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]:
+                if near in cells:
+                    waiting.append((near, cells.pop(near)))
+        places.append({"region": [left, top, right, bottom], "count": count})
+    return sorted(places, key=lambda place: (-place["count"], place["region"][1], place["region"][0]))
+
+
 def captures_agree(first_path, second_path):
     """Whether two captures of one build are the same picture, up to the noise two runs may show."""
     first, second = decode_png(first_path), decode_png(second_path)
@@ -1151,7 +1178,8 @@ def compare_scenario(old_paths, new_paths):
         picture[index * 4:index * 4 + 3] = b"\xb0\xb0\xb0"
     for index in changed:
         picture[index * 4:index * 4 + 3] = b"\xd0\x00\x00"
-    return [{"what": "pixels", "region": region, "count": len(changed)}], encode_png(width, height, bytes(picture)), facts
+    found = {"what": "pixels", "region": region, "count": len(changed), "places": pixel_places(changed, width)}
+    return [found], encode_png(width, height, bytes(picture)), facts
 
 
 def _compare_images(old, new, out, notes, picture_dir):
@@ -1180,7 +1208,7 @@ def _compare_images(old, new, out, notes, picture_dir):
                 out.append({"where": where + ["size"], "keyed": flags + [False], "from": entry["from"], "to": entry["to"]})
             else:
                 out.append({"where": where + ["pixels"], "keyed": flags + [False], "region": entry["region"],
-                            "count": entry["count"]})
+                            "count": entry["count"], "places": entry["places"]})
         if picture is not None and picture_dir:
             os.makedirs(picture_dir, exist_ok=True)
             with open(os.path.join(picture_dir, "%s-difference.png" % re.sub(r"[^A-Za-z0-9._-]+", "-", scenario)), "wb") as handle:
@@ -1553,10 +1581,30 @@ def short(value, limit=200):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
-def describe(difference):
+def _describe_places(places):
+    text = "; ".join("%d in %s" % (place["count"], place["region"]) for place in places[:IMAGE_PLACES_SHOWN])
+    rest = places[IMAGE_PLACES_SHOWN:]
+    return text + ("; %d in %d more places" % (sum(place["count"] for place in rest), len(rest)) if rest else "")
+
+
+def _outside_approved(difference, entries):
+    """The places of an image difference that reach outside every region the entries for that image name."""
+    regions = [drawn["region"] for entry in entries if "region" in entry and list(entry["where"]) == list(difference["where"])
+               for drawn in [entry] + list(entry.get(OTHER_DRAWS_KEY, []))]
+    if not regions:
+        return []
+    return [place for place in difference["places"]
+            if not any(region[0] <= place["region"][0] and region[1] <= place["region"][1]
+                       and place["region"][2] <= region[2] and place["region"][3] <= region[3] for region in regions)]
+
+
+def describe(difference, entries=()):
     where = " / ".join(difference["where"])
     if "region" in difference:
-        return "%s: %d pixel(s) differ, inside %s" % (where, difference["count"], difference["region"])
+        text = "%s: %d pixel(s) differ, inside %s: %s" % (where, difference["count"], difference["region"],
+                                                         _describe_places(difference["places"]))
+        outside = _outside_approved(difference, entries)
+        return text + ("; outside the approved region: %s" % _describe_places(outside) if outside else "")
     also = " (and after: %s)" % ", ".join(difference["also_in"]) if difference.get("also_in") else ""
     before, after = difference["from"], difference["to"]
     if isinstance(before, str) and isinstance(after, str) and ("\n" in before or "\n" in after):

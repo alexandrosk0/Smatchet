@@ -33,10 +33,6 @@ bool DrawDraftOptionCombo(const AppController& app, UiDrawSession& d, const Trac
 bool DrawDraftLabelsCombo(const AppController& app, const UiDrawSession& d, const TrackerField* field,
                           const std::string& fieldId, std::string& csv);
 
-/// Raises one message when the issue exists but some files did not reach it: the key, the first failure and how many
-/// files wait in the offline queue. It replaces the success banner, so it names the key too.
-void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResult& r);
-
 /// The "Create another" tick box: after a create the form stays open for the next issue. One remembered setting for the
 /// new-issue row and Quick Create.
 void DrawCreateAnotherCheckbox(UiDrawSession& d);

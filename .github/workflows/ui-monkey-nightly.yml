@@ -164,10 +164,11 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
-      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
-      # profile and no tracker, and this step's process has no token in its environment.
-      - name: Upload the minidump of an app that did not exit
+      # An app that would not exit, or was still running after a walk that timed out, leaves a
+      # dump (scripts/ci/ui-monkey-soak.sh). It is a MiniDumpNormal: thread stacks and the
+      # module list, no heap. The run uses a new empty profile and no tracker, and this step's
+      # process has no token in its environment.
+      - name: Upload the minidump of an app that was still running
         if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -280,6 +281,10 @@ jobs:
             ./Smatchet.exe cmd ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes
           \`\`\`
 
+          Dump: ${DUMP_NOTE:-no minidump was taken}. One is taken only of an app that was
+          still running after the walk; it is then in the run's \`ui-monkey-hang-dump\`
+          artifact together with the build's PDB.
+
           What the engine reported:
           \`\`\`
           ${sig}
@@ -298,6 +303,11 @@ jobs:
           \`\`\`
           ${sig}
           \`\`\`"
+            fi
+            if [ -n "$DUMP_NOTE" ]; then
+              comment="${comment}
+
+          Dump: ${DUMP_NOTE}"
             fi
             gh issue comment "$existing" --body "$comment" || true
           else

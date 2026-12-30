@@ -24,6 +24,9 @@ if [ -f "$dir/lingers" ]; then
     echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s" >&2
     echo 99 > "$dir/running"
 fi
+if [ -f "$dir/refuses" ]; then
+    echo "[spawn] WARN: app.quit was refused (HTTP 401); stopping the ephemeral instance" >&2
+fi
 if [ "$counts" != none ]; then
     printf '{"command":"ui_test.run","data":{"failed":%s,"passed":%s},"ok":true}\n' "${counts#* }" "${counts%% *}"
 fi
@@ -194,6 +197,16 @@ SH
     [[ "$output" == *"the app (process 99) had not exited"* ]] || { echo "$output"; false; }
     [ "$(_calls)" -eq 1 ]
     [ -s "$W/kills" ]
+}
+
+@test "an app that refused to quit and was stopped is a pass, and the log says its exit was not checked" {
+    echo "0 12 0" > "$W/script"
+    run bash "$SUITE" --exe "$EXE"
+    [[ "$output" != *"refused app.quit"* ]] || { echo "$output"; false; }
+    touch "$W/refuses"
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"the app refused app.quit in attempt 1 and was stopped"* ]] || { echo "$output"; false; }
 }
 
 @test "one listing that fails does not end the wait" {

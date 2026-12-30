@@ -469,6 +469,7 @@ void IssuePaneRequest(UiDrawSession& d, const std::string& viewId, bool viewReus
     d.paneAddRequest.targetBackendKey = s.opened.BackendKey;
     d.paneAddRequest.targetViewId = viewId;
     d.paneAddRequest.targetJiraDomain = domain;
+    d.paneAddRequest.viewIsFixed = true;
     s.stage = lg::Stage::AwaitPane;
 }
 

@@ -784,6 +784,127 @@ void RegisterGridColumnKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- A squeezed grid -------------------------------------------------------------------------
+
+// Opens the Views panel beside the grid and gives it nearly all the width, as a panel grown by its splitter or by
+// view.panel.grow does, and gives the room back in Restore() or, for a test that returned early, when it is destroyed.
+class SqueezedGrid {
+  public:
+    explicit SqueezedGrid(ImGuiTestContext* ctx) : ctx_(ctx) {}
+    ~SqueezedGrid() { PutLayoutBack(); }
+    SqueezedGrid(const SqueezedGrid&) = delete;
+    SqueezedGrid& operator=(const SqueezedGrid&) = delete;
+
+    // True once the Key column is drawn narrower than `keyWidth`.
+    bool Squeeze(float keyWidth) {
+        // An earlier test may have closed it, and a hidden panel takes no room.
+        g_ui.showViewsDashboard = true;
+        const ImGuiDockNode* node = nullptr;
+        if (!StepUntil(ctx_, 120, [&node] {
+                node = NodeBesideVisiblePanel();
+                return node != nullptr;
+            })) {
+            return false;
+        }
+        const ImGuiDockNode* panel = Sibling(*node);
+        gridNode_ = node->ID;
+        panelNode_ = panel->ID;
+        gridSize_ = node->Size;
+        panelSize_ = panel->Size;
+        const float gridWidth = keyWidth * 0.75f;
+        SetSizes(ImVec2(gridWidth, gridSize_.y), ImVec2(panelSize_.x + gridSize_.x - gridWidth, panelSize_.y));
+        return StepUntil(ctx_, 60, [keyWidth] {
+            const ImGuiTable* table = LiveTicketGrid();
+            return table != nullptr && table->Columns[0].WidthGiven < keyWidth - 10.0f;
+        });
+    }
+
+    void Restore() {
+        PutLayoutBack();
+        ctx_->Yield(5);
+    }
+
+  private:
+    static const ImGuiDockNode* Sibling(const ImGuiDockNode& node) {
+        const ImGuiDockNode* parent = node.ParentNode;
+        return parent->ChildNodes[parent->ChildNodes[0] == &node ? 1 : 0];
+    }
+    // The grid's dock node, or the one around it, that shares its width with a panel on screen; null when none does.
+    static const ImGuiDockNode* NodeBesideVisiblePanel() {
+        const ImGuiWindow* window = ImGui::FindWindowByName(kGridWindow);
+        const ImGuiDockNode* node = window != nullptr ? window->DockNode : nullptr;
+        for (; node != nullptr && node->ParentNode != nullptr; node = node->ParentNode) {
+            if (node->ParentNode->SplitAxis == ImGuiAxis_X && Sibling(*node) != nullptr && Sibling(*node)->IsVisible) {
+                return node;
+            }
+        }
+        return nullptr;
+    }
+    void SetSizes(const ImVec2& grid, const ImVec2& panel) const {
+        if (ImGui::DockBuilderGetNode(gridNode_) != nullptr && ImGui::DockBuilderGetNode(panelNode_) != nullptr) {
+            ImGui::DockBuilderSetNodeSize(gridNode_, grid);
+            ImGui::DockBuilderSetNodeSize(panelNode_, panel);
+        }
+    }
+    void PutLayoutBack() {
+        if (gridNode_ != 0) {
+            SetSizes(gridSize_, panelSize_);
+            gridNode_ = 0;
+        }
+        g_ui.showViewsDashboard = viewsShown_;
+    }
+
+    ImGuiTestContext* ctx_;
+    const bool viewsShown_ = g_ui.showViewsDashboard;
+    ImGuiID gridNode_ = 0;
+    ImGuiID panelNode_ = 0;
+    ImVec2 gridSize_;
+    ImVec2 panelSize_;
+};
+
+// The width the active view holds for the Key column, which is what the views file gets; -1 when it cannot be read.
+float ViewKeyColumnWidth(ImGuiTestContext* ctx, AppController* app) {
+    const smatchet::cmd::CommandResult current = RunCommand(ctx, app, "view.current", nlohmann::json::object());
+    if (!current.Ok || current.Data == nullptr || !current.Data->contains("columns")) {
+        return -1.0f;
+    }
+    for (const nlohmann::json& column : (*current.Data)["columns"]) {
+        if (column.value("key", std::string()) == "id") {
+            return column.value("width", -1.0f);
+        }
+    }
+    return -1.0f;
+}
+
+// A window or panel resize caps the frozen Key column to the room there is. That cap is not the user's width: it must
+// not reach the view, and a column command works from the user's width (#3535).
+void RegisterGridSqueezeKeepsKeyWidth(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "GridSqueeze_KeepsTheKeyColumnWidth");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        WhisperBannerScope bannerScope;
+        if (!ArmKeyboardGrid(ctx, &app)) {
+            return;
+        }
+        const float width = LiveTicketGrid()->Columns[0].WidthGiven;
+        const float inView = ViewKeyColumnWidth(ctx, app);
+        IM_CHECK_NO_RET(std::fabs(inView - width) <= 1.0f);
+
+        SqueezedGrid grid(ctx);
+        IM_CHECK_NO_RET(grid.Squeeze(width));
+        IM_CHECK_EQ_NO_RET(ViewKeyColumnWidth(ctx, app), inView);
+        IM_CHECK_NO_RET(RunCommand(ctx, app, "grid.column.widen", {{"column", "id"}}).Ok);
+        IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return ViewKeyColumnWidth(ctx, app) > inView + 1.0f; }));
+
+        grid.Restore();
+        IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return LiveTicketGrid()->Columns[0].WidthGiven > width + 1.0f; }));
+        IM_CHECK_NO_RET(RunCommand(ctx, app, "grid.column.narrow", {{"column", "id"}}).Ok);
+        IM_CHECK_NO_RET(
+            StepUntil(ctx, 60, [&] { return std::fabs(LiveTicketGrid()->Columns[0].WidthGiven - width) <= 1.0f; }));
+        IM_CHECK_NO_RET(std::fabs(ViewKeyColumnWidth(ctx, app) - inView) <= 1.0f);
+    };
+}
+
 // The key of the column that sorts at `rank` (0 = first), "" when none does.
 std::string SortKeyAt(int rank) {
     const ImGuiTable* table = LiveTicketGrid();
@@ -876,6 +997,7 @@ extern "C" void SmatchetRegisterGridHeaderDragTests(ImGuiTestEngine* engine) {
     RegisterGridHeaderRemoveColumn(engine);
     RegisterGridHeaderRemoveColumnClickedPaneOnly(engine);
     RegisterGridColumnKeys(engine);
+    RegisterGridSqueezeKeepsKeyWidth(engine);
     RegisterGridSortKeys(engine);
 }
 

@@ -1610,6 +1610,9 @@ class AppController : public IAppThreading,
     /// modal tells a Transport failure (keep the saved thread, probe connectivity) from a
     /// permanent one. A missing backend / collaboration support is InvalidRequest. Worker-safe.
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const std::string& issueKey);
+    /// The same from `target`'s tracker, whichever pane is focused by the time the worker asks. Worker-safe.
+    Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const PendingActionTarget& target,
+                                                                                   const std::string& issueKey);
 
     /// issue-comments fix (#1291, extended) — push a freshly-fetched comment thread into the
     /// cached ticket: the numeric `comments` count AND the flattened `comment` tooltip blob
@@ -1624,6 +1627,10 @@ class AppController : public IAppThreading,
     /// `afterOwnPost`: the thread was read again because the user posted to it, so a sync or change check answered
     /// before the post does not take the comment away again.
     void UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
+                                        const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
+    /// The same for the ticket in `target`'s pane; nothing is changed once that pane closed or switched tracker, or
+    /// while the settings name another Linear user than its rows are of.
+    void UpdateCachedCommentsFromThread(const PendingActionTarget& target, const std::string& issueId,
                                         const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
@@ -2237,7 +2244,8 @@ class AppController : public IAppThreading,
     /// Kick a sync on ONE pane's context with its own (config, views) pair — the per-pane
     /// twin of SyncWithBackend (which targets the focused context).
     void SyncPaneWithBackend(const std::string& paneId, const TrackerConfig* configOverride,
-                             const ViewsStore* viewsOverride);
+                             const ViewsStore* viewsOverride,
+                             smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
     /// Once per frame (replaces the bare TickStreamingApply call): drain every live
     /// context's streaming applies under one shared deadline (rotating start order so a
     /// busy early context cannot systematically starve later ones), then retire contexts
@@ -2718,6 +2726,12 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched backend (null is refused).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOnBackend_(const std::shared_ptr<ITrackerBackend>& backend, const char* what,
+                                const std::string& subject,
+                                const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
     template <typename T>
     Result<T, TrackerError>

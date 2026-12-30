@@ -4,11 +4,14 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 using TicketFieldEditorLongTextPure::ClassifyRichValue;
 using TicketFieldEditorLongTextPure::ComputeLongTextSeed;
 using TicketFieldEditorLongTextPure::ComputeRoundTripPreview;
+using TicketFieldEditorLongTextPure::FitDraftToEditor;
+using TicketFieldEditorLongTextPure::LongTextDraftFit;
 using TicketFieldEditorLongTextPure::LongTextRichKind;
 using TicketFieldEditorLongTextPure::RoundTripPreview;
 
@@ -404,4 +407,18 @@ TEST_CASE("ClassifyRichValue: a non-string \"type\" is not ADF and does not thro
         CHECK(TicketFieldEditorLongTextPure::RichValueToTooltipMarkdown(rich, "plain") == "plain");
     }
     CHECK(ClassifyRichValue(R"({"type":"doc","content":[]})") == LongTextRichKind::Adf);
+}
+
+TEST_CASE("FitDraftToEditor: a kept edit stays in the mode it was typed in (#3314)") {
+    const auto fit = [](const char* text, bool rawDraft, bool rawEditor) {
+        const LongTextDraftFit out = FitDraftToEditor(text, rawDraft, rawEditor);
+        return std::make_pair(out.Text, out.RawMode);
+    };
+    CHECK(fit("*a*", false, false) == std::make_pair(std::string("*a*"), false));
+    CHECK(fit("x <b>a</b>", true, true) == std::make_pair(std::string("x <b>a</b>"), true));
+    CHECK(fit("x <b>a</b>", true, false) == std::make_pair(std::string("x <b>a</b>"), true));
+    CHECK(fit("*a*", false, true) == std::make_pair(std::string("<p><em>a</em></p>"), true));
+    // Markdown that shows markup as text stays text, however much it looks like HTML.
+    CHECK(fit("<img src=x> see </b>", false, false) == std::make_pair(std::string("<img src=x> see </b>"), false));
+    CHECK(fit("<img src=x> see </b>", false, true).first.find("<img") == std::string::npos);
 }
