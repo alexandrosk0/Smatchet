@@ -15,6 +15,7 @@
 #include <sol/sol.hpp>
 
 #include "AppController.h"
+#include "CachedTicketTypes.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
@@ -32,6 +33,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -425,40 +427,81 @@ void RegisterHalfSetUpJobCase(ImGuiTestEngine* engine) {
     };
 }
 
-/// What a button of a script's window does is the script's: the audit trail must not name the user.
-void RegisterWindowButtonAuditCase(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "WindowButtonIsAuditedAsLua");
-    static std::string s_source;
+/// The audit source a command saw when a script ran it from the given place.
+std::map<std::string, std::string>& AuditSourcesSeen() {
+    static std::map<std::string, std::string> seen;
+    return seen;
+}
+
+/// What the callbacks of a script's window and a cell renderer do is the script's: the audit trail must not name the
+/// user.
+void RegisterDrawCodeAuditCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "DrawCodeIsAuditedAsLua");
+    static bool s_drawCell = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!s_drawCell || app == nullptr) {
+            return;
+        }
+        s_drawCell = false;
+        ImGui::Begin("##audit_probe_cell", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        CachedTicket ticket;
+        ticket.id = "AUDITPROBE-1";
+        app->TryRenderCachedLuaField("summary", ticket, "raw", 120.0f, nullptr, /*allowEdits=*/false);
+        ImGui::End();
+    };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
-        s_source.clear();
-        smatchet::cmd::Command probe;
-        probe.Name = "test.lua_window_audit_probe";
-        probe.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
-            s_source = FieldEditAuditSource::Current();
-            return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
-        };
-        app->Commands().Register(std::move(probe));
+        AuditSourcesSeen().clear();
+        const std::string kProbe = "test.lua_draw_audit_probe";
+        if (!app->Commands().HasExact(kProbe)) { // stays registered until the app exits
+            smatchet::cmd::Command probe;
+            probe.Name = kProbe;
+            probe.Handler = [](const nlohmann::json& args, const smatchet::cmd::CommandContext&) {
+                AuditSourcesSeen()[args.value("from", std::string())] = FieldEditAuditSource::Current();
+                return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+            };
+            app->Commands().Register(std::move(probe));
+        }
         std::string err;
         std::string summary;
         IM_CHECK(app->ExecuteLuaConsoleSnippet(
+            "local function probe(from) commands.invoke('test.lua_draw_audit_probe', {from = from}) end\n"
             "ui.register_window('__audit_probe_window', function(draw)\n"
-            "  draw:button('AuditProbe', function() commands.invoke('test.lua_window_audit_probe', {}) end)\n"
+            "  draw:button('AuditProbe', function() probe('button') end)\n"
+            "  draw:input_text('AuditInput', '', 32, function() probe('input') end)\n"
             "end)\n",
             err, summary));
-        ctx->Yield(3);                                           // the Lua plugin draws it, docked or not
-        ctx->ItemClick("//__audit_probe_window/AuditProbe##b0"); // the draw list numbers its buttons
+        ctx->Yield(3); // the Lua plugin draws the window
+        // The draw list numbers its widgets.
+        ctx->ItemInputValue("//__audit_probe_window/AuditInput##it1", "typed");
+        ctx->ItemClick("//__audit_probe_window/AuditProbe##b0");
         ctx->Yield(2);
+        const std::string kCell = UniqueScriptName("smatchet_ui_test_audit_cell");
+        const ScopedApprovedScript cell(*app, kCell,
+                                        "function render_audit_probe()\n"
+                                        "  commands.invoke('test.lua_draw_audit_probe', {from = 'cell'})\n"
+                                        "  return true\n"
+                                        "end\n");
+        IM_CHECK(cell.Approved());
+        const bool bound = app->ScenarioRegisterLuaCachedProvider("summary", "render_audit_probe",
+                                                                  std::vector<std::string>{kCell}, err);
+        s_drawCell = bound;
+        ctx->Yield(2);
+        app->ScenarioUnregisterLuaCachedProvider("summary");
         app->ExecuteLuaConsoleSnippet("ui.unregister_window('__audit_probe_window')\n", err, summary);
-        IM_CHECK_STR_EQ(s_source.c_str(), "lua");
+        IM_CHECK(bound);
+        IM_CHECK_STR_EQ(AuditSourcesSeen()["button"].c_str(), "lua");
+        IM_CHECK_STR_EQ(AuditSourcesSeen()["input"].c_str(), "lua");
+        IM_CHECK_STR_EQ(AuditSourcesSeen()["cell"].c_str(), "lua");
     };
 }
 
 } // namespace
 
 extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine) {
-    RegisterWindowButtonAuditCase(engine);
+    RegisterDrawCodeAuditCase(engine);
     RegisterPrecompiledTextCase(engine);
     RegisterPrecompiledFileCase(engine);
     RegisterPrecompiledJobCase(engine);
