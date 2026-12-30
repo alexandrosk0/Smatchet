@@ -510,9 +510,32 @@ def _segment(key):
     return "\\*" if text == "*" else text
 
 
+def _binding_key(item):
+    """A key binding's identity, as the product has it: its command and the arguments it is bound with."""
+    if not (isinstance(item, dict) and isinstance(item.get("command_id"), str) and item["command_id"]
+            and isinstance(item.get("args_json", "{}"), str)):
+        return None
+    arguments = item.get("args_json", "{}").strip()
+    return item["command_id"] if arguments in ("", "{}") else "%s %s" % (item["command_id"], arguments)
+
+
+def _event_key(item):
+    """An audit line's kind: its action and, when it has one, its phase (a write is recorded when it begins and
+    again with its result, under one action)."""
+    if not (isinstance(item, dict) and isinstance(item.get("action"), str) and item["action"]):
+        return None
+    return "%s.%s" % (item["action"], item["phase"]) if isinstance(item.get("phase"), str) and item["phase"] else item["action"]
+
+
 def _list_keys(items):
     """How the elements of a list are told apart: by themselves (distinct strings), by an id-like member
-    every element has with a distinct value, or else by position. Returns the keys, or None for position."""
+    every element has with a distinct value, as key bindings by command and arguments, as events by their kind,
+    or else by position. Returns the keys, or None for position.
+
+    A list of events (every element has an `action`, as a line of the audit file has) is keyed "<kind>#<n>": the
+    n-th event of its kind. A build that records an event of a kind the other never records differs in that event
+    alone, and the order of the events both builds recorded is still compared. An event more in the middle of
+    its own kind still moves the later ones of that kind."""
     if not items:
         return []
     if all(isinstance(item, str) for item in items):
@@ -523,6 +546,16 @@ def _list_keys(items):
             keys = [str(item[name]) for item in items]
             if len(set(keys)) == len(keys):
                 return keys
+    keys = [_binding_key(item) for item in items]
+    if None not in keys and len(set(keys)) == len(keys):
+        return keys
+    kinds = [_event_key(item) for item in items]
+    if None not in kinds:
+        seen, keys = {}, []
+        for kind in kinds:
+            seen[kind] = seen.get(kind, 0) + 1
+            keys.append("%s#%d" % (kind, seen[kind]))
+        return keys
     return None
 
 
@@ -681,6 +714,17 @@ def script_problems(record):
         if not isinstance(expect, str) or not expect:
             raise RecordError("step %r names no expected outcome" % step.get("id"))
         outcome = outcome_of(step.get("answer"))
+        refusal = step.get("refusal")
+        if refusal is not None and (not isinstance(refusal, str) or not refusal or expect == "ok"):
+            raise RecordError("step %r names a refusal it cannot be held to" % step.get("id"))
+        if outcome == expect and refusal:
+            error = step["answer"].get("error") if isinstance(step.get("answer"), dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            if not isinstance(message, str) or refusal not in message:
+                problems.append("step %s of session %s was refused in %s, but not with %r: another refusal says nothing "
+                                "about the one the script drives. It answered %s"
+                                % (step.get("id"), step.get("session"), record["meta"]["tag"], refusal,
+                                   short(secret_settings(step.get("answer")), 400)))
         if outcome != expect:
             problems.append("step %s of session %s came to %r in %s, and the script expects %r: fix the step or the "
                             "stand-in, or the build is broken. It answered %s"
@@ -1209,6 +1253,9 @@ IMAGE_ENTRY_KEYS = frozenset(("where", "region", "pixels", "kind", "why", "ref")
 # Only for an image entry whose OLD build draws the scenario in more than one way from run to run (the report's
 # notes say so): the other measured differences the same change shows, each a region and a pixel count.
 OTHER_DRAWS_KEY = "other_draws"
+# On one of those: nobody has opened the pictures of that draw, only its numbers are known. The report says so
+# whenever it is the measurement that matched.
+NOT_SEEN_KEY = "not_seen"
 ALSO_KEY = "also_in"  # the later sessions that show the same difference; required when there are any
 # An image entry says how many pixels differ. Two runs of one pair of builds differ by a few antialiased
 # pixels, so the number found may be off by a quarter, or by this many when that is more.
@@ -1264,9 +1311,11 @@ def load_approved(path):
         if image:
             others = entry.get(OTHER_DRAWS_KEY, [])
             if OTHER_DRAWS_KEY in entry and (not isinstance(others, list) or not others or len(others) > 4
-                                             or not all(isinstance(other, dict) and set(other) == {"region", "pixels"}
-                                                        for other in others)):
-                raise RecordError("%s: `%s` must list up to four {region, pixels} objects" % (label, OTHER_DRAWS_KEY))
+                                             or not all(isinstance(other, dict)
+                                                        and set(other) - {NOT_SEEN_KEY} == {"region", "pixels"}
+                                                        and other.get(NOT_SEEN_KEY, True) is True for other in others)):
+                raise RecordError("%s: `%s` must list up to four {region, pixels} objects (with `%s`: true on one "
+                                  "whose pictures nobody has opened)" % (label, OTHER_DRAWS_KEY, NOT_SEEN_KEY))
             for drawn in [entry] + list(others):
                 region = drawn["region"]
                 if (not isinstance(region, list) or len(region) != 4
@@ -1327,6 +1376,32 @@ def _matches(entry, difference):
     # session is another difference.
     return ("region" not in entry and same(entry["from"], difference["from"]) and same(entry["to"], difference["to"])
             and list(entry.get(ALSO_KEY) or []) == list(difference.get(ALSO_KEY) or []))
+
+
+def _unseen_draw(entry, difference):
+    """Whether the measurement of an image entry that this difference matched is one marked `not_seen`."""
+    if "region" not in difference or _drawn_matches(entry, difference):
+        return False
+    hits = [drawn for drawn in entry.get(OTHER_DRAWS_KEY, []) if _drawn_matches(drawn, difference)]
+    return bool(hits) and all(drawn.get(NOT_SEEN_KEY) for drawn in hits)
+
+
+def matched_draw(entry, differences):
+    """For an image entry that lists other draws: which measurement this run's difference is, as text, or None
+    when the run shows no difference of the entry's. A reader of the report sees whether the old build drew
+    the scenario the usual way or the other one."""
+    if OTHER_DRAWS_KEY not in entry:
+        return None
+    for difference in differences:
+        if "region" in difference and list(difference["where"]) == list(entry["where"]):
+            # A draw someone has looked at is named before one nobody has, as `_unseen_draw` decides it.
+            numbered = list(enumerate([entry] + list(entry[OTHER_DRAWS_KEY])))
+            for index, drawn in sorted(numbered, key=lambda pair: bool(pair[0] and pair[1].get(NOT_SEEN_KEY))):
+                if _drawn_matches(drawn, difference):
+                    return "%s, %d pixels in %s%s" % ("the entry's own measurement" if index == 0 else "other draw %d" % index,
+                                                      drawn["pixels"], drawn["region"],
+                                                      " (not seen by anyone)" if index and drawn.get(NOT_SEEN_KEY) else "")
+    return None
 
 
 def _drawn_matches(drawn, difference):
@@ -1405,6 +1480,10 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
             unapproved.append(difference)
         for index in hits:
             counts[index] += 1
+            if not candidate_is_published and _unseen_draw(entries[index], difference):
+                problems.append("entry %d (%s) approves a draw nobody has looked at (%s): a candidate about to be "
+                                "published needs its pictures opened first"
+                                % (index + 1, " / ".join(entries[index]["where"]), entries[index]["ref"]))
     for index, entry in enumerate(entries):
         if counts[index] == 0 and entry["kind"] == OLD_DEFECT:
             case, problem = unmatched_old_defect(entry, entries, candidate_answers, candidate_is_published)

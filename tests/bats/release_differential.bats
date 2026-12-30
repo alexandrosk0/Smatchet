@@ -292,10 +292,10 @@ log.insert(1, log.pop())'
     _edit new 'log = r["files"]["writes"]["json"]["smatchet_backend_audit.jsonl"]
 log.sort(key=lambda line: line["action"], reverse=True)'
     _compare
-    _fails "smatchet_backend_audit.jsonl / 1 / action: a -> b"
+    _fails 'smatchet_backend_audit.jsonl / <order>: ["c#1","a#1","b#1"] -> ["c#1","b#1","a#1"]' "1 not approved"
     _edit new 'r["files"]["writes"]["json"]["smatchet_backend_audit.jsonl"].pop()'
     _compare
-    _fails "smatchet_backend_audit.jsonl / 2: "
+    _fails 'smatchet_backend_audit.jsonl / a#1: {"action":"a","source":"ui"} -> <absent>' "1 not approved"
 }
 
 @test "compare: database, GitHub's saved-permissions row without a project is timing, any other row is not" {
@@ -564,6 +564,28 @@ for name in ("scripts/publish/differential-approved.json", "tests/fixtures/diffe
     baseline, entries = differential.load_approved(os.path.join(sys.argv[1], name))
     assert re.match(r"^v\d+\.\d+\.\d+$", baseline), (name, baseline)
     print(name, baseline, len(entries))
+# The frame v0.6.9 draws before the scenario's settings are applied: both desktop user-info entries name it, with
+# its own measurement each. Any other draw of the old build stays an unapproved difference.
+separate = [entry for entry in entries if entry["where"] == ["images", "user-info-desktop-separate", "pixels"]]
+assert len(separate) == 1 and separate[0]["other_draws"] == [{"region": [0, 95, 1027, 673], "pixels": 205709}], separate
+# Which other draws nobody has looked at: exactly these, and the explanation of each says so. A draw is taken off
+# this list in the pull request that writes what its pictures show.
+unseen = sorted(entry["where"][1] for entry in entries if entry["where"][0] == "images"
+                and any(drawn.get("not_seen") for drawn in entry.get("other_draws", [])))
+assert unseen == ["code-syntax-coloring", "command-palette-fuzzy", "user-info-narrow-separate", "user-info-narrow-unified"], unseen
+for entry in entries:
+    if entry["where"][0] == "images" and entry["where"][1] in unseen:
+        assert "nobody has opened its pictures" in entry["why"], entry["where"]
+syntax = [entry for entry in entries if entry["where"] == ["images", "code-syntax-coloring", "pixels"]][0]
+assert (syntax["kind"], syntax["ref"]) == ("intended", "#1952") and "Scripting window" in syntax["why"], syntax
+drawn = lambda region, count: differential.matched_draw(  # noqa: E731
+    separate[0], [{"where": ["images", "user-info-desktop-separate", "pixels"], "region": region, "count": count}])
+assert drawn([125, 248, 997, 270], 3697) == "the entry's own measurement, 3697 pixels in [125, 248, 997, 270]"
+assert drawn([0, 95, 1027, 673], 205709) == "other draw 1, 205709 pixels in [0, 95, 1027, 673]"
+for region, count in (([0, 95, 1027, 584], 155112), ([0, 95, 1027, 673], 150000), ([0, 0, 1027, 748], 205709), ([125, 248, 997, 270], 9000)):
+    assert drawn(region, count) is None, (region, count)
+assert all("first-start frame" in entry["why"] and "wrong docked tab" not in entry["why"] for entry in entries
+           if entry["where"][0] == "images" and entry["where"][1].startswith("user-info-desktop-")), "the two explanations"
 # The field-list race of both published builds: three places, each in both directions, every one `sometimes`.
 race = sorted((entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
               for entry in entries if entry["ref"] == "#3482")
@@ -581,6 +603,53 @@ for kept in ("3.31", "19", "3.31.x", "v3.31.6", "3.31.6 (preview)", ""):
     assert differential.normalise({"build": {"cmakeVersion": kept}}, context) == {"build": {"cmakeVersion": kept}}, kept
 assert differential.normalise({"other": dict(versions)}, context) == {"other": versions}
 assert differential.normalise({"build": {"version": "3.31.6"}}, context) == {"build": {"version": "3.31.6"}}
+# A list of events (the audit file's lines): one event more is one difference, and nothing after it moves.
+line = lambda action, **more: dict({"action": action}, **more)  # noqa: E731
+def differences(old, new):
+    found = []
+    differential.diff_values(old, new, [], [], found)
+    return [(d["where"], d["from"], d["to"]) for d in found]
+events = [line("create", n=1), line("replay", n=2), line("create", n=3)]
+assert differences(events, [line("create", n=1), line("edit", n=9), line("replay", n=2), line("create", n=3)]) == [
+    (["edit#1"], differential.ABSENT, line("edit", n=9))]
+# What the keys must not hide: an event that is gone, one that changed, and two that changed places.
+assert differences(events, events[:1] + events[2:]) == [(["replay#1"], line("replay", n=2), differential.ABSENT)]
+assert differences(events, events[:2]) == [(["create#2"], line("create", n=3), differential.ABSENT)]
+assert differences(events, [line("create", n=1), line("replay", n=7), line("create", n=3)]) == [(["replay#1", "n"], 2, 7)]
+assert differences(events, [line("replay", n=2), line("create", n=1), line("create", n=3)]) == [
+    ([differential.ORDER], ["create#1", "replay#1", "create#2"], ["replay#1", "create#1", "create#2"])]
+assert differences(events, [line("create", n=3), line("replay", n=2), line("create", n=1)]) == [
+    (["create#1", "n"], 1, 3), (["create#2", "n"], 3, 1)]
+# Events without a kind in either build are found by position, as before.
+assert differences([{"action": ""}, {"n": 1}], [{"action": ""}, {"n": 2}]) == [(["1", "n"], 1, 2)]
+assert differences([line("a"), "text"], [line("b"), "text"]) == [(["0", "action"], "a", "b")]
+# Key bindings are told apart by their command. One added in the middle is one difference; one that is gone, one
+# moved to another chord, and a chord that now belongs to another command are each named.
+bind = lambda command, key: {"command_id": command, "hotkey": key}  # noqa: E731
+keys = [bind("a", "F1"), bind("c", "F3")]
+assert differences(keys, [bind("a", "F1"), bind("b", "F2"), bind("c", "F3")]) == [(["b"], differential.ABSENT, bind("b", "F2"))]
+assert differences(keys, [bind("c", "F3")]) == [(["a"], bind("a", "F1"), differential.ABSENT)]
+assert differences(keys, [bind("a", "F9"), bind("c", "F3")]) == [(["a", "hotkey"], "F1", "F9")]
+assert differences(keys, [bind("a", "F3"), bind("c", "F1")]) == [(["a", "hotkey"], "F1", "F3"), (["c", "hotkey"], "F3", "F1")]
+assert differences(keys, [bind("d", "F1"), bind("c", "F3")]) == [(["a"], bind("a", "F1"), differential.ABSENT), (["d"], differential.ABSENT, bind("d", "F1"))]
+# One command bound several times is told apart by its arguments, as the product tells bindings apart.
+focus = lambda index, key: {"command_id": "pane.focus", "args_json": '{"index":%d}' % index, "hotkey": key}  # noqa: E731
+table = [bind("a", "F1"), focus(1, "Alt+1"), focus(2, "Alt+2"), dict(bind("c", "F3"), args_json="{}")]
+assert differences(table, table[:1] + [bind("b", "F2")] + table[1:2] + [focus(2, "Alt+9")] + table[3:]) == [
+    (['pane.focus {"index":2}', "hotkey"], "Alt+2", "Alt+9"), (["b"], differential.ABSENT, bind("b", "F2"))]
+# The same command with the same arguments twice, or an element without a command (a toolbar's separator): by
+# position, nothing is guessed and no key is empty.
+assert differences([bind("a", "F1"), bind("a", "F2")], [bind("a", "F2"), bind("a", "F1")]) == [(["0", "hotkey"], "F1", "F2"), (["1", "hotkey"], "F2", "F1")]
+assert differences([bind("a", "F1"), bind("", "")], [bind("a", "F1"), bind("", "x")]) == [(["1", "hotkey"], "", "x")]
+# A write is recorded when it begins and with its result: a begin line more does not move the results.
+phase = lambda action, name, n: {"action": action, "phase": name, "n": n}  # noqa: E731
+assert differences([phase("edit", "result", 1), phase("edit", "result", 2)],
+                   [phase("edit", "begin", 0), phase("edit", "result", 1), phase("edit", "result", 2)]) == [
+    (["edit.begin#1"], differential.ABSENT, phase("edit", "begin", 0))]
+# A line found by its kind can still be written as `*` in an entry: it is an element of a list.
+found = []
+differential.diff_values([line("create", n=1)], [line("create", n=2)], [], [], found)
+assert found[0]["keyed"] == [True, False], found
 # Where an unmatched old-build-defect entry is read in the candidate's answer: by the names a difference has.
 answers = {"s": {"step": {"rows": [{"id": "A", "v": 1}, {"id": "B", "v": 2}], "twice": ["x", "x", "y"], "*": 3, "1": [{"id": "1", "v": 9}, {"id": "0", "v": 8}]}}}
 at = lambda *path: differential.value_at(answers, ["s", "step"] + list(path))  # noqa: E731
@@ -1302,6 +1371,8 @@ _dot() {
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _passes
+    # The report says which of the two it was.
+    [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 1, 2 pixels in [28, 18, 36, 24]"* ]] || { echo "$output"; false; }
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [50, 40, 56, 46], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
@@ -1315,6 +1386,33 @@ _dot() {
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 2, 79, 59], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
+    # A draw nobody has looked at is entered as that, and the report says so each time it is the one that matched.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": true}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "approves a draw nobody has looked at (#77): a candidate about to be published needs its pictures opened first"
+    # Between two published releases it can hide nothing about a candidate: accepted, and said in both reports.
+    _compare --candidate-is-published
+    _passes
+    [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 1, 2 pixels in [28, 18, 36, 24] (not seen by anyone)"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/report/differential-report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["drawn_as"] == [{"where": ["images", "dock", "pixels"], "ref": "#77",
+                               "drawn": "other draw 1, 2 pixels in [28, 18, 36, 24] (not seen by anyone)"}], report["drawn_as"]
+# The stub records hold neither save command: the report says that, not that they were driven.
+assert report["refusal_only"] == [{"command": name, "driven": False, "uncovered": "the saving path is not covered"}
+                                  for name in ("view.save_active", "view.save_as_new")], report["refusal_only"]
+PY
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: not in the candidate; where it exists it is driven to the refusal only"* ]] || { echo "$output"; false; }
+    # The same draw listed once unseen and once seen is a seen one, in the verdict and in the line.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": true}, {"region": [28, 18, 36, 24], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _passes
+    [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 2, 2 pixels in [28, 18, 36, 24]"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"(not seen by anyone)"* ]] || { echo "$output"; false; }
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": false}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "must list up to four {region, pixels} objects"
     _approve '[{"where": ["answers", "reads", "app.version#1", "data", "note"], "from": "a", "to": "b", "other_draws": [], "kind": "intended", "why": "not an image entry", "ref": "#77"}]'
     _compare
     _fails "must have exactly the keys"
@@ -1374,6 +1472,10 @@ PY
     _run --expect-latest --candidate-commit "$(_stub_commit)" --candidate-ref v1.0.0
     _passes
     [[ "$output" == *"v0.7.0 (old) against the candidate"* && "$output" == *"0 difference(s)"* ]]
+    # Printed with every report, so nobody reads the list as covering a save.
+    # The stub build has neither save command, and the report does not claim to have driven them.
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: not in the candidate; where it exists it is driven to the refusal only; the saving path is not covered"* ]]
+    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: not in the candidate; where it exists it is driven to the refusal only; the saving path is not covered"* ]]
     "$PY" - "$W/work" <<'PY'
 import json, os, sys
 work = sys.argv[1]
@@ -1404,6 +1506,14 @@ for side in ("old", "new"):
     assert "github_owner" not in record["files"]["interface"]["json"]["smatchet_config.json"]
     text = json.dumps(record)
     assert "AQAAANCMnd8" not in text and "differential-run-fixture-token" not in text
+    # The Lua listing is whole: past a name of several bytes a character, past the first slice, and with what
+    # the state offers by lookup only. A name that holds a comma, a dot or an equals sign stays one name.
+    for state in ("lua_main", "lua_core"):
+        names = record["surface"][state]
+        assert names.get("zz_filler_59") == "function" and names.get("tracker.get_type") == "function", sorted(names)
+        assert names.get("sol.\u2622\u2622") == "userdata" and names.get("a,b=c") == "number", sorted(names)
+        assert names.get("error") == "function (by lookup, not listed)" and names.get("print") == "function", sorted(names)
+        assert len(names) == 71, len(names)
 PY
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     [ ! -e "$LOCALAPPDATA/Smatchet" ]
@@ -1540,6 +1650,8 @@ PY
     DIFF_STUB_FAULT=grid-commands-added _run --draft
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" != *"COULD NOT BE DRIVEN"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: driven to the refusal only; the saving path is not covered"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: driven to the refusal only; the saving path is not covered"* ]] || { echo "$output"; false; }
     "$PY" - "$W/work" <<'PY'
 import json, os, sys
 new = json.load(open(os.path.join(sys.argv[1], "new", "record.json")))
@@ -1864,6 +1976,93 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     _builds
     DIFF_STUB_FAULT=lua-refused DIFF_STUB_FAULT_VERSION=all _run
     _fails "the Lua state lua_main could not be walked" "the Lua state lua_core could not be walked" "COULD NOT BE DRIVEN"
+    rm -rf "$W/work"
+    # Listed and reachable are two facts. A function a script can still call but no longer list is not printed as
+    # removed; one that is gone by lookup too is.
+    _fault lua-listed-now-by-lookup "surface / lua_main / print: function -> function (by lookup, not listed)"
+    rm -rf "$W/work"
+    _fault lua-lookup-removed "surface / lua_main / error: function (by lookup, not listed) -> <absent>" \
+        "surface / lua_core / error: function (by lookup, not listed) -> <absent>"
+    rm -rf "$W/work"
+    # A listing that is not as long as the build said it is: the run stops, it does not compare what it got.
+    _builds
+    DIFF_STUB_FAULT=lua-length-wrong _run
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"the Lua walk through debug.lua_eval gave "*" characters"* ]] || { echo "$output"; false; }
+    # Nor one without its length, nor one whose length is another with the next slice.
+    local fault
+    for fault in lua-no-length lua-length-changes; do
+        rm -rf "$W/work"
+        _builds
+        DIFF_STUB_FAULT="$fault" _run --draft
+        [ "$status" -ne 0 ] || { echo "$output"; false; }
+        [[ "$output" == *"the Lua walk through debug.lua_eval answered "* ]] || { echo "$output"; false; }
+    done
+}
+
+@test "run fault: after the replay a build that never goes quiet fails by name, and the script reads the issues back" {
+    "$PY" - "$REPO_ROOT" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts", "publish", "lib"))
+import differential_script as script
+# One mechanism reads the delivered issues back: the session's own sync, sent before anything is listed.
+for name in ("replay", "github-replay"):
+    first = script.SEQUENCES[name][0]
+    assert first["command"] == "sync.incremental" and first.get("settle"), (name, first)
+PY
+    _builds
+    # Waits five times as long as the other cases: a gap between two requests of a busy machine is not quiet.
+    DIFF_STUB_FAULT=never-quiet DIFFERENTIAL_SETTLE=0.1 _run --draft
+    _fails "session replay of candidate: sync did not go idle within 60 s of the queue being empty"
+}
+
+@test "script: the Lua walk asks for every contract global by name, and reads only what a walk can have written" {
+    "$PY" - "$REPO_ROOT" <<'PY'
+import os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts", "publish", "lib"))
+import differential_script as script
+probed = script.lua_probed_names()
+# Every global of the Lua contract is looked up by name: a sandbox offers them without listing them.
+contract = [line.split()[1] for line in open(os.path.join(sys.argv[1], "tests", "contracts", "lua-api.snap"), encoding="utf-8")
+            if line.startswith("global ")]
+assert len(contract) > 30 and not sorted(set(contract) - set(probed)), sorted(set(contract) - set(probed))
+code = script.lua_walk_code(701, 1400)
+# By name a script gets the sandbox's value, also for a name the state lists with another one.
+assert "local v = _ENV[n] if v ~= nil then if g[n] == nil then h[n] = '*' end g[n] = v end" in code, code
+assert "'%s'" % " ".join(probed) in code and code.endswith("string.sub(s, 701, 1400)"), code
+assert "string.format('%%%02X', string.byte(c))" in code and "'[^%w_]'" in code , code
+assert len(code) < 2000, len(code)
+names = script.lua_walk_names("a%2Cb%3Dc=number,error=function*,smatchet=table,smatchet.get_ticket=function,sol%2E%E2%98%A2=userdata")
+assert names == {"a,b=c": "number", "error": "function (by lookup, not listed)", "smatchet": "table",
+                 "smatchet.get_ticket": "function", "sol.\u2622": "userdata"}, names
+assert script.lua_walk_names("") == {}
+for wrong in ("a", "a=", "=function", "a=Function", "a b=function", "a%2=function", "a%2g=function",
+              "\u2622=function", "a=function**", "a=*", "a=function,a=table", "a%2Eb=function,a.b=function"):
+    try:
+        script.lua_walk_names(wrong)
+    except ValueError:
+        continue
+    raise AssertionError("read as a listing: %r" % wrong)
+# A column is named by its key; the two commands that need a typed, unsaved query are driven to their refusal.
+steps = {entry["command"]: entry for _, entry in script.all_steps()}
+for command in ("grid.column.move_left", "grid.column.move_right", "grid.column.narrow", "grid.column.widen"):
+    assert re.match(r"^(id|field:[a-z]+)$", steps[command]["arguments"]["column"]) and steps[command]["expect"] == "ok", steps[command]
+for command in ("view.save_active", "view.save_as_new"):
+    assert steps[command]["expect"] == "handler-error" and steps[command]["refusal"] == "has no unsaved query change", steps[command]
+assert script.refusal_only() == [("view.save_active", "the saving path is not covered"), ("view.save_as_new", "the saving path is not covered")]
+# The refusal itself is held: the same code with another message, a success, or another code fails the step.
+import differential
+def problems(answer):
+    record = {"meta": {"tag": "candidate"}, "steps": [{"id": "view.save_active#1", "session": "new-commands", "expect": "handler-error",
+                                                       "refusal": "has no unsaved query change", "answer": answer}]}
+    return differential.script_problems(record)
+refused = lambda code, message: {"ok": False, "command": "view.save_active", "error": {"code": code, "message": message}}  # noqa: E731
+assert problems(refused("handler-error", "The active view has no unsaved query change.")) == []
+assert "but not with 'has no unsaved query change'" in problems(refused("handler-error", "No grid pane is focused."))[0]
+assert "came to 'ok'" in problems({"ok": True, "command": "view.save_active", "data": {"requested": True}})[0]
+assert "came to 'validation-error'" in problems(refused("validation-error", "The active view has no unsaved query change."))[0]
+assert len(problems({"ok": False, "command": "view.save_active", "error": {"code": "handler-error"}})) == 1
+PY
 }
 
 @test "run fault: the OLD build fails a session; the run fails as a draft too" {
