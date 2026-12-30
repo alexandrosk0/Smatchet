@@ -1,10 +1,10 @@
-# The differential run does not compare the Linear and Plane clients, and four more declared limits
+# The differential run does not compare the Linear and Plane clients, and five more declared limits
 
 - **Category**: test
 - **Priority**: P2
 - **Date**: 2026-12-28
 - **Status**: open
-- **Last-reviewed**: 2026-12-29 (GitHub is compared since then: `scripts/publish/lib/differential_github.py` and the `github-*` sessions)
+- **Last-reviewed**: 2026-12-30 (GitHub is compared since then: `scripts/publish/lib/differential_github.py` and the `github-*` sessions)
 
 ## What happened
 
@@ -15,6 +15,7 @@ Release gate R5 ([plan](../../../plans/shipped/release-gate-r5-differential.md))
 3. **Answers that are timings are compared by shape** (keys and JSON types), and the prose that describes a command is not compared.
 4. **Not driven at all:** the scenarios that write no image (listed and compared by name), the `imgui.*` draw calls and `ai.*` bindings of the Lua API, the commands `differential-run.py coverage` lists as excluded (update check, attachment preview, speech, AI provider, and `fields.refresh_catalog` until the previous release holds #2375), and every guard for a local user (the builds run with `--ephemeral`).
 5. **No fixed clock in the product.** The `run-clock` rule replaces a time that falls inside the run. A build that wrote a wrong time that still falls inside the run would compare equal.
+6. **An edited issue keeps its `updated` time** (added 2026-12-30). The stand-ins answer with one fixed time, before and after an edit. A build that syncs by "what changed" sees the edited row as unchanged, so a change in how the clients use that time is not compared. A time that moves on by a second with each accepted write would show it, and would be the same for both builds.
 
 ## Proposed change
 

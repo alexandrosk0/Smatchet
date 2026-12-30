@@ -2892,3 +2892,27 @@ Put the decision (refusal, child state → retry, leave or stop) in a pure funct
 ## Outcome
 
 Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`, with tests. That the two `catch` blocks call the helper is still checked by reading only.
+
+# The recording Jira stand-in does not check that a request came from the client under test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-30
+
+## What happened
+
+The recording stand-in for Jira (`scripts/publish/lib/differential_jira.py`, used by the differential run of release gate R5 and by the request snapshots of gate R6) listens on a loopback port and records every request it receives. It does not check who sent one. Another process on the same machine that reaches the port during a run adds a request to the record. The effect is a false failure (a request one build "sent" and the other did not), or one more line in a snapshot that somebody regenerates locally. The review of #3468 named this; that pull request left it open, and no backlog entry was written then.
+
+On a hosted CI runner nothing else talks to the port, so the gate's verdicts there are not affected. The control today is the review of a regenerated file's diff.
+
+## Proposed change
+
+A marker per run on every client request: the run generates a random value, the client under test is started with it (a request header the stand-in requires, set through the per-source base URL or a test-only setting), and the stand-in refuses and counts a request without it. A refused request fails the run as a harness problem and is never recorded. This needs a way to make the published builds send the marker, which the old build of a pair does not have, so the first step is to find out whether the path of the base URL can carry it.
+
+## Resolution
+
+Applied 2026-12-30. The credential every client request already carries is the marker, so no product change was needed and the published builds send it too: `scripts/publish/differential-run.py` makes a new token for each run. The stand-in answers 401 to a request without it; the run then fails with a message that names the request, and the request stays out of the record. Tests: "a request without the run's credential fails the run and is no difference between the builds" and "the stand-in's credential is a new one in every run" in `tests/bats/release_differential.bats`.
+
+The request snapshots of gate R6 do not use this stand-in. They come from C++ tests with a recorder of their own (`tests/support/TrackerRequestRecorder.h`), where a stray request still shows as one failed local run.

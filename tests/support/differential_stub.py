@@ -47,7 +47,7 @@ FAULTS = (
     "lua-no-length", "lua-length-changes", "never-quiet", "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
     "nested-file-changed", "github-body-changed", "github-read-changed", "github-write-not-sent", "github-value-changed",
     "image-first-differs",
-    "grid-commands-added",
+    "grid-commands-added", "stray-request",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -258,6 +258,13 @@ class App:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
             if self.fault == "request-extra-read":
                 self.http("GET", "/rest/api/3/myself")
+            if self.fault == "stray-request":  # as another program on the machine would send one
+                try:
+                    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        urllib.request.Request(self.config["domain"] + "/rest/api/3/myself", method="DELETE",
+                                               headers={"Authorization": "Basic b3RoZXI="}), timeout=5).close()
+                except OSError:
+                    pass
             if self.fault == "request-head":
                 try:
                     self.http("HEAD", "/rest/api/3/myself")
