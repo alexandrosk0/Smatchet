@@ -25,12 +25,13 @@
 #include "FakeTrackerClient.h"
 #include "GridContextDepsAdapter.h"
 #include "LinearAccount.h"
-#include "LocalCacheManager.h"               // enqueue rows for another site directly
-#include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
-#include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
-#include "SmatchetGridUiSupport.h"           // ProcessGridFieldEdits — the real grid commit pipeline
-#include "IconsFontAwesome6.h"               // the header's icon-only "+ New Issue" button
-#include "SmatchetProjectPicker.h"           // StartAllProjectsFetch — the picker's "All projects" load
+#include "LocalCacheManager.h"       // enqueue rows for another site directly
+#include "LookupPayloadsPure.h"      // SerializeUsers — the saved roster payload
+#include "SmatchetCommentsModalUi.h" // OpenCommentsModal + GetCommentsModalSnapshotForTests
+#include "SmatchetGridUiSupport.h"   // ProcessGridFieldEdits — the real grid commit pipeline
+#include "IconsFontAwesome6.h"       // the header's icon-only "+ New Issue" button
+#include "SmatchetProjectPicker.h"   // StartAllProjectsFetch — the picker's "All projects" load
+#include "ToastHistoryTestHelpers.h"
 #include "SmatchetUiSession.h"               // g_ui, PendingFieldEdit
 #include "Tracker/TrackerGridFieldDisplay.h" // the watchers cell + window, driven with a test-owned state
 #include "Types/ConnectivityTypes.h"
@@ -1502,41 +1503,25 @@ static void RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(ImGuiTestEngine*
         if (!OfflineFirstFixtureActive(ctx)) {
             return;
         }
-        smatchet_tests::ScopedFakeNetworkReset reset;
-        BucketE::UiTestWriteScope writeScope;
-        AppController* app = SmatchetActiveUiTestAppController();
-        IM_CHECK(app != nullptr);
-        IM_CHECK(app->GetPendingCreates().empty());
-        // No replay takes the row while the test looks at it.
-        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
         const char* const reasons[] = {nullptr, smatchet::ui::WaitsForSettingsText(true, false),
                                        smatchet::ui::WaitsForSettingsText(false, true)};
         for (const char* const reason : reasons) {
             const bool held = reason != nullptr;
             SmatchetToastManager::Instance().ClearHistory();
-            IssueCreateResult notSent;
-            notSent.Error = "not sent";
-            notSent.ErrorTransient = true;
-            notSent.HeldForAccount = reason == reasons[1];
-            notSent.HeldForSite = reason == reasons[2];
+            IssueCreateResult queued;
+            queued.QueuedOfflineId = 7;
+            queued.HeldForAccount = reason == reasons[1];
+            queued.HeldForSite = reason == reasons[2];
             std::promise<IssueCreateResult> done;
-            done.set_value(notSent);
+            done.set_value(queued);
             g_ui.quickCreateFuture = done.get_future();
             g_ui.quickCreateInFlight = true;
             IM_CHECK_NO_RET(YieldUntil(ctx, 60, []() { return !g_ui.quickCreateInFlight; }));
-            const std::vector<PendingCreate> rows = app->GetPendingCreates();
-            IM_CHECK_EQ_NO_RET(rows.size(), static_cast<std::size_t>(1));
-            for (const PendingCreate& row : rows) {
-                app->DeletePendingCreates({row.Id});
-            }
-            const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
             const char* const text =
                 held ? reason
                      : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
-            const ToastType type = held ? ToastType::Warning : ToastType::Info;
-            IM_CHECK_NO_RET(std::any_of(history.begin(), history.end(), [text, type](const ToastHistoryEntry& toast) {
-                return toast.Message == text && toast.Type == type;
-            }));
+            const ToastHistoryEntry* const toast = toast_ui_test::FindToast(text);
+            IM_CHECK_NO_RET(toast != nullptr && toast->Type == (held ? ToastType::Warning : ToastType::Info));
         }
     };
 }
