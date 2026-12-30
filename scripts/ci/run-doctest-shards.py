@@ -25,8 +25,9 @@ per range that did not pass, and last the line the caller reads:
 
     doctest-shards: verdict=<passed|test-failure|time-limit|no-verdict>
 
-    passed        every range exited 0, printed doctest's summary and reported an end for
-                  each case it was given, and the ranges add up to what `--count` says
+    passed        every range exited 0, reported an end for each case it was given and printed
+                  doctest's summary with the number of cases `--count` named, and the ranges
+                  add up to that number
     test-failure  every range that did not pass reached doctest's own summary
     time-limit    a range was still running, or had not started, when the time ran out
     no-verdict    a range ended without a summary (a crash, a sanitizer report, a rig that did
@@ -35,6 +36,7 @@ per range that did not pass, and last the line the caller reads:
 
 The ranges are worked out at each run from what the executable's own `--count` says, so a test
 case added to the rig is in a range the next time it runs; no range is written down anywhere.
+A case doctest skips (`* doctest::skip()`) is in no range, as it is in no one-process run.
 
 When ranges differ, the verdict is the last of these that applies. A sanitizer report is not
 looked for here: the range's output is printed whole, and the caller knows its sanitizer.
@@ -70,7 +72,7 @@ COUNT_TIMEOUT_S = 300.0
 STOP_TIMEOUT_S = 30.0
 
 COUNT = re.compile(r"unskipped test cases passing the current filters: +(\d+)")
-SUMMARY = re.compile(r"^\[doctest\] test cases: +\d+", re.MULTILINE)
+SUMMARY = re.compile(r"^\[doctest\] test cases: +(\d+)", re.MULTILINE)
 # What `--duration=true` prints after each case. A test may leave its own output on the line.
 CASE = re.compile(r"(\d+\.\d{6}) s: (.*)")
 # With `--duration=true` doctest prints a case's header before that line even when the case
@@ -163,16 +165,16 @@ def ranges(total, shards):
     return [(edges[i] + 1, edges[i + 1]) for i in range(shards)]
 
 
-def run_range(exe, first, last, deadline):
+def run_range(exe, total, first, last, deadline):
     """One range, start to verdict. Never raises for a file or process error: a range that
     could not be run or read is a range without a verdict, and the other ranges are still printed."""
     try:
-        return _run_range(exe, first, last, deadline)
+        return _run_range(exe, total, first, last, deadline)
     except OSError as problem:
         return Result(NO_VERDICT, f"could not be run or read: {problem}", 0.0, [], "")
 
 
-def _run_range(exe, first, last, deadline):
+def _run_range(exe, total, first, last, deadline):
     start = time.monotonic()
     if start >= deadline:
         return Result(TIME_LIMIT, "not started before the time limit", 0.0, [], "")
@@ -193,14 +195,18 @@ def _run_range(exe, first, last, deadline):
     finally:
         shutil.rmtree(temp, ignore_errors=True)
     cases = [(float(found.group(1)), found.group(2)) for found in CASE.finditer(text)]
+    summary = SUMMARY.search(text)
     if code is None:
         state, error = TIME_LIMIT, f"still running at the time limit, {len(cases)} of {last - first + 1} cases finished"
     elif code != 0:
-        state, error = (TEST_FAILURE if SUMMARY.search(text) else NO_VERDICT), f"exit code {code}"
+        state, error = (TEST_FAILURE if summary else NO_VERDICT), f"exit code {code}"
     elif len(cases) != last - first + 1:
         state, error = NO_VERDICT, f"{len(cases)} of {last - first + 1} cases reported an end"
-    elif not SUMMARY.search(text):
+    elif not summary:
         state, error = NO_VERDICT, "exit code 0 without doctest's summary"
+    elif int(summary.group(1)) != total:
+        # doctest's summary counts every case of the executable, whatever the range.
+        state, error = NO_VERDICT, f"its summary names {summary.group(1)} test cases, --count named {total}"
     return Result(state, error, seconds, cases, text if error else CASE.sub("", QUIET_CASE.sub("", text)))
 
 
@@ -263,7 +269,7 @@ def main():
 
     finished, failed, verdict = [], [], PASSED
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        started = {pool.submit(run_range, exe, first, last, deadline): (first, last) for first, last in parts}
+        started = {pool.submit(run_range, exe, total, first, last, deadline): (first, last) for first, last in parts}
         for future in concurrent.futures.as_completed(started):
             first, last = started[future]
             result = future.result()

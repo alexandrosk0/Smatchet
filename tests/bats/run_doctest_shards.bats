@@ -40,7 +40,8 @@ setup() {
     RIG="$SANDBOX/FakeTests"
     # STUB_TOTAL cases. STUB_MODE picks what case STUB_AT does: fail, hang, die (exit
     # without a summary), asan (a report, then exit), mute (no end line), empty (stop
-    # there with a summary and exit 0), quiet (no summary), extra (one end line too many), rmroot (delete STUB_DOOMED,
+    # there with a summary and exit 0), quiet (no summary), grown (the summary names
+    # one case more than --count did), extra (one end line too many), rmroot (delete STUB_DOOMED,
     # the folder the temp folders are made in), or nothing.
     cat > "$RIG" <<'EOF'
 #!/usr/bin/env bash
@@ -69,6 +70,7 @@ for i in $(seq "$first" "$last"); do
             die) exit 3 ;;
             empty) break ;;
             quiet) nosummary=1 ;;
+            grown) total=$((total + 1)) ;;
             extra) printf '0.001000 s: a case outside the range\n' ;;
             rmroot) rm -rf "${STUB_DOOMED:?}" ;;
             asan) echo "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1"; exit 1 ;;
@@ -226,6 +228,10 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
     [[ "$output" == *"::error::cases 11-20: exit code 0 without doctest's summary"* ]]
+    STUB_MODE=grown STUB_AT=15 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
+    [ "$status" -eq 1 ]
+    [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
+    [[ "$output" == *"::error::cases 11-20: its summary names 41 test cases, --count named 40"* ]]
     STUB_MODE=extra STUB_AT=15 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
@@ -359,8 +365,11 @@ for name, by_verdict in (("sanitizer-nightly-rig", True), ("sanitizer-nightly-al
     if not isinstance(step_limit, int) or not isinstance(job_limit, int) or step_limit >= job_limit:
         print(f"{name}: the step's limit ({step_limit}) is not below the job's ({job_limit}); "
               "a cancelled job files no Issue")
-    if step.get("continue-on-error"):
-        print(f"{name}: the rig step has continue-on-error")
+    # Neither the step nor its job may be switched off or have its failure ignored.
+    for what, holder in (("rig step", step), ("job", job)):
+        for key in ("if", "continue-on-error"):
+            if key in holder:
+                print(f"{name}: the {what} has `{key}`, which can leave the rig unrun or its failure unseen")
     if not by_verdict:
         continue
     filing = [str(s.get("run") or "") for s in steps if s.get("name") == "Open or update issue on failure"]
@@ -412,9 +421,21 @@ EOF
                 's/^( +)(python \S*run-doctest-shards\.py .*rig-msvc-asan\.log)$/\1! \2/' \
                 's/^( +)(python \S*run-doctest-shards\.py .*rig-msvc-asan\.log)$/\1set +e\n\1\2\n\1echo done/'; do
         sed -E "$edit" "$NIGHTLY" > "$SANDBOX/edited.yml"
-        ! cmp -s "$NIGHTLY" "$SANDBOX/edited.yml"
+        run cmp -s "$NIGHTLY" "$SANDBOX/edited.yml"
+        [ "$status" -ne 0 ]
         run _lint_nightly "$SANDBOX/edited.yml"
         [[ "$output" == *"sanitizer-nightly-rig: the rig"* ]]
+    done
+    # The step or the job switched off, or its failure ignored.
+    for edit in 's/^( +)(- name: Run the instrumented doctest rig \(ASan\))$/\1\2\n\1  if: false/' \
+                's/^( +)(- name: Run the instrumented doctest rig \(ASan\))$/\1\2\n\1  continue-on-error: true/' \
+                's/^(  sanitizer-nightly-rig:)$/\1\n    if: false/' \
+                's/^(  sanitizer-nightly-rig:)$/\1\n    continue-on-error: true/'; do
+        sed -E "$edit" "$NIGHTLY" > "$SANDBOX/edited.yml"
+        run cmp -s "$NIGHTLY" "$SANDBOX/edited.yml"
+        [ "$status" -ne 0 ]
+        run _lint_nightly "$SANDBOX/edited.yml"
+        [[ "$output" == *"sanitizer-nightly-rig: the "*" has \`"* ]]
     done
     # The time-limit branch gone from the Issue step.
     grep -vF 'verdict=time-limit' "$NIGHTLY" > "$SANDBOX/nobranch.yml"
