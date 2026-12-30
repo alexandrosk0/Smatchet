@@ -25,7 +25,6 @@
 #include "Logger.h"
 #include "StringUtil.h"
 #include "Sync/JqlChangedSincePure.h"
-#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
 #include "Tracker/NamedIssueView.h"

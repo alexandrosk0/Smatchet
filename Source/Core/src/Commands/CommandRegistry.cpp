@@ -169,10 +169,7 @@ template <typename Parse> bool CoerceNumberText(const std::string& text, Parse p
 }
 
 // For a ParamSpec::JsonArray argument.
-bool CheckJsonArray(nlohmann::json& value, bool orString, std::string& outErr) {
-    if (value.is_object() && value.empty()) {
-        value = nlohmann::json::array(); // an empty Lua table converts to {}
-    }
+bool CheckJsonArray(const nlohmann::json& value, bool orString, std::string& outErr) {
     if (!value.is_array() && !(orString && value.is_string())) {
         outErr = "expected a JSON array";
         return false;
@@ -285,6 +282,11 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
                             CommandResult& outFailure) {
     argsResolved = (args.is_object() ? args : nlohmann::json::object());
     for (const ParamSpec& p : snapshot.Params) {
+        // An empty Lua table converts to {}. It counts as left out, never as []: an empty list can mean "clear it".
+        if (p.JsonArray && argsResolved.contains(p.Name) && argsResolved[p.Name].is_object() &&
+            argsResolved[p.Name].empty()) {
+            argsResolved.erase(p.Name);
+        }
         if (!argsResolved.contains(p.Name) || argsResolved[p.Name].is_null()) {
             if (p.Required) {
                 CommandResult r =

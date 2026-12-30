@@ -17,7 +17,7 @@
 #include "LaunchClaim.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
-#include "Sync/LazyEnrichmentCarryForwardPure.h"
+#include "Types/BoardFieldId.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/QueuedRowDiscards.h"
 #include "SmatchetLocalization.h"

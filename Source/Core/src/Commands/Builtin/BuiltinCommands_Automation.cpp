@@ -11,9 +11,11 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
+#include "JsonParseUtil.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,6 +42,9 @@ bool ExtractIds(const nlohmann::json& args, std::vector<std::string>& out) {
                 out.push_back(v.get<std::string>());
             } else if (v.is_number_integer()) {
                 out.push_back(std::to_string(v.get<long long>()));
+            } else if (v.is_number_float() && json_parse_util_detail::TruncatesIntoInt64(v.get<double>()) &&
+                       std::trunc(v.get<double>()) == v.get<double>()) {
+                out.push_back(std::to_string(static_cast<long long>(v.get<double>()))); // Lua's numbers arrive so
             } else {
                 return false;
             }
@@ -80,7 +85,8 @@ void RegisterAutomationRunScriptCommand(CommandRegistry& reg, IAppAutomation& ap
             if (!ExtractIds(args, ids)) {
                 return CommandResult::Failure(ErrorCode::ValidationError, "'ids' must be a JSON array of ticket ids.");
             }
-            const bool processAll = args.value("process_all", false);
+            // Named tickets win, as the parameter's help says: the engine itself would ignore them.
+            const bool processAll = ids.empty() && args.value("process_all", false);
             app.RunAutoScript(script, ids, processAll);
             nlohmann::json out;
             out["queued"] = true;

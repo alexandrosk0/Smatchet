@@ -152,7 +152,7 @@ Agent discovery entry points.
 
 | Command | Params | Notes |
 |---|---|---|
-| `commands.list` | `category?`, `limit?`, `offset?` | Full catalog; filter by category name |
+| `commands.list` | `category?`, `limit?`, `offset?`, `full?` | Full catalog; filter by category name. With `--full`, a parameter that takes a JSON list has `"array": true` |
 | `commands.help` | `name` *(required)* | Full schema + helpText + examples |
 | `commands.search` | `query` *(required)*, `limit?` | Fuzzy match by name or summary |
 | `commands.recents` | `limit?` | Most recently dispatched names |

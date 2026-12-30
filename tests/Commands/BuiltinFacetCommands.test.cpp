@@ -1720,6 +1720,31 @@ TEST_CASE("ticket.set_field_bulk add merges with the labels the ticket has when 
     CHECK(mut.SentValues[1] == std::vector<std::string>{"b", "new", "urgent"});
 }
 
+TEST_CASE("ticket.set_field_bulk takes an empty Lua table for values left out, not for a wish to clear the field") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    mut.Snapshot =
+        std::make_shared<const std::vector<CachedTicket>>(std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a")});
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+
+    nlohmann::json args = {{"ids", nlohmann::json::array({"PROJ-1"})},
+                           {"field", "labels"},
+                           {"values", nlohmann::json::object()}}; // what {} in Lua converts to
+    CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+    CHECK(mut.WrittenTo.empty());
+
+    args["values"] = nlohmann::json::array(); // a JSON list that is empty does clear it
+    r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK(mut.WrittenTo.size() == 1);
+}
+
 TEST_CASE("ticket.set_field_bulk neither merges with nor compares rows that are hidden from its caller") {
     FakeMutations mut;
     UseLabelsField(mut);
@@ -2877,7 +2902,7 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     {
         // The handler's comma/space-separated convenience shape is reachable with JSON-string
         // quoting (the CLI --ids '"B-1, B-2"' form): coercion yields a json string, which
-        // ExtractIdsArray splits.
+        // ExtractIds splits.
         const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", "\"B-1, B-2\""}};
         const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
         REQUIRE(r.Ok);
@@ -2906,6 +2931,16 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", nlohmann::json::object()}};
         REQUIRE(reg.Dispatch("automation.run-script", args, ctx).Ok);
         CHECK(autom.LastIds.empty());
+    }
+    {
+        // Named tickets win over process_all. Lua's whole numbers arrive as floats.
+        const nlohmann::json args = {
+            {"script", "Auto.lua"}, {"ids", nlohmann::json::array({"A-1", 7.0})}, {"process_all", true}};
+        const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
+        REQUIRE(r.Ok);
+        CHECK(autom.LastIds == std::vector<std::string>{"A-1", "7"});
+        CHECK_FALSE(autom.LastProcessAll);
+        CHECK((*r.Data)["processAll"] == false);
     }
     {
         const nlohmann::json args = {{"script", "Auto.lua"}, {"process_all", true}};
