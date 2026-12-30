@@ -369,14 +369,14 @@ TEST_CASE("IssueDraftHelpers::ComputeFieldChanges includes parent change") {
     IssueDraft d;
     d.ParentKey = "PROJ-200";
     CachedTicket existing = MakeTicket("PROJ-1");
-    existing.fieldValues["parent"] = "PROJ-100";
+    existing.fieldValues["parent"] = "PROJ-100 - Some summary";
 
     auto changes = IssueDraftHelpers::ComputeFieldChanges(d, existing);
     REQUIRE_FALSE(changes.empty());
     auto it = std::find_if(changes.begin(), changes.end(),
                            [](const IssueDraftHelpers::FieldChange& c) { return c.FieldId == "parent"; });
     REQUIRE(it != changes.end());
-    CHECK(it->OldValue == "PROJ-100");
+    CHECK(it->OldValue == "PROJ-100 - Some summary");
     CHECK(it->NewValue == "PROJ-200");
 }
 
@@ -408,7 +408,7 @@ TEST_CASE("IssueDraftHelpers::PruneUnchangedFields removes matches but keeps dra
     CachedTicket existing = MakeTicket("PROJ-1");
     existing.fieldValues["summary"] = "same";
     existing.fieldValues["priority"] = "Low";
-    existing.fieldValues["parent"] = "PROJ-100"; // matches draft.ParentKey -> cleared
+    existing.fieldValues["parent"] = "PROJ-100 - Some summary"; // matches draft.ParentKey -> cleared
 
     IssueDraftHelpers::PruneUnchangedFields(d, existing);
 
@@ -475,6 +475,18 @@ TEST_CASE("IssueDraftHelpers::IsCreateSuppressedFieldId knows server-managed ids
     CHECK_FALSE(IssueDraftHelpers::IsCreateSuppressedFieldId("customfield_10042"));
 }
 
+TEST_CASE("IssueDraftHelpers::UpdatedIssueKey names the issue a queued draft changes (#2938)") {
+    IssueDraft draft;
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft).empty());
+    draft.FieldValues["issuekey"] = "PROJ-1"; // the create pipeline does not read this one
+    draft.FieldValues["key"] = "  ";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft).empty());
+    draft.FieldValues["key"] = " PROJ-2 ";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft) == "PROJ-2");
+    draft.ExistingIssueKey = "PROJ-3";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft) == "PROJ-3");
+}
+
 TEST_CASE("IssueDraftHelpers::IsSpecialDraftFieldId knows project / issuetype / parent") {
     CHECK(IssueDraftHelpers::IsSpecialDraftFieldId("project"));
     CHECK(IssueDraftHelpers::IsSpecialDraftFieldId("issuetype"));
@@ -508,13 +520,13 @@ TEST_CASE("MakeFreshCreate: a queued draft opened again has no issue key and no 
 TEST_CASE(
     "ScrubFreshCreatePayload: a restored create keeps its account mark, without it the replay holds it for good") {
     IssueDraft draft;
-    draft.ExistingIssueKey = "ENG-12";
+    draft.FieldValues["issuekey"] = "ENG-12"; // stray: an ExistingIssueKey would make it an update, restored as it is
     draft.QueuedAccount = "0123456789ab";
     std::string err;
     IssueDraft restored;
     REQUIRE(IssueDraftHelpers::FromJson(
         IssueDraftHelpers::ScrubFreshCreatePayload(IssueDraftHelpers::ToJson(draft), err), restored, err));
-    CHECK(restored.ExistingIssueKey.empty());
+    CHECK(restored.FieldValues.count("issuekey") == 0u);
     CHECK(restored.QueuedAccount == "0123456789ab");
 }
 
@@ -533,7 +545,7 @@ TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a 
     CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
 }
 
-TEST_CASE("IssueDraftHelpers: a parent is compared by its key") {
+TEST_CASE("IssueDraftHelpers: a parent is compared by its key (#3295)") {
     IssueDraft draft;
     CachedTicket existing;
     existing.fieldValues["parent"] = "PROJ-100 - The epic";

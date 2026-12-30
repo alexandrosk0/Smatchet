@@ -2,7 +2,7 @@
 
 // Private header for TicketFieldEditor split TUs. Not installed — included only by
 // TicketFieldEditor.cpp, TicketFieldEditor_InlineText.cpp, TicketFieldEditor_Modal.cpp and
-// TicketFieldEditor_Worklog.cpp.
+// TicketFieldEditor_Worklog.cpp, and by Ui/SmatchetCommentsModalUi.cpp for LatchDrawingPaneTarget.
 
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldSchema.h"

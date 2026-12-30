@@ -113,13 +113,13 @@ TEST_CASE("queue backend_key replay matching: field-edit tick is backend-scoped 
 }
 
 TEST_CASE("dead-letter restore via the SERVICE preserves the original backend key when the focused key differs "
-          "(CR-951-1) and re-queues restored creates as fresh creates" *
+          "(CR-951-1) and re-queues a restored update as that update (#2938)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps; // focused-context key is "Jira" — every dead row below is NOT Jira
     OfflineQueueService svc(deps);
 
-    // Dead CREATE queued under "Plane", payload carrying a stale update identity.
+    // Dead CREATE queued under "Plane", payload updating an existing issue.
     IssueDraft draft = MakeDraft("plane create");
     draft.ExistingIssueKey = "PLANE-9";
     draft.FieldValues["issuekey"] = "PLANE-9";
@@ -136,13 +136,11 @@ TEST_CASE("dead-letter restore via the SERVICE preserves the original backend ke
     REQUIRE(restoredCreates.size() == 1);
     CHECK(restoredCreates.front().BackendKey == "Plane"); // NOT the deps' focused "Jira"
     CHECK(restoredCreates.front().Attempts == 0);
-    // Fresh-create scrub preserved from the UI restore contract.
+    // Still the update of PLANE-9: without the key the replay would file a second issue.
     IssueDraft restoredDraft;
     std::string parseErr;
     REQUIRE(IssueDraftHelpers::FromJson(restoredCreates.front().Payload, restoredDraft, parseErr));
-    CHECK(restoredDraft.ExistingIssueKey.empty());
-    CHECK(restoredDraft.FieldValues.count("issuekey") == 0);
-    CHECK(restoredDraft.FieldValues.count("key") == 0);
+    CHECK(restoredDraft.ExistingIssueKey == "PLANE-9");
     CHECK(restoredDraft.FieldValues.at("summary") == "plane create");
 
     // Dead FIELD EDIT queued under "GitHub" — the new key-preserving twin.

@@ -387,6 +387,16 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
 
+TEST_CASE("StartedKeyCoversKey: a tracker set up after the start is the one started for") {
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("", "Jira@acme.atlassian.net#0123456789ab"));
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("Jira", "Jira@acme.atlassian.net#0123456789ab"));
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira@acme.atlassian.net"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira", "GitHub@api.github.com/o/r"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira@other.atlassian.net"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira", ""));
+}
+
 TEST_CASE("ConfigNamesOtherGitHubServer: only the server counts, not the repository") {
     using smatchet::cache_keys::ConfigNamesOtherGitHubServer;
     TrackerConfig cfg;
@@ -566,6 +576,14 @@ TEST_CASE("IsSameLinearSiteIdentified: a workspace that became known is no chang
     CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "Linear@api.linear.app/ops", now));
     CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "Jira@a.example.com", now));
     CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "", now));
+    // A window opened before stays with its pane, in that direction only.
+    using smatchet::cache_keys::StartedKeyCoversKey;
+    CHECK(StartedKeyCoversKey(cfg, before, now));
+    CHECK(StartedKeyCoversKey(cfg, now, now));
+    CHECK(StartedKeyCoversKey(cfg, "", now));
+    CHECK_FALSE(StartedKeyCoversKey(before, now)); // without the settings nothing says so
+    CHECK_FALSE(StartedKeyCoversKey(cfg, now, before));
+    CHECK_FALSE(StartedKeyCoversKey(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), now));
 
     cfg.LinearAccounts.push_back(LinearEntry("two", "globex"));
     CHECK(IsSameLinearSiteIdentified(cfg, before, now));     // only API key "one" wrote there

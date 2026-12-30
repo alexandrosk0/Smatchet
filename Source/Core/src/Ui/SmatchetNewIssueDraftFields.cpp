@@ -112,14 +112,6 @@ bool DrawDraftLabelsCombo(const AppController& app, const UiDrawSession& d, cons
     return changed;
 }
 
-void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResult& r) {
-    if (!r.Ok || r.AttachmentFailures.empty()) {
-        return;
-    }
-    d.gridEditSuccess.clear();
-    d.gridEditError = "Created " + r.IssueKey + ", but " + AttachmentFailureSummary(r);
-}
-
 void DrawCreateAnotherCheckbox(UiDrawSession& d) {
     bool changed = ImGui::Checkbox("##create_another", &d.cfg.CreateAnotherIssue);
     bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);

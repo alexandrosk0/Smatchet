@@ -218,6 +218,12 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("pane.render");
         GridPane& pane = d.gridPanes[i];
         pane.focused = (pane.id == d.focusedPaneId);
+        if (!pane.focused) {
+            // Its unsaved query can be dropped, or edited in another pane of the same view, meanwhile: what it shows
+            // when the focus is back is taken as it is, so its new-issue row stays open. Here and not in the pane's own
+            // draw: one behind another tab is not drawn.
+            pane.draftContextKnown = false;
+        }
         ScopedActivePaneForDraw activePane(d, pane);
         drawActiveProjectWindow(app, d, pane, trackerBanner);
         // A grid.search.focus request the header did not take this frame counts down and expires.

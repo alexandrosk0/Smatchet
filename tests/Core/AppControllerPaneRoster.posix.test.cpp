@@ -700,6 +700,38 @@ TEST_CASE("pane roster: a late comment thread is kept for the Linear user it was
     CHECK(stored.front().GetFieldValue("comments") == count);
 }
 
+TEST_CASE("pane roster: no comment thread is stored among the rows of a user the settings no longer name") {
+    Rig rig;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "key-1";
+    cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-1", "org-1", "user-1"),
+                          smatchet_tests::KnownLinearAccount("key-2", "org-1", "user-2")};
+    const std::string first = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::shared_ptr<ISyncCache> cache = rig.Adapter.CacheShared();
+    cache->SaveTickets(first, {Row("ENG-1", "one")});
+    rig.Adapter.SetCacheBackendKey(first);
+    rig.Adapter.PublishOwnedTicketIds({"ENG-1"});
+    rig.App.RefreshLocalData();
+    const PendingActionTarget pane = rig.App.LatchPendingActionTarget();
+    TrackerIssueComment comment;
+    comment.Id = "1";
+    comment.Body = "hello";
+
+    cfg.LinearApiKey = "key-2"; // saved in Preferences; the pane has not synced again yet
+    rig.App.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
+    rig.App.UpdateCachedCommentsFromThread(pane, "ENG-1", {comment});
+    REQUIRE(rig.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(cache->GetTicketsByIds(first, {"ENG-1"}).at(0).GetFieldValue("comments").empty());
+
+    cfg.LinearApiKey = "key-1";
+    rig.App.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
+    rig.App.UpdateCachedCommentsFromThread(pane, "ENG-1", {comment});
+    REQUIRE(rig.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(cache->GetTicketsByIds(first, {"ENG-1"}).at(0).GetFieldValue("comments") == "1");
+}
+
 TEST_CASE("pane roster: storing the shown rows again replaces an older copy and forgets its version") {
     StoringRig rig;
     rig.Save("A-1", "Done");

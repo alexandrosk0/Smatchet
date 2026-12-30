@@ -110,10 +110,11 @@ std::string UpdatedIssueKey(const IssueDraft& draft);
  * sends it again with the account in use then. */
 void MakeFreshCreate(IssueDraft& draft);
 
-/** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):
- * `MakeFreshCreate` on the stored JSON, but the account mark stays: the row still belongs to that account. Pure. An
- * unparseable payload is returned VERBATIM with `outParseError` set — the replay tick's own parse-failure path
- * terminally dead-letters real garbage, so a verbatim restore cannot loop. */
+/** What a failed queue row is restored with. An update (UpdatedIssueKey) is returned VERBATIM: updates share the
+ * table with new issues, and one that lost its key would be sent as a new issue (#2938). For a new issue the stray
+ * issuekey/key field values are erased (dead-letter restore contract, CR-951-1), but the account mark stays: the row
+ * still belongs to that account. Pure. An unparseable payload is returned VERBATIM with `outParseError` set — the
+ * replay tick's own parse-failure path terminally dead-letters real garbage, so a verbatim restore cannot loop. */
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError);
 
 /** Per-field diff between a draft and an existing cached ticket (for update preview). */
