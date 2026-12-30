@@ -441,6 +441,13 @@ EOF
         _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\n    command -v zz || skip x'
         _refused 'tests/bats/pkg.bats: setup can skip every case (`command -v zz || skip x`)'
     done
+    # A brace at the left margin that closes a group, or a stub closed by an indented brace, does
+    # not end setup(): its braces are counted.
+    for inner in $'    {\n    true\n}\nstub() {\n    :\n    }' $'curl() {\n    echo hi\n}\ngit() {\n    echo hi\n    }'; do
+        _tree
+        _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\n    command -v zz || skip x'
+        _refused 'tests/bats/pkg.bats: setup can skip every case (`command -v zz || skip x`)'
+    done
     # A helper that follows setup() and skips is not setup's, and a case that does not call it runs.
     _tree
     printf '%s\n' '_unused() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
@@ -944,6 +951,25 @@ EOF
     _record 7 '.tests[0].name = ["x"]'
     _refused 'tests[0]'
     if grep -F 'nested too deeply' <<<"$output"; then false; fi
+}
+
+@test "no line the check or the report prints can be read as a command by the runner" {
+    _tree
+    # A state that is refused is still quoted where it is repeated.
+    _record 7 '.state = "x\n::error::INJECTED \u001b[31m##[add-mask]"'
+    _check
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *'this one is "x\n::error::INJECTED'* ]] || { echo "$output"; false; }
+    if grep -E $'^[[:space:]]*::|##\\[|\x1b' <<<"$output"; then false; fi
+    # Text a valid record may hold (its reason) is printed with the marker broken up.
+    _record 7 'del(.tests, .fixed_by) | .state = "open" | .reason = "The fix waits; the log said ##[add-mask] and more."'
+    _check
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *'the log said ## [add-mask] and more.'* ]] || { echo "$output"; false; }
+    run python3 "$ESCAPES" report --root "$T"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *'## [add-mask]'* ]] || { echo "$output"; false; }
+    if grep -F '##[' <<<"$output"; then false; fi
 }
 
 @test "a file of the ledger over the size bound cannot be decided" {

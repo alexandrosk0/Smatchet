@@ -1017,6 +1017,8 @@ def _judge_escapes(snapshot, ledger, waiver, rows=MAX_ESCAPE_ROWS):
     waiver for escapes: a record that cannot be read and a closed record whose test is not proven
     in this tree; those are defects of the tree. (The override of the whole commit proof,
     allow_unproven_commit, records all of them and refuses none.)"""
+    # `run` always sets the list. A snapshot without it (one saved before this gate, judged again
+    # with `evaluate`) holds no report to judge; the ledger is still judged.
     reports = snapshot.get("escape_reports", [])
     if not isinstance(reports, list):
         raise GateError("snapshot \"escape_reports\" must be a list")

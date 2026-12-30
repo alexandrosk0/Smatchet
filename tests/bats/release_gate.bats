@@ -1118,6 +1118,8 @@ _tree_test() {
     _gate_run --allow-owed-escapes 'The fix release cannot wait for #41 and #42 and #4.'
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [[ "$output" == *"allow_owed_escapes does not name every owed issue: #43 is missing"* ]] || { echo "$output"; false; }
+    # Nothing was waived, so the run does not say that anything was.
+    if grep -F 'Owed release escapes WAIVED' <<<"$output"; then false; fi
     [[ "$output" == *"| escape | issue #41 |"* ]]
     # It waives the escapes only.
     _escapes '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' > "$W/p1.json"

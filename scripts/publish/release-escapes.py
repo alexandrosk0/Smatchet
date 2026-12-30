@@ -252,6 +252,13 @@ def _no_duplicate_keys(pairs):
     return seen
 
 
+def _say(line):
+    """Print one line of the report. Text of records is in it, so it is one line that no runner
+    reads as a command: no control character, `##[` broken up, and no `::` at its start."""
+    line = "".join(char if char.isprintable() else " " for char in line).replace("##[", "## [")
+    print(re.sub(r"^(\s*)::", r"\1: :", line))
+
+
 def _shown(value):
     """Text a record's author chose (a key, a file name), safe on one line of a report."""
     return json.dumps(str(value)[:80], ensure_ascii=True)
@@ -379,7 +386,7 @@ def _public_problems(record, stem):
                 problems.append("a closed record has no \"%s\"" % field)
         return problems
     if record.get("tests"):
-        problems.append("only a closed record names tests; this one is %s" % state)
+        problems.append("only a closed record names tests; this one is %s" % _shown(state))
     problem = _prose_problem(record.get("reason"), "reason")
     if problem:
         problems.append(problem + (": what is still missing" if state == "open" else ": why"))
@@ -1004,12 +1011,16 @@ def _bats_skipping_functions(units):
         # here-document that looks like one. It ends at its own closing brace at the left margin;
         # until that was seen, what follows is still its own. Crediting it too much only refuses.
         closed = code.rstrip().rstrip(";").rstrip().endswith("}") or any(line.startswith("}") for _, line in body[1:])
+        # Its braces must be even as well: a brace at the left margin that closes a group inside
+        # it, or a function inside it closed by an indented brace, does not end it.
+        depth = _brace_depth(body)
         for later_kind, _, later_body in units[position + 1:]:
             # An indented start never ends it: that is a function defined inside it.
-            if later_kind == "case" or (closed and not later_body[0][0][:1].isspace()):
+            if later_kind == "case" or (closed and depth <= 0 and not later_body[0][0][:1].isspace()):
                 break
             whole.extend(later_body)
             closed = closed or any(line.startswith("}") for _, line in later_body[1:])
+            depth += _brace_depth(later_body)
         bodies.setdefault(name, []).extend(whole)
     skipping = {}
     for name, body in bodies.items():
@@ -1029,6 +1040,11 @@ def _bats_skipping_functions(units):
                     changed = True
                     break
     return skipping
+
+
+def _brace_depth(lines):
+    """Opening minus closing braces in the code of some lines (strings and comments are gone)."""
+    return sum(code.count("{") - code.count("}") for _, code in lines)
 
 
 def _calls(text, function):
@@ -1427,19 +1443,19 @@ def cmd_check(options):
     if options.base:
         problems.extend(check_history(options.root, options.base, records))
     for record_id, kind, path, name, lane in proven:
-        print("proven  #%s  %s  %s  \"%s\"  -- %s" % (record_id, kind, path, name, lane))
+        _say("proven  #%s  %s  %s  \"%s\"  -- %s" % (record_id, kind, path, name, lane))
     owed = [record for record in records if record["state"] == "open"]
     for record in owed:
-        print("owed    " + describe(record))
+        _say("owed    " + describe(record))
     if options.summary_file:
         _remind(options.summary_file, owed, len(problems))
     if problems:
         for problem in problems:
-            print("release-escapes: " + problem)
-        print("release-escapes: %d problem(s). A record of a release escape names a test that must stay in the "
+            _say("release-escapes: " + problem)
+        _say("release-escapes: %d problem(s). A record of a release escape names a test that must stay in the "
               "tree and in a lane (tests/release-escapes/README.md)." % len(problems))
         return EXIT_FINDINGS
-    print("release-escapes: OK (%d record(s), %d test(s) proven, %d owed)" % (len(records), len(proven), len(owed)))
+    _say("release-escapes: OK (%d record(s), %d test(s) proven, %d owed)" % (len(records), len(proven), len(owed)))
     return EXIT_OK
 
 
@@ -1447,15 +1463,15 @@ def cmd_report(options):
     records, problems = load_ledger(options.root)
     for state in STATES:
         chosen = [record for record in records if not record["private"] and record["state"] == state]
-        print("%s (%d)" % (state, len(chosen)))
+        _say("%s (%d)" % (state, len(chosen)))
         for record in chosen:
-            print("  " + describe(record))
+            _say("  " + describe(record))
     private = [record for record in records if record["private"]]
-    print("private (%d)" % len(private))
+    _say("private (%d)" % len(private))
     for record in private:
-        print("  " + describe(record))
+        _say("  " + describe(record))
     for problem in problems:
-        print("release-escapes: " + problem)
+        _say("release-escapes: " + problem)
     return EXIT_FINDINGS if problems else EXIT_OK
 
 

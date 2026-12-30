@@ -84,6 +84,12 @@ quarantine list or a commented-out line is not proven.
 
 The proof is by reading the sources. It does not run the test.
 
+The bounds above limit size, not time: a test file made of one very long line can take the
+check minutes. Such a file slows its own pull request's lane; in the release job it ends in a
+timeout, which refuses. The release gate reads the closed Issues once per look, page by page;
+an Issue that leaves that list between two pages can hide the one that moves up into its place
+until the next look.
+
 - **That the test fails on the defect.** That is what the review of the record's pull request is
   for. A test may pin the product (a case on the installer script) or the gate that catches the
   defect (a case on the upgrade matrix); a record that names only the second kind says so in
