@@ -273,8 +273,8 @@ std::string EscapedChars(const std::string& text, const char* special) {
 
 // Whether a run of backslashes that ends before `next` would lose some of them as Markdown, and is not already kept by
 // the code that escapes `next` itself. A single one before a letter, as in a path, is text.
-bool LosesBackslashes(std::size_t count, char next) {
-    if (next == '\0' || std::strchr("&<[]!|`\r\n", next) != nullptr)
+bool LosesBackslashes(std::size_t count, char next, bool inLink) {
+    if (next == '\0' || std::strchr(inLink ? "&<!|`\r\n[]" : "&<!|`\r\n", next) != nullptr)
         return false;
     return count > 1 || (static_cast<unsigned char>(next) < 0x80 && std::ispunct(static_cast<unsigned char>(next)));
 }
@@ -295,8 +295,9 @@ bool EndsWithScheme(const std::string& md) { return md.size() >= 3 && md.compare
 // Plain text with its backslashes doubled where Markdown would take some of them for escapes: `\\server\share` and
 // `C:\_build` stay as they are. Typed Markdown in which a backslash is no escape is left alone: code between
 // backticks, an address in angle brackets, and text with a link. So is a run next to `://`: md4c reads the first one
-// after it as text, and LinkText escapes the `:`. `afterScheme`: whether `text` is written right after a `://`.
-std::string KeepBackslashes(const std::string& text, bool afterScheme = false) {
+// after it as text, and LinkText escapes the `:`. It escapes brackets too, so with `inLink` they are left to it.
+// `afterScheme`: whether `text` is written right after a `://`.
+std::string KeepBackslashes(const std::string& text, bool inLink, bool afterScheme) {
     if (text.find('\\') == std::string::npos || text.find("](") != std::string::npos)
         return text;
     std::string out;
@@ -319,10 +320,10 @@ std::string KeepBackslashes(const std::string& text, bool afterScheme = false) {
             break;
         const bool nextToScheme = (at == 0 ? afterScheme : at >= 3 && text.compare(at - 3, 3, "://") == 0) ||
                                   text.compare(end, 3, "://") == 0;
-        if (!nextToScheme && LosesBackslashes(end - at, text[end])) {
+        if (!nextToScheme && LosesBackslashes(end - at, text[end], inLink)) {
             out.append(text, copied, end - copied);
-            // The last one also kept these from opening emphasis.
-            out.append(end - at + (std::strchr("*_~", text[end]) != nullptr ? 1 : 0), '\\');
+            // The last one also kept these from being markup.
+            out.append(end - at + (std::strchr("*_~[]", text[end]) != nullptr ? 1 : 0), '\\');
             copied = end;
         } else if (text[end] == '`' && (end - at) % 2 != 0) {
             ++end; // an escaped backtick opens no code
@@ -429,42 +430,60 @@ void EscapeBangAtEnd(std::string& text) {
 // What can stand before the text of a line: blanks, quote and list markers.
 const char* const kLineStartChars = " \t\r\n\v\f>-*+.)0123456789";
 
-// Whether text written after `md` starts a line. A line with a long start counts as begun.
-bool AtLineStart(const std::string& md) {
-    constexpr std::size_t kLongestStart = 64;
-    const std::size_t from = md.size() > kLongestStart ? md.size() - kLongestStart : 0;
-    const std::string end = md.substr(from);
-    const std::size_t lineEnd = end.rfind('\n');
-    if (from != 0 && lineEnd == std::string::npos)
-        return false;
-    return end.find_first_not_of(kLineStartChars, lineEnd == std::string::npos ? 0 : lineEnd) == std::string::npos;
-}
+constexpr std::size_t kLongestLabel = 4 * 999; // CommonMark: 999 characters, each up to four bytes
 
 // `md` with a backslash before each `[` that starts a line and would make it a link definition, `[label]: address`:
-// md4c takes such a line out of the text. `atLineStart`: whether `md` itself starts a line.
+// md4c takes such a line out of the text. A label can span lines, and only a bare `[` ends it early. Once that one is
+// escaped, an earlier `[` would reach the `]:`, so it is escaped too. `atLineStart`: whether `md` itself starts a line.
 std::string EscapedDefinitions(const std::string& md, bool atLineStart) {
-    constexpr std::size_t kLongestLabel = 4 * 999; // CommonMark: 999 characters, each up to four bytes
     std::string out;
     std::size_t copied = 0;
+    std::vector<std::size_t> open; // each starts a line, and its label ends at the next one
+    std::size_t stoppedAt = std::string::npos;
     for (std::size_t line = atLineStart ? 0 : md.find('\n'); line != std::string::npos; line = md.find('\n', line)) {
         line = md.find_first_not_of(kLineStartChars, line);
         if (line == std::string::npos)
             break;
         if (md[line] != '[')
             continue;
+        if (stoppedAt != line)
+            open.clear();
+        open.push_back(line);
         const std::size_t limit = (std::min)(md.size(), line + kLongestLabel + 2);
         std::size_t end = line + 1;
         while (end < limit && md[end] != ']' && md[end] != '[') // a label has no bracket that is not escaped
             end += md[end] == '\\' ? 2 : 1;
+        stoppedAt = end < md.size() && md[end] == '[' ? end : std::string::npos;
         if (end + 1 < md.size() && md[end] == ']' && md[end + 1] == ':') {
-            out.append(md, copied, line - copied);
-            out += '\\';
-            copied = line;
+            for (const std::size_t at : open) {
+                out.append(md, copied, at - copied);
+                out += '\\';
+                copied = at;
+            }
         }
     }
     if (out.empty())
         return md;
     return out.append(md, copied, std::string::npos);
+}
+
+// Appends `escaped`, which has a `]:`, to `sink`. The label that it ends can have begun in `sink`, before markup or on
+// an earlier line of the paragraph.
+void AppendEscapingDefinitions(std::string& sink, const std::string& escaped) {
+    constexpr std::size_t kLongestStart = kLongestLabel + 64;
+    const std::size_t from = sink.size() > kLongestStart ? sink.size() - kLongestStart : 0;
+    std::string lines = sink.substr(from);
+    const std::size_t blank = lines.rfind("\n\n");
+    // Without a blank line the text before the first break can be the rest of a longer line.
+    const std::size_t start = blank != std::string::npos ? blank + 2 : from == 0 ? 0 : lines.find('\n');
+    if (start == std::string::npos) {
+        sink += EscapedDefinitions(escaped, false);
+        return;
+    }
+    lines.erase(0, start);
+    lines += escaped;
+    sink.resize(from + start);
+    sink += EscapedDefinitions(lines, true);
 }
 
 // Inline Markdown output for one run of ADF inline nodes. Plain text is held until the next markup (or
@@ -739,9 +758,9 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     if (bracketed && ownAddress && IsWebAddress(href))
         o.Markup() << (IsWholeWebAddress(href) ? href : AddressText(href));
     else if (bracketed)
-        o.Text(LinkText(KeepBackslashes(text)));
+        o.Text(LinkText(KeepBackslashes(text, true, false)));
     else
-        o.Text(autolink ? text : KeepBackslashes(text, o.TextEndsWithScheme()));
+        o.Text(autolink ? text : KeepBackslashes(text, false, o.TextEndsWithScheme()));
     if (bracketed || !closeWrap.empty()) {
         if (bracketed)
             o.LinkEnd(destination);
@@ -1518,7 +1537,7 @@ struct HtmlMdCtx {
             return;
         std::string& sink = *outPtrStack.back();
         if (!pendingVerbatim)
-            pendingText = KeepBackslashes(pendingText, EndsWithScheme(sink));
+            pendingText = KeepBackslashes(pendingText, !linkHrefs.empty(), EndsWithScheme(sink));
         if (!pendingVerbatim && !linkHrefs.empty())
             pendingText = LinkText(pendingText, !linkCloses);
         if (pendingVerbatim) {
@@ -1530,7 +1549,10 @@ struct HtmlMdCtx {
         } else if (pendingText.find("]:") != std::string::npos) {
             std::string escaped;
             AppendMdTextEscapingEntities(escaped, pendingText);
-            sink += EscapedDefinitions(escaped, AtLineStart(sink));
+            if (codeStart == 0)
+                AppendEscapingDefinitions(sink, escaped);
+            else // wrongly nested tags: the text after codeStart must stay where it is
+                sink += EscapedDefinitions(escaped, false);
         } else {
             AppendMdTextEscapingEntities(sink, pendingText);
         }
