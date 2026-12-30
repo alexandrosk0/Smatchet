@@ -603,6 +603,9 @@ std::string ParseBulkArgs(const nlohmann::json& args, BulkCommandArgs& out) {
     const nlohmann::json valuesJson = args.value("values", nlohmann::json());
     if (valuesJson.is_array()) {
         for (const nlohmann::json& v : valuesJson) {
+            if (v.is_null() || v.is_structured()) {
+                return "Every entry of 'values' must be a string, a number or a boolean.";
+            }
             out.Picked.push_back(v.is_string() ? v.get<std::string>() : v.dump());
         }
     } else if (args.contains("value")) {

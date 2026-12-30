@@ -42,8 +42,8 @@ struct ParamSpec {
     std::shared_ptr<nlohmann::json> Default; ///< null ptr when no default
     std::vector<std::string> Enum;           ///< empty unless the param is enum-restricted
     /// A ParamType::Json param whose value is a list: the published schema says "array", not "object".
-    /// The registry refuses anything else, so a handler never takes an unreadable list for one that was left out. Only
-    /// {} counts as left out, because an empty Lua table converts to it.
+    /// The registry refuses anything else, so a handler never takes an unreadable list for one that was left out. Null
+    /// and {} count as left out: an empty Lua table converts to {}.
     bool JsonArray = false;
     /// With JsonArray: the handler also reads a string, so the registry lets one through.
     bool JsonArrayOrString = false;

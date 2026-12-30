@@ -40,7 +40,7 @@ bool ExtractIds(const nlohmann::json& args, std::vector<std::string>& out) {
         for (const auto& v : ids) {
             if (v.is_string()) {
                 out.push_back(v.get<std::string>());
-            } else if (v.is_number_integer()) {
+            } else if (v.is_number_integer() && json_parse_util_detail::FitsInt64(v)) {
                 out.push_back(std::to_string(v.get<long long>()));
             } else if (v.is_number_float() && json_parse_util_detail::TruncatesIntoInt64(v.get<double>()) &&
                        std::trunc(v.get<double>()) == v.get<double>()) {
@@ -85,8 +85,14 @@ void RegisterAutomationRunScriptCommand(CommandRegistry& reg, IAppAutomation& ap
             if (!ExtractIds(args, ids)) {
                 return CommandResult::Failure(ErrorCode::ValidationError, "'ids' must be a JSON array of ticket ids.");
             }
+            bool processAll = args.value("process_all", false);
+            if (processAll && ids.empty() && args.contains("ids") && !args["ids"].is_array()) {
+                // Null, {} or "": a Lua value that cannot be converted looks like this, a ticket object for one.
+                return CommandResult::Failure(ErrorCode::ValidationError, "'ids' names no ticket.",
+                                              "To run on every loaded ticket, pass process_all without ids.");
+            }
             // Named tickets win, as the parameter's help says: the engine itself would ignore them.
-            const bool processAll = ids.empty() && args.value("process_all", false);
+            processAll = processAll && ids.empty();
             app.RunAutoScript(script, ids, processAll);
             nlohmann::json out;
             out["queued"] = true;
