@@ -138,6 +138,7 @@ _UI_TEST_DRIVER_DEV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
     tests/support/JiraFakeTrackerFixture.cpp tests/support/JiraFakeTrackerFixture.h
     tests/support/FakeNetworkSwitch.h tests/support/FakeTrackerClient.h
+    tests/support/NamedViewFakeClient.h
     tests/support/CommandContractEntries.h tests/support/ConfigContractEntries.h
     tests/support/ContractSnapshot.h tests/support/RequestedDomainLog.h
     tests/support/ScriptedTrackerBackendFactory.h)

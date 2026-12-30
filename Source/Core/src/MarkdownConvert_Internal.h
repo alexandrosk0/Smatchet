@@ -1,7 +1,7 @@
 #ifndef SMATCHET_MARKDOWN_CONVERT_INTERNAL_H
 #define SMATCHET_MARKDOWN_CONVERT_INTERNAL_H
 
-// Implementation-detail header shared by the four MarkdownConvert TUs:
+// Implementation-detail header shared by the MarkdownConvert TUs:
 //   * MarkdownConvert.cpp     — public-API spine (parser setup + entry points)
 //   * MarkdownToAdf.cpp       — md4c -> ADF engine
 //   * MarkdownToHtml.cpp      — md4c -> HTML engine
@@ -558,7 +558,25 @@ int SpanOutsideImageDescription(MD_SPANTYPE type, void* detail, void* userdata) 
 void EmitAdfBlock(const json& node, AdfWalkState& s);
 /// Per-thread switch read by the mention emitter: true while an AdfToMarkdown call with emitMentionTokens runs.
 bool& EmitMentionTokensFlag();
-std::string HtmlToMarkdown(const std::string& html, bool* outFellBack);
+std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting);
+
+// Readers of server-sent ADF and HTML that never throw on an odd value (defined in AdfToMarkdown.cpp):
+std::string StringField(const json& obj, const char* key);
+const json& AttrsOf(const json& node);
+const json& ContentOf(const json& node);
+int IntAttr(const json& node, const char* key, int def);
+std::string DecodeHtmlEntities(const std::string& s);
+/// A web address that Markdown takes whole between the parentheses of a link.
+bool IsWholeWebAddress(const std::string& url);
+int HtmlNumberOr1(const std::string& value);
+
+// Formatting that Markdown cannot write (defined in MarkdownLostFormatting.cpp):
+/// Adds `name` to a list for the user, once. Ticket content names these, so the list is kept short.
+void AddLostFormatting(std::vector<std::string>& lost, const std::string& name);
+void CollectLostAdfFormatting(const json& adf, std::vector<std::string>& lost);
+/// Adds what one attribute of the HTML element `tag` sets.
+void CollectLostHtmlAttribute(const std::string& tag, const std::string& name, const std::string& rawValue,
+                              std::vector<std::string>& lost);
 
 } // namespace md_detail
 } // namespace MarkdownConvert

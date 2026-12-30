@@ -714,6 +714,93 @@ d["build"] = {"dateTime": "Aug 18 2026 16:22:48"}; del d["state"]'
     _fails "both builds report the commit 84799bf62ceaf92f65e086ded99738fe71b3c397" "COULD NOT BE DRIVEN"
 }
 
+@test "rule run-port: the ports a run picked are not part of a difference, in a value, a key or a row's identity" {
+    # Two runs of the same two builds must print the same lines, or an approved entry of one run matches nothing
+    # in the next: the ports are picked anew for each run. Both spellings: host:port, and libcurl's "port N".
+    _records
+    _edit new 'r["meta"]["ports"] = {"tracker": 56394, "endpoint": 56395, "cli": 56396}
+c = r["files"]["writes"]["json"]["smatchet_config.json"]
+c["token_site"] = "http://127.0.0.1:56394"
+c["sites"] = {"Jira|http://127.0.0.1:56394|": {"kindKeyed": True}}
+d = r["steps"][0]["answer"]["data"]
+d["warning"] = "Failed to connect to 127.0.0.1 port 56394 after 0 ms"
+d["endpoint"] = "http://127.0.0.1:56395/mcp, client on 127.0.0.1:56396"'
+    _compare
+    _fails "4 difference(s)" \
+        "files / writes / json / smatchet_config.json / token_site: <absent> -> http://127.0.0.1:<tracker port>" \
+        "files / writes / json / smatchet_config.json / sites: <absent> -> {\"Jira|http://127.0.0.1:<tracker port>|\":{\"kindKeyed\":true}}" \
+        "answers / reads / app.version#1 / data / warning: <absent> -> Failed to connect to 127.0.0.1 port <tracker port> after 0 ms" \
+        "data / endpoint: <absent> -> http://127.0.0.1:<endpoint port>/mcp, client on 127.0.0.1:<cli port>"
+    [[ "$output" != *"5639"* ]] || { echo "$output"; false; }
+    # The same values on both sides, each record with its own run's ports, are no difference at all.
+    _edit old 'r["meta"]["ports"] = {"tracker": 60946, "endpoint": 60947, "cli": 60948}
+c = r["files"]["writes"]["json"]["smatchet_config.json"]
+c["token_site"] = "http://127.0.0.1:60946"
+c["sites"] = {"Jira|http://127.0.0.1:60946|": {"kindKeyed": True}}
+d = r["steps"][0]["answer"]["data"]
+d["warning"] = "Failed to connect to 127.0.0.1 port 60946 after 0 ms"
+d["endpoint"] = "http://127.0.0.1:60947/mcp, client on 127.0.0.1:60948"'
+    _compare
+    _passes
+    # A row whose identity holds the port is the same row in both records.
+    _edit old 'r["database"]["writes"]["tables"]["tickets_v2"]["rows"][0]["backend_key"] = "Jira@127.0.0.1:60946"'
+    _edit new 'r["database"]["writes"]["tables"]["tickets_v2"]["rows"][0]["backend_key"] = "Jira@127.0.0.1:56394"'
+    _compare
+    _passes
+}
+
+@test "rule run-port: two rows that become one identity are both kept, and the run draws three different ports" {
+    "$PY" - "$RUN" <<'PY'
+import importlib.util, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(sys.argv[1]), "lib"))
+import differential
+context = differential.Context({"meta": {"window": [1000.0, 2000.0], "version": "9.9.9",
+                                         "ports": {"tracker": 56394}}, "steps": []})
+table = {"key": ["id"], "columns": ["id", "v"],
+         "rows": [{"id": "127.0.0.1:56394", "v": 1}, {"id": "127.0.0.1:<tracker port>", "v": 2}]}
+rows = differential._rows("some_table", table, context)
+assert sorted(rows) == ["127.0.0.1:<tracker port>", "127.0.0.1:<tracker port>#2"], rows
+assert sorted(row["v"] for row in rows.values()) == [1, 2], rows
+spec = importlib.util.spec_from_file_location("differential_run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+handed = iter([5, 5, 5, 7, 8, 9])
+assert run.distinct_ports(lambda: next(handed)) == {"tracker": 7, "endpoint": 8, "cli": 9}
+assert run.distinct_ports(lambda: 5, tries=3) is None
+PY
+}
+
+@test "rule run-port: a port that is not the run's own, another host and a record without ports stay as they are" {
+    _records
+    _edit old 'r["meta"]["ports"] = {"tracker": 60946, "endpoint": 60947, "cli": 60948}
+r["files"]["writes"]["json"]["smatchet_config.json"]["token_site"] = "http://127.0.0.1:60946"'
+    # The candidate stores the endpoint's port where the tracker's belongs, a port nobody picked, a longer
+    # number that only starts like its port, and another host with its port.
+    _edit new 'r["meta"]["ports"] = {"tracker": 56394, "endpoint": 56395, "cli": 56396}
+c = r["files"]["writes"]["json"]["smatchet_config.json"]
+c["token_site"] = "http://127.0.0.1:56395"; c["sink"] = "127.0.0.1:9"; c["long"] = "127.0.0.1:563940"
+c["proxy"] = "http://10.0.0.7:56394"; c["other"] = "1127.0.0.1:56394"'
+    _compare
+    _fails "5 difference(s)" "token_site: http://127.0.0.1:<tracker port> -> http://127.0.0.1:<endpoint port>" \
+        "sink: <absent> -> 127.0.0.1:9" "long: <absent> -> 127.0.0.1:563940" \
+        "proxy: <absent> -> http://10.0.0.7:56394" "other: <absent> -> 1127.0.0.1:56394"
+    # A record that names no ports (one made before this rule) has none replaced.
+    _records
+    _edit new 'r["files"]["writes"]["json"]["smatchet_config.json"]["token_site"] = "http://127.0.0.1:56394"'
+    _compare
+    _fails "token_site: <absent> -> http://127.0.0.1:56394"
+    # What meta.ports may hold is checked: a role nobody knows, a value that is no port, one port for two roles.
+    local bad
+    for bad in '{"tracker": 1, "other": 2}' '{"tracker": "56394"}' '{"tracker": 70000}' '{"tracker": true}' \
+        '{"tracker": 5, "cli": 5}' '[1, 2]'; do
+        _records
+        _edit new "import json; r['meta']['ports'] = json.loads('$bad')"
+        _compare
+        [ "$status" -eq 1 ] || { echo "$bad: status $status"; echo "$output"; false; }
+        [[ "$output" == *"meta.ports"* && "$output" != *"Traceback"* ]] || { echo "$bad"; echo "$output"; false; }
+    done
+}
+
 @test "rule run-identity-name: a process id, a clock time and an address in a name are not differences" {
     _records
     _edit old 'n = r["files"]["writes"]["names"]
@@ -1516,6 +1603,11 @@ for side in ("old", "new"):
         assert sorted(record[stream]) == sorted(sessions + ["cli"]), (stream, sorted(record[stream]))
     assert len(record["steps"]) >= 70 and len(record["images"]) == 2, (len(record["steps"]), record["images"])
     assert {step["session"] for step in record["steps"]} == set(sessions) | {"cli"}
+    # The ports the run picked, the same three for both builds: rule run-port replaces exactly these.
+    ports = record["meta"]["ports"]
+    assert sorted(ports) == ["cli", "endpoint", "tracker"] and len(set(ports.values())) == 3, ports
+    assert all(isinstance(port, int) and not isinstance(port, bool) for port in ports.values()), ports
+    assert ports == json.load(open(os.path.join(work, "old", "record.json")))["meta"]["ports"], ports
     # The Jira steps stand first, so a difference both trackers show is listed at the Jira session.
     order = list(dict.fromkeys(step["session"] for step in record["steps"]))
     assert order[0] == "setup" and order[-4:] == sessions[-4:], order

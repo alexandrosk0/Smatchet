@@ -25,17 +25,19 @@
 #include "FakeTrackerClient.h"
 #include "GridContextDepsAdapter.h"
 #include "LinearAccount.h"
-#include "LocalCacheManager.h"               // enqueue rows for another site directly
-#include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
-#include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
-#include "SmatchetGridUiSupport.h"           // ProcessGridFieldEdits — the real grid commit pipeline
-#include "IconsFontAwesome6.h"               // the header's icon-only "+ New Issue" button
-#include "SmatchetProjectPicker.h"           // StartAllProjectsFetch — the picker's "All projects" load
+#include "LocalCacheManager.h"       // enqueue rows for another site directly
+#include "LookupPayloadsPure.h"      // SerializeUsers — the saved roster payload
+#include "SmatchetCommentsModalUi.h" // OpenCommentsModal + GetCommentsModalSnapshotForTests
+#include "SmatchetGridUiSupport.h"   // ProcessGridFieldEdits — the real grid commit pipeline
+#include "IconsFontAwesome6.h"       // the header's icon-only "+ New Issue" button
+#include "SmatchetProjectPicker.h"   // StartAllProjectsFetch — the picker's "All projects" load
+#include "ToastHistoryTestHelpers.h"
 #include "SmatchetUiSession.h"               // g_ui, PendingFieldEdit
 #include "Tracker/TrackerGridFieldDisplay.h" // the watchers cell + window, driven with a test-owned state
 #include "Types/ConnectivityTypes.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Types/TransitionsTypes.h"
+#include "Ui/PendingActionSubmitAsync.h"      // WaitsForSettingsText
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
 #include "Ui/SmatchetUserInfoUi.h"
@@ -52,6 +54,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1492,6 +1495,37 @@ bool FindActiveTicket(AppController& app, const char* issueId, CachedTicket& out
 
 } // namespace
 
+// OfflineFirst/QuickCreate_QueuedSaysWhyItWaits: a Quick Create that was not sent is queued. The toast tells an
+// unreachable tracker from settings that were changed before it was sent.
+static void RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "QuickCreate_QueuedSaysWhyItWaits");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        const char* const reasons[] = {nullptr, smatchet::ui::WaitsForSettingsText(true, false),
+                                       smatchet::ui::WaitsForSettingsText(false, true)};
+        for (const char* const reason : reasons) {
+            const bool held = reason != nullptr;
+            SmatchetToastManager::Instance().ClearHistory();
+            IssueCreateResult queued;
+            queued.QueuedOfflineId = 7;
+            queued.HeldForAccount = reason == reasons[1];
+            queued.HeldForSite = reason == reasons[2];
+            std::promise<IssueCreateResult> done;
+            done.set_value(queued);
+            g_ui.quickCreateFuture = done.get_future();
+            g_ui.quickCreateInFlight = true;
+            IM_CHECK_NO_RET(YieldUntil(ctx, 60, []() { return !g_ui.quickCreateInFlight; }));
+            const char* const text =
+                held ? reason
+                     : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
+            const ToastHistoryEntry* const toast = toast_ui_test::FindToast(text);
+            IM_CHECK_NO_RET(toast != nullptr && toast->Type == (held ? ToastType::Warning : ToastType::Info));
+        }
+    };
+}
+
 // OfflineFirst/UpdateTicket_ShowsNowAndSavesInOrder: UpdateTicket patches the grid row at once and writes
 // the local cache on a worker (Pillar 2: no SQLite on the UI thread). Two quick updates of one ticket land
 // in call order, and the saved row applied to the grid after the last save keeps the latest row.
@@ -1933,6 +1967,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
     RegisterOfflineFirstQueueActionButtonStaysWithItsRow(engine);
     RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
+    RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);
     RegisterOfflineFirstPendingCueGridRowShowsPending(engine);

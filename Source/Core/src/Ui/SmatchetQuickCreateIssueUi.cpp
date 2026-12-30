@@ -27,6 +27,7 @@
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "Ui/NewIssueDraftPure.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
@@ -762,10 +763,13 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
     }
     if (r.QueuedOfflineId > 0) {
         // The tracker provably did not create it: the worker saved the draft it was sent, as it was at Create.
+        const char* const waits = smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite);
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.quick_create", "Quick create"),
-            SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
-            ToastType::Info);
+            waits != nullptr
+                ? waits
+                : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
+            waits != nullptr ? ToastType::Warning : ToastType::Info);
         FinishSentQuickCreate(app, d);
         return;
     }

@@ -226,7 +226,7 @@ class FakeMcpPlugin final : public IPlugin {
   public:
     explicit FakeMcpPlugin(int* stops) : stops_(stops) {}
     const char* Id() const override { return "mcp"; }
-    void OnStop() override { ++*stops_; }
+    void BeginStop() override { ++*stops_; } // OnStop follows on another thread
     bool NeedsRestart(const TrackerConfig&) const override { return true; }
 
   private:

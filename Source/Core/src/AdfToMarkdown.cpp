@@ -83,19 +83,6 @@ std::string FencedCodeMarkdown(const std::string& language, const std::string& c
     return out;
 }
 
-/// `cell` with every '|' escaped as "\|", in one pass.
-std::string EscapeTableCellPipes(const std::string& cell) {
-    std::string escaped;
-    escaped.reserve(cell.size() + 8);
-    for (const char ch : cell) {
-        if (ch == '|') {
-            escaped.push_back('\\');
-        }
-        escaped.push_back(ch);
-    }
-    return escaped;
-}
-
 /// Writes `rows` as a pipe table: a header separator after the first row, then a blank line. Short
 /// rows are padded to the widest one while the table stays within kMaxPaddedTableCells.
 void AppendPipeTableRows(std::ostringstream& out, const std::vector<std::vector<std::string>>& rows) {
@@ -104,13 +91,17 @@ void AppendPipeTableRows(std::ostringstream& out, const std::vector<std::vector<
                         [](size_t acc, const std::vector<std::string>& r) { return (std::max)(acc, r.size()); });
     const bool pad = widest == 0 || rows.size() <= kMaxPaddedTableCells / widest;
     bool firstRow = true;
+    std::string escaped;
     for (const auto& r : rows) {
         const size_t ncol = pad ? widest : r.size();
         out << '|';
         for (size_t i = 0; i < ncol; ++i) {
             out << ' ';
-            if (i < r.size())
-                out << EscapeTableCellPipes(r[i]);
+            if (i < r.size()) {
+                escaped.clear();
+                MarkdownTableCell::AppendEscapingPipes(escaped, r[i]);
+                out << escaped;
+            }
             out << " |";
         }
         out << '\n';
@@ -199,6 +190,17 @@ void CollectInlineMarks(const json& node, std::vector<const char*>& openWrap, st
     }
 }
 
+bool IsWholeWebAddress(const std::string& url) {
+    int open = 0; // Markdown takes an address with balanced parentheses
+    for (const char ch : url) {
+        open += ch == '(' ? 1 : (ch == ')' ? -1 : 0);
+        if (open < 0 || open > 8)
+            return false;
+    }
+    return open == 0 && (url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0) &&
+           url.find_first_of(" \t\r\n[]<>\\|") == std::string::npos;
+}
+
 // Inline Markdown output for one run of ADF inline nodes. Plain text is held until the next markup (or
 // Flush) and then escaped as one run: an entity reference split across adjacent text nodes, or across
 // marks that render as nothing (underline, text color), would otherwise re-form in the joined Markdown.
@@ -235,16 +237,7 @@ class InlineMdOut {
     /// itself; in a table cell it can touch a break tag, and then md4c does not see where it starts or ends. Only for a
     /// web address that is whole between brackets: a bare `mention:` or `javascript:` address is plain text, and must
     /// not become a link here.
-    bool NeedsFullLink(const std::string& url) const {
-        int open = 0; // Markdown takes an address with balanced parentheses
-        for (const char ch : url) {
-            open += ch == '(' ? 1 : (ch == ')' ? -1 : 0);
-            if (open < 0 || open > 8)
-                return false;
-        }
-        return open == 0 && tableCell && (url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0) &&
-               url.find_first_of(" \t\r\n[]<>\\|") == std::string::npos;
-    }
+    bool NeedsFullLink(const std::string& url) const { return tableCell && IsWholeWebAddress(url); }
     void Address(const std::string& url) {
         if (NeedsFullLink(url)) {
             EscapeTrailingBang();
@@ -306,8 +299,14 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     bool isCode = false;
     CollectInlineMarks(node, openWrap, closeWrap, href, isCode);
     if (isCode) {
-        // Inline code wins: drop other emphasis on this run. md4c decodes no entity inside code.
-        o.Markup() << "`" << text << "`";
+        // Inline code wins: drop other emphasis on this run (ADF allows only a link next to it). md4c decodes no
+        // entity inside code.
+        if (!IsWholeWebAddress(href)) {
+            o.Markup() << "`" << text << "`";
+        } else {
+            o.EscapeTrailingBang();
+            o.Markup() << "[`" << text << "`](" << href << ")";
+        }
         return;
     }
     // Autolink shortcut: when the visible text equals the link target, emit a bare URL
@@ -911,8 +910,9 @@ std::string LanguageOfHtmlClass(const std::string& classes) {
     return std::string();
 }
 
-// The `start` of an <ol>, or 1 when it is not a number Markdown can write (at most 9 digits).
-int HtmlListStart(const std::string& value) {
+// A positive number in an attribute (the `start` of an <ol>, a cell's span), or 1 when it is not one of at most 9
+// digits, which is what Markdown can write.
+int HtmlNumberOr1(const std::string& value) {
     if (value.empty() || value.size() > 9 || value.find_first_not_of("0123456789") != std::string::npos)
         return 1;
     return std::stoi(value);
@@ -986,11 +986,11 @@ void ApplyHtmlAttribute(const std::string& attrName, const std::string& attrValu
         outTok.language = LanguageOfHtmlClass(DecodeHtmlEntities(attrValue));
     }
     if (attrName == "start" && outTok.name == "ol") {
-        outTok.start = HtmlListStart(attrValue);
+        outTok.start = HtmlNumberOr1(attrValue);
     }
 }
 
-bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, bool& outFell) {
+bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, std::vector<std::string>& lost) {
     // pos points at '<'; returns true if a tag was consumed; advances pos past '>'.
     if (pos >= html.size() || html[pos] != '<')
         return false;
@@ -1016,7 +1016,6 @@ bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, bo
     }
     outTok.name = name;
 
-    // Parse attributes (only `href` matters for our subset).
     while (pos < html.size() && html[pos] != '>') {
         if (html[pos] == '/') {
             outTok.isSelfClosed = true;
@@ -1031,11 +1030,9 @@ bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, bo
         std::string attrValue;
         ParseOneHtmlAttribute(html, pos, attrName, attrValue);
         ApplyHtmlAttribute(attrName, attrValue, outTok);
-        // Other attributes outside our allowlist tip the fallback when the tag itself is allowlisted
-        // but the attribute changes meaning (e.g. `class` on <code> is fine; `onclick` on anything
-        // else is suspicious). Conservative default: don't trip on unknown attrs to keep Plane's
-        // realistic outputs working — only unknown TAGS trip the fallback.
-        (void)outFell;
+        // An attribute never trips the fallback, only an unknown tag does: Plane writes many that change nothing.
+        // One that sets formatting is reported instead.
+        CollectLostHtmlAttribute(outTok.name, attrName, attrValue, lost);
     }
     if (pos < html.size() && html[pos] == '>')
         ++pos;
@@ -1077,6 +1074,7 @@ struct HtmlMdCtx {
     std::string preLanguage;
     int tableNest = 0;
     bool fellBack = false;
+    std::vector<std::string> lostFormatting; ///< each kind once
     // Decoded text not yet written to the current sink. It is held until the next markup so a run split
     // by tags that emit nothing (span, u, unknown tags) is escaped as one: an entity reference split
     // across two chunks would otherwise re-form in the joined Markdown. Code and pre text stay verbatim,
@@ -1235,6 +1233,8 @@ void HtmlOpenTr(HtmlMdCtx& c, const HtmlTagToken&) {
 
 void HtmlOpenCell(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.flushText();
+    if (tok.name == "th" && c.tableRows.size() > 1)
+        AddLostFormatting(c.lostFormatting, "headerCells");
     c.cellAcc.clear();
     c.cellBreakEnd = 0;
     c.outPtrStack.push_back(&c.cellAcc);
@@ -1307,6 +1307,8 @@ void AppendHtmlInlineMark(HtmlMdCtx& c, const std::string& tag) {
 
 void HtmlOpenInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.stack.push_back({tok.name, 0, 0});
+    if (tok.name == "u")
+        AddLostFormatting(c.lostFormatting, "underline");
     AppendHtmlInlineMark(c, tok.name);
 }
 
@@ -1547,7 +1549,7 @@ std::string HtmlCollapseNewlines(const std::string& result) {
     return collapsed;
 }
 
-std::string HtmlToMarkdown(const std::string& html, bool* outFellBack) {
+std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting) {
     HtmlMdCtx c;
     const auto& allowed = HtmlAllowedTags();
     const auto& openHandlers = HtmlOpenHandlers();
@@ -1565,7 +1567,7 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack) {
 
         HtmlTagToken tok;
         const size_t before = pos;
-        if (!ParseHtmlTag(html, pos, tok, c.fellBack)) {
+        if (!ParseHtmlTag(html, pos, tok, c.lostFormatting)) {
             c.tail() += html[before];
             pos = before + 1;
             continue;
@@ -1626,6 +1628,8 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack) {
     c.flushBuffer(false);
     if (outFellBack)
         *outFellBack = c.fellBack;
+    if (outLostFormatting)
+        *outLostFormatting = std::move(c.lostFormatting);
     return HtmlCollapseNewlines(c.out.str());
 }
 

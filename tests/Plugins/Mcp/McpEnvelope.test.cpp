@@ -13,6 +13,7 @@
 using smatchet::mcp::pure::BuildRunLuaSummary;
 using smatchet::mcp::pure::BuildToolCallSummary;
 using smatchet::mcp::pure::ExtractJsonRpcErrorMessage;
+using smatchet::mcp::pure::SetLuaToolReply;
 using smatchet::mcp::pure::TruncateOneLine;
 
 TEST_CASE("Base64Encode handles empty, sub-3-byte tails, aligned, and binary inputs") {
@@ -57,11 +58,11 @@ TEST_CASE("TruncateOneLine respects cap and appends ellipsis on overflow") {
     CHECK(TruncateOneLine("abc", 3) == "abc");
     CHECK(TruncateOneLine("abc", 2) == "ab...");
 
-    // Multibyte: TruncateOneLine slices by bytes, not codepoints. Doc the actual behaviour.
-    // "héllo" in UTF-8 = h\xC3\xA9llo (6 bytes). Truncating to 2 bytes yields "h\xC3"
-    // — a partial codepoint. Test only the byte-length law.
+    // The cap counts bytes, and a cut never lands inside a character (#3058): "héllo" is h\xC3\xA9llo.
     const std::string utf8 = "h\xC3\xA9llo";
-    CHECK(TruncateOneLine(utf8, 2).size() == 2 + 3); // 2 raw bytes + "..."
+    CHECK(TruncateOneLine(utf8, 2) == "h...");
+    CHECK(TruncateOneLine(utf8, 3) == "h\xC3\xA9...");
+    CHECK_NOTHROW(nlohmann::json(TruncateOneLine(utf8, 2)).dump());
     CHECK(TruncateOneLine(utf8, 100) == utf8);
 }
 
@@ -171,4 +172,17 @@ TEST_CASE("ExtractJsonRpcErrorMessage prefers .message string, falls back to dum
     nlohmann::json numErr;
     numErr["error"] = 42;
     CHECK(ExtractJsonRpcErrorMessage(numErr, 10) == "42");
+}
+
+TEST_CASE("SetLuaToolReply reports a tool that returned an empty string as success (#3054)") {
+    nlohmann::json ran;
+    SetLuaToolReply(ran, "", "");
+    CHECK_FALSE(ran.contains("error"));
+    REQUIRE(ran.contains("result"));
+    CHECK(ran["result"]["content"][0]["text"] == "");
+
+    nlohmann::json failed;
+    SetLuaToolReply(failed, "", "tool not found: x");
+    CHECK_FALSE(failed.contains("result"));
+    CHECK(failed["error"]["message"] == "tool not found: x");
 }

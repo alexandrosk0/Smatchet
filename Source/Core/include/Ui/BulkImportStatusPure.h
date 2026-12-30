@@ -25,8 +25,11 @@ constexpr const char* kSubmittingStatus = "submitting...";
 constexpr const char* kQueuedOfflinePrefix = "queued offline #";
 constexpr const char* kUnknownOutcomePrefix = "outcome unknown: ";
 
-/// The status of a row saved to the offline queue as row `queueId`.
-inline std::string QueuedOfflineStatus(std::int64_t queueId) { return kQueuedOfflinePrefix + std::to_string(queueId); }
+/// The status of a row saved to the offline queue as row `queueId`. `why` says what it waits for when that is not the
+/// tracker's answer; null otherwise.
+inline std::string QueuedOfflineStatus(std::int64_t queueId, const char* why = nullptr) {
+    return kQueuedOfflinePrefix + std::to_string(queueId) + (why != nullptr ? std::string(". ") + why : std::string());
+}
 
 /// The status of a created or updated row. It names the fields and files that did not reach the issue, so a re-run is
 /// not trusted to fix them.

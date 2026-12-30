@@ -170,6 +170,13 @@ void ParseTargetStatus(const nlohmann::json& statusValue, std::string& outId, st
     }
 }
 
+// A lookup before the transition POST gave an answer that cannot be read: nothing was sent, so a queued move can wait.
+TrackerError UnreadableBeforeMove(const std::string& detail) {
+    TrackerError error = TrackerErrorParse(detail);
+    error.RequestNotSent = true;
+    return error;
+}
+
 // Emit a failure audit-trail record for a transition attempt, tagged with the
 // requested target status id + name.
 void AppendTransitionFailure(const std::string& issueId, const std::string& auditOp, const std::string& outError,
@@ -200,7 +207,7 @@ Result<bool, TrackerError> IsInTargetStatus(const std::string& issueUrl, const c
         status = &issue["fields"]["status"];
     }
     if (status == nullptr || !status->is_object()) {
-        return StatusResult::Err(TrackerErrorParse("The Tracker returned an unreadable issue status."));
+        return StatusResult::Err(UnreadableBeforeMove("The Tracker returned an unreadable issue status."));
     }
     std::string currentId;
     std::string currentName;
@@ -224,8 +231,8 @@ TrackerError SettleWithoutTransition(const std::string& issueId, const std::stri
                                                        {"target_status_name", targetStatusName}});
         return TrackerError::Ok();
     }
-    // A read that failed for a moment stays retryable: the move may well have landed.
-    const TrackerError error = !there && there.error().IsRetryable()
+    // A status that could not be read now says nothing about the move, which may have landed: a queued one asks again.
+    const TrackerError error = !there && there.error().CanRepeatQueuedWrite()
                                    ? there.error()
                                    : TrackerErrorInvalidRequest("No valid transition found for requested status.");
     LOG_WARN("JiraClient: %s issue=%s targetStatusId=%s targetStatusName=%s", error.Detail.c_str(), issueId.c_str(),
@@ -274,14 +281,14 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
         std::string parseErr;
         auto transitionsJson = smatchet::json_safe::ParseBounded(transitionsResp.text, parseErr);
         if (!parseErr.empty()) {
-            outError = "The Tracker returned an unreadable transitions response — try again.";
+            outError = "The Tracker returned an unreadable transitions response.";
             // nlohmann parse errors quote an excerpt of the input body — redact before log/audit.
             const std::string redactedParseErr = RedactHttpBodyForLog(parseErr);
             LOG_ERROR("JiraClient: transitions parse failed: %s", redactedParseErr.c_str());
             AppendTransitionFailure(issueId, auditOp, outError + " | parse: " + redactedParseErr, targetStatusId,
                                     targetStatusName);
             if (outClassified)
-                *outClassified = TrackerErrorParse(outError);
+                *outClassified = UnreadableBeforeMove(outError);
             return false;
         }
         if (!transitionsJson.contains("transitions") || !transitionsJson["transitions"].is_array()) {
@@ -290,18 +297,18 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
                       RedactHttpBodyForLog(transitionsResp.text).c_str());
             AppendTransitionFailure(issueId, auditOp, outError, targetStatusId, targetStatusName);
             if (outClassified)
-                *outClassified = TrackerErrorParse(outError);
+                *outClassified = UnreadableBeforeMove(outError);
             return false;
         }
         transitionId = FindTransitionIdInArray(transitionsJson["transitions"], targetStatusId, targetStatusName);
     } catch (const std::exception& ex) {
-        outError = "The Tracker returned an unreadable transitions response — try again.";
+        outError = "The Tracker returned an unreadable transitions response.";
         const std::string redactedWhat = RedactHttpBodyForLog(ex.what());
         LOG_ERROR("JiraClient: transitions parse failed: %s", redactedWhat.c_str());
         AppendTransitionFailure(issueId, auditOp, outError + " | parse: " + redactedWhat, targetStatusId,
                                 targetStatusName);
         if (outClassified)
-            *outClassified = TrackerErrorParse(outError);
+            *outClassified = UnreadableBeforeMove(outError);
         return false;
     }
 

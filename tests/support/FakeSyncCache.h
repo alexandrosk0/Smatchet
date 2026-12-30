@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -378,7 +379,13 @@ class FakeSyncCache : public ISyncCache {
         deadCreates_.erase(deadCreates_.begin() + idx);
         return true;
     }
-    bool DeleteDeadPendingCreate(std::int64_t deadId) override {
+    std::vector<std::int64_t> DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override {
+        std::vector<std::int64_t> removed;
+        std::copy_if(deadIds.begin(), deadIds.end(), std::back_inserter(removed),
+                     [this](std::int64_t deadId) { return DeleteDeadPendingCreate(deadId); });
+        return removed;
+    }
+    bool DeleteDeadPendingCreate(std::int64_t deadId) {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadCreates_.size(); ++i) {
             if (deadCreates_[i].DeadId == deadId) {
@@ -524,7 +531,13 @@ class FakeSyncCache : public ISyncCache {
         deadEdits_.erase(deadEdits_.begin() + idx);
         return true;
     }
-    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) override {
+    std::vector<std::int64_t> DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override {
+        std::vector<std::int64_t> removed;
+        std::copy_if(deadIds.begin(), deadIds.end(), std::back_inserter(removed),
+                     [this](std::int64_t deadId) { return DeleteDeadPendingFieldEdit(deadId); });
+        return removed;
+    }
+    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadEdits_.size(); ++i) {
             if (deadEdits_[i].DeadId == deadId) {

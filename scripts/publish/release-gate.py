@@ -34,6 +34,16 @@ Subcommands:
                 changing its prerelease flag and nothing else, after proving
                 it is the release that was published, old enough, and free
                 of open regression reports and lane findings.
+  escapes       Gate R9: list what is owed for defects that shipped in a
+                published release (the same reads and rule as `run`), and
+                change nothing.
+
+Gate R9 (every escape becomes a permanent test) is part of `run`: the commit is
+refused while an issue that reports a defect of a published version has no
+record under tests/release-escapes/, while a record is still open, or while a
+closed record's test is no longer in the tree and in a lane
+(scripts/publish/release-escapes.py). A manual run can waive the owed records
+with a written reason that names each issue.
 
 It fails closed. An API error, a response that is not the expected JSON, a
 workflow or event the manifest does not classify, or a check still pending at
@@ -52,6 +62,7 @@ tests/fixtures/release-gate/).
 import argparse
 import calendar
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -93,6 +104,10 @@ API_CALL_SECONDS = 120
 SOAK_TRACK = " [release soak]"
 # The shortest marker a soak entry may name: anything shorter would end ordinary run titles.
 SOAK_MARKER_MIN = 6
+# Gate R9. The sibling script that reads the ledger, and where each release left its fixture set
+# (a version that was withdrawn is no longer on the release list, and its users still have it).
+ESCAPES_SCRIPT = "release-escapes.py"
+FIXTURE_SETS = "tests/fixtures/releases"
 
 
 class GateError(Exception):
@@ -129,6 +144,7 @@ def load_manifest(path):
         raise GateError("%s: events both counted and ignored: %s" % (path, ", ".join(sorted(both))))
     _check_finding_issues(path, manifest.get("finding_issues"))
     _check_staged_exposure(path, manifest.get("staged_exposure"))
+    _check_release_escapes(path, manifest.get("release_escapes"))
     workflows = manifest.get("workflows")
     if not isinstance(workflows, dict):
         raise GateError("%s: \"workflows\" must be an object" % path)
@@ -198,6 +214,26 @@ def _check_staged_exposure(path, staged):
     if not isinstance(excluded, list) or not all(isinstance(label, str) and label.strip() for label in excluded):
         raise GateError("%s: \"staged_exposure.regression_issues.excluded_labels\" must be a list of label names "
                         "(it may be empty)" % path)
+
+
+CLOSE_REASONS = ("completed", "not_planned", "duplicate", "reopened")
+
+
+def _check_release_escapes(path, escapes):
+    """Gate R9: from when closed issues are read, and which ways of closing one say "this was not
+    a defect". Without the first a fixed and closed report would never be asked for its test."""
+    if not isinstance(escapes, dict):
+        raise GateError("%s: \"release_escapes\" must be an object (closed_since, uncounted_close_reasons)" % path)
+    since = escapes.get("closed_since")
+    if not isinstance(since, str):
+        raise GateError("%s: \"release_escapes.closed_since\" must be a timestamp like 2026-08-05T18:34:23Z; "
+                        "with none, an issue that was fixed and closed would never owe a record" % path)
+    _parse_time(since, "%s: \"release_escapes.closed_since\"" % path)
+    reasons = escapes.get("uncounted_close_reasons")
+    if not isinstance(reasons, list) or not all(isinstance(reason, str) and reason in CLOSE_REASONS for reason in reasons) \
+            or "completed" in reasons:
+        raise GateError("%s: \"release_escapes.uncounted_close_reasons\" must be a list of GitHub close reasons "
+                        "other than \"completed\" (%s)" % (path, ", ".join(CLOSE_REASONS)))
 
 
 def _check_soak_entry(path, name, entry):
@@ -280,7 +316,7 @@ def _require_known_status(item, what):
 
 def _blocker(kind, workflow, detail, fix, job=None, action=None, run_id=None, attempt=None, track=None):
     return {
-        "kind": kind,  # failed | pending | missing | unclassified | finding
+        "kind": kind,  # failed | pending | missing | unclassified | finding | escape
         "workflow": workflow,
         "job": job,
         "detail": detail,
@@ -305,11 +341,15 @@ def _dispatch_hint(workflow, entry, ref):
     return "run it against the commit: gh workflow run %s --ref %s%s" % (workflow, ref or "<tag>", inputs)
 
 
-def evaluate(manifest, snapshot, ref=None, waive_reason=""):
-    """Pure decision. Returns {"proven": bool, "blockers": [...], "passed": [...], "waived": [...]}.
+def evaluate(manifest, snapshot, ref=None, waive_reason="", ledger=None, waive_escapes=""):
+    """Pure decision. Returns {"proven": bool, "blockers": [...], "passed": [...], "waived": [...],
+    "waived_escapes": [...], "settled": [...]}.
 
     `waive_reason`: open issues filed by the lanes that it names as `#N` are listed under "waived" and do
-    not block. The others do."""
+    not block. The others do.
+    `ledger`: what read_ledger() returned for the tree under release (gate R9); None judges no
+    escape. `waive_escapes`: the written reason; owed records and reports it names as #N are
+    listed under "waived_escapes" and do not block. Neither reason stands in for the other."""
     sha = snapshot.get("sha")
     runs = snapshot.get("runs")
     jobs_by_run = snapshot.get("jobs")
@@ -417,7 +457,13 @@ def evaluate(manifest, snapshot, ref=None, waive_reason=""):
     for finding in findings:
         named = waive_reason and not _unnamed(waive_reason, [_finding_number(finding)])
         (waived if named else blockers).append(finding)
-    return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed, "waived": waived}
+    owed, waived_escapes = _judge_escapes(snapshot, ledger, waive_escapes) if ledger is not None else ([], [])
+    blockers.extend(owed)
+    settled = snapshot.get("escape_settled", [])
+    if not isinstance(settled, list) or not all(_is_issue_number(number) for number in settled):
+        raise GateError("snapshot \"escape_settled\" must be a list of issue numbers")
+    return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed, "waived": waived,
+            "waived_escapes": waived_escapes, "settled": sorted(settled)}
 
 
 def _is_proof_event(manifest, workflow, event):
@@ -627,8 +673,9 @@ def gh_json(path):
         raise GateError("`gh api %s` did not return JSON" % path)
 
 
-def gh_pages(path, list_key, cap=None):
+def gh_pages(path, list_key, cap=None, too_long=""):
     """All items of a paged list endpoint. `list_key` None means the body is the list.
+    `too_long` is added to the refusal when the list does not end within MAX_PAGES pages.
 
     `cap` is for an endpoint that stops at that many results without saying so (the runs
     listing): reaching it raises ListingCut. Every endpoint is also held to its total_count."""
@@ -647,7 +694,7 @@ def gh_pages(path, list_key, cap=None):
                 raise ListingCut("`gh api %s` returned %d results and there are more; the list is cut short, "
                                  "so it proves nothing" % (path, len(items)), items)
             return items
-    raise GateError("`gh api %s` did not end within %d pages" % (path, MAX_PAGES))
+    raise GateError("`gh api %s` did not end within %d pages%s" % (path, MAX_PAGES, too_long))
 
 
 def _run_count(path):
@@ -787,10 +834,303 @@ def start_lane(repo, ref, manifest, blocker):
     return done
 
 
+# --------------------------------------------------------------------------- R9: release escapes
+
+
+def _is_issue_number(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+_ESCAPES = []
+
+
+def _escapes_module():
+    """The sibling script that reads the ledger and proves its tests, loaded once. Its name has a
+    hyphen, so it is loaded by path; it never imports this script."""
+    if not _ESCAPES:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ESCAPES_SCRIPT)
+        try:
+            spec = importlib.util.spec_from_file_location("release_escapes", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except (OSError, ImportError, SyntaxError, AttributeError) as error:
+            raise GateError("cannot load %s: %s" % (path, error))
+        _ESCAPES.append(module)
+    return _ESCAPES[0]
+
+
+def read_ledger(tree):
+    """The ledger of the tree under release: {"records": [...], "problems": [...]}. A problem is a
+    record that cannot be read, or a closed record whose test is not proven in this tree."""
+    module = _escapes_module()
+    try:
+        records, problems = module.load_ledger(tree)
+        test_problems, _ = module.check_tests(tree, records)
+    except module.LedgerError as error:
+        raise GateError("the ledger of release escapes cannot be read: %s" % error)
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as error:
+        # A record in a shape the reader did not expect must end as "could not decide", in every
+        # mode, and not as a traceback.
+        raise GateError("the ledger of release escapes cannot be read: %s" % type(error).__name__)
+    return {"records": records, "problems": [_plain_cell(problem) for problem in problems + test_problems],
+            "describe": module.describe, "directory": module.LEDGER_DIR}
+
+
+def _plain_cell(text, limit=600):
+    """A sentence about a record for one cell of the report's table. It can quote a test's name or
+    a key, which the record's author chose: control characters go, and so does what would end the
+    cell, start markup or make a link."""
+    text = "".join(char for char in str(text) if not unicodedata.category(char).startswith("C"))
+    for old, new in (("|", "/"), ("<", "("), (">", ")"), ("](", "] ("), ("![", "! ["), ("://", ": //"), ("www.", "www ."), ("@", " @ ")):
+        text = text.replace(old, new)
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def _released_versions(repo, tree, ref):
+    """Every version users may have: the public releases, and the versions that left a fixture
+    set in the tree (a release that was withdrawn is on no list any more). The tag under release
+    is left out: it is not public yet, and a re-run after it is must not judge it."""
+    versions = set()
+    for release in _list_releases(repo):
+        if not isinstance(release, dict):
+            raise GateError("the release list holds an entry that is not an object")
+        if not isinstance(release.get("draft"), bool):
+            raise GateError("the release list holds an entry that does not say whether it is a draft")
+        version = _version_of(release.get("tag_name"))
+        if release["draft"] is False and version is not None:
+            versions.add(version)
+    sets = os.path.join(tree, FIXTURE_SETS)
+    if os.path.isdir(sets):
+        try:
+            names = os.listdir(sets)
+        except OSError as error:
+            raise GateError("cannot list %s: %s" % (FIXTURE_SETS, error))
+        versions.update(_version_of(name) for name in names if _version_of(name) is not None)
+    versions.discard(_version_of(ref))
+    return [".".join(str(part) for part in version) for version in sorted(versions)]
+
+
+def _named_versions(issue, rule, patterns):
+    """The versions an issue counts against, by R8's rule: [] for a pull request, for an issue
+    with an excluded label, and for one that names none of them in the fields the rule reads."""
+    if not isinstance(issue, dict) or not _is_issue_number(issue.get("number")):
+        raise GateError("the issues list holds an entry without a number")
+    if "pull_request" in issue:
+        return []
+    labels = issue.get("labels")
+    if not isinstance(labels, list):
+        raise GateError("issue #%d has no label list" % issue["number"])
+    names = set(label.get("name") if isinstance(label, dict) else label for label in labels)
+    if names & set(rule["excluded_labels"]):
+        return []
+    texts = [issue.get(field) for field in rule["version_in"]]
+    return [version for version, pattern in patterns
+            if any(isinstance(text, str) and pattern.search(text) for text in texts)]
+
+
+# An issue's address as GitHub gives it; anything else is not printed.
+ISSUE_URL = re.compile(r"^https://[A-Za-z0-9.-]{1,100}/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/issues/[0-9]{1,10}\Z")
+# The closed listing holds pull requests too and grows with every merge.
+ESCAPES_TOO_LONG = (": more issues and pull requests were closed since release_escapes.closed_since than the gate "
+                    "reads. Move that date forward in release-gate.json, to a day before which every closed issue "
+                    "that names a published version has its record (scripts/publish/SIGNING.md, \"Release escapes\")")
+ESCAPES_TOO_MANY_OPEN = (": more issues and pull requests are open than the gate reads. Close or merge what is "
+                         "settled (scripts/publish/SIGNING.md, \"Release escapes\")")
+# Rows of owed escapes in one report. A summary beyond GitHub's size limit is dropped whole.
+MAX_ESCAPE_ROWS = 100
+
+
+def collect_escapes(manifest, repo, tree, ref):
+    """What the escape decision needs from GitHub, as part of the snapshot: the issues that report
+    a defect of a released version. Open ones, and ones closed as fixed since `closed_since`: a
+    report is usually closed by the pull request that fixes it, days after it was filed, and it
+    owes its test all the same. Bodies are matched and not kept."""
+    rule = manifest["staged_exposure"]["regression_issues"]
+    settings = manifest["release_escapes"]
+    since = _parse_time(settings["closed_since"], "release_escapes.closed_since")
+    versions = _released_versions(repo, tree, ref)
+    patterns = [(version, _version_pattern(version)) for version in versions]
+    reports = {}
+    settled = set()
+    finder = manifest["finding_issues"]
+    prefixes = tuple(finder["title_prefixes"])
+    # Open, closed, open again: an issue that is closed or reopened between two reads would be
+    # in neither list of a single pass. What a later read says about an issue wins.
+    open_path = "repos/%s/issues?state=open" % repo
+    listings = (("open", open_path, ESCAPES_TOO_MANY_OPEN),
+                ("closed", "repos/%s/issues?state=closed&since=%s" % (repo, settings["closed_since"]), ESCAPES_TOO_LONG),
+                ("open", open_path, ESCAPES_TOO_MANY_OPEN))
+    for state, path, too_long in listings:
+        for issue in gh_pages(path, None, too_long=too_long):
+            named = _named_versions(issue, rule, patterns)
+            if issue.get("state") != state:
+                raise GateError("issue #%d is in the list of %s issues and says it is %r"
+                                % (issue["number"], state, issue.get("state")))
+            title = issue.get("title")
+            user = issue.get("user")
+            if isinstance(user, dict) and user.get("login") == finder["author"] \
+                    and isinstance(title, str) and title.startswith(prefixes):
+                # A scheduled lane's finding on the default branch is gate R7's while it is open.
+                # Its text is a log, and a version in a log is not a report against that version.
+                continue
+            if not named:
+                continue
+            number = issue["number"]
+            reports.pop(number, None)
+            settled.discard(number)
+            if state == "closed":
+                closed_at = issue.get("closed_at")
+                if isinstance(closed_at, str) and _parse_time(closed_at, "issue #%d's closed_at" % number) < since:
+                    continue
+                if issue.get("state_reason") in settings["uncounted_close_reasons"]:
+                    settled.add(number)
+                    continue
+            url = issue.get("html_url")
+            reports[number] = {"number": number, "title": title if isinstance(title, str) else "",
+                               "state": state, "versions": named,
+                               "html_url": url if isinstance(url, str) and ISSUE_URL.match(url) else None}
+    return {"published_versions": versions, "escape_reports": [reports[number] for number in sorted(reports)],
+            "escape_settled": sorted(settled - set(reports))}
+
+
+ESCAPE_HOWTO = "scripts/publish/SIGNING.md, \"Release escapes\""
+
+
+def _waiver_names(waiver, owed_names):
+    """The owed items a waiver's reason does not name: an issue as `#N`, a private record by its
+    file name without `.json`. A waiver covers what its author saw."""
+    missing = []
+    for name in owed_names:
+        if isinstance(name, int):
+            if _unnamed(waiver, [name]):
+                missing.append("#%d" % name)
+        elif not re.search(r"(?<![A-Za-z0-9-])%s(?![0-9])" % re.escape(name), waiver):
+            missing.append(name)
+    return missing
+
+
+def _judge_escapes(snapshot, ledger, waiver, rows=MAX_ESCAPE_ROWS):
+    """(blockers, waived) of kind `escape`.
+
+    Owed, and covered by a waiver that names each one: a report that has no record, a record that
+    is still open, and an issue that is open again while its record is closed. Not covered by the
+    waiver for escapes: a record that cannot be read and a closed record whose test is not proven
+    in this tree; those are defects of the tree. (The override of the whole commit proof,
+    allow_unproven_commit, records all of them and refuses none.)"""
+    # `run` always sets the list. A snapshot without it (one saved before this gate, judged again
+    # with `evaluate`) holds no report to judge; the ledger is still judged.
+    reports = snapshot.get("escape_reports", [])
+    if not isinstance(reports, list):
+        raise GateError("snapshot \"escape_reports\" must be a list")
+    directory = ledger["directory"]
+    blockers = [_blocker("escape", "release escapes", problem,
+                         "fix the record or put the test back (%s); allow_owed_escapes does not cover this"
+                         % ESCAPE_HOWTO)
+                for problem in ledger["problems"]]
+    by_issue = {record["issue"]: record for record in ledger["records"] if not record["private"]}
+    owed = []  # (sort key, name for the waiver, blocker)
+    for record in ledger["records"]:
+        if record["state"] != "open":
+            continue
+        if record["private"]:
+            # Nothing of a private record but its file name and reference is printed.
+            owed.append(((1, 0, record["id"]), record["id"], _blocker(
+                "escape", "record %s" % record["id"],
+                "the private record %s/%s (%s) is open: its test is owed" % (directory, record["file"], record["reference"]),
+                "when the test is in place, the person who vouches for it sets the record to closed with their "
+                "login and the date (%s)" % ESCAPE_HOWTO)))
+            continue
+        item = _blocker("escape", "issue #%d" % record["issue"],
+                        "the record %s/%s is open: the test that fails on this defect is owed"
+                        % (directory, record["file"]),
+                        "add the test, name it in the record and set the record to closed (%s)" % ESCAPE_HOWTO)
+        item["title"] = record["reason"]
+        owed.append(((0, record["issue"], ""), record["issue"], item))
+    for report in reports:
+        if not isinstance(report, dict) or not _is_issue_number(report.get("number")) \
+                or not isinstance(report.get("versions"), list):
+            raise GateError("snapshot holds an escape report without a number or its versions")
+        number = report["number"]
+        url = report.get("html_url") or "no url"
+        named = ", ".join(str(version) for version in report["versions"])
+        record = by_issue.get(number)
+        if record is not None:
+            if record["state"] != "closed" or report.get("state") != "open":
+                continue
+            # Reported again in the same issue: the test the record names did not hold, or the
+            # issue was reopened for another reason, which a person can tell and this script cannot.
+            item = _blocker("escape", "issue #%d" % number,
+                            "is open again and names the released version %s, while its record %s/%s is closed (%s)"
+                            % (named, directory, record["file"], url),
+                            "if the defect is back, set the record to open; if the issue is open for another "
+                            "reason, close it or take the version out of its text (%s)" % ESCAPE_HOWTO)
+        else:
+            how = "open" if report.get("state") == "open" else "closed as completed"
+            item = _blocker("escape", "issue #%d" % number,
+                            "names the released version %s, is %s, and has no record %s/%d.json (%s)"
+                            % (named, how, directory, number, url),
+                            "add the record: what escaped, the gate that should have caught it, and the test "
+                            "that fails on it now, or state open with what is missing (%s). If it is a "
+                            "vulnerability, write nothing about it there: SECURITY.md first" % ESCAPE_HOWTO)
+        item["title"] = report.get("title") or ""
+        owed.append(((0, number, ""), number, item))
+    owed.sort(key=lambda entry: entry[0])
+    if not owed:
+        return blockers, []
+    missing = _waiver_names(waiver, [name for _, name, _ in owed]) if waiver else None
+    if waiver and not missing:
+        return blockers, [item for _, _, item in owed]
+    for _, _, item in owed[:rows]:
+        item["fix"] += ". To release with it owed, start the release by hand with the allow_owed_escapes input " \
+                       "set to a reason that names it (an issue as #N)"
+        blockers.append(item)
+    if len(owed) > rows:
+        blockers.append(_blocker(
+            "escape", "release escapes",
+            "%d more are owed and not listed here" % (len(owed) - rows),
+            "settle them in bulk first: a request or a question by its label, a report that is not one by "
+            "closing it as not planned (%s). `release-gate.py escapes` lists them all" % ESCAPE_HOWTO))
+    if waiver:
+        blockers.append(_blocker(
+            "escape", "release escapes",
+            "allow_owed_escapes does not name every owed issue: %s%s missing"
+            % (", ".join(missing[:40]), " and %d more are" % (len(missing) - 40) if len(missing) > 40
+               else (" is" if len(missing) == 1 else " are")),
+            "name each owed issue as #N in the reason, so the waiver covers what its author saw"))
+    return blockers, []
+
+
+def _escape_lines(result, ledger):
+    """The part of the report about release escapes: titles and reasons (text from outside, shown
+    inert and never at the start of a line), what was waived, and the records a person decided."""
+    lines = []
+    titled = [blocker for blocker in result["blockers"] + result.get("waived_escapes", []) if blocker.get("title")]
+    if titled:
+        lines.append("Release escapes, by issue:")
+        lines.append("")
+        lines.extend("- %s: %s" % (blocker["workflow"], _inert_title(blocker["title"], 160)) for blocker in titled)
+        lines.append("")
+    if result.get("settled"):
+        lines.append("Closed as not planned or as a duplicate, so not counted (%d): %s. Closing a real defect that "
+                     "way hides it from this gate; read them."
+                     % (len(result["settled"]), ", ".join("#%d" % number for number in result["settled"][:60])))
+        lines.append("")
+    if ledger is not None:
+        decided = [record for record in ledger["records"]
+                   if record["private"] or record["state"] in ("no-test-possible", "not-an-escape")
+                   or record.get("root_cause") == "not established"]
+        if decided:
+            lines.append("Records without a proven test or an established cause (%d):" % len(decided))
+            lines.append("")
+            lines.extend("- %s" % _inert_title(ledger["describe"](record), 300) for record in decided)
+            lines.append("")
+    return lines
+
+
 # --------------------------------------------------------------------------- report
 
 
-def render_report(result, mode, tag, note=None):
+def render_report(result, mode, tag, note=None, ledger=None):
     lines = []
     sha = result.get("sha", "?")
     headline = "proven" if result["proven"] else "NOT proven"
@@ -815,6 +1155,13 @@ def render_report(result, mode, tag, note=None):
         for blocker in result["waived"]:
             lines.append("- %s: %s" % (blocker["workflow"], blocker["detail"]))
         lines.append("")
+    if result.get("waived_escapes"):
+        lines.append("Release escapes that were waived and did not block:")
+        lines.append("")
+        for blocker in result["waived_escapes"]:
+            lines.append("- %s: %s" % (blocker["workflow"], blocker["detail"]))
+        lines.append("")
+    lines.extend(_escape_lines(result, ledger))
     for item in result["passed"]:
         if item.get("earlier_failed_soaks"):
             lines.append("**Note:** an earlier release soak of %s failed on this commit (run %s) and a newer "
@@ -853,11 +1200,12 @@ def cmd_evaluate(options):
             snapshot = json.load(handle)
     except (OSError, ValueError) as error:
         raise GateError("cannot read the snapshot %s: %s" % (options.snapshot, error))
-    result = evaluate(manifest, snapshot, options.ref)
+    ledger = read_ledger(options.tree)
+    result = evaluate(manifest, snapshot, options.ref, ledger=ledger)
     if options.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print(render_report(result, "evaluate", options.ref))
+        emit(render_report(result, "evaluate", options.ref, ledger=ledger), None)
     return EXIT_PROVEN if result["proven"] else EXIT_REFUSED
 
 
@@ -870,35 +1218,49 @@ def cmd_run(options):
     deadline = time.time() + options.wait_minutes * 60.0
     started = {}  # (track, action, run id of a re-run) -> {"until": ts, "run_id": int|None, "attempt": int|None, "newest": int}
     waiver = _findings_waiver_note(options)
+    # Gate R9. The ledger is the tagged tree's; the issues are read once here, before any lane is
+    # started, and once more before a commit that was waited for is called proven: an escape
+    # reported during the hours of waiting must not be missed, and reading every issue of the
+    # repository at each look would be thousands of requests.
+    ledger = read_ledger(options.tree)
+    escapes = collect_escapes(manifest, options.repo, options.tree, options.ref)
+    waited = False
     while True:
         snapshot = collect(manifest, options.repo, options.sha)
+        snapshot.update(escapes)
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings)
+        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings, ledger=ledger,
+                          waive_escapes=options.allow_owed_escapes)
+        if result["proven"] and waited:
+            waited = False
+            escapes = collect_escapes(manifest, options.repo, options.tree, options.ref)
+            continue
+        notes = [text for text, used in ((waiver, result["waived"]), (_escapes_waiver_note(options), result["waived_escapes"]))
+                 if text is not None and used]
         if result["proven"]:
-            emit(render_report(result, options.mode, options.ref, waiver if result["waived"] else None),
+            emit(render_report(result, options.mode, options.ref, "\n\n".join(notes) or None, ledger),
                  options.summary_file)
             return EXIT_PROVEN
-        note = "Refused. Nothing was built, signed or published."
-        if waiver is not None and result["waived"]:
-            note += "\n\n" + waiver
-        # A failed or unclassified check, or an open finding, cannot be waited out: refuse before
-        # starting anything.
-        if any(blocker["kind"] in ("failed", "unclassified", "finding") for blocker in result["blockers"]):
-            emit(render_report(result, options.mode, options.ref, note), options.summary_file)
+        note = "\n\n".join(["Refused. Nothing was built, signed or published."] + notes)
+        # A failed or unclassified check, an open finding or an owed escape cannot be waited out:
+        # refuse before starting anything.
+        if any(blocker["kind"] in ("failed", "unclassified", "finding", "escape") for blocker in result["blockers"]):
+            emit(render_report(result, options.mode, options.ref, note, ledger), options.summary_file)
             return EXIT_REFUSED
         newest = _newest_run_ids(manifest, snapshot)
         states = [_progress(blocker, started, newest, grace, options, manifest) for blocker in result["blockers"]]
         # "final": a lane that was started and never appeared, or ran and left the same gap.
         # Waiting for the other lanes would not change the answer.
         if "final" in states or "wait" not in states:
-            emit(render_report(result, options.mode, options.ref, note), options.summary_file)
+            emit(render_report(result, options.mode, options.ref, note, ledger), options.summary_file)
             return EXIT_REFUSED
         if time.time() >= deadline:
             note = ("Refused: still waiting after %d minutes. Run the workflow again once the lanes "
                     "above have finished; lanes that passed are not run twice." % options.wait_minutes)
-            emit(render_report(result, options.mode, options.ref, note), options.summary_file)
+            emit(render_report(result, options.mode, options.ref, note, ledger), options.summary_file)
             return EXIT_REFUSED
         print("release-gate: %d check(s) not finished; next look in %ds" % (len(result["blockers"]), int(poll)), flush=True)
+        waited = True
         time.sleep(poll)
 
 
@@ -920,6 +1282,13 @@ def _findings_waiver_note(options):
         return None
     return ("**Open findings WAIVED by `allow_open_findings`** (requested by %s). Reason given: `%s`"
             % (options.actor or "an unnamed actor", options.allow_open_findings))
+
+
+def _escapes_waiver_note(options):
+    """The summary text for waived release escapes, or None when no reason was given."""
+    if not options.allow_owed_escapes:
+        return None
+    return _waiver_line("allow_owed_escapes", options.allow_owed_escapes, options.actor, "Owed release escapes")
 
 
 def _newest_run_ids(manifest, snapshot):
@@ -988,13 +1357,18 @@ def _run_once_without_refusing(options, manifest):
     else:
         heading = "Report only: this run does not publish, so the gate is not enforced."
     try:
+        ledger = read_ledger(options.tree)
         snapshot = collect(manifest, options.repo, options.sha)
+        snapshot.update(collect_escapes(manifest, options.repo, options.tree, options.ref))
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings)
+        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings,
+                          ledger=ledger, waive_escapes=options.allow_owed_escapes)
     except GateError as error:
         emit("## Release gate R1: could not decide\n\n%s\n\n%s\n" % (heading, error), options.summary_file)
         return EXIT_PROVEN
-    emit(render_report(result, options.mode, options.ref, heading), options.summary_file)
+    if result["waived_escapes"]:
+        heading += "\n\n" + _escapes_waiver_note(options)
+    emit(render_report(result, options.mode, options.ref, heading, ledger), options.summary_file)
     return EXIT_PROVEN
 
 
@@ -1327,22 +1701,14 @@ def _regression_issues(manifest, repo, version, published):
     open issues created since the release became public that do not count: a report that names no
     version is not found by the rule, so the person promoting is shown those."""
     rule = manifest["staged_exposure"]["regression_issues"]
-    excluded = set(rule["excluded_labels"])
-    pattern = _version_pattern(version)
+    patterns = [(version, _version_pattern(version))]
     counted = []
     since = []
     for issue in gh_pages("repos/%s/issues?state=open" % repo, None):
-        if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
-            raise GateError("the issues list holds an entry without a number")
-        if "pull_request" in issue:
-            continue
-        labels = issue.get("labels")
-        if not isinstance(labels, list):
-            raise GateError("issue #%d has no label list" % issue["number"])
-        names = set(label.get("name") if isinstance(label, dict) else label for label in labels)
-        texts = [issue.get(field) for field in rule["version_in"]]
-        if not names & excluded and any(isinstance(text, str) and pattern.search(text) for text in texts):
+        if _named_versions(issue, rule, patterns):
             counted.append(issue)
+        elif "pull_request" in issue:
+            continue
         elif isinstance(issue.get("created_at"), str) \
                 and _parse_time(issue["created_at"], "issue #%d's created_at" % issue["number"]) >= published:
             since.append(issue)
@@ -1560,9 +1926,31 @@ def cmd_promote(options):
                   "uploaded." % (tag, options.actor or "an unnamed actor"))
 
 
+def cmd_escapes(options):
+    """Gate R9, read only: what `run` would refuse for, without a commit. For a person or an agent
+    who wants to know what is owed before a release is started."""
+    manifest = load_manifest(options.manifest)
+    ledger = read_ledger(options.tree)
+    snapshot = collect_escapes(manifest, options.repo, options.tree, options.tag)
+    blockers, _ = _judge_escapes(snapshot, ledger, "", rows=MAX_PAGES * PAGE_SIZE)
+    result = {"blockers": blockers, "settled": snapshot["escape_settled"]}
+    lines = ["## Release escapes: %s" % ("%d owed" % len(blockers) if blockers else "nothing owed"), "",
+             "Released versions read: %s." % (", ".join(snapshot["published_versions"]) or "none"), ""]
+    for blocker in blockers:
+        lines.append("- %s: %s. What to do: %s" % (blocker["workflow"], blocker["detail"], blocker["fix"]))
+    if blockers:
+        lines.append("")
+    lines.extend(_escape_lines(result, ledger))
+    emit("\n".join(lines), options.summary_file)
+    return EXIT_REFUSED if blockers else EXIT_PROVEN
+
+
 def build_parser():
     here = os.path.dirname(os.path.abspath(__file__))
     default_manifest = os.path.join(here, "release-gate.json")
+    default_tree = os.path.dirname(os.path.dirname(here))
+    tree_help = ("the checked-out tree whose ledger of release escapes (tests/release-escapes) and tests "
+                 "are read; the default is the tree this script is in")
     parser = argparse.ArgumentParser(description="Release gate R1: release only a proven commit.")
     commands = parser.add_subparsers(dest="command")
     commands.required = True
@@ -1572,6 +1960,7 @@ def build_parser():
     evaluate_parser.add_argument("--manifest", default=default_manifest)
     evaluate_parser.add_argument("--ref", default=None, help="tag or branch named in the suggested commands")
     evaluate_parser.add_argument("--json", action="store_true")
+    evaluate_parser.add_argument("--tree", default=default_tree, help=tree_help)
     evaluate_parser.set_defaults(handler=cmd_evaluate)
 
     run_parser = commands.add_parser("run", help="read the commit's checks from GitHub and decide")
@@ -1589,6 +1978,11 @@ def build_parser():
                             help="waive the open-findings check only (gate R7): a sentence saying why an issue "
                                  "a scheduled lane filed may stay open for this release, naming each such issue as #N. "
                                  "An issue it does not name still refuses. Empty keeps the check")
+    run_parser.add_argument("--allow-owed-escapes", default="", metavar="REASON",
+                            help="waive the owed release escapes (gate R9): a sentence that names each owed "
+                                 "issue as #N and says why the release goes out without its test. Empty keeps "
+                                 "the check")
+    run_parser.add_argument("--tree", default=default_tree, help=tree_help)
     run_parser.add_argument("--snapshot-out", default=None, help="write what was read from GitHub to this file")
     run_parser.set_defaults(handler=cmd_run)
 
@@ -1625,6 +2019,15 @@ def build_parser():
     promote_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     promote_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
     promote_parser.set_defaults(handler=cmd_promote)
+
+    escapes_parser = commands.add_parser("escapes", help="R9: list what is owed for defects of published releases")
+    escapes_parser.add_argument("--repo", required=True, help="owner/name")
+    escapes_parser.add_argument("--tag", default=None,
+                                help="a tag about to be released, vMAJOR.MINOR.PATCH: its own version is not judged")
+    escapes_parser.add_argument("--manifest", default=default_manifest)
+    escapes_parser.add_argument("--tree", default=default_tree, help=tree_help)
+    escapes_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
+    escapes_parser.set_defaults(handler=cmd_escapes)
     return parser
 
 
@@ -1697,6 +2100,18 @@ def main(argv):
                              % OVERRIDE_REASON_MIN)
             if len(options.allow_open_findings) > OVERRIDE_REASON_MAX:
                 parser.error("--allow-open-findings must be at most %d characters" % OVERRIDE_REASON_MAX)
+        # Gate R9: the same rule. That the reason names every owed issue is checked when they are known.
+        options.allow_owed_escapes = _clean_reason(options.allow_owed_escapes)
+        problem = _reason_problem(options.allow_owed_escapes, "--allow-owed-escapes",
+                                  "why the release goes out while the test for a shipped defect is owed, naming "
+                                  "each owed issue as #N") if options.allow_owed_escapes else None
+        if problem:
+            parser.error(problem)
+    if options.command == "escapes":
+        if options.repo.count("/") != 1:
+            parser.error("--repo must be owner/name")
+        if options.tag is not None and not TAG_PATTERN.match(options.tag):
+            parser.error("--tag must look like v1.2.3")
     if options.command in ("exposure", "promote"):
         _check_r8_options(parser, options)
     try:

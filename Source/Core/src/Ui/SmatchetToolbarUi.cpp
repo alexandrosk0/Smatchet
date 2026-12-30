@@ -218,15 +218,15 @@ struct WriteCounts {
     int Skipped = 0;
 };
 
-// The rows or fields a command that returned Ok did not write: totals (ticket.set_field_bulk), or one entry per field
-// under "results" (ticket.set_fields).
+// The rows or fields a command that returned Ok did not write: its totals, or without totals one entry per field under
+// "results".
 WriteCounts CountUnwritten(const nlohmann::json& data) {
     WriteCounts counts;
     counts.Failed = ResultCount(data, "failed");
     counts.Queued = ResultCount(data, "queued");
     counts.Skipped = ResultCount(data, "skipped");
     const auto results = data.find("results");
-    if (results != data.end() && results->is_object()) {
+    if (data.find("failed") == data.end() && results != data.end() && results->is_object()) {
         for (const nlohmann::json& entry : *results) {
             if (!entry.is_object()) {
                 continue;

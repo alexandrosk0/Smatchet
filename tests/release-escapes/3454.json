@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "issue": 3454,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "not-an-escape",
+  "what_escaped": "After a rollback to an older build, that build could send again the queued creates a newer build had already delivered, leaving duplicates on the tracker. The Issue names 0.6.9 and 0.7.0 as the older builds of that scenario.",
+  "root_cause": "not established",
+  "gate": "R3",
+  "gate_existed": false,
+  "fixed_by": [
+    3487
+  ],
+  "reason": "Not a fault of a published version: the defect needs a build that moves the cache to a new place, which no published version does. Fixed before a release by #3487 (tests: LocalCacheRollback.test.cpp, and a case of release_upgrade_matrix.bats).",
+  "owner": "alexandrosk0",
+  "decided": "2026-12-30"
+}

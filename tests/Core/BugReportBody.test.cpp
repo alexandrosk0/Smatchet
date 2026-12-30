@@ -170,6 +170,45 @@ TEST_CASE("ResolveBugReportTarget — explicit assets repo parsed") {
     CHECK(t.AssetsRepo == "blobs");
 }
 
+TEST_CASE("ResolveBugReportTarget — the token never goes to the tracker's own server by itself (#3452)") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.BugReportGitHubPat = "bug-report-token";
+
+    SUBCASE("a tracker on another server: the address has to be set") {
+        for (const char* url : {"https://ghe.corp.example/api/v3", "https://api.github.com@evil.example/api/v3",
+                                "https://api.github.com:x@evil.example", "https://api.github.com\\.evil.example",
+                                "http://api.github.com", "https://api.github.com.evil.example"}) {
+            CAPTURE(url);
+            cfg.GitHubBaseUrl = url;
+            const ResolvedBugTarget t = ResolveBugReportTarget(cfg, "");
+            CHECK_FALSE(t.Ok);
+            CHECK(t.BaseUrl.empty());
+            CHECK(t.Error.find("bugreport_github_base_url") != std::string::npos);
+            CHECK(t.Error.find("evil") == std::string::npos);
+        }
+    }
+    SUBCASE("a tracker on github.com") {
+        for (const char* url : {"", "  ", "https://api.github.com", " https://API.github.com/ "}) {
+            CAPTURE(url);
+            cfg.GitHubBaseUrl = url;
+            const ResolvedBugTarget t = ResolveBugReportTarget(cfg, "");
+            CHECK(t.Ok);
+            CHECK(t.BaseUrl == "https://api.github.com");
+        }
+    }
+    SUBCASE("the address that was set is used, whatever the tracker is") {
+        cfg.GitHubBaseUrl = "https://ghe.corp.example/api/v3";
+        for (const char* url : {"https://api.github.com", "https://ghe.other.example/api/v3"}) {
+            cfg.BugReportGitHubBaseUrl = url;
+            const ResolvedBugTarget t = ResolveBugReportTarget(cfg, "");
+            CHECK(t.Ok);
+            CHECK(t.BaseUrl == url);
+        }
+        cfg.BugReportGitHubBaseUrl = "https://api.github.com@evil.example/api/v3";
+        CHECK_FALSE(ResolveBugReportTarget(cfg, "").Ok);
+    }
+}
+
 TEST_CASE("ResolveBugReportTarget — relay mode overrides direct path, needs no PAT") {
     TrackerConfig cfg; // no owner/repo, no PAT
     cfg.BugReportRelayUrl = "https://relay.example.workers.dev/report";

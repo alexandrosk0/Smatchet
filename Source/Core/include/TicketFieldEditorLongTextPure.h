@@ -41,7 +41,9 @@ LongTextRichKind ClassifyRichValue(const std::string& rich);
  *   surface it unmodified.
  * - None: returns `strippedFallback` verbatim.
  *
- * `outDroppedAdfNodeTypes` is cleared on entry and populated only on the Adf branch.
+ * `outDroppedAdfNodeTypes` is cleared on entry. It receives what a save of the Markdown would take away: the ADF node
+ * types that are not shown, and for Adf and Html the formatting that is not (underline, textColor, alignment, ...).
+ * It stays empty in raw mode, which keeps everything.
  * `outRawMode` is set to false on entry and only flipped on the Html-fallback branch.
  */
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
@@ -140,7 +142,7 @@ struct LongTextSaveFidelity {
 /// Assess long-text Save fidelity from the modal's signals:
 ///   - `conversionFailed`     — the round-trip converter threw; the save cannot be validated.
 ///   - `seedTruncated`        — the document exceeded the edit buffer; the tail was never loaded.
-///   - `droppedAdfNodeTypes`  — ADF node types AdfToMarkdown could not represent (dropped on save).
+///   - `droppedAdfNodeTypes`  — ADF node types and formatting Markdown cannot represent (dropped on save).
 ///   - `roundTripLossy`       — the Markdown→rich→Markdown round-trip changed the document.
 ///   - `rawMode`              — editing raw HTML that will be stored verbatim (best-effort).
 /// The first four imply definite loss and set RequireAck; rawMode only contributes a best-effort

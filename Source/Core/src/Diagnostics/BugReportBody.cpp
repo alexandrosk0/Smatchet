@@ -6,6 +6,7 @@
 #include "BugReportService.h"
 
 #include "GitHubClientHelpers.h"
+#include "StringUtil.h"
 #include "Json/BoundedJsonParse.h"
 #include "TextRedaction.h"
 #include "TrackerHttpPure.h"
@@ -83,6 +84,17 @@ std::string BuildIssueTitle(const std::string& userDescription) {
     return std::string("[Bug] ") + firstLine;
 }
 
+namespace {
+
+const char* const kGitHubComApi = "https://api.github.com";
+
+bool TrackerIsOnGitHubCom(const TrackerConfig& cfg) {
+    const std::string url = TrimCopyAsciiWhitespace(cfg.GitHubBaseUrl);
+    return url.empty() || smatchet::url_authority::OriginOf(url) == kGitHubComApi;
+}
+
+} // namespace
+
 ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::string& envToken) {
     ResolvedBugTarget out;
 
@@ -123,13 +135,17 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
         return out;
     }
 
-    // baseUrl: bug-report override -> tracker GitHub base URL -> cloud default.
+    // baseUrl: the bug-report address, or github.com. The token is sent there, so the tracker's own server never stands
+    // in for it: with a tracker elsewhere, which of the two the token belongs to has to be said.
     std::string baseUrl = cfg.BugReportGitHubBaseUrl;
     if (baseUrl.empty()) {
-        baseUrl = cfg.GitHubBaseUrl;
-    }
-    if (baseUrl.empty()) {
-        baseUrl = "https://api.github.com";
+        if (!TrackerIsOnGitHubCom(cfg)) {
+            out.Error = "Set bugreport_github_base_url in smatchet_config.json: https://api.github.com, or "
+                        "https://<host>/api/v3 for GitHub Enterprise. The tracker uses another server than github.com, "
+                        "so the server for bug reports has to be named.";
+            return out;
+        }
+        baseUrl = kGitHubComApi;
     }
     const auto baseUrlValid = smatchet::github::IsValidGitHubBaseUrl(baseUrl);
     if (!baseUrlValid) {

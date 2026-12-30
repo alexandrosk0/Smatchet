@@ -51,6 +51,18 @@ struct DeadFieldEditRestoreSummary {
     int Failed = 0;
 };
 
+/** Answer to "send the queued changes now": whether a replay starts, and what waits for the focused tracker. */
+struct OfflineReplayStart {
+    bool Started = false;
+    /// Why nothing starts: `cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`,
+    /// `held-rows`, `no-frame-loop` or `tracker-offline`. Empty when `Started`.
+    std::string Reason;
+    std::string Message; ///< the reason in plain words; empty when `Started`
+    int Creates = 0;
+    int FieldEdits = 0;
+    int Actions = 0; ///< comments, worklogs, watches and attachments
+};
+
 /** The failed rows one panel action deletes or restores, by table. A `Restore...` id is the row's original id. Queued
  *  rows are discarded with an Undo instead (Sync/QueuedRowDiscards.h). */
 struct OfflineRowActionRequest {

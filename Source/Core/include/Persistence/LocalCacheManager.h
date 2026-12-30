@@ -373,7 +373,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) override;
 
     /** Permanently remove a dead-letter row (user discard). */
-    bool DeleteDeadPendingCreate(std::int64_t deadId) override;
+    std::vector<std::int64_t> DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override;
 
     std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
@@ -386,7 +386,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                  const std::string& terminalError) override;
     std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override;
-    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
+    std::vector<std::int64_t> DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override;
 
     // ILookupCache (LocalCacheManager_Lookup.cpp): offline read-side lookups, worker threads only.
     bool UpsertLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey,
@@ -464,6 +464,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
 
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
     bool DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
+    /// Runs `sql` (one dead_id parameter) for every id in one transaction; returns the ids that had a row.
+    std::vector<std::int64_t> DeleteDeadRows_(const char* op, const char* sql,
+                                              const std::vector<std::int64_t>& deadIds);
     /// ArchivePending* of a row that is not live: true when it had been discarded, its copy now being an ordinary dead
     /// letter with this reason and (when not empty) this error.
     static bool ArchiveDiscardedCopy_(const ConnGuard& guard, SQLite::Database& db, SyncQueue queue, std::int64_t id,

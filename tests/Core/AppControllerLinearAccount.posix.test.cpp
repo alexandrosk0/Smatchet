@@ -9,6 +9,9 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/Command.h"
+#include "Commands/CommandRegistry.h"
+#include "TrackerFieldSchema.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
@@ -795,4 +798,48 @@ TEST_CASE("Linear account: rows a pane keeps when its user becomes known survive
     REQUIRE(FramesUntil(app, [&]() { return pane->CacheBackendKeyCopy() == newKey; }));
     CHECK(FramesUntil(app, [&]() { return reads.load() > readsBefore && RowCount(*pane) == 2u; }));
     CHECK(RowCount(*pane) == 2u);
+}
+
+TEST_CASE("Linear account: a bulk edit does not give a script the rows of a user the settings no longer name") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2")));
+    TrackerConfig cfg = ConfigManager::Load();
+    const auto question = std::make_shared<Question>();
+    question->IssuesFail = true;
+    AppController app;
+    StartWithOneCachedRow(app, cfg, question);
+    app.RefreshLocalData();
+    REQUIRE(FramesUntil(app, [&]() { return app.GetActiveTicketsSnapshot()->size() == 1u; }));
+    GridLiveContext* const pane = app.EnsurePaneContextLive("main", "Linear");
+    REQUIRE(pane != nullptr);
+    {
+        std::vector<TrackerField> fields(1);
+        fields[0].Id = "summary";
+        fields[0].Name = "Summary";
+        fields[0].Type = "string";
+        std::lock_guard<std::mutex> lock(pane->fieldCatalog.availableFieldsMutex_);
+        pane->fieldCatalog.AvailableFields = std::make_shared<const std::vector<TrackerField>>(std::move(fields));
+    }
+    const auto dryRun = [&app]() {
+        smatchet::cmd::CommandContext ctx;
+        ctx.Source = smatchet::cmd::CommandSource::Mcp;
+        ctx.Threading = &app;
+        ctx.DryRun = true;
+        nlohmann::json args = nlohmann::json::object();
+        args["ids"] = nlohmann::json::array();
+        args["ids"].push_back("ENG-1");
+        args["field"] = "summary";
+        args["value"] = "x";
+        const smatchet::cmd::CommandResult r = app.Commands().Dispatch("ticket.set_field_bulk", args, ctx);
+        return r.Ok && r.Data ? r.Data->dump() : r.Error.Message;
+    };
+    CHECK(dryRun().find("cached") != std::string::npos);
+    cfg.LinearApiKey = "second";
+    ConfigManager::Save(cfg);
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
+    REQUIRE(app.GetActiveTicketsSnapshot()->empty());
+    const std::string hidden = dryRun();
+    CHECK_MESSAGE(hidden.find("cached") == std::string::npos, hidden);
 }

@@ -43,10 +43,10 @@ void AuditDelete(const QueuedRowRef& row, const std::string& error) {
 void DeleteDeadRow(ISyncCache& cache, const QueuedRowRef& row) {
     switch (row.Queue) {
     case SyncQueue::Creates:
-        cache.DeleteDeadPendingCreate(row.Id);
+        cache.DeleteDeadPendingCreates({row.Id});
         return;
     case SyncQueue::FieldEdits:
-        cache.DeleteDeadPendingFieldEdit(row.Id);
+        cache.DeleteDeadPendingFieldEdits({row.Id});
         return;
     case SyncQueue::Actions:
         cache.DeleteDeadPendingAction(row.Id);

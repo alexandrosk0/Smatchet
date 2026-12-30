@@ -90,6 +90,12 @@ struct IssueCreateResult {
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
     /// (AppController::CreateOrQueueIssueAsync, Quality Pillar 6): the queue row that creates it on reconnect.
     std::int64_t QueuedOfflineId = 0;
+    /// The create's task was destroyed before its body ran (the app is quitting): nothing was sent or queued.
+    bool NotStarted = false;
+    /// The draft was not sent and, once queued, waits for a change of the settings and not for the tracker: until they
+    /// hold the API key it was made with (HeldForAccount), or name its tracker site (HeldForSite).
+    bool HeldForAccount = false;
+    bool HeldForSite = false;
     /// The account the draft was submitted with (IssueDraft::QueuedAccount), for a caller that queues it afterwards.
     std::string QueuedAccount;
     /// On a failed live create: keeps the draft's staged copies from being deleted by the replay of another row that

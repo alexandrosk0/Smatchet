@@ -38,9 +38,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -3147,6 +3149,85 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a GitHub edit waits only while the settings send it elsewhere" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("octo/one#1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("octo/one#1", "pv2.sprint", R"({"pv2.sprint":"x"})", err, std::string()) > 0);
+    const TrackerConfig first = cfg;
+    std::size_t sent = 0;
+    SUBCASE("another host: both wait") { cfg.GitHubBaseUrl = "https://github.example.com/api/v3"; }
+    SUBCASE("another owner: only the field of the first owner's project waits") {
+        cfg.GitHubOwner = "other";
+        sent = 1;
+    }
+    SUBCASE("another default repo: both are sent, because the issue names its own") {
+        cfg.GitHubRepo = "two";
+        sent = 2;
+    }
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2 - sent);
+    for (const PendingFieldEditRecord& row : rows) {
+        CHECK(row.Attempts == 0);
+        CHECK(row.LastError.find("another site") != std::string::npos);
+        CHECK((sent == 0 || row.FieldId == "pv2.sprint"));
+    }
+    ConfigManager::Save(first);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: an update draft waits while its Projects field would go to another owner" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    deps.BackendImpl->SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "New"}});
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft("New");
+    draft.ProjectKey = "octo/one";
+    draft.FieldValues["pv2.sprint"] = "Next";
+    SUBCASE("the issue named by the draft") { draft.ExistingIssueKey = "octo/one#1"; }
+    SUBCASE("the issue named by the key field, as in old rows") { draft.FieldValues["key"] = "octo/one#1"; }
+    REQUIRE(deps.CacheImpl->EnqueuePendingCreate(deps.CacheBackendKeyImpl, IssueDraftHelpers::ToJson(draft)) > 0);
+    const auto replay = [&svc]() {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineCreates();
+    };
+    const TrackerConfig first = cfg;
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    replay();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[0].LastError.find("another site") != std::string::npos);
+
+    ConfigManager::Save(first);
+    replay();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
@@ -3751,6 +3832,22 @@ TEST_CASE("OfflineQueueServiceRuntime: a field step the client held back waits i
     SUBCASE("replayed") { CheckLostStatus(held, true, 1); }
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a field step answered by a sign-in page, or never sent, is queued") {
+    const TrackerError signIn = TrackerErrorFromHttpStatus(302, "moved to a sign-in page");
+    TrackerError unsent = TrackerErrorParse("the lookup before the write could not be read");
+    unsent.RequestNotSent = true;
+    SUBCASE("sign-in page, live") { CheckLostStatus(signIn, false, 1); }
+    SUBCASE("sign-in page, replayed") { CheckLostStatus(signIn, true, 1); }
+    SUBCASE("not sent, live") { CheckLostStatus(unsent, false, 1); }
+    SUBCASE("not sent, replayed") { CheckLostStatus(unsent, true, 1); }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a field step whose own answer cannot be read is never sent again") {
+    const TrackerError unreadable = TrackerErrorParse("the answer to the write could not be read");
+    SUBCASE("live") { CheckLostStatus(unreadable, false, 0); }
+    SUBCASE("replayed") { CheckLostStatus(unreadable, true, 0); }
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a status the tracker refused is reported, never queued") {
     SUBCASE("live") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), false, 0); }
     SUBCASE("replayed") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), true, 0); }
@@ -3798,6 +3895,82 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create with files is refused once 
     CHECK_FALSE(IsOfflineQueueableFailure(result)); // the user creates it again; it is not queued for the old site
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.RemovedStagedIds.empty());
+}
+
+namespace {
+
+/// A queue table whose owner lets go of it in the middle of a read, as a cache rebuild does.
+class RebuiltDuringReadCache : public smatchet_tests::FakeSyncCache {
+  public:
+    std::function<void()> Rebuild;
+    bool* Destroyed = nullptr;
+    bool* FreedDuringRead = nullptr;
+    ~RebuiltDuringReadCache() override { *Destroyed = true; }
+
+    std::vector<PendingCreate> LoadPendingCreates() override { return Rebuilding<std::vector<PendingCreate>>(); }
+    std::vector<DeadPendingCreate> LoadDeadPendingCreates() override {
+        return Rebuilding<std::vector<DeadPendingCreate>>();
+    }
+    std::size_t GetDeadPendingCreateCount() override { return Rebuilding<std::size_t>(); }
+    std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override {
+        return Rebuilding<std::vector<PendingFieldEditRecord>>();
+    }
+    std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override {
+        return Rebuilding<std::vector<DeadPendingFieldEdit>>();
+    }
+
+  private:
+    template <typename Rows> Rows Rebuilding() {
+        const std::function<void()> rebuild = Rebuild; // copies: this object may be gone after the call
+        const bool* const destroyed = Destroyed;
+        bool* const freed = FreedDuringRead;
+        rebuild();
+        *freed = *destroyed;
+        return Rows();
+    }
+};
+
+struct SharedCacheDeps : FakeOfflineQueueDeps {
+    std::shared_ptr<ISyncCache> Live;
+    ISyncCache* Cache() override { return Live.get(); }
+    std::shared_ptr<ISyncCache> CacheShared() override { return Live; }
+};
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a cache rebuild during a queue read does not free the cache under it") {
+    OfflineQueueTestEnvGuard guard;
+    SharedCacheDeps deps;
+    const OfflineQueueService svc(deps);
+    std::function<void()> read;
+    SUBCASE("pending creates") {
+        read = [&svc]() { svc.GetPendingCreates(); };
+    }
+    SUBCASE("pending create count") {
+        read = [&svc]() { svc.GetPendingCreateCount(); };
+    }
+    SUBCASE("dead creates") {
+        read = [&svc]() { svc.GetDeadPendingCreates(); };
+    }
+    SUBCASE("dead create count") {
+        read = [&svc]() { svc.GetDeadPendingCreateCount(); };
+    }
+    SUBCASE("field edits") {
+        read = [&svc]() { svc.GetPendingFieldEdits(); };
+    }
+    SUBCASE("dead field edits") {
+        read = [&svc]() { svc.GetDeadPendingFieldEdits(); };
+    }
+    bool destroyed = false;
+    bool freedDuringRead = false;
+    auto cache = std::make_shared<RebuiltDuringReadCache>();
+    cache->Destroyed = &destroyed;
+    cache->FreedDuringRead = &freedDuringRead;
+    cache->Rebuild = [&deps]() { deps.Live.reset(); };
+    deps.Live = std::move(cache);
+    read();
+    CHECK(destroyed); // the read was the last to hold it
+    CHECK_FALSE(freedDuringRead);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: queued Linear writes go out with a new key of the same user and workspace" *

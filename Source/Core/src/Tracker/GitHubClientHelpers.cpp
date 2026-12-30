@@ -3,6 +3,7 @@
 
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h" // RewriteMentionTokens
+#include "UrlAuthorityPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -183,14 +184,13 @@ Result<bool, std::string> IsValidGitHubBaseUrl(const std::string& baseUrl) {
             "GitHub base URL must be 'https://api.github.com' or 'https://<host>/api/v3'");
     }
     if (baseUrl.compare(baseUrl.size() - apiSuffix.size(), apiSuffix.size(), apiSuffix) != 0) {
-        return Result<bool, std::string>::Err("GitHub Enterprise base URL must end with '/api/v3' (got '" + baseUrl +
-                                              "')");
+        return Result<bool, std::string>::Err("GitHub Enterprise base URL must end with '/api/v3'");
     }
     // Verify the host portion (between 'https://' and '/api/v3') is non-empty + contains no
     // additional path segments.
     const std::string host = baseUrl.substr(8, baseUrl.size() - 8 - apiSuffix.size());
-    if (host.empty() || host.find('/') != std::string::npos) {
-        return Result<bool, std::string>::Err("GitHub Enterprise base URL has invalid host portion: '" + host + "'");
+    if (host.empty() || host.find_first_of("/?#") != std::string::npos || url_authority::IsAmbiguous(host)) {
+        return Result<bool, std::string>::Err("GitHub Enterprise base URL has an invalid host");
     }
     return Result<bool, std::string>::Ok(true);
 }

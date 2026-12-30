@@ -983,6 +983,8 @@ struct UiDrawSession {
     std::string storageSnapshotUserDataDir;
     /// `ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir)` as of the snapshot.
     std::string storageSnapshotMarkerPath;
+    /// The storage mode was changed in this session: Preferences offers a restart until one is started.
+    bool storageModeChanged = false;
 
     /// ImGui text-input BACKING STORE for the Views editor title field — a display mirror
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;
@@ -1534,6 +1536,10 @@ struct UiDrawSession {
     /// Used by the visual-test pipeline to snapshot dock layouts deterministically.
     bool requestScreenshot = false;
     std::string requestScreenshotPath;
+    /// Gets the outcome of the capture of `screenshotResultPath`: an empty text once the file is written, else why not.
+    /// Null unless a command waits for it. Settled by FinishScreenshotRequest.
+    std::shared_ptr<std::promise<std::string>> screenshotResult;
+    std::string screenshotResultPath;
     /// Size a screenshot SCENARIO asked its capture to be (-1 = the pending capture is not
     /// a scenario golden capture — e.g. a bug-report shot — so no size contract applies).
     /// Set by RequestScenarioCaptureWindowResize beside the resize request, and still live
