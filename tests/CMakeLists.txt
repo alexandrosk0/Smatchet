@@ -3062,6 +3062,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneScope.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
+        # Which queued writes are sent while panes on two trackers are open (#3303).
+        Core/AppControllerReplayTrackers.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # What becomes of a cached issue the pane's query no longer returns (#3169).

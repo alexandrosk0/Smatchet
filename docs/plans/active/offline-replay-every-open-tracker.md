@@ -279,9 +279,13 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 
 ## Implementation log
 
+- Slice 0: four characterization cases over the real controller, `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.
+
 ## Deviations from plan
 
 ## Verification (actual)
+
+- Slice 0: the four cases pass on unmodified product code (Linux, Clang).
 
 ## Archive
 
