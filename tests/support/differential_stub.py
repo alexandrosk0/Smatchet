@@ -479,6 +479,10 @@ class App:
     def do_scenario_run(self, args):
         if args["name"] not in SCENARIOS:
             raise Refused("validation-error", "no such scenario")
+        # The token field in Preferences is drawn before the picture is taken, and what is drawn first decides where
+        # later characters lie in the font texture: a real build's picture changes with the token (#3528).
+        if re.search("[0-9a-f]{32}$", os.environ.get("SMATCHET_TRACKER_TOKEN", "")):
+            raise Refused("validation-error", "a screenshot was started with this run's own token")
         path = args.get("screenshotPath")
         if path:
             self.draw(args["name"], path)

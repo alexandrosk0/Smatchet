@@ -1810,6 +1810,25 @@ PY
     [ "${#first}" -ge 62 ] && [ "$first" != "$second" ]
 }
 
+@test "a screenshot is drawn with the same token in every run, whatever the run's credential is" {
+    cat > "$W/tokens.py" <<'PY'
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("r", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+driver = run.Driver.__new__(run.Driver)
+driver.options = types.SimpleNamespace(renderer="dx12")
+session, picture = driver.environment(), driver.screenshot_environment("profile")
+assert session["SMATCHET_TRACKER_TOKEN"] == run.FIXTURE_TOKEN
+assert picture["SMATCHET_USER_DATA"] == "profile" and picture["SMATCHET_RENDERER"] == "dx12"
+print(picture["SMATCHET_TRACKER_TOKEN"])
+PY
+    local first second
+    first="$("$PY" "$W/tokens.py" "$RUN")"
+    second="$("$PY" "$W/tokens.py" "$RUN")"
+    [ -n "$first" ] && [ "$first" = "$second" ]
+}
+
 @test "run fault: a read request sent twelve times more often" {
     _fault request-read-storm "requests / reads / read-counts / "
 }

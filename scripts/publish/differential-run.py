@@ -83,6 +83,10 @@ recording_jira = matrix.recording_jira  # its free_port is the one the tests pin
 TRACKERS = "Jira and GitHub"
 # New for every run: both builds of the run send it, and no other program can, a second run on this machine included.
 FIXTURE_TOKEN = "differential-run-fixture-token-" + secrets.token_hex(16)
+# What a screenshot is drawn with instead. A picture depends on the token's length: Preferences draws the token field
+# first, and the characters drawn first decide where later ones lie in the font texture, which moves the rounding of
+# their edges. The approved entries were measured with this value. A screenshot has no tracker address, so it sends nothing.
+SCREENSHOT_TOKEN = "differential-run-fixture-token"
 DB_NAME = capture.DB_NAME
 ON_WINDOWS = os.name == "nt"
 # Waits that let a build finish something it does on a timer; the bats cases, whose stub has no timers, shorten them.
@@ -224,6 +228,11 @@ class Driver:
         env.update({"SMATCHET_TRACKER_TOKEN": FIXTURE_TOKEN, "SMATCHET_UPDATE_CHECK": "0"})
         if self.options.renderer:
             env["SMATCHET_RENDERER"] = self.options.renderer
+        return env
+
+    def screenshot_environment(self, profile):
+        env = self.environment()
+        env.update({"SMATCHET_USER_DATA": profile, "SMATCHET_TRACKER_TOKEN": SCREENSHOT_TOKEN})
         return env
 
     def start(self, name):
@@ -608,11 +617,9 @@ class Driver:
                 capture.write_json(os.path.join(profile, CONFIG_NAME), SEED_CONFIG)
                 name = "%s-%d.png" % (scenario, number)
                 target = os.path.join(self.work, "images", name)
-                env = self.environment()
-                env["SMATCHET_USER_DATA"] = profile
                 answer = self.run_process(["cmd", "scenario.run", "--name=%s" % scenario, "--frames=20", "--warmupFrames=16",
                                            "--screenshotPath=%s" % target, "--mcp-port=%d" % self.ports["cli"], "--spawn",
-                                           "--yes"], SCREENSHOT_TIMEOUT_S, env)
+                                           "--yes"], SCREENSHOT_TIMEOUT_S, self.screenshot_environment(profile))
                 if answer.get("exit_code") != 0 or not os.path.isfile(target) or os.path.getsize(target) == 0:
                     self.fail("screenshot %s, capture %d: %s" % (scenario, number, differential.short(answer, 300)))
                     return None

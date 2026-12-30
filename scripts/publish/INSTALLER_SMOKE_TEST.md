@@ -203,6 +203,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
   1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
   not compared. The report prints the size drawn.
+- **A screenshot depends on what the app drew before it.** Characters enter the font texture in the order they
+  are first drawn, and their place there changes how their edges are rounded. The screenshots therefore run with a
+  fixed token, not the run's own: the token field in Preferences is drawn first.
 - **A request without the run's credential fails the run.** Both builds get a token made for that run.
   A request without it came from another program on the machine, or from a build that lost its token. It
   is reported as a problem of the run, not as a difference, and is not in the record. The app also fetches
