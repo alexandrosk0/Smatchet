@@ -575,7 +575,7 @@ The grid scrolls to keep the active cell in view, clear of the header row and th
 
 | Keys | Action |
 |---|---|
-| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard, and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text with neither changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
+| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard (or those of GitHub, Linear or Plane, see below), and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text without links or keys changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
 
 In a text field, or in a grid with an active cell or a selection, the keys keep their usual meaning (text paste,
 cell paste). A bare key never adds a site: it opens only on a site you already set up that is known to have the project (from its project list, its cached tickets or, for the active site online, its live project list). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent

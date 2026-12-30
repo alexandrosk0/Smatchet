@@ -276,6 +276,7 @@ PR 2, branch `claude/parity-s12-open-links`:
 - **S7, a changed list:** the search box and the views editor say, before Enter, that such a view would show nothing. It is a warning; the clients refuse the query.
 - **S7, the message about the first answer** says which issues were not returned only when each was answered and one came. For no issue at all, an unanswered issue and a refused view the sync already has its own message, and a second one would repeat or contradict it.
 - **A13 says "reads no issue", not "sends nothing":** a pane asks the configured server for its field lists whatever its view is. For a refused Plane view that request names the project of the view. It goes to the server and account in the settings, as before this item. Skipping it is in `Spawned.md`.
+- **S8, the list of fixed keys:** `Config/FixedShortcuts.h` and its French text say "issue links" too, as the guide does; a test holds the two together.
 - **S8, no new driver and no fixture per tracker:** the new cases run in `test-ui-jira-link-gesture.sh`, so CI starts no more apps and the credential scan covers them. `NamedViewFakeClient` stands for the three trackers in every run on a Jira fixture. The fixture backends of `src/Tracker/` are not changed: the scripted-server tests of PR 1 cover the real clients.
 
 ## Verification (actual)
