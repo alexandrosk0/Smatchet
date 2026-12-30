@@ -5,14 +5,25 @@
     "0.6.9",
     "0.7.0"
   ],
-  "state": "open",
+  "state": "closed",
   "what_escaped": "On a Jira profile, fields.list_available sometimes lists 5 fields and not 7: the synthetic History and Comments fields are missing, depending on timing. The differential run found it in both releases.",
-  "root_cause": "not established",
+  "root_cause": "In both tags one catalog writer published the tracker's field list as fetched: AppController::applyPaneCatalogOnMainThread_ (AppController_PaneContexts.cpp), the apply of a pane's own catalog fetch, which the grid starts for the default pane as well. Every other writer added the History and Comments fields. The apply did not look whether another catalog had landed since its fetch started, so its list replaced a corrected one whenever it arrived last. Read in the source at v0.6.9 and v0.7.0 and in the diffs of #2452 (the pane fetch applies the corrections) and #2476 (a pane result is dropped once a live catalog answers its scope; the startup restore gets the same corrections). Shown on develop by removing the correction from the pane fetch: the command then lists 5 fields and the tests fail. Not shown by a run: that a published build loses the fields in this order; that is taken from the source and from the differential runs' result.",
   "gate": "R5",
   "gate_existed": false,
   "fixed_by": [
     2452,
     2476
   ],
-  "reason": "The Issue was closed by hand and credits #2452 and #2476. Their doctest (AppControllerFieldCatalog.posix.test.cpp, \"Pane catalog: a pane fetch gets the Jira catalog corrections the focused catalog gets\") covers the correction on a pane fetch, and not the answer of fields.list_available for the default pane nor the timing; no run has shown that develop is free of it. Owed: a test on the command's answer."
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/FieldsListAvailableCatalogOrder.posix.test.cpp",
+      "name": "fields.list_available on Jira keeps History and Comments when the default pane's own catalog lands last"
+    },
+    {
+      "kind": "doctest",
+      "path": "tests/Core/FieldsListAvailableCatalogOrder.posix.test.cpp",
+      "name": "fields.list_available on Jira keeps History and Comments after a restart and the pane fetch after it"
+    }
+  ]
 }
