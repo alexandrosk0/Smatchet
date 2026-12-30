@@ -93,7 +93,7 @@ SELFTESTS = "agentic-selftests.yml"
 # no longer run anywhere. The step that holds such a line may carry no `continue-on-error` and
 # no `if:` but `always()`, and the job no `continue-on-error`: a step that is skipped or whose
 # failure is masked leaves the job green.
-CODE_CHANGED = "if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}"
+CODE_CHANGED = "${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}"
 LANE_BATS = (SELFTESTS, "Agentic self-tests (bats)", ("run: bash scripts/dev/run-selftests-parallel.sh",), None)
 LANE_CTEST = (BUILD_AND_TEST, "Windows + MSVC", ("run: ctest --output-on-failure --no-tests=error",), CODE_CHANGED)
 LANE_POSIX = (BUILD_AND_TEST, "Mobile — POSIX core compile gate (Linux clang)",
@@ -105,7 +105,10 @@ LANES_UI = (
     (BUILD_AND_TEST, "Every UI test runs in a lane",
      ("run: python3 scripts/ci/ui-test-coverage.py --records ui-test-records --allow tests/ui/not-run-in-ci.txt",), None),
 )
-STEP_IF_OK = ("if: always()", "if: ${{ always() }}")
+STEP_IF_OK = ("always()", "${{ always() }}")
+# A workflow key that skips a job or step, or hides its failure, in any spelling YAML reads as
+# that key: quoted, or with blanks before the colon. Group 1 is the key, group 2 its value.
+MASK_KEY = re.compile(r"^(?:-\s+)?[\"']?(if|continue-on-error)[\"']?\s*:(?:\s+(.*))?$")
 # CMake target -> (the file that lists its sources, the directory its paths are relative to,
 # the line that hands it to ctest or None, its lane).
 DOCTEST_TARGETS = {
@@ -153,23 +156,28 @@ BATS_SETUP_SKIP_OK = re.compile(
     r"^(?:command -v [A-Za-z0-9_.-]+ >/dev/null 2>&1 \|\| skip \"[^\"]*\""
     r"|python3 -c 'import yaml' 2>/dev/null \|\| skip \"[^\"]*\""
     r"|\[ \$\(\( BATS_TEST_NUMBER % \$\{[A-Z_]+_SHARD#\*/\} \)\) -eq \"\$\{[A-Z_]+_SHARD%/\*\}\" \] \|\| skip \"runs in another shard\")\Z")
-BATS_SKIP = re.compile(r"(?:^|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
+# `skip` as a word of a line whose quoted text was taken out: any way of reaching the command.
+BATS_SKIP = re.compile(r"(?<![A-Za-z0-9_.$-])skip(?![A-Za-z0-9_.=-])")
+BATS_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 # Where a unit of a bats file starts: a case, or a shell function. A unit runs to the next start,
 # so a `}` inside a here-document does not end it early.
 BATS_CASE = re.compile(r'^@test "(.*)" \{\s*$')
-BATS_FUNCTION = re.compile(r"^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_:-]*)\s*(?:\(\s*\))?|([A-Za-z_][A-Za-z0-9_:-]*)\s*\(\s*\))\s*(?:\{.*)?$")
+BATS_FUNCTION = re.compile(r"^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_:.-]*)\s*(?:\(\s*\))?|([A-Za-z_][A-Za-z0-9_:.-]*)\s*\(\s*\))\s*(?:\{.*)?$")
 BATS_HOOKS = ("setup", "setup_file")
 # A wrapper that hands bats a filter runs some of the file's cases, and which is not read here.
-BATS_FILTERED = re.compile(r"\bbats\b[^\n|;&]*\s(?:-f|--filter|--filter-tags|--filter-status)(?:[\s=]|$)", re.MULTILINE)
+# Read with continued lines joined. The long options anywhere (they may sit in an array), `-f`
+# on a line that runs bats (every wrapper also has `[ -f "$BATS_FILE" ]`).
+BATS_FILTERED = re.compile(r"(?:^|[\s(\"'])(?:--filter|--filter-tags|--filter-status|--negative-filter)(?:[\s=\"')]|$)"
+                           r"|\b(?:bats|BATS)\b[^\n|;&]*\s-f(?:\s|$)", re.MULTILINE)
 DOCTEST_DECLARATION = re.compile(
     r"(?<![A-Za-z0-9_])(SMATCHET_QUARANTINED_TEST_CASE|TEST_CASE_FIXTURE|TEST_CASE_TEMPLATE|TEST_CASE)\s*\(")
 # A decorator that lets a failing case pass, with or without the namespace (`* skip()`).
-DOCTEST_OFF = re.compile(r"(?:doctest\s*::\s*|\*\s*)(skip|may_fail|should_fail|expected_failures)\b")
-DOCTEST_SUITE = re.compile(r"(?<![A-Za-z0-9_])TEST_SUITE(?:_BEGIN)?\s*\(")
+DOCTEST_OFF = re.compile(r"(?:::|\*)\s*(skip|may_fail|should_fail|expected_failures)\b")
+DOCTEST_SUITE = re.compile(r"(?<![A-Za-z0-9_])(?:DOCTEST_)?TEST_SUITE(?:_BEGIN)?\s*\(")
 # Inside a case, a quarantined check only warns when it fails (tests/support/QuarantineTestCase.h).
 DOCTEST_SOFT_CHECK = re.compile(r"\bSMATCHET_QT_[A-Z_]+\s*\(")
 UI_DECLARATION = re.compile(r"(?<![A-Za-z0-9_])IM_REGISTER_TEST\s*\(")
-UI_REGISTER_FUNCTION = re.compile(r"\bvoid\s+(SmatchetRegister[A-Za-z0-9_]+)\s*\(\s*ImGuiTestEngine\b[^)]*\)\s*\{")
+UI_REGISTER_NAME = re.compile(r"^SmatchetRegister[A-Za-z0-9_]+\Z")
 
 
 class LedgerError(Exception):
@@ -243,9 +251,12 @@ def _decision_problems(record):
     try:
         if not isinstance(decided, str) or not DATE.match(decided):
             raise ValueError
-        datetime.date(int(decided[:4]), int(decided[5:7]), int(decided[8:]))
+        day = datetime.date(int(decided[:4]), int(decided[5:7]), int(decided[8:]))
+        # One day of grace for the time zone of whoever decided.
+        if day > datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=1):
+            raise ValueError
     except ValueError:
-        problems.append("\"decided\" must be the date of the decision, YYYY-MM-DD")
+        problems.append("\"decided\" must be the date of the decision, YYYY-MM-DD, and not in the future")
     return problems
 
 
@@ -308,7 +319,7 @@ def _tests_problems(tests):
         if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 400 \
                 or any(unicodedata.category(char).startswith("C") for char in name):
             problems.append("%s: \"name\" must be the test's name, on one line" % where)
-        elif (kind, path, name) in seen:
+        elif isinstance(path, str) and (kind, path, name) in seen:
             problems.append("%s names the same test twice" % where)
         if isinstance(path, str) and isinstance(name, str):
             seen.add((kind, path, name))
@@ -317,7 +328,10 @@ def _tests_problems(tests):
 
 def _public_problems(record, stem):
     problems = []
-    extra = sorted(set(record) - PUBLIC_FIELDS)
+    extra = sorted(set(record) - PUBLIC_FIELDS - {"visibility"})
+    if "visibility" in record:
+        # The private form under a public name: its keys are not repeated either.
+        return ["this is the private form: nothing of it is checked or shown under this file name"]
     if extra:
         problems.append("unknown field(s): %s" % ", ".join(_shown(key) for key in extra[:8]))
     if not _is_int(record.get("issue")) or str(record["issue"]) != stem:
@@ -506,6 +520,58 @@ def _matching(masked, start, opening, closing):
     return -1
 
 
+def _cpp_functions(masked):
+    """The functions defined at file or namespace level: [(name, body start, body end)], offsets
+    of the braces. A `namespace` or `extern "C"` block is looked into; any other block without
+    a parameter list (a class, an initializer) is passed over whole."""
+    functions = []
+    index = 0
+    header_from = 0
+    # Preprocessor lines are no part of a declaration (`#if defined(X)` has a parameter list too).
+    masked = "\n".join(" " * len(line) if line.lstrip().startswith("#") else line for line in masked.split("\n"))
+    length = len(masked)
+    while index < length:
+        char = masked[index]
+        if char in ";}":
+            header_from = index + 1
+        elif char == "{":
+            header = masked[header_from:index]
+            if "(" not in header:
+                if re.search(r"\b(?:namespace|extern)\b", header):
+                    header_from = index + 1  # transparent: its members are at this level
+                    index += 1
+                    continue
+                end = _matching(masked, index, "{", "}")
+            else:
+                end = _matching(masked, index, "{", "}")
+                name = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\($", header[:header.index("(") + 1])
+                if name and end > 0:
+                    functions.append((name.group(1), index, end))
+            if end < 0:
+                break
+            index = end
+            header_from = end
+            continue
+        index += 1
+    return functions
+
+
+def _cpp_reachable(masked, functions, entries):
+    """The names of the functions reached from `entries` through calls inside the file."""
+    bodies = {}
+    for name, start, end in functions:
+        bodies[name] = bodies.get(name, "") + masked[start:end]
+    reached = set(entry for entry in entries if entry in bodies)
+    queue = list(reached)
+    while queue:
+        body = bodies[queue.pop()]
+        for name in bodies:
+            if name not in reached and re.search(r"(?<![A-Za-z0-9_])%s\s*\(" % re.escape(name), body):
+                reached.add(name)
+                queue.append(name)
+    return reached
+
+
 def _literals(text, masked, start, end):
     """The value of the adjacent string literals in [start, end), which must hold nothing else:
     ("joined value", offset after the last one) or (None, start)."""
@@ -599,49 +665,71 @@ def _job_lines(workflow_text, job_name):
     return None
 
 
-def _masks(line):
-    """Whether a stripped workflow line switches a step or job off or hides its failure."""
-    if line.startswith("continue-on-error:"):
-        return line != "continue-on-error: false"
-    return line.startswith("if:") and line not in STEP_IF_OK
+def _indent(line):
+    return len(line) - len(line.lstrip())
 
 
 def _lane_step_problems(body, evidence, job_if):
-    """Why the job's lines do not show that `evidence` runs and can fail the job."""
-    stripped = [line.strip() for line in body]
-    try:
-        steps_at = stripped.index("steps:")
-    except ValueError:
+    """Why the job's lines do not show that `evidence` runs and can fail the job.
+
+    Every line of the job that reads as an `if` or `continue-on-error` key is judged, wherever
+    it stands: at the job's own indentation it is the job's, anywhere deeper it belongs to the
+    step it is in. A line of a script that looks like such a key is judged as one too, which
+    refuses more and never less."""
+    keys = [line for line in body if line.strip() and not line.strip().startswith("-")]
+    if not keys:
+        return ["has no lines"]
+    job_indent = min(_indent(line) for line in keys)
+    steps_at = next((index for index, line in enumerate(body)
+                     if line.strip() == "steps:" and _indent(line) == job_indent), None)
+    if steps_at is None:
         return ["has no `steps:`"]
     problems = []
-    for line in stripped[:steps_at]:
-        if line.startswith("continue-on-error:") and line != "continue-on-error: false":
-            problems.append("carries `%s`, so a failure does not fail it" % line)
-        elif line.startswith("if:") and line != job_if:
+    step_indent = None
+    starts = []
+    steps_end = len(body)
+    for index in range(steps_at + 1, len(body)):
+        line = body[index]
+        if not line.strip():
+            continue
+        if _indent(line) <= job_indent and not line.strip().startswith("-"):
+            steps_end = index  # the job's next key ends its steps
+            break
+        if line.strip().startswith("-") and (step_indent is None or _indent(line) == step_indent):
+            step_indent = _indent(line)
+            starts.append(index)
+    if not starts:
+        return ["has no step"]
+    for line in body:
+        key = MASK_KEY.match(line.strip())
+        if key is None or _indent(line) != job_indent:
+            continue
+        value = (key.group(2) or "").strip()
+        if key.group(1) == "continue-on-error" and value != "false":
+            problems.append("carries `%s`, so a failure does not fail it" % line.strip()[:120])
+        elif key.group(1) == "if" and value != job_if:
             problems.append("carries the condition `%s`, which is not the reviewed one%s"
-                            % (line[:160], " (`%s`)" % job_if if job_if else ""))
-    step_lines = body[steps_at + 1:]
-    first = next((line for line in step_lines if line.strip().startswith("- ")), None)
-    if first is None:
-        return problems + ["has no step"]
-    indent = len(first) - len(first.lstrip())
-    starts = [index for index, line in enumerate(step_lines)
-              if line.startswith(" " * indent + "- ") and len(line) - len(line.lstrip()) == indent]
+                            % (line.strip()[:160], " (`if: %s`)" % job_if if job_if else ""))
     for wanted in evidence:
         holders = []
         for position, start in enumerate(starts):
-            end = starts[position + 1] if position + 1 < len(starts) else len(step_lines)
-            raw = [" " * (indent + 2) + step_lines[start].strip()[2:].strip()] + step_lines[start + 1:end]
-            if wanted in [line.strip() for line in raw]:
-                holders.append(raw)
+            end = starts[position + 1] if position + 1 < len(starts) else steps_end
+            step = body[start:end]
+            first = step[0].strip()[1:].strip()
+            if wanted in [first] + [line.strip() for line in step[1:]]:
+                holders.append([first] + [line.strip() for line in step[1:]])
         if not holders:
             problems.append("no longer has the line `%s`, so nothing shows it runs the test" % wanted)
-        for raw in holders:
-            # Only the step's own keys: a deeper line is the text of its script.
-            for line in raw:
-                if len(line) - len(line.lstrip()) == indent + 2 and _masks(line.strip()):
+        for step in holders:
+            for line in step:
+                key = MASK_KEY.match(line)
+                if key is None:
+                    continue
+                value = (key.group(2) or "").strip()
+                if (key.group(1) == "continue-on-error" and value != "false") \
+                        or (key.group(1) == "if" and value not in STEP_IF_OK):
                     problems.append("runs `%s` in a step that carries `%s`: a step that is skipped or whose "
-                                    "failure is masked leaves the job green" % (wanted[:80], line.strip()[:120]))
+                                    "failure is masked leaves the job green" % (wanted[:80], line[:120]))
     return problems
 
 
@@ -708,13 +796,37 @@ def _bats_units(lines):
     return units
 
 
+def _bats_code(line):
+    """A line of shell without its quoted text, so a word in a message is not read as a command."""
+    return BATS_QUOTED.sub(" ", line)
+
+
 def _bats_skips(body, hook):
     """The lines of a unit that skip. In setup() and setup_file() the known guards are allowed."""
     found = []
     for line in body:
         line = line.strip()
-        if BATS_SKIP.search(line) and not (hook and BATS_SETUP_SKIP_OK.match(line)):
+        if BATS_SKIP.search(_bats_code(line)) and not (hook and BATS_SETUP_SKIP_OK.match(line)):
             found.append(line)
+    return found
+
+
+def _bats_file_level_skips(lines):
+    """Lines that skip outside every case and function: before the first of them, and between a
+    function's closing `}` and the next start. bats runs such a line while it reads the file, and
+    a skip there leaves the file with no case at all."""
+    found = []
+    inside = False
+    for raw in strip_hash_comments("\n".join(lines)).split("\n"):
+        if BATS_CASE.match(raw) or BATS_FUNCTION.match(raw):
+            # A one-line function closes on its own line.
+            inside = not (BATS_FUNCTION.match(raw) and raw.rstrip().endswith("}"))
+            continue
+        if raw.rstrip() == "}":
+            inside = False
+            continue
+        if not inside and BATS_SKIP.search(_bats_code(raw)):
+            found.append(raw.strip())
     return found
 
 
@@ -770,6 +882,9 @@ def prove_bats(tree, path, name):
         return ["%s has %s case named \"%s\" (a line `@test \"%s\" {`)"
                 % (path, "no" if not cases else "%d" % len(cases), name, name)], None
     problems = []
+    for line in _bats_file_level_skips(text.split("\n")):
+        problems.append("%s skips outside every case (`%s`): the whole file can pass without running"
+                        % (path, line[:120]))
     skipping = _bats_skipping_functions(units)
     body = cases[0][1:]
     for line in _bats_skips(body, False):
@@ -801,7 +916,7 @@ def prove_bats(tree, path, name):
         if not (wrapper.startswith("test-") and wrapper.endswith(".sh")):
             continue
         content = tree.text("%s/%s" % (WRAPPER_DIR, wrapper))
-        content = strip_hash_comments(content) if content is not None else ""
+        content = strip_hash_comments(content.replace("\\\n", " ")) if content is not None else ""
         if needle.search(content):
             (filtered if BATS_FILTERED.search(content) else wrappers).append(wrapper)
     running = [wrapper for wrapper in wrappers if not denied.fullmatch(wrapper[:-len(".sh")])]
@@ -860,6 +975,8 @@ def _doctest_registration(tree, path):
     problems = []
     if add_test is not None and add_test not in [line.strip() for line in strip_hash_comments(tree.text(cmake)).split("\n")]:
         problems.append("%s no longer has the line `%s`, so ctest does not run %s" % (cmake, add_test, target))
+    if add_test is not None and re.search(r"\bDISABLED\b", strip_hash_comments(tree.text(cmake))):
+        problems.append("%s sets DISABLED on a test: which one is not read here, so no ctest of it is proven" % cmake)
     described, lane_problems = tree.lane(lane)
     return target, "%s (program %s)" % (described, target), problems + lane_problems
 
@@ -932,20 +1049,24 @@ def prove_ui(tree, path, name):
                for source in sources):
         problems.append("%s is not in %s of %s, so it is not compiled" % (path, UI_SOURCES_VARIABLE, UI_CMAKE))
     registry = mask_cpp(_require_text(tree.root, UI_REGISTRY, "it registers the UI tests"))
-    # The register function whose body holds this registration, and no other of the file.
-    enclosing = None
-    for function in UI_REGISTER_FUNCTION.finditer(masked):
-        if function.end() - 1 < at < _matching(masked, function.end() - 1, "{", "}"):
-            enclosing = function.group(1)
-    if enclosing is None:
-        problems.append("%s: the test \"%s\" is registered outside a SmatchetRegister...(ImGuiTestEngine*) function, "
-                        "so %s cannot be shown to register it" % (path, name, UI_REGISTRY))
-    elif not re.search(r"^\s*%s\s*\(\s*\w+\s*\)\s*;" % re.escape(enclosing), registry, re.MULTILINE):
-        problems.append("%s: %s does not call %s, so the test \"%s\" is never registered"
-                        % (path, UI_REGISTRY, enclosing, name))
+    # The registration must be reached from a register function the registry calls: in that
+    # function itself, or in a helper of the file it calls (one helper per variant is usual).
+    functions = _cpp_functions(masked)
+    holder = next((function for function in functions if function[1] < at < function[2]), None)
+    entries = [function[0] for function in functions
+               if UI_REGISTER_NAME.match(function[0])
+               and re.search(r"^\s*%s\s*\(\s*\w+\s*\)\s*;" % re.escape(function[0]), registry, re.MULTILINE)]
+    if holder is None:
+        problems.append("%s: the test \"%s\" is registered outside every function of the file, so %s cannot be "
+                        "shown to register it" % (path, name, UI_REGISTRY))
+    elif holder[0] not in _cpp_reachable(masked, functions, entries):
+        problems.append("%s: the test \"%s\" is registered in %s, which no register function that %s calls reaches "
+                        "(%s), so it is never registered"
+                        % (path, name, holder[0], UI_REGISTRY, ", ".join(sorted(entries)) or "it calls none of the file"))
     not_run = tree.text(UI_NOT_RUN) or ""
-    for line in strip_hash_comments(not_run).split("\n"):
-        if line.strip() == name:
+    for line in not_run.split("\n"):
+        # As scripts/ci/ui-test-coverage.py reads the list: a name ends at the first `#`.
+        if line.partition("#")[0].strip() == name:
             problems.append("%s lists %s: no CI lane runs it" % (UI_NOT_RUN, name))
     described = []
     for lane in LANES_UI:
@@ -1046,8 +1167,13 @@ def check_history(root, base, records, ledger=LEDGER_DIR):
             continue
         before, found = parse_record(_git(root, ["show", "%s:%s" % (merge_base, path)]), name)
         after = now.get(name)
-        if before is None or found or after is None or before["private"] or after["private"]:
+        if before is None or found or after is None:
             continue  # unreadable before, or not valid now: `check` reports the latter itself
+        if before["private"] or after["private"]:
+            if before["private"] and after["private"] and before["reference"] != after["reference"]:
+                problems.append("%s points at another report than before. A private record keeps its reference; "
+                                "another report gets its own record" % path)
+            continue
         if before["state"] == "closed" and after["state"] in ("not-an-escape", "no-test-possible"):
             problems.append("%s was closed with a test and is now \"%s\". An escape that had a test keeps one; "
                             "if the test is wrong, the record is open again" % (path, after["state"]))

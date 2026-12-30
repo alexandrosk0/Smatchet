@@ -133,10 +133,22 @@ EOF
 static void Add(ImGuiTestEngine* engine, const char* name) {
     IM_REGISTER_TEST(engine, "Pane", name);
 }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+void RegisterSplitVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Pane", "Split");
+    t->TestFunc = [](ImGuiTestContext* ctx) { ctx->Yield(); };
+}
+void RegisterOrphanVariant(ImGuiTestEngine* engine) {
+    IM_REGISTER_TEST(engine, "Pane", "Orphan");
+}
+} // namespace
 extern "C" void SmatchetRegisterPaneTests(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "Pane", "KeepsItsView");
     Add(engine, "Built");
+    RegisterSplitVariant(engine);
 }
+#endif
 EOF
     cat > "$T/tests/ui/ui_tests_registry.cpp" <<'EOF'
 extern "C" void SmatchetRegisterPaneTests(ImGuiTestEngine* engine);
@@ -194,6 +206,47 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     run python3 "$ESCAPES" check --root "$REPO_ROOT" "${summary[@]}"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"release-escapes: OK"* ]]
+}
+
+@test "the UI proof holds for the UI tests as they are written in this repository" {
+    # Calibration: a rule that refuses the shapes the real tests have would make every UI
+    # escape impossible to close, and no record would show it until the first one.
+    run python3 - "$ESCAPES" "$REPO_ROOT" <<'EOF'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("release_escapes", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+tree = module.Tree(sys.argv[2])
+seen = proven = 0
+refused = []
+for file_name in sorted(os.listdir(os.path.join(sys.argv[2], "tests", "ui"))):
+    if not file_name.endswith(".cpp"):
+        continue
+    path = "tests/ui/" + file_name
+    text = tree.text(path)
+    masked = module.mask_cpp(text)
+    for match in module.UI_DECLARATION.finditer(masked):
+        close = module._matching(masked, match.end() - 1, "(", ")")
+        commas = module._split_arguments(masked, match.end(), close - 1) if close > 0 else []
+        if len(commas) != 2:
+            continue
+        group, _ = module._literals(text, masked, commas[0] + 1, commas[1])
+        name, _ = module._literals(text, masked, commas[1] + 1, close - 1)
+        if group is None or name is None:
+            continue
+        seen += 1
+        if seen % 5:
+            continue
+        problems, _ = module.prove_ui(tree, path, "%s/%s" % (group, name))
+        if problems:
+            refused.append(problems[0])
+        else:
+            proven += 1
+print("%d UI tests with written names, every fifth tried: %d proven, %d refused" % (seen, proven, len(refused)))
+if seen < 100 or proven < 0.95 * (proven + len(refused)):
+    sys.exit("\n".join(refused[:20]))
+EOF
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "the records the README shows are in the form the checker accepts" {
@@ -309,6 +362,20 @@ EOF
     _tree
     printf '%s\n' 'setup_file() {' '    [ -d /opt/tool ] || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
     _refused 'setup_file can skip every case'
+    # Other ways of reaching the command.
+    local line
+    for line in '! skip "x"' 'X=1 skip "x"' 'command skip' '[ -n "$X" ] ||skip'; do
+        _tree
+        _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "    $line"
+        _refused 'can skip itself'
+    done
+    # A skip outside every case and function: bats then finds no case in the file at all.
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'[ -n "$X" ] || skip "no X"\nsetup() {'
+    _refused 'tests/bats/pkg.bats skips outside every case'
+    _tree
+    printf '%s\n' '_helper() {' '    true' '}' 'command -v tool >/dev/null || skip "no tool"' >> "$T/tests/bats/pkg.bats"
+    _refused 'skips outside every case (`command -v tool >/dev/null || skip "no tool"`)'
 }
 
 @test "bats: a wrapper that hands bats a filter does not show the case runs" {
@@ -317,6 +384,12 @@ EOF
     _tree
     _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' 'bats -f another "$BATS_FILE"'
     _refused 'hands bats a filter'
+    local spelling
+    for spelling in $'bats --tap \\\n    --filter another "$BATS_FILE"' $'args=(--filter another)\nbats "${args[@]}" "$BATS_FILE"' 'bats --negative-filter scripts "$BATS_FILE"' '"$BATS" -f another "$BATS_FILE"'; do
+        _tree
+        _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' "$spelling"
+        _refused 'hands bats a filter'
+    done
     # A second wrapper that runs the whole file is enough.
     printf 'bats --tap tests/bats/pkg.bats\n' > "$T/scripts/dev/test-pkg-all-bats.sh"
     _ok
@@ -379,6 +452,21 @@ EOF
     _tree
     _sub .github/workflows/build-and-test.yml $'        if: always()\n        run: |\n          if [ "$status"' $'        if: success()\n        run: |\n          if [ "$status"'
     _refused 'in a step that carries `if: success()`'
+    # The same keys as YAML also reads them, and where YAML also takes them.
+    local key
+    for key in '        if : false' '        "if": false' "        'continue-on-error': true" '        continue-on-error : true'; do
+        _tree
+        _sub .github/workflows/agentic-selftests.yml '        run: bash scripts/dev/run-selftests-parallel.sh' "$key"$'\n        run: bash scripts/dev/run-selftests-parallel.sh'
+        _refused 'in a step that carries'
+    done
+    for key in '    if: false' '    continue-on-error: true' '    "if": false'; do
+        _tree
+        printf '%s\n' "$key" >> "$T/.github/workflows/agentic-selftests.yml"
+        _refused 'the job "Agentic self-tests (bats)" of agentic-selftests.yml carries'
+    done
+    _tree
+    _sub .github/workflows/agentic-selftests.yml $'      - name: test-all.sh\n        run: bash scripts/dev/run-selftests-parallel.sh' $'      -   name: test-all.sh\n          if: false\n          run: bash scripts/dev/run-selftests-parallel.sh'
+    _refused 'in a step that carries `if: false`'
     _tree
     jq 'del(.workflows.checked["agentic-selftests.yml"])' "$REPO_ROOT/scripts/publish/release-gate.json" > "$T/scripts/publish/release-gate.json"
     _refused 'agentic-selftests.yml is not a workflow the release gate reads'
@@ -456,6 +544,18 @@ EOF
     _only doctest
     _sub tests/Core/Thing.test.cpp '#include "doctest.h"' $'#include "doctest.h"\nTEST_SUITE("things" * doctest::may_fail()) {\n}'
     _refused 'a test suite of the file carries doctest::may_fail'
+    _tree
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '"its fields") {' '"its fields" * dt::skip()) {'
+    _refused 'carries doctest::skip'
+    _tree
+    _only doctest
+    _sub tests/Core/Thing.test.cpp '#include "doctest.h"' $'#include "doctest.h"\nDOCTEST_TEST_SUITE_BEGIN("things" * doctest::skip());'
+    _refused 'a test suite of the file carries doctest::skip'
+    _tree
+    _only doctest
+    printf 'set_tests_properties(smatchet_tests PROPERTIES DISABLED TRUE)\n' >> "$T/tests/CMakeLists.txt"
+    _refused 'tests/CMakeLists.txt sets DISABLED on a test'
     # A suite that only has a name changes nothing.
     _tree
     _only doctest
@@ -475,14 +575,19 @@ void Loose(ImGuiTestEngine* engine) {
 EOF
     _ok
     _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Extra"}]'
-    _refused 'ui_tests_registry.cpp does not call SmatchetRegisterPaneExtraTests'
+    _refused 'is registered in SmatchetRegisterPaneExtraTests, which no register function that tests/ui/ui_tests_registry.cpp calls reaches (SmatchetRegisterPaneTests)'
     _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Loose"}]'
-    _refused 'is registered outside a SmatchetRegister'
+    _refused 'is registered in Loose, which no register function'
+    # A helper that the register function calls registers its test; one nobody calls does not.
+    _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Split"}]'
+    _ok
+    _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Orphan"}]'
+    _refused 'is registered in RegisterOrphanVariant, which no register function'
     # A name with a blank in it is found in the list of tests no lane runs.
     _sub tests/ui/pane.test.cpp '"KeepsItsView"' '"Keeps its view"'
     _record 7 '.tests = [{kind: "ui", path: "tests/ui/pane.test.cpp", name: "Pane/Keeps its view"}]'
     _ok
-    printf 'Pane/Keeps its view  # hangs\n' >> "$T/tests/ui/not-run-in-ci.txt"
+    printf 'Pane/Keeps its view# hangs\n' >> "$T/tests/ui/not-run-in-ci.txt"
     _refused 'not-run-in-ci.txt lists Pane/Keeps its view'
 }
 
@@ -501,7 +606,7 @@ EOF
     _tree
     _only ui
     _sub tests/ui/ui_tests_registry.cpp '    SmatchetRegisterPaneTests(engine);' '    // SmatchetRegisterPaneTests(engine);'
-    _refused 'ui_tests_registry.cpp does not call SmatchetRegisterPaneTests'
+    _refused 'which no register function that tests/ui/ui_tests_registry.cpp calls reaches (it calls none of the file)'
     _tree
     _only ui
     printf 'Pane/KeepsItsView  # hangs under Mesa\n' >> "$T/tests/ui/not-run-in-ci.txt"
@@ -643,9 +748,10 @@ EOF
         if grep -E 'token leak|path traversal' <<<"$output"; then false; fi
     done
     # The private form under an issue's name, and a public record under a private name.
-    _private 1 CVE-2026-12345 '.'
+    _private 1 CVE-2026-12345 '.["heap overflow in the importer"] = 1'
     mv "$T/tests/release-escapes/private-1.json" "$T/tests/release-escapes/9.json"
     _refused '9.json: a private record is named private-<n>.json'
+    if grep -F 'heap overflow' <<<"$output"; then false; fi
     rm "$T/tests/release-escapes/9.json"
     cp "$T/tests/release-escapes/7.json" "$T/tests/release-escapes/private-3.json"
     _refused 'private-3.json: a private record is named private-<n>.json'
@@ -663,6 +769,10 @@ EOF
     rm "$T/tests/release-escapes/"$'a\n::warning::b.json'
     _record 7 '.tests[0].kind = ["bats"]'
     _refused 'tests[0]: unknown kind'
+    _record 7 '.tests[0].path = ["tests/bats/pkg.bats"]'
+    _refused 'is not a path of a bats test'
+    _record 7 '.state = "no-test-possible" | del(.tests) | .reason = "Needs a GPU no runner has." | .owner = "some-owner" | .decided = "9999-12-31"'
+    _refused 'and not in the future'
     _record 7 '.state = "no-test-possible" | del(.tests) | .reason = "Needs a GPU no runner has." | .owner = "some-owner" | .decided = "2026-99-99"'
     _refused '"decided" must be the date of the decision'
     python3 -c 'print("[" * 100000 + "]" * 100000)' > "$T/tests/release-escapes/7.json"
@@ -705,6 +815,16 @@ _history() {
     _check --base develop
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [[ "$output" == *"tests/release-escapes/8.json was deleted"* ]] || { echo "$output"; false; }
+    # A private record is not pointed at another report: the first one would be gone unseen.
+    git -C "$T" checkout -q develop -- tests/release-escapes/8.json
+    _commit "back"
+    git -C "$T" checkout -q -b later
+    jq '.reference = "SECURITY-2027-01-02"' "$T/tests/release-escapes/private-1.json" > "$T/r.json"
+    mv "$T/r.json" "$T/tests/release-escapes/private-1.json"
+    _commit "another report"
+    _check --base change
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"private-1.json points at another report than before"* ]] || { echo "$output"; false; }
 }
 
 @test "history: a closed record turned into not-an-escape, or left closed with fewer tests, is refused" {

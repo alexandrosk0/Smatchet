@@ -112,10 +112,18 @@ abs_path() { printf "%s\n" "$1"; }
     # Read from the installer script: what the upgrade matrix proves with real installers, pinned
     # where every pull request runs. A held file cannot be deleted, so the scripts an old uninstall
     # log still names stay.
-    local iss="scripts/publish/installer/SmatchetStandalone.iss" step
-    grep -Fq "Dir := ExpandConstant('{app}\Scripts\');" "$iss"
-    grep -Fq "if not FindFirst(Dir + '*.lua', Found) then" "$iss"
-    grep -Fq 'HeldScripts[Count] := TFileStream.Create(Dir + Found.Name, fmOpenRead or fmShareDenyNone);' "$iss"
+    local iss="$BATS_TEST_TMPDIR/installer.iss" step
+    # Without Pascal comments, so a line that was commented out is not found.
+    python3 - scripts/publish/installer/SmatchetStandalone.iss > "$iss" <<'EOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8-sig").read()
+code = text[text.index("[Code]"):]
+# A string is kept as it is: '{app}' is not a comment.
+print(re.sub(r"('(?:[^'\n]|'')*')|\{[^}]*\}|//[^\n]*", lambda found: found.group(1) or "", code))
+EOF
+    grep -Fxq "  Dir := ExpandConstant('{app}\Scripts\');" "$iss"
+    grep -Fxq "  if not FindFirst(Dir + '*.lua', Found) then" "$iss"
+    grep -Fxq '          HeldScripts[Count] := TFileStream.Create(Dir + Found.Name, fmOpenRead or fmShareDenyNone);' "$iss"
     # A script that cannot be held ends the uninstall before anything is removed.
     grep -A12 -F 'HeldScripts[Count] := TFileStream.Create(' "$iss" | grep -Eq '^ +Abort;$'
     # It happens at the step before the first entry of the log, and the files are let go afterwards.

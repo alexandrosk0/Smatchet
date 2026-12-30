@@ -63,13 +63,13 @@ leaves the record `open` and says in `reason` what it found.
 
 | `kind` | `name` is | Proven when | Lane named |
 |---|---|---|---|
-| `bats` | the case's full name | the file has that case once; neither the case, nor `setup`, `setup_file`, nor a function of the file they call can `skip` (a missing tool and the shard filter in `setup` are allowed); a wrapper `scripts/dev/test-*.sh` names the file without handing bats a filter, and CI does not leave that wrapper out | `agentic-selftests.yml`, "Agentic self-tests (bats)" |
+| `bats` | the case's full name | the file has that case once; neither the case, nor `setup`, `setup_file`, nor a function of the file they call can `skip` (a missing tool and the shard filter in `setup` are allowed), and the file has no `skip` outside its cases and functions; a wrapper `scripts/dev/test-*.sh` names the file without handing bats a filter, and CI does not leave that wrapper out | `agentic-selftests.yml`, "Agentic self-tests (bats)" |
 | `doctest` | the `TEST_CASE` name | the case is in the file outside comments, strings and `#if 0`; neither it nor a test suite of the file has a `skip`, `may_fail`, `should_fail` or `expected_failures` decorator; it is not quarantined; and the file is in the source list of `SmatchetTests`, `SmatchetLuaTests` or `SmatchetCommandsTests` | `build-and-test.yml`, "Windows + MSVC" or "Mobile — POSIX core compile gate (Linux clang)" |
-| `ui` | `Group/Name` of `IM_REGISTER_TEST` | both are written as literals in the file, the file is compiled into the UI suite, the register function that holds the registration is called from `ui_tests_registry.cpp`, and the test is not in `tests/ui/not-run-in-ci.txt` | `build-and-test.yml`, "Bucket-E UI tests (Mesa headless GL)" and "Every UI test runs in a lane" |
+| `ui` | `Group/Name` of `IM_REGISTER_TEST` | both are written as literals in the file, the file is compiled into the UI suite, the registration is in a `SmatchetRegister...` function that `ui_tests_registry.cpp` calls, or in a helper of the file that such a function reaches, and the test is not in `tests/ui/not-run-in-ci.txt` | `build-and-test.yml`, "Bucket-E UI tests (Mesa headless GL)" and "Every UI test runs in a lane" |
 | `contract-snapshot` | one whole line of a `tests/contracts/*.snap` file (not a comment line) | the line is there, and the case that compares that snapshot is proven like a `doctest` | the lane of that case |
 
 Each lane is proven as well: its job still has the line that runs the tests, in a step without
-`continue-on-error` and without an `if:` other than `always()`; the job has no
+`continue-on-error` and without an `if:` other than `always()` (in any spelling YAML reads as those keys); the job has no
 `continue-on-error` and no condition but the reviewed one; and its workflow is one
 `release-gate.json` lists as required or checked. A test that exists only in a nightly rig, a
 quarantine list or a commented-out line is not proven.
@@ -85,7 +85,11 @@ The proof is by reading the sources. It does not run the test.
 - **A test emptied from the inside**: a body that returns at once, or holds no assertion.
 - **Code left out by the build**: `#if false`, `#if 1 ... #else`, another preprocessor condition,
   a CMake `if()` or a CMake bracket comment around the source line. Only `#if 0` is read.
-- **A skip from another file**: a helper that a bats file loads or sources, and a UI test that
+- **A lane step whose script no longer reaches the line**: an `exit 0` above it, or the line
+  inside a branch that is never taken. The lines of the release workflow itself are pinned by
+  `release-workflow-lint.py`; the lanes' scripts are not.
+- **A skip that is built at run time** (`eval`, a variable that holds the word), and **a skip
+  from another file**: a helper that a bats file loads or sources, and a UI test that
   ends early with its own "SKIP:" line (the job "Every UI test runs in a lane" fails for that).
 
 ## A security escape
@@ -99,7 +103,7 @@ The record of a defect that is a vulnerability says nothing about the defect. Fi
 
 ```json
 {"schema": 1, "visibility": "private", "reference": "GHSA-xxxx-xxxx-xxxx", "state": "closed",
- "owner": "a-login", "decided": "2027-01-15"}
+ "owner": "a-login", "decided": "2026-12-30"}
 ```
 
 - `reference` is an advisory id (`GHSA-...`), a CVE id, or `SECURITY-YYYY-MM-DD` for a report

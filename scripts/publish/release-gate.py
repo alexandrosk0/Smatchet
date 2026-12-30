@@ -861,6 +861,10 @@ def read_ledger(tree):
         test_problems, _ = module.check_tests(tree, records)
     except module.LedgerError as error:
         raise GateError("the ledger of release escapes cannot be read: %s" % error)
+    except (TypeError, ValueError, KeyError, IndexError, RecursionError) as error:
+        # A record in a shape the reader did not expect must end as "could not decide", in every
+        # mode, and not as a traceback.
+        raise GateError("the ledger of release escapes cannot be read: %s" % type(error).__name__)
     return {"records": records, "problems": [_plain_cell(problem) for problem in problems + test_problems],
             "describe": module.describe, "directory": module.LEDGER_DIR}
 
@@ -870,7 +874,7 @@ def _plain_cell(text, limit=600):
     a key, which the record's author chose: control characters go, and so does what would end the
     cell, start markup or make a link."""
     text = "".join(char for char in str(text) if not unicodedata.category(char).startswith("C"))
-    for old, new in (("|", "/"), ("<", "("), (">", ")"), ("](", "] ("), ("![", "! [")):
+    for old, new in (("|", "/"), ("<", "("), (">", ")"), ("](", "] ("), ("![", "! ["), ("://", ": //")):
         text = text.replace(old, new)
     return text[:limit] + ("..." if len(text) > limit else "")
 
@@ -943,9 +947,12 @@ def collect_escapes(manifest, repo, tree, ref):
     settled = set()
     finder = manifest["finding_issues"]
     prefixes = tuple(finder["title_prefixes"])
-    # Closed first: an issue reopened between the two reads is then in the open list, which wins.
-    listings = (("closed", "repos/%s/issues?state=closed&since=%s" % (repo, settings["closed_since"]), ESCAPES_TOO_LONG),
-                ("open", "repos/%s/issues?state=open" % repo, ESCAPES_TOO_MANY_OPEN))
+    # Open, closed, open again: an issue that is closed or reopened between two reads would be
+    # in neither list of a single pass. What a later read says about an issue wins.
+    open_path = "repos/%s/issues?state=open" % repo
+    listings = (("open", open_path, ESCAPES_TOO_MANY_OPEN),
+                ("closed", "repos/%s/issues?state=closed&since=%s" % (repo, settings["closed_since"]), ESCAPES_TOO_LONG),
+                ("open", open_path, ESCAPES_TOO_MANY_OPEN))
     for state, path, too_long in listings:
         for issue in gh_pages(path, None, too_long=too_long):
             named = _named_versions(issue, rule, patterns)
@@ -962,6 +969,8 @@ def collect_escapes(manifest, repo, tree, ref):
             if not named:
                 continue
             number = issue["number"]
+            reports.pop(number, None)
+            settled.discard(number)
             if state == "closed":
                 closed_at = issue.get("closed_at")
                 if isinstance(closed_at, str) and _parse_time(closed_at, "issue #%d's closed_at" % number) < since:

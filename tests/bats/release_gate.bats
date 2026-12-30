@@ -1139,7 +1139,7 @@ _tree_test() {
     cp "$W/r.json" "$TREE/tests/release-escapes/41.json"
     _gate_run
     [ "$status" -eq 1 ] || { echo "$output"; false; }
-    [[ "$output" == *'has no case named "starts / (b)x(/b) [a] (https://evil.invalid) ## [error]y"'* ]] || { echo "$output"; false; }
+    [[ "$output" == *'has no case named "starts / (b)x(/b) [a] (https: //evil.invalid) ## [error]y"'* ]] || { echo "$output"; false; }
     _ledger 41 closed
     # A record that cannot be read refuses the same way, and so does a tree without a ledger.
     _tree_test
@@ -1264,6 +1264,9 @@ _tree_test() {
     FAKE_GH_CALLS_LOG=1 _gate_run
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qF 'issues?state=closed&since=2026-08-05T18:34:23Z&' "$W/state/calls.log"
+    # Open, closed, open again: an issue closed or reopened between two reads is in one of them.
+    [ "$(grep -n 'issues?state=' "$W/state/calls.log" | grep -v 'creator=' | sed -E 's/.*state=(open|closed).*page=1$/\1/;t;d' | tr '\n' ' ')" = "open closed open " ] \
+        || { grep 'issues?state=' "$W/state/calls.log"; false; }
 }
 
 @test "escapes: the issues are read before the wait and once more after it, not at every look" {
