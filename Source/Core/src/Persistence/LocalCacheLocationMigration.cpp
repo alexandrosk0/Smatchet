@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -814,6 +815,25 @@ void LimitToRowsOf(const std::map<std::string, CopiedQueueRows>& present, std::v
     }
 }
 
+/// The imported cache may still have been owed the queue of a cache older than itself. That list came with the file, so
+/// no path in it is used or shown; the changes stay where they are until the imported cache is opened itself.
+void LogQueuesNotFollowed(const std::string& imported) {
+    std::vector<OwedQueueSource> owed;
+    if (!ReadOwedQueues(imported, owed)) {
+        LOG_WARN("LocalCacheLocationMigration: '%s' has a list of queues it was still owed that cannot be read",
+                 imported.c_str());
+        return;
+    }
+    const std::ptrdiff_t older = std::count_if(owed.begin(), owed.end(), [](const OwedQueueSource& source) {
+        return source.SourceKind == OwedQueueSource::Kind::Legacy;
+    });
+    if (older > 0) {
+        LOG_WARN("LocalCacheLocationMigration: '%s' was itself still owed the queued changes of %lld older cache(s). "
+                 "They are not taken over, unless such a cache is at one of the places that are looked at anyway",
+                 imported.c_str(), static_cast<long long>(older));
+    }
+}
+
 /// Publishes the verified copy `tmp` of `best` with every record that makes a stop at any point recoverable: what the
 /// target still owes and what is copied is written first, the rename follows, and "done" comes last. `unfit` says why
 /// this file cannot be imported at all; the result means nothing then.
@@ -886,6 +906,7 @@ LegacyCacheImportResult PublishCopy(const std::string& target, const LegacyCandi
             (void)MarkQueueCopyDone(best.Path, record.Token); // else the first open of the target does
         }
         LOG_INFO("LocalCacheLocationMigration: imported '%s' into '%s'", best.Path.c_str(), target.c_str());
+        LogQueuesNotFollowed(best.Path);
         LegacyCacheImportResult result;
         result.Kind = LegacyCacheImportKind::Imported;
         result.OpenPath = target;

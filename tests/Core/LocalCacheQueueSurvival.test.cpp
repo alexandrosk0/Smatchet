@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include "Logger.h"
 #include "Persistence/LocalCacheLocationMigration.h"
 #include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/LocalCacheQueueLedger.h"
@@ -12,6 +13,7 @@
 #include <ghc/filesystem.hpp>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdarg>
@@ -630,6 +632,77 @@ TEST_CASE("queue survival: looking at an older cache keeps a WAL that lies besid
     CHECK(fs::file_size(source + "-wal") == 4096);
 }
 
+TEST_CASE("queue survival: no look at another database costs the WAL that lies beside it while it is empty") {
+    TempDir dir;
+    const std::string source = dir.File("old.sqlite");
+    const std::string target = dir.File("new.sqlite");
+    std::string stray;
+    const auto strand = [&stray](const std::string& path) {
+        Write(path, "");
+        Write(path + "-wal", std::string(4096, 'w'));
+        stray = path + "-wal";
+    };
+    SUBCASE("counting the changes of an older cache") {
+        strand(source);
+        CHECK(CountUntakenRows(target, source, {}, nullptr) == kUnknownRows);
+    }
+    SUBCASE("taking over or telling an older cache") {
+        strand(source);
+        CHECK_THROWS(OlderFile::Open(source, 50, nullptr));
+    }
+    SUBCASE("using an older cache for a session") {
+        strand(source);
+        LocalCacheManager::OpenOptions borrowed;
+        borrowed.RebuildCorruptFile = false;
+        CHECK_THROWS(LocalCacheManager(source, borrowed));
+    }
+    SUBCASE("asking whether a copy was made") {
+        strand(target);
+        QueueCopyRecord copy;
+        copy.Token = NewQueueToken();
+        copy.Target = target;
+        copy.Tables["pending_creates"].MaxId = 2;
+        std::vector<QueueCopyRecord> copies{copy};
+        DropCopiesNeverMade(copies);
+        // The WAL may hold the receipt: nobody may take the copy for one never made.
+        CHECK(std::count_if(copies.begin(), copies.end(), [](const QueueCopyRecord& c) { return c.Done; }) == 1);
+    }
+    SUBCASE("asking what became of a copy, for one that was made and for one that may not have been") {
+        MakeCache(source, 2);
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        std::vector<QueueCopyRecord> copies;
+        REQUIRE(ReadQueueCopies(source, copies));
+        REQUIRE(copies.size() == 1);
+        SUBCASE("made") {}
+        SUBCASE("announced") {
+            copies[0].Done = false;
+            std::string error;
+            REQUIRE(WriteQueueCopies(source, copies, error));
+        }
+        strand(target);
+        LocalCacheManager old(source);
+        CHECK(Access::QueryInt(old, kLive) == 0);
+        CHECK(Access::QueryInt(old, kDead) == 2); // the user decides
+    }
+    SUBCASE("asking the database that began to take rows back") {
+        MakeCache(target, 2);
+        strand(source);
+        {
+            SQLite::Database raw(target, SQLite::OPEN_READWRITE);
+            SQLite::Statement lent(raw, "INSERT INTO cache_meta (key, value) VALUES ('queue_lent:' || ?, ?)");
+            lent.bind(1, NewQueueToken());
+            lent.bind(2, "{\"to\":\"" + EncodeLedgerPath(source) +
+                             "\",\"tables\":{\"pending_creates\":{\"shift\":0,\"after_id\":0,\"max_id\":2}}}");
+            lent.exec();
+        }
+        LocalCacheManager cache(target);
+        CHECK(Access::QueryInt(cache, kLive) == 0);
+        CHECK(Access::QueryInt(cache, kDead) == 2);
+    }
+    std::error_code ec;
+    CHECK(fs::file_size(stray, ec) == 4096);
+}
+
 #if !defined(_WIN32)
 namespace {
 int g_failingLocks = 0;
@@ -1231,8 +1304,16 @@ TEST_CASE("queue survival I12: a list beside an older cache makes nobody write, 
     owed.Reason = "it was locked";
     std::string error;
     REQUIRE(WriteOwedQueues(source, {owed}, error));
+    Logger::Instance().Clear();
     const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(target, {source}, Quick());
     CHECK(result.Kind == LegacyCacheImportKind::Imported);
+    const std::vector<LogEntry> log = Logger::Instance().GetEntriesSnapshot();
+    CHECK(std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
+        return entry.message.find("still owed the queued changes of 1 older cache(s)") != std::string::npos;
+    }));
+    CHECK(std::none_of(log.begin(), log.end(), [&other](const LogEntry& entry) {
+        return entry.message.find(other) != std::string::npos; // the list came with the file
+    }));
     CHECK(result.OwedCandidates.empty());
     CHECK(result.OtherCandidates.empty());
     LocalCacheManager cache(target);
