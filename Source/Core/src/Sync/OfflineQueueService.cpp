@@ -2381,9 +2381,11 @@ bool OfflineQueueService::DropDiscardedCreate(const PendingCreate& pc, ISyncCach
     return true;
 }
 
-void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
-                                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
-                                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
+void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache,
+                                          const LatchedReplayBackend& target, IOfflineQueueDeps& depsRef,
+                                          CreateReplayTally& tally) {
+    ITrackerIssueMutations* const mutations = target.Mutations.get();
+    const std::string& backendKey = target.CacheKey;
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
     LOG_TRACE("cache.queue: create replay id=%lld key='%s' attempts=%d", static_cast<long long>(pc.Id),
               backendKey.c_str(), pc.Attempts);
@@ -2441,8 +2443,9 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         tally.Held = true;
         return;
     }
-    const RequiredFieldSet required =
-        depsRef.GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
+    RequiredFieldSet required = IssueDraftHelpers::RequiredFieldsOf(*target.IssueTypes, draft.ProjectKey,
+                                                                    draft.IssueTypeId, draft.IssueTypeName);
+    required.RequiresIssueType = mutations->RequiresIssueType();
     tally.RanCreate = true;
     // `backendKey` is the key CAPTURED at work-capture time (issue #1081) — the key the rows
     // were queued + filtered against. A write-time deps re-read here raced a mid-replay
@@ -2475,7 +2478,7 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     }
     sendingCreateId_.store(pc.Id);
     ScopeExit endSend([this]() { sendingCreateId_.store(0); });
-    IssueCreateResult result = IssueCreatePipeline::Run(*mutations, cache, backendKey, draft, required, catalog,
+    IssueCreateResult result = IssueCreatePipeline::Run(*mutations, cache, backendKey, draft, required, *target.Fields,
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     files.Holds.clear(); // the uploads are over; the store may delete the copies
     unsavedCreateResults_[pc.Id] =
@@ -2495,14 +2498,12 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
 }
 
 bool OfflineQueueService::ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache,
-                                                 ITrackerIssueMutations* mutations,
-                                                 const std::vector<TrackerField>& catalog,
-                                                 const std::string& backendKey, CreateReplayTally& tally) {
+                                                 const LatchedReplayBackend& target, CreateReplayTally& tally) {
     if (!createHolds_->TryTake(pc.Id)) {
         return false; // open as a draft, which replaces the row or gives it back
     }
     const int settledBefore = tally.Successes + tally.Archived;
-    ReplayOneCreate(pc, cache, mutations, catalog, backendKey, deps_, tally);
+    ReplayOneCreate(pc, cache, target, deps_, tally);
     // A sent create whose outcome is not stored yet stays taken: a draft of it would file the issue again (#2892).
     if (tally.Successes + tally.Archived == settledBefore && unsavedCreateResults_.count(pc.Id) == 0) {
         createHolds_->GiveBack(pc.Id);
@@ -2556,8 +2557,9 @@ void OfflineQueueService::TickOfflineCreates() {
     // A strong handle (debt 2026-06-07): captured into the background task so
     // a live backend swap / pane-context retirement mid-replay cannot dangle it. A backend with
     // no mutations support has nothing to replay against.
-    const std::shared_ptr<ITrackerIssueMutations>& mutations2 = latched.Mutations;
-    if (!cache || !latched.Reader || !mutations2) {
+    // The catalog and the issue types come from the same latch: the focused pane can show another tracker by the time a
+    // row is sent.
+    if (!cache || !latched.Reader || !latched.Mutations || !latched.Fields || !latched.IssueTypes) {
         return;
     }
     {
@@ -2570,11 +2572,10 @@ void OfflineQueueService::TickOfflineCreates() {
         }
         offlineReplayInFlight_ = true;
     }
-    const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = deps_.AvailableFields();
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, mutations2, cache, catalogCopy, latched, capturedBackendKey]() {
+        deps_.LaunchBackgroundTask([this, &depsRef, cache, latched]() {
             // Guarantees offlineReplayInFlight_ resets on every exit path from this lambda —
             // normal return, an early return, OR an exception unwinding out of
             // ReplayOneCreate (LaunchBackgroundTask's own top-level catch prevents a crash but
@@ -2600,7 +2601,7 @@ void OfflineQueueService::TickOfflineCreates() {
             }
             // Backend-scoped replay (multi-grid Slice 1c): only rows queued against THIS context's
             // backend are replayed; other backends' rows stay queued for their own context.
-            FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
+            FilterRowsToReplayBackendKey(pending, latched.CacheKey, "TickOfflineCreates");
 
             bool leftToDraft = false;
             for (const auto& pc : pending) {
@@ -2610,8 +2611,7 @@ void OfflineQueueService::TickOfflineCreates() {
                 if (!smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id)) {
                     continue; // discarded since this pass read the queue
                 }
-                if (!ReplayCreateUnlessHeld(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey,
-                                            tally)) {
+                if (!ReplayCreateUnlessHeld(pc, cache.get(), latched, tally)) {
                     leftToDraft = true;
                 }
             }

@@ -1021,7 +1021,7 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     while (!writerDone.load() || reads < 200) {
         ++reads;
         const std::shared_ptr<const std::vector<TrackerField>> fields = app.GetAvailableFields();
-        const std::shared_ptr<const std::vector<TrackerField>> depsFields = adapter.AvailableFields();
+        const std::shared_ptr<const std::vector<TrackerField>> depsFields = adapter.LatchReplayBackend().Fields;
         if (!fields || !depsFields) {
             sawNull = true;
             continue;

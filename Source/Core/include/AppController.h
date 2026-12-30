@@ -2506,6 +2506,8 @@ class AppController : public IAppThreading,
     // the rest of the engine state, ADR-0018).
     GridContextFieldCatalog& fieldCatalog() { return focusedContext().fieldCatalog; }
     const GridContextFieldCatalog& fieldCatalog() const { return focusedContext().fieldCatalog; }
+    /// The focused pane's issue types: an immutable snapshot, never null.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> issueTypeCreateMeta_() const;
     // LastTrackerTicketSyncWarning moved into ConnectivityMonitorService (Phase 3) as its single
     // owner; reached via `connectivity_->LastTicketSyncWarning()` / `SetLastTicketSyncWarning(...)`.
     // `AutomationLogSinks` moved to LuaAutomationHost in Phase 1A of the item 14 extraction.

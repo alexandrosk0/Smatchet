@@ -1378,7 +1378,7 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
             std::lock_guard<std::mutex> lock(ctx.fieldCatalog.availableFieldsMutex_);
             ctx.fieldCatalog.AvailableFields = std::make_shared<std::vector<TrackerField>>();
             std::vector<TrackerComponent>().swap(ctx.fieldCatalog.AvailableComponents);
-            std::vector<TrackerIssueTypeCreateMeta>().swap(ctx.fieldCatalog.AvailableIssueTypeMeta);
+            ctx.fieldCatalog.AvailableIssueTypeMeta = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>();
             std::vector<TrackerUser>().swap(ctx.fieldCatalog.AvailableUsers);
         }
         // Deliberate: retirement (unlike LRU eviction) means this pane is gone for good as far as

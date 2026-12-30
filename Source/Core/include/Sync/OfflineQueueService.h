@@ -67,6 +67,7 @@ struct CachedTicket;
 struct IssueCreateResult;
 struct IssueDraft; // formerly via AppController.h; used only by const-ref here (core-include-dag Phase 3)
 struct RequiredFieldSet;
+struct LatchedReplayBackend;
 struct PendingCreate;
 struct DeadPendingCreate;
 struct PendingFieldEditRecord;
@@ -449,8 +450,7 @@ class OfflineQueueService {
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
     /// `backendKey` is the cache namespace CAPTURED at work-capture time (issue #1081) — the
     /// key the rows were queued + filtered against, never a write-time deps re-read.
-    void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
-                         const std::vector<TrackerField>& catalog, const std::string& backendKey,
+    void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, const LatchedReplayBackend& target,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
     /// The issue exists without some of its fields (its status, a sprint): each one that can be sent
     /// again, or was held back, is queued as a field edit. A refused one goes to the failed list of `failedList`, or
@@ -460,8 +460,7 @@ class OfflineQueueService {
     void KeepFieldFailures(const std::string& backendKey, const std::string& account, ISyncCache* failedList,
                            IssueCreateResult& result);
     /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
-    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
-                                const std::vector<TrackerField>& catalog, const std::string& backendKey,
+    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, const LatchedReplayBackend& target,
                                 CreateReplayTally& tally);
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,

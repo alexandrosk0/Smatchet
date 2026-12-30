@@ -56,6 +56,12 @@ struct RequiredFieldSet {
 
 namespace IssueDraftHelpers {
 
+/// What `issueTypes` asks for in a new issue of this project and type; nothing when they do not list the type.
+/// RequiresIssueType is the tracker client's to say (ITrackerIssueMutations::RequiresIssueType).
+RequiredFieldSet RequiredFieldsOf(const std::vector<TrackerIssueTypeCreateMeta>& issueTypes,
+                                  const std::string& projectKey, const std::string& issueTypeId,
+                                  const std::string& issueTypeName);
+
 /** Default Tracker field ids copied from the last row into a new-issue draft (config fallback). */
 std::vector<std::string> DefaultNewIssueInheritFieldIds();
 

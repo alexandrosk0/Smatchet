@@ -27,7 +27,7 @@ The line numbers are from PR #3529 with PR #3520 merged in; both land before thi
 - **Reachability is mixed between trackers.**
   - The monitor probes only the focused backend, but every pane's sync writes the same global state (`GridContextDepsAdapter.cpp:421`).
   - A failed sync of any pane also pushes all replay timers (`src/Sync/TicketSyncService.cpp:401`, `:640`). So a dead, unfocused Jira pane already delays GitHub's rows.
-- **A create uses the focused pane's catalog and required fields**, not its own tracker's (`OfflineQueueService.cpp:2563`, `:2439`). Known debt: `docs/self-improvement/categories/debt/2026-12-23-create-replay-reads-focused-pane-catalog.md`. Fan-out without fixing this would make it common.
+- **A create uses the focused pane's catalog and required fields**, not its own tracker's (`OfflineQueueService.cpp:2563`, `:2439`). Known debt, closed by slice 1: "A create replay takes the field catalog and required fields from the pane focused at that moment" in `docs/self-improvement/categories/applied.md`. Fan-out without fixing this would make it common.
 
 **Rows whose tracker has no live pane** stay queued, spend no attempt, and are marked "held" in the panel (`src/Ui/SmatchetOfflineQueueUi.cpp:1069`, `:2185`). This plan keeps that. Details:
 
@@ -280,12 +280,17 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 ## Implementation log
 
 - Slice 0: four characterization cases over the real controller, `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.
+- Slice 1: a create is checked and built with the field list and issue types of its own tracker.
 
 ## Deviations from plan
+
+- Slice 1: the field list and the issue types travel in `LatchedReplayBackend` (`Fields`, `IssueTypes`), read together with the client. There is no keyed `GetRequiredFieldSet`: `AvailableFields()` and `GetRequiredFieldSet()` left `IOfflineQueueDeps`, and `IssueDraftHelpers::RequiredFieldsOf` works on the latched issue types. One latch cannot mix two trackers; separate reads by key could. A pane drops its catalog right before it gets another site's client (`GridContextDepsAdapter::SetBackend`), so the old site's rules never apply to the new one's rows. Before, the focused pane kept them until the next frame, and a pane that took over a closed pane's id could keep them for good.
+- Slice 1: the issue types of a pane are a copy-on-write list now, like its fields, so a latch copies a pointer.
 
 ## Verification (actual)
 
 - Slice 0: the four cases pass on unmodified product code (Linux, Clang).
+- Slice 1: `SmatchetCommandsTests` and `SmatchetTests` on Linux, Clang.
 
 ## Archive
 

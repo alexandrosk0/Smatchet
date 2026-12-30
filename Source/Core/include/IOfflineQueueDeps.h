@@ -49,6 +49,10 @@ struct LatchedReplayBackend {
     std::shared_ptr<ITrackerIssueReader> Reader;          ///< null when there is no backend
     std::shared_ptr<ITrackerIssueMutations> Mutations;    ///< null when there is none or it is unsupported
     std::shared_ptr<ITrackerCollaboration> Collaboration; ///< null when there is none or it is unsupported
+    /// That client's own field catalog and issue types, for a queued create. Immutable snapshots. Both null when the
+    /// pane changed its tracker during the latch: a create then waits.
+    std::shared_ptr<const std::vector<TrackerField>> Fields;
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> IssueTypes;
     std::string CacheKey;         ///< the site the client was built for: the only rows a pass may send through it
     std::string PaneId;           ///< the pane the client belongs to
     std::uint64_t Generation = 0; ///< BackendGeneration() at the latch
@@ -149,17 +153,6 @@ class IOfflineQueueDeps {
     /// A replay just failed: ask for a probe now, so that an outage nobody has noticed yet costs a row one attempt, not
     /// all of them. Any thread.
     virtual void RequestConnectivityProbe() {}
-
-    /// Catalog of tracker fields used by `TickOfflineCreates` to build `IssueCreatePipeline`
-    /// input. An immutable snapshot (never null): the background worker captures it as-is, and a
-    /// concurrent catalog swap publishes a new generation instead of rewriting this one.
-    virtual std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const = 0;
-
-    /// Required-field set resolution. Used by `TickOfflineCreates` to validate the queued
-    /// draft against per-project createmeta before replaying. Mirrors
-    /// `AppController::GetRequiredFieldSet`.
-    virtual RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
-                                                 const std::string& issueTypeName) const = 0;
 
     /// Spawn a background worker. Mirrors `AppController::LaunchBackgroundTask` — the task
     /// must be joined by the host before its captured state is destroyed.

@@ -44,8 +44,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     /// Test-controlled field catalog. Default empty — tests that exercise `TickOfflineCreates`
     /// against required-field validation populate this before each tick.
     std::vector<TrackerField> Fields;
-    /// Test-controlled required-field set. Returned verbatim by `GetRequiredFieldSet`.
-    RequiredFieldSet Required;
+    /// The issue types with the fields a new issue of each needs.
+    std::vector<TrackerIssueTypeCreateMeta> IssueTypes;
     /// Counts of side-effects so tests can assert "RefreshLocalData ran exactly N times".
     /// RefreshLocalDataCalls counts APPLIED refreshes (unchecked calls + checked calls whose
     /// generation matched at apply time — mirroring production, where the checked overload's
@@ -95,6 +95,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         out.Reader = ReaderShared();
         out.Mutations = MutationsShared();
         out.Collaboration = CollaborationShared();
+        out.Fields = std::make_shared<std::vector<TrackerField>>(Fields);
+        out.IssueTypes = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(IssueTypes);
         out.CacheKey = CacheBackendKeyImpl;
         out.Generation = BackendGenerationImpl;
         NotifyBackendKeyRead();
@@ -108,7 +110,7 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
             QueuedRowTracker own;
             // Production skips a pane that switched tracker between the two reads.
             if (generation == BackendGenerationImpl) {
-                own.Fields = AvailableFields();
+                own.Fields = std::make_shared<std::vector<TrackerField>>(Fields);
                 own.Mutations = MutationsShared();
             }
             return own;
@@ -145,13 +147,6 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     int ProbeRequests = 0;
     void RequestConnectivityProbe() override { ++ProbeRequests; }
     std::uint64_t BackendGeneration() const override { return BackendGenerationImpl; }
-    std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override {
-        return std::make_shared<std::vector<TrackerField>>(Fields);
-    }
-    RequiredFieldSet GetRequiredFieldSet(const std::string& /*projectKey*/, const std::string& /*issueTypeId*/,
-                                         const std::string& /*issueTypeName*/) const override {
-        return Required;
-    }
     void LaunchBackgroundTask(std::function<void()> task) override {
         if (BackgroundTaskRunner) {
             BackgroundTaskRunner(std::move(task));

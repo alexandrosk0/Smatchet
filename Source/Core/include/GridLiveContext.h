@@ -74,7 +74,16 @@ struct GridContextFieldCatalog {
     /// free nor reallocate the vector a reader still holds.
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields = std::make_shared<std::vector<TrackerField>>();
     std::vector<TrackerComponent> AvailableComponents;
-    std::vector<TrackerIssueTypeCreateMeta> AvailableIssueTypeMeta;
+    /// The issue types with their required fields. Copy-on-write and never null, like AvailableFields.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> AvailableIssueTypeMeta =
+        std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>();
+    /// Publishes one fetched catalog's lists. Call under availableFieldsMutex_.
+    void ReplaceListsLocked(std::vector<TrackerField> fields, std::vector<TrackerComponent> components,
+                            std::vector<TrackerIssueTypeCreateMeta> issueTypes) {
+        AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(fields));
+        AvailableComponents = std::move(components);
+        AvailableIssueTypeMeta = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(std::move(issueTypes));
+    }
     /// Last-fetched user catalog (see AppController::GetAvailableUsers for semantics).
     std::vector<TrackerUser> AvailableUsers;
     std::string LastTrackerFieldCatalogError;

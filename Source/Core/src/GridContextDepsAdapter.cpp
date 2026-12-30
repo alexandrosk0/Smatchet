@@ -4,7 +4,10 @@
 #include "AppControllerImpl.h" // the attachment staging store
 // The pImpl's inline constructor needs the Lua automation host complete in every TU that includes it.
 #include "LuaAutomationHost.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "ConnectivityMonitorService.h"
+#include "GridContextFieldCatalogOps.h"
 #include "GridLiveContext.h"
 #include "Sync/OfflineQueueService.h"
 #include "Sync/PaneRowRule.h"
@@ -104,6 +107,16 @@ LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
     if (ITrackerCollaboration* const collaboration = client->Collaboration()) {
         out.Collaboration = std::shared_ptr<ITrackerCollaboration>(client, collaboration);
     }
+    {
+        const GridContextFieldCatalog& cat = pane.fieldCatalog;
+        std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
+        out.Fields = cat.AvailableFields;
+        out.IssueTypes = cat.AvailableIssueTypeMeta;
+    }
+    if (pane.backendGeneration_.load() != latched.Generation) { // the catalog may be the next tracker's
+        out.Fields.reset();
+        out.IssueTypes.reset();
+    }
     return out;
 }
 
@@ -153,20 +166,6 @@ QueuedRowTracker GridContextDepsAdapter::TrackerForQueuedRow(const std::string& 
 ITrackerConnectivity* GridContextDepsAdapter::BackendConnectivity() {
     auto b = std::atomic_load(&ctx().Backend);
     return b ? &b->Connectivity() : nullptr;
-}
-
-// Per-context (multi-grid Slice 3): the catalog moved into GridLiveContext, so replay /
-// sync paths read THIS context's catalog — not whichever pane happens to be focused.
-std::shared_ptr<const std::vector<TrackerField>> GridContextDepsAdapter::AvailableFields() const {
-    const GridContextFieldCatalog& cat = ctx().fieldCatalog;
-    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-    return cat.AvailableFields;
-}
-
-RequiredFieldSet GridContextDepsAdapter::GetRequiredFieldSet(const std::string& projectKey,
-                                                             const std::string& issueTypeId,
-                                                             const std::string& issueTypeName) const {
-    return app_.GetRequiredFieldSet(projectKey, issueTypeId, issueTypeName);
 }
 
 void GridContextDepsAdapter::LaunchBackgroundTask(std::function<void()> task) {
@@ -322,6 +321,13 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
         if (ITrackerIssueMutations* const mutations = backend->Mutations()) {
             mutations->SetMutationCancelToken(app_.automationShutdownCancel_);
         }
+    }
+    const std::string previousKey = ctx().CacheBackendKeyCopy();
+    if (!previousKey.empty() && cacheKey != previousKey &&
+        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), previousKey, cacheKey)) {
+        // The other site's catalog goes before its client does: no write is then checked or built by it, and it does
+        // not answer for the new site, so that one's catalog is fetched.
+        smatchet::catalogops::ClearCatalogInMemoryInto(ctx().fieldCatalog, /*clearUsers=*/true);
     }
     // Live tracker swap. The replaced backend is RETIRED (defer-free) into the AppController-shared graveyard, not
     // freed, so any raw Reader/Mutations/Connectivity pointer a worker captured before the swap stays valid until
