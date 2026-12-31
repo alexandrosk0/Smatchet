@@ -826,10 +826,17 @@ class AppController : public IAppThreading,
                                    const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
 
     /**
-     * Resolve a URL or local path for field icons / Lua `imgui.image`.
-     * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
+     * Resolve a local path for field icons / Lua `imgui.image`. The file must lie under the Lua scripts directory
+     * or the runtime asset directory; anything else, an http(s) URL included, gives an empty string. Which URLs an
+     * icon may use is decided in SmatchetFieldIconRender. Looks at the text only: before the file is opened,
+     * FieldIconDiskCheck must accept it. UI thread only.
      */
     std::string ResolveFieldIconAssetPath(const std::string& pathOrUrl) const;
+
+    /// UI thread: the check a worker runs on such a path before it opens the file. It follows links and returns the
+    /// real path, or empty when that lies outside both directories. The check does file I/O and holds no reference
+    /// to this object.
+    std::function<std::string(const std::string&)> FieldIconDiskCheck() const;
 
     // processAll=true runs the script across every loaded ticket (ignores selectedIds).
     // With an empty selectedIds and processAll=false the job refuses to run (Issue #824):
@@ -2649,12 +2656,11 @@ class AppController : public IAppThreading,
     /// roster is not read again: during a sync the recorded ids are older than the rows on screen.
     void ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey, const std::vector<CachedTicket>& rows);
 
-    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
-    /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
-    /// from `LuaDrawList::Replay`. Both base directories (`luaScriptsDirectory_`,
-    /// `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never re-assigned,
-    /// so the function is pure w.r.t. its input string for the process lifetime. UI-thread only.
-    /// Size cap: `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
+    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path input: the same few paths are
+    /// normalised every frame from `LuaDrawList::Replay` and from grid cells. Both base directories
+    /// (`luaScriptsDirectory_`, `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never
+    /// re-assigned, so the function is pure w.r.t. its input string for the process lifetime. UI-thread only. Size cap:
+    /// `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
     mutable std::unordered_map<std::string, std::string> fieldIconAssetPathCache_;
 
     // The IssueEditMetaCache struct + editMetaMutex_ + its three containers + the editmeta

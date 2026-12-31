@@ -48,7 +48,7 @@ The 7th argument `draw` is a recorder. **You may not call `imgui.*` directly ins
 | :--- | :--- |
 | `draw:text(s)` | `ImGui::Text("%s", s)` |
 | `draw:text_unformatted(s)` | `ImGui::TextUnformatted(s)` |
-| `draw:image(path_or_url, w, h)` | `SmatchetFieldIconRender::DrawImagePathOrUrl` (texture cache + `ImGui::Image`) |
+| `draw:image(path, w, h)` | `SmatchetFieldIconRender::DrawImagePathOrUrl` (texture cache + `ImGui::Image`) |
 | `draw:progress_bar(frac, w, h, overlay?)` | `ImGui::ProgressBar` |
 | `draw:same_line(offset?, spacing?)` | `ImGui::SameLine` |
 | `draw:separator()` | `ImGui::Separator` |
