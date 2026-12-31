@@ -123,6 +123,8 @@ PINNED_ENV = (
      "${{ github.event.inputs.allow_unproven_commit }}"),
     ("Prove every other check on the commit", "PARAM_OPEN_FINDINGS_REASON",
      "${{ github.event.inputs.allow_open_findings }}"),
+    ("Prove every other check on the commit", "PARAM_OWED_ESCAPES_REASON",
+     "${{ github.event.inputs.allow_owed_escapes }}"),
 )
 PINNED_LINES = {
     "prove-commit": [
@@ -138,6 +140,7 @@ PINNED_LINES = {
         "gate_args+=(--mode report)",
         "fi",
         'gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")',
+        'gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")',
         'python3 scripts/publish/release-gate.py "${gate_args[@]}"',
     ],
     "release": [
@@ -209,7 +212,7 @@ PROMOTE_LINES = [
 # one that decides whether a release may be built, the capture, whose uploads are public, and the one that pushes
 # with a write token. The lint prints the new value when one changes.
 WHOLE_PINS = {
-    "prove-commit": "741ae69541af191ddd53231db2d8c106c16d7a55057d77b2afd8abd5c9b3682a",
+    "prove-commit": "ecd8a44888b34077a3fbeb7ba4c1b953ec15d96b99ca119970670405ceddc649",
     # R8: the job that makes the release public decides there whether it is a prerelease.
     "publish": "d951e4e166d89728ba982ace271b31f0f6b5e33fc2bd54174074d914025512e3",
     "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
@@ -805,6 +808,10 @@ def lint_lanes(workflows, manifest, problems):
     if not finding_prefixes or not findings.get("author"):
         problems.append("release-gate.json: `finding_issues` must name the `author` the lanes file issues as and "
                         "their `title_prefixes`; without them an open finding does not refuse a release (R7)")
+    escapes = manifest.get("release_escapes")
+    if not isinstance(escapes, dict) or not isinstance(escapes.get("closed_since"), str):
+        problems.append("release-gate.json: `release_escapes` must give `closed_since`, the date from which a "
+                        "closed issue that names a published version needs a record (R9)")
 
     for file_name, class_name in sorted(seen.items()):
         workflow = workflows.get(file_name)

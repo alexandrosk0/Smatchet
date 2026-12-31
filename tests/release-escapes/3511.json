@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "issue": 3511,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "An issue created offline and sent later from the queue shows no status, reporter, created date or other field the tracker fills in until the next sync.",
+  "root_cause": "After a queued create was sent, the row built from the draft was shown and nothing read the issue back from the tracker, as a direct create does. Read in #3515, which adds the read; the replay path at the two tags was not traced end to end.",
+  "gate": "none",
+  "gate_existed": false,
+  "fixed_by": [
+    3515
+  ],
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/AppControllerSavedIssueInPane.posix.test.cpp",
+      "name": "Saved issue: an offline create sent later gets the tracker's own fields without a sync (#3511)"
+    }
+  ]
+}

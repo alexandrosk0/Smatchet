@@ -108,6 +108,29 @@ abs_path() { printf "%s\n" "$1"; }
     [[ "$scripts" == *uninsneveruninstall* ]]
 }
 
+@test "the uninstaller holds every Lua script open before it works through its log (#3449)" {
+    # Read from the installer script: what the upgrade matrix proves with real installers, pinned
+    # where every pull request runs. A held file cannot be deleted, so the scripts an old uninstall
+    # log still names stay.
+    local iss="$BATS_TEST_TMPDIR/installer.iss" step
+    # Without Pascal comments, so a line that was commented out is not found.
+    python3 - scripts/publish/installer/SmatchetStandalone.iss > "$iss" <<'EOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8-sig").read()
+code = text[text.index("[Code]"):]
+# A string is kept as it is: '{app}' is not a comment.
+print(re.sub(r"('(?:[^'\n]|'')*')|\{[^}]*\}|\(\*.*?\*\)|//[^\n]*", lambda found: found.group(1) or "", code, flags=re.S))
+EOF
+    grep -Fxq "  Dir := ExpandConstant('{app}\Scripts\');" "$iss"
+    grep -Fxq "  if not FindFirst(Dir + '*.lua', Found) then" "$iss"
+    grep -Fxq '          HeldScripts[Count] := TFileStream.Create(Dir + Found.Name, fmOpenRead or fmShareDenyNone);' "$iss"
+    # A script that cannot be held ends the uninstall before anything is removed.
+    grep -A12 -F 'HeldScripts[Count] := TFileStream.Create(' "$iss" | grep -Eq '^ +Abort;$'
+    # It happens at the step before the first entry of the log, and the files are let go afterwards.
+    step="$(grep -A7 -F 'procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);' "$iss" | tr -s ' \n' ' ')"
+    [[ "$step" == *'begin if CurUninstallStep = usUninstall then HoldScripts else if CurUninstallStep = usPostUninstall then ReleaseScripts; end;'* ]] || { echo "$step"; false; }
+}
+
 @test "the Unreal plugin installs into a project reached through a symbolic link (#3290)" {
     mkdir -p "$BATS_TEST_TMPDIR/real" "$BATS_TEST_TMPDIR/plugin"
     : > "$BATS_TEST_TMPDIR/real/Game.uproject"

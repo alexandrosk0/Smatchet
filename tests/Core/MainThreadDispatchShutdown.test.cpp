@@ -21,6 +21,7 @@
 // Pure header / no I/O / no real UI thread — runs in the bucket-A doctest rig.
 
 #include "Commands/MainThreadDispatch.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Commands/IMainThreadPoster.h"
 
 #include "doctest/doctest.h"
@@ -132,18 +133,26 @@ TEST_CASE("RunOnUiThread: happy path returns the handler result (inline poster)"
     CHECK(value == 42);
 }
 
+TEST_CASE("RunOnUiThread: the task runs under the caller's audit source, not the UI thread's") {
+    struct OtherThreadPoster : InlinePoster {
+        void PostToMainThread(std::function<void()> task) override { std::thread(std::move(task)).join(); }
+    } poster;
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+    const std::string seen = smatchet::cmd::RunOnUiThread<std::string>(
+        poster, []() { return std::string(FieldEditAuditSource::Current()); });
+    CHECK(seen == "mcp");
+}
+
 TEST_CASE("RunOnUiThread: fast path runs inline on the UI thread without posting") {
     UiThreadPoster poster;
-    const std::string value =
-        smatchet::cmd::RunOnUiThread<std::string>(poster, []() { return std::string("inline"); });
+    const std::string value = smatchet::cmd::RunOnUiThread<std::string>(poster, []() { return std::string("inline"); });
     CHECK(value == "inline");
     CHECK_FALSE(poster.Posted());
 }
 
 TEST_CASE("RunOnUiThread: a genuine handler exception propagates unchanged (not masked as shutdown)") {
     InlinePoster poster;
-    CHECK_THROWS_AS(smatchet::cmd::RunOnUiThread<int>(
-                        poster, []() -> int { throw std::out_of_range("handler boom"); }),
+    CHECK_THROWS_AS(smatchet::cmd::RunOnUiThread<int>(poster, []() -> int { throw std::out_of_range("handler boom"); }),
                     std::out_of_range);
 }
 

@@ -3,6 +3,7 @@
 #include "JiraBackendInstancesPure.h"
 #include "Sha256.h"
 #include "StringUtil.h"
+#include "Types/BoardFieldId.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -319,9 +320,8 @@ bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
 
 namespace {
 
-constexpr char kProjectFieldPrefix[] = "pv2."; // GitHubProjectsV2Pure.h: a field of the owner's project
-const char* const kNoAccount = "none";         // the mark of a write made while no API key was set
-const char* const kKnownAccountMark = "a1:";   // then "<workspace>:<user>"
+const char* const kNoAccount = "none";       // the mark of a write made while no API key was set
+const char* const kKnownAccountMark = "a1:"; // then "<workspace>:<user>"
 
 struct MarkedAccount {
     std::string Workspace;
@@ -419,7 +419,7 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
 // True when a GitHub write queued under `key` goes where it was written for: see QueuedWriteHoldReason.
 bool GitHubSendsToSite(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
     std::string site = "GitHub@" + HostOr(cfg.GitHubBaseUrl, kGitHubDefaultApiHost) + "/";
-    if (fieldId.compare(0, sizeof(kProjectFieldPrefix) - 1, kProjectFieldPrefix) == 0) {
+    if (smatchet::IsBoardFieldId(fieldId)) { // a field of the owner's project
         site += LowerTrimmed(cfg.GitHubOwner) + "/";
     }
     return key.compare(0, site.size(), site) == 0;

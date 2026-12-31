@@ -229,6 +229,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
     "${_fuzz_core}/src/AiErrorRedact.cpp"
     "${_fuzz_core}/src/Tracker/CommentBlobFormatPure.cpp"
+    "${_fuzz_core}/src/Tracker/CommentHtmlPure.cpp"
     "${_fuzz_core}/src/MarkdownConvert.cpp"
     "${_fuzz_core}/src/MarkdownToAdf.cpp"
     "${_fuzz_core}/src/MarkdownToHtml.cpp"
@@ -333,6 +334,7 @@ smatchet_add_fuzz_target(fuzz_jql_escape
 smatchet_add_fuzz_target(fuzz_jira_link_gesture
     SOURCES
         fuzz_jira_link_gesture.cpp
+        "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
         "${_fuzz_core}/src/Tracker/JiraLinkGesturePure.cpp"
         "${_fuzz_core}/src/Tracker/JqlEscape.cpp"
         "${_fuzz_core}/src/Tracker/TrackerFieldValueParseExplain.cpp"
@@ -344,6 +346,29 @@ smatchet_add_fuzz_target(fuzz_jira_link_gesture
     LIBS
         ${_fuzz_jira_libs}
     CORPUS jira_link_gesture)
+
+# smatchet::tracker_links - the reader and planner for GitHub, Linear and Plane links in the same dropped or pasted
+# text. Closure: the unit + the query of a view with named issues (NamedIssueView.cpp, which reads the query languages of
+# GitHub and Plane) + the Jira link reader, which gets the text this one leaves, with its own closure from above.
+smatchet_add_fuzz_target(fuzz_tracker_links
+    SOURCES
+        fuzz_tracker_links.cpp
+        "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
+        "${_fuzz_core}/src/Tracker/NamedIssueView.cpp"
+        "${_fuzz_core}/src/Tracker/GitHubQueryFromJql.cpp"
+        "${_fuzz_core}/src/Tracker/PlaneIssueMappingPure.cpp"
+        "${_fuzz_core}/src/Tracker/JiraLinkGesturePure.cpp"
+        "${_fuzz_core}/src/Tracker/JqlEscape.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerFieldValueParseExplain.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerDateTimePure.cpp"
+        "${_fuzz_core}/src/CompactDateFormatPure.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerLinkGesturePure.cpp"
+        ${_fuzz_jira_closure}
+    INCLUDES
+        ${_fuzz_jira_includes}
+    LIBS
+        ${_fuzz_jira_libs}
+    CORPUS tracker_links)
 
 # smatchet::droptext — the bounded UTF-16 decode of a dropped text block and the split of a
 # dropped entry list (the OS drop trust boundary; work item 02). Closure: DroppedTextPure.cpp,

@@ -71,6 +71,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/funcsize_grid_render.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_pane_windows.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jira_link_gesture.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tracker_link_gesture.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_parent_hierarchy.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_header_drag.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_wheel_route_ownership.test.cpp"

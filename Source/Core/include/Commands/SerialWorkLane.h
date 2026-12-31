@@ -41,10 +41,8 @@ class SerialWorkLane : public std::enable_shared_from_this<SerialWorkLane> {
     /// function of `job` is called then. The lane must be owned by a std::shared_ptr. Any thread.
     void Submit(IAppThreading& threading, Job job) {
         // The audit trail names who started an edit from a thread-local; carry the submitter's over to the worker.
-        job.Run = [source = FieldEditAuditSource::Current(), run = std::move(job.Run)]() {
-            const FieldEditAuditSource::ScopedOverride attribution(source);
-            run();
-        };
+        job.Run = AsSubmitter(std::move(job.Run));
+        job.OnUnrun = AsSubmitter(std::move(job.OnUnrun));
         const std::shared_ptr<SerialWorkLane> self = shared_from_this();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -75,6 +73,17 @@ class SerialWorkLane : public std::enable_shared_from_this<SerialWorkLane> {
     }
 
   private:
+    // `fn` under the audit source of the thread that calls this; empty stays empty.
+    static std::function<void()> AsSubmitter(std::function<void()> fn) {
+        if (!fn) {
+            return fn;
+        }
+        return [source = FieldEditAuditSource::Current(), fn = std::move(fn)]() {
+            const FieldEditAuditSource::ScopedOverride attribution(source);
+            fn();
+        };
+    }
+
     void Drain() {
         for (;;) {
             Job job;
