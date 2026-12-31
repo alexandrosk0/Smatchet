@@ -133,7 +133,7 @@ None.
 
 ## Implementation log
 
-- **PR 1** (lost edits and links): `SaveLayoutAndUnsentEditsBeforeSuspend` queues waiting grid edits and open list ticks when Android suspends the app; `ExternalUrlOpen` gained a launcher seam and Android opens links through `SmatchetAndroidLinkBridge` and `SmatchetActivity.openUrl`.
+- **PR 1** (lost edits and links): `SaveLayoutAndUnsentEditsBeforeSuspend` queues waiting grid edits and open list ticks when Android suspends the app; `ExternalUrlOpen` gained a launcher seam and Android opens links through `SmatchetAndroidLinkBridge` and `SmatchetActivity.openExternalUrl`.
 - **PR 2, touch**: `android_main.cpp` installs `TouchInputRouter` after `ImGui::CreateContext()` and gives it the first finger of every gesture (`TouchRoutePure.h` decides; mouse, stylus and further fingers stay with the ImGui backend). A system cancel, a lost focus and a pause end the gesture through the new `TouchInputRouter::CancelGesture`. The host calls `AssumeTouchFromStart`, so targets are touch-sized from the first frame. `CellEditorOpensByLongPress` makes the hold the editor gesture only where no router handles the finger; with the router a double tap edits and the hold is the context menu.
 - **PR 2, keyboard**: the layout keeps its size when the keyboard opens. `SmatchetActivity` reports the keyboard height (`pollKeyboardInset`) and the host moves the drawn frame up by just enough to keep the caret above it (`KeyboardPan` in `TouchRoutePure.h`); finger positions are shifted by the same amount. `RaiseKeyboard` raises the keyboard for a tap only while a text field holds the caret, so a tap on a button no longer brings it back. The activity sets "keyboard hidden" as its start state in `onCreate`, so the app opens without a keyboard.
 - **PR 2, saved layout**: the ticket list and detail panes are docked again when the saved mobile layout has no dock slot for the list (the app was closed on the first-run page before the list was ever shown).
@@ -156,7 +156,7 @@ None.
 ## Verification (actual)
 
 - **Unit** (standalone doctest build of `AndroidTouchRoutePure.test.cpp` + `TicketFieldEditorCommitPolicyPure.test.cpp`): 39 cases, all passed. The full unit run is left to CI.
-- **UI tests** (`ninja-ui-test-msvc`): `MobileFirstRun` 23/23, `TouchGestures` 12/12, `TouchCellEditor` 5/5.
+- **UI tests** (`ninja-ui-test-msvc`): `scripts/dev/test-ui-mobile-first-run.sh` (its default suites, `MobileFirstRun` among them) 23/23, `TouchGestures` 12/12, `TouchCellEditor` 5/5.
 - **Builds**: `ninja-ui-test-msvc` `SmatchetStandalone`, `ninja-iter-unreal-msvc` (DX12), Android debug APK (x86_64).
 - **Emulator** (`emulator-5554`, fake Jira on the host; screenshots inspected by the agent, not checked by a human): first run opens without a keyboard and with finger-sized buttons; the field with the caret stays above the keyboard; Enter in the token field connects and the shell opens with the list and detail docked; a sideways swipe pans the grid; a tap opens a text cell with the keyboard and the typed value is saved to the tracker; a hold shows the ring and then the context menu; a tap on the search help icon shows its tooltip; Settings shows the Touchscreen section.
 - **Not checked on the emulator**: "Open Preferences" from the grid's welcome and error states (covered by `MobileFirstRun/OpenPreferences_GoesToTheSettingsPage`), French text, a physical phone, a stylus, a mouse or a Chromebook on Android.
