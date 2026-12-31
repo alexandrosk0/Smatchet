@@ -337,8 +337,8 @@ void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
             const float barH = ImGui::GetStyle().ScrollbarSize;
             IM_CHECK_NO_RET(after.pos.y - s.drawn->segments[0].pos.y >= narrowStep + barH);
 
-            // The bar is right below the lines: two, and the empty one behind the last line break.
-            const float barY = s.drawn->segments[0].pos.y + 3.0f * s.drawn->segments[0].lineH + barH * 0.5f;
+            // The bar is right above the text below the block.
+            const float barY = after.pos.y - ImGui::GetStyle().ItemSpacing.y - barH * 0.5f;
             ctx->MouseMoveToPos(ImVec2(s.left + 8.0f, barY));
             ctx->MouseDown(0);
             ctx->MouseMoveToPos(ImVec2(right + 40.0f, barY));
@@ -375,6 +375,30 @@ void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// The rows that a selection takes are the rows that are drawn, in a block without a language too.
+void RegisterCodeRowsVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_SelectionFitsTheCodeRows");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        for (const char* language : {"", "cpp"}) {
+            std::string code;
+            for (int i = 0; i < 12; ++i) {
+                code += "line\n";
+            }
+            ShowText(ctx, std::string("```") + language + "\n" + code + "```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 13);
+            const SelectableText::Segment& first = s.drawn->segments.front();
+            const SelectableText::Segment& after = s.drawn->segments.back();
+            // Then the usual gap. A block of C++ also shows the empty row behind the last line break.
+            const float rows = language[0] == '\0' ? 12.0f : 13.0f;
+            const float gap = after.pos.y - (first.pos.y + rows * first.lineH);
+            IM_CHECK_NO_RET(gap >= -1.0f);
+            IM_CHECK_LE_NO_RET(gap, ImGui::GetStyle().ItemSpacing.y + 1.0f);
+        }
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestEngine* engine) {
@@ -384,6 +408,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterZoomVariant(engine);
     RegisterWholeCharactersVariant(engine);
     RegisterWideCodeVariant(engine);
+    RegisterCodeRowsVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
