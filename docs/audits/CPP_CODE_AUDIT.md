@@ -22,12 +22,12 @@ This is a broad correctness/robustness/security audit, **complementary to** the 
 > | #7 locale format-string sinks | ✅ Fixed | #18 Linear key int accumulation | ✅ Fixed | #29 ImGui Shutdown without Init | ✅ Fixed |
 > | #8 Jira field-catalog parse (10) | ✅ Fixed | #19 duration unit int overflow | ✅ Fixed | #30 p4 future never joined | ✅ Fixed |
 > | #9 Plane parse (9) | ✅ Fixed | #20 Lua cyclic-array recursion | ✅ Fixed | #31 DispatchLines unbounded pending | ✅ Fixed |
-> | #10 BugReportService parse (8) | ✅ Fixed | #21 dictation shadow-buffer UAF | ⚠️ Reachable after all: Issues #3301 and #3320 (fixed), #3319 (open) | #32 Android IME JNI | ✅ Fixed |
+> | #10 BugReportService parse (8) | ✅ Fixed | #21 dictation shadow-buffer UAF | ✅ Fixed (was reachable after all: Issues #3301, #3320, #3319) | #32 Android IME JNI | ✅ Fixed |
 > | #11 views/panes bare parse | ✅ Fixed | #22 icon.Texture null-deref | ✅ Fixed | #33 logic cluster (5 + 4 latent) | ✅ Fixed (incl. the `CommandPaletteUi::rebuildFiltered` perf sub-item, fixed 2026-07-05) |
 >
 > **Now closed:** finding #33's folded "Also latent" performance sub-item — `CommandPaletteUi::rebuildFiltered` used to call `app.Commands().All()` (which locks, deep-copies, and sorts the whole registry) once per recent inside the loop plus once more (up to 9× per rebuild). Fixed 2026-07-05 by snapshotting the table once at the top of the function and reusing it across both branches. The other 8 components of #33 (year-boundary offset, JQL quoted "order by", single-select combo clear, `PromptAi` turn-gen, `QuoteWinArgWidePure` empty arg, `EnsureAssetsBranch` guard, `<cstdlib>`/`<mach-o/dyld.h>` includes) were already fixed. **No findings remain open.**
 >
-> **Accepted as documented latent risk (2), not code-fixed:** #21 (accepted because every registered buffer was said to be process-static, which was wrong: frame-local buffers were fixed under Issues #3301 and #3320, freed heap buffers are open as Issue #3319) and the fork/exec async-signal-safety **half** of #26 (a prebuilt-argv/envp rewrite of the P4/Git spawn path was judged disproportionate for a Low finding; the *other* half — a zero-timeout `Run()` hang — is fixed with a safety-net timeout). See [`cpp-code-audit-remediation.md`](../plans/cpp-code-audit-remediation.md) § Deviations.
+> **Accepted as documented latent risk (2), not code-fixed:** #21 (accepted because every registered buffer was said to be process-static, which was wrong: frame-local buffers were fixed under Issues #3301 and #3320, freed heap buffers under Issue #3319) and the fork/exec async-signal-safety **half** of #26 (a prebuilt-argv/envp rewrite of the P4/Git spawn path was judged disproportionate for a Low finding; the *other* half — a zero-timeout `Run()` hang — is fixed with a safety-net timeout). See [`cpp-code-audit-remediation.md`](../plans/cpp-code-audit-remediation.md) § Deviations.
 
 ## Methodology
 

@@ -14,6 +14,7 @@
 #include "AppController.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "DictationInsertionRouter.h"
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
@@ -746,12 +747,20 @@ TEST_CASE("pane-owned persistence: a pane added on a recycled id does not start 
     buckets["Jira"].Views = {viewA, viewB};
 
     // The tab is closed, then a new one is opened on another view: it gets the same id.
+    const std::size_t dictationTargets = g_dictationRouter.RegisteredCountForTest();
+    const auto putCaretInSearch = [](GridPane& pane) {
+        g_dictationRouter.RegisterInputText(pane.gridSearchBuf, sizeof(pane.gridSearchBuf), nullptr);
+    };
     d.gridPanes[1].open = false;
+    putCaretInSearch(d.gridPanes[1]);
     REQUIRE(SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, buckets));
     REQUIRE(d.gridPanes.size() == 1u);
+    CHECK(g_dictationRouter.RegisteredCountForTest() == dictationTargets); // the search text moved in memory
     d.paneAddRequest.sourceId = "main";
     d.paneAddRequest.targetViewId = "view-b";
+    putCaretInSearch(d.gridPanes[0]);
     REQUIRE(SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, buckets));
+    CHECK(g_dictationRouter.RegisteredCountForTest() == dictationTargets);
     REQUIRE(d.lastPaneAddCreatedId == "pane-2");
     REQUIRE(d.gridPanes.back().viewId == "view-b");
 

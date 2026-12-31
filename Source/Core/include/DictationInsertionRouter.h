@@ -73,11 +73,13 @@ class DictationInsertionRouter : public IDictationHost {
     std::string TakeStringTargetText(unsigned int itemId);
 
     /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
-    /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
-    /// entry whose `ItemId` matches `activeId`, then a text editor that owns
-    /// the keyboard, and falls back to the first registered buffer when there
-    /// is neither (the legacy contract).
-    void InsertIntoFocusedInputText(const std::string& text, unsigned int activeId);
+    /// id of the text field with the caret, or 0 for none. Prefers the
+    /// registered entry whose `ItemId` matches `activeId`, then a text editor
+    /// that owns the keyboard. With neither, an id the router does not know
+    /// sends the text to the unclaimed-text callback, never to another field
+    /// (#3319), and 0 falls back to the first registered buffer. Without
+    /// `mayAutoSend`, SendIfDictationEndedTheMessage never sends this text.
+    void InsertIntoFocusedInputText(const std::string& text, unsigned int activeId, bool mayAutoSend = true);
 
     /// UI-thread-only entry point: splice `text` into whichever registered
     /// InputText buffer currently has ImGui focus. No-op when no registered
@@ -144,9 +146,7 @@ class DictationInsertionRouter : public IDictationHost {
     void RegisterAiAssistantInputText(char* buf, std::size_t cap, int* cursor);
 
     /// Returns true when the splice target the next `InsertIntoFocusedInputText`
-    /// would use is the AI Assistant chat input. Today the router picks the
-    /// first registered entry, so this returns whether that entry's buffer
-    /// pointer matches the registered AI Assistant buffer. Cheap; safe to
+    /// would use is the AI Assistant chat input. Cheap; safe to
     /// call after every insertion on the UI thread, with the `activeId` that insertion used: text that went to
     /// a string field was not meant for the AI Assistant, even when its (hidden) panel is still registered.
     /// Auto-send does not ask this: it goes by the field the insert picked (`SendIfDictationEndedTheMessage`).
@@ -221,7 +221,7 @@ class DictationInsertionRouter : public IDictationHost {
         // ImGui::GetItemID() of the widget that registered this buf, or 0 for
         // entries registered through the legacy `RegisterInputText(buf, cap, cursor)`
         // call. `InsertIntoFocusedInputText(text, activeId)` prefers a matching
-        // ItemId over the first-registered fallback.
+        // ItemId over any fallback.
         unsigned int ItemId = 0;
         // Selection as of the widget's last draw (SetInputTextSelection), or -1 when unknown.
         int SelStart = -1;
@@ -238,12 +238,13 @@ class DictationInsertionRouter : public IDictationHost {
     void UnregisterBufferLocked(char* buf);
 
     /// Index of the entry an insert with `activeId` goes to by its own claim: an exact id match, else the text
-    /// editor that owns the keyboard. entries_.size() when there is neither and the fallbacks apply. Caller
+    /// editor that owns the keyboard. entries_.size() when there is neither. Caller
     /// holds mutex_.
     std::size_t ClaimedIndex(unsigned int activeId) const;
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();
+    const Entry* FirstBufferEntry() const;
 
     /// Splice `text` into entry `e` at its cursor, over its selection, or at the end, UTF-8-safe and capacity-bounded,
     /// then arm pendingReloadItemId_ so the focused InputText reloads. Caller holds mutex_.
@@ -258,7 +259,7 @@ class DictationInsertionRouter : public IDictationHost {
     // but causes silent text-drop when a multi-second transcription pipeline
     // finishes AFTER the wrapper has already blurred the widget. The shadow
     // mirrors the last register so InsertIntoFocusedInputText can fall back
-    // to it when entries_ is empty / activeId no longer matches. Cleared
+    // to it when entries_ is empty and no field has the caret. Cleared
     // only when the shadow's buf is the one being explicitly unregistered
     // (panel-close paths) so dangling-pointer aliasing is impossible.
     //
@@ -268,7 +269,7 @@ class DictationInsertionRouter : public IDictationHost {
     // use SmatchetInput::Text over a std::string or plain ImGui (Issues #3301,
     // #3320). A caller that registers a heap buffer and frees it without calling
     // UnregisterInputText first lets a later splice write into freed memory; the
-    // cases that still do are Issue #3319. The owner of a heap buffer MUST call
+    // cases that did were Issue #3319. The owner of a heap buffer MUST call
     // UnregisterInputText before it frees or moves the buffer, not just on blur.
     char* shadowBuf_ = nullptr;
     std::size_t shadowCap_ = 0;

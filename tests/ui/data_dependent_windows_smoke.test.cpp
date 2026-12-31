@@ -107,10 +107,11 @@
 #include "Diagnostics/EngineHostContext.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetLocalizedImGui.h" // InsertDictatedText
-#include "DraftStore.h"             // the Quick Create and draft-row drafts (audit #51)
-#include "FakeNetworkSwitch.h"      // keeps the queued create from being sent before the panel draws it (case 8)
-#include "IssueDraft.h"             // synthetic offline-create enqueue (case 8)
-#include "RecentSelections.h"       // the project picker lists a recent project before any fetch
+#include "DictationInsertionRouter.h"
+#include "DraftStore.h"        // the Quick Create and draft-row drafts (audit #51)
+#include "FakeNetworkSwitch.h" // keeps the queued create from being sent before the panel draws it (case 8)
+#include "IssueDraft.h"        // synthetic offline-create enqueue (case 8)
+#include "RecentSelections.h"  // the project picker lists a recent project before any fetch
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h" // TicketGridColumn — the draft-row keys host table (case 7b)
@@ -1572,6 +1573,34 @@ void RegisterQuickCreateKeepsDictatedText(ImGuiTestEngine* engine) {
         ctx->Yield();
     };
 }
+// The row closes with the caret in its description: the freed text leaves the dictation router at once, not only when
+// the next frame finds the field gone (#3319).
+void RegisterDraftRowCloseEndsItsDictationTarget(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_CloseEndsDictationTarget");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: needs the booted app and SMATCHET_TEST_JIRA_BACKEND_FIXTURE");
+            return;
+        }
+        ClearNewIssueDraftForTest();
+        DeactivateFieldForTest(ctx);
+        const DraftRowHostScope host;
+        ctx->Yield(2);
+        const std::size_t before = g_dictationRouter.RegisteredCountForTest();
+        ctx->WindowFocus("Draft row keys host");
+        IM_CHECK(OpenDraftWithNewIssueButton(ctx));
+        ctx->KeyPress(ImGuiKey_Tab); // summary -> description
+        ctx->Yield(2);
+        const std::size_t withCaret = g_dictationRouter.RegisteredCountForTest();
+        CancelUnfinishedNewIssueForGridChange(g_ui);
+        const std::size_t closed = g_dictationRouter.RegisteredCountForTest(); // in the same frame
+        ClearNewIssueDraftForTest();
+        ctx->Yield(2);
+        IM_CHECK_EQ(withCaret, before + 1);
+        IM_CHECK_EQ(closed, before);
+    };
+}
 #endif
 
 // Audit #51: an open that passes its own text (summary=) neither restores nor rewrites the kept entry until
@@ -2992,6 +3021,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateDraftKept(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterQuickCreateKeepsDictatedText(engine);
+    RegisterDraftRowCloseEndsItsDictationTarget(engine);
 #endif
     RegisterQuickCreateDraftArgsAndMaybeCreated(engine);
     RegisterQuickCreateCallerTextReplacesKeptDraft(engine);

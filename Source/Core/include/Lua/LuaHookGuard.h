@@ -24,18 +24,13 @@
 
 #include <sol/sol.hpp>
 
+#include "Lua/LuaWorkBudget.h" // RaiseLuaLimitError, LuaWorkCell
+
 namespace smatchet {
 namespace lua {
 
 // Default instruction budget for one script/callback invocation.
 constexpr int kLuaHookInstructionBudget = 100000;
-
-/// Stops the running script with `message`. Call only from an instruction-count hook. The hook then fires
-/// at every instruction, so a script that catches the error with pcall is stopped again at its next step.
-inline void RaiseLuaLimitError(lua_State* L, const char* message) {
-    lua_sethook(L, lua_gethook(L), LUA_MASKCOUNT, 1);
-    luaL_error(L, "%s", message);
-}
 
 /// True once RaiseLuaLimitError has stopped a script under the hook that is still installed: anything else
 /// run on this state fails at once.
@@ -46,10 +41,16 @@ inline bool LuaLimitReached(lua_State* L) { return lua_gethook(L) != nullptr && 
 /// the outer limit is still there when the inner run ends.
 struct LuaHookGuard {
     lua_State* L; // null when an outer hook was left in place
+    // The state's budget for library work that runs inside one instruction (Lua/LuaWorkBudget.h); owned by the
+    // Lua state. Null with L.
+    LuaWorkCell* work = nullptr;
 
-    explicit LuaHookGuard(sol::state& lua, int count = kLuaHookInstructionBudget)
+    explicit LuaHookGuard(sol::state& lua, int count = kLuaHookInstructionBudget, long long workBudget = kLuaWorkBudget)
         : L(lua_gethook(lua.lua_state()) == nullptr ? lua.lua_state() : nullptr) {
         if (L != nullptr) {
+            // Before the hook goes in: creating the cell on a state's first run is host work.
+            work = LuaWorkCellOf(L);
+            work->remaining = workBudget;
             lua_sethook(
                 L, [](lua_State* s, lua_Debug*) { RaiseLuaLimitError(s, "Script execution timeout exceeded."); },
                 LUA_MASKCOUNT, count);
@@ -59,6 +60,7 @@ struct LuaHookGuard {
     ~LuaHookGuard() {
         if (L != nullptr) {
             lua_sethook(L, nullptr, 0, 0);
+            work->remaining = kLuaWorkUnlimited;
         }
     }
 

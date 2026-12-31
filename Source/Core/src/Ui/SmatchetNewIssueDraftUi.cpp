@@ -9,6 +9,7 @@
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/NewIssueDraftPure.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetAttachmentChips.h"
@@ -453,7 +454,7 @@ void DiscardNewIssueDraft(UiDrawSession& d) {
     d.newIssueDraftActive = false;
     d.newIssueFocusSummaryPending = false;
     d.newIssueDraft = IssueDraft{};
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
     d.newIssueMissingFieldIds.clear();
     d.newIssueQueueFallbackVisible = false;
     d.newIssueQueueFallbackError.clear();
@@ -487,7 +488,7 @@ bool ClearSentRowField(UiDrawSession& d, const std::string& fieldId, ImGuiID inp
             return false;
         }
         SmatchetInput::DropFieldEdit(inputId); // ImGui's own copy would write the sent text back
-        d.newIssueDraftEditBufs.erase(buf);
+        smatchet::newissue::EraseDraftEditBuffer(d.newIssueDraftEditBufs, buf);
     }
     d.newIssueDraft.FieldValues.erase(fieldId);
     return true;
@@ -549,7 +550,7 @@ void FinishSentNewIssueDraft(UiDrawSession& d, const std::string& okMessage) {
     smatchet::ui::ForgetChips(s_rowChips);
     d.newIssueDraftActive = false;
     d.newIssueDraft = IssueDraft{};
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
 }
 
 // The draft as it is sent or queued: the Parent cell as the parent key, and mention tokens only for the site whose
@@ -760,7 +761,7 @@ void DrawNewIssueInactiveCell(AppController& app, UiDrawSession& d, const Tracke
         d.newIssueDraftActive = true;
         d.newIssueScrollDraftRowIntoViewPending = true;
         d.newIssueFocusSummaryPending = true;
-        d.newIssueDraftEditBufs.clear();
+        smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
         d.newIssueMissingFieldIds.clear();
         d.newIssueQueueFallbackVisible = false;
         d.newIssueQueueFallbackError.clear();
@@ -968,7 +969,7 @@ void RetireDraftTextInput(UiDrawSession& d, const std::string& fieldId) {
             d.newIssueDraft.FieldValues[fieldId] = live;
             s_rowRetiredTexts[fieldId] = live;
         }
-        d.newIssueDraftEditBufs.erase(buf);
+        smatchet::newissue::EraseDraftEditBuffer(d.newIssueDraftEditBufs, buf);
     }
     const auto pending = s_rowDraftPending.find(fieldId);
     if (pending != s_rowDraftPending.end()) {

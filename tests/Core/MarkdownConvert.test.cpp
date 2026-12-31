@@ -1,7 +1,7 @@
 #include <doctest/doctest.h>
 
+#include "../support/TimeGrowth.h"
 #include "MarkdownConvert.h"
-#include "../support/GrowthCheck.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -510,19 +510,18 @@ TEST_CASE("HtmlToMarkdown: closing tags after many backslashes in a cell take li
         html += "</td></tr></table>";
         return html;
     };
-    const std::size_t count = 25000;
-    const std::size_t largeCount = count * smatchet_test::kGrowthInputFactor;
-    const std::string small = cell(count);
-    const std::string large = cell(largeCount);
-    std::string markdown;
-    const double smallSeconds = smatchet_test::FastestSeconds([&] { markdown = Md(small); }, 3);
-    const double largeSeconds = smatchet_test::FastestSeconds([&] { markdown = Md(large); }, 1);
-    CHECK(markdown.size() < 5 * largeCount);
-    // Printed on a pass too: the sharded rig's log then shows the growth each build measured.
-    MESSAGE("growth at 8x input: " << largeSeconds / smallSeconds << "x (" << smallSeconds << " s, " << largeSeconds
-                                   << " s)");
-    // Reading the backslashes again at every tag is quadratic.
-    CHECK(largeSeconds < smatchet_test::GrowthLimitSeconds(smallSeconds));
+    const std::size_t tags = 2000;
+    const std::string small = cell(tags);
+    const std::string large = cell(tags * 4);
+    const double limit = 7; // reading the backslashes again at every tag gives over 10
+    const double growth = smatchet_tests::TimeGrowth(
+        [&](std::size_t count) {
+            const std::string markdown = Md(count == tags ? small : large);
+            CHECK(markdown.size() < 5 * count);
+        },
+        tags, limit);
+    MESSAGE("growth at 4x input: " << growth << "x");
+    CHECK(growth < limit);
 }
 
 TEST_CASE("HtmlToMarkdown: a huge code block in a deep list is written without the list indent") {

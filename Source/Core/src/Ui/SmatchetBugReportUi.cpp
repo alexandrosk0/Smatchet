@@ -7,6 +7,7 @@
 #include "Commands/IAppThreading.h"
 #include "Interfaces/IAppMeta.h"
 #include "ConfigManager.h"
+#include "DictationInsertionRouter.h"
 #include "Diagnostics/BugReportService.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetToast.h"
@@ -247,6 +248,8 @@ void DrawEgressPreview(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
                 // Don't clobber if the user started editing while we generated.
                 if (!d.bugReportPreviewUserEdited) {
                     const std::size_t cap = text->size() + 16384u;
+                    // The old text can still be on screen with the caret in it, and this may free it.
+                    g_dictationRouter.UnregisterInputText(d.bugReportPreviewBuf.data());
                     d.bugReportPreviewBuf.assign(cap, '\0');
                     std::memcpy(d.bugReportPreviewBuf.data(), text->data(), text->size());
                     d.bugReportPreviewSeeded = true;

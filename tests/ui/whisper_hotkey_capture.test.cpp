@@ -43,6 +43,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -57,6 +58,7 @@ using dictation_ui_test::NoticeCount;
 using smatchet::whisper::feedback::DictationFailure;
 
 const char* const kReplicaWindow = "SmatchetTest::WhisperHotkeyPage";
+const char* const kElsewhereWindow = "SmatchetTest::WhisperElsewhere";
 const char* const kDefaultHotkey = "Ctrl+Alt+Space";
 
 // The capture posts nothing and starts no task; running inline keeps the facet harmless.
@@ -72,6 +74,7 @@ struct ReplicaState {
     InlineThreading inlineThreading;
     IAppThreading* threading = &inlineThreading; // the probe tests put the app here: a probe sleeps on its worker
     std::string pageText;                        // everything the page drew in the last frame
+    bool drawElsewhere = false;                  // a second window, for a test that moves the keyboard to it
 };
 
 // Non-null while a test runs; the GuiFunc draws nothing otherwise.
@@ -101,6 +104,11 @@ void DrawReplica(ImGuiTestContext*) {
         ImGui::LogFinish();
     }
     ImGui::End();
+    if (g_replica->drawElsewhere) {
+        ImGui::Begin(kElsewhereWindow);
+        ImGui::TextUnformatted("elsewhere");
+        ImGui::End();
+    }
 }
 
 std::string RebindButtonRef() {
@@ -298,6 +306,52 @@ void RegisterPageAwayDropsCapture(ImGuiTestEngine* engine) {
     };
 }
 
+// A capture left armed ends when the user goes on to something else. A combo typed there is not the new hotkey (#2907).
+void RegisterLeavingTheRowEndsCapture(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "CaptureEndsWhenTheUserGoesElsewhere");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+
+        // The caret goes into a field of the same page, and the user pastes.
+        IM_CHECK(Arm(ctx));
+        ctx->ItemClick("**/##WhisperApiKey");
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiKey_V);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+        IM_CHECK(!CaptureArmed(ctx));
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+
+        // Another window gets the keyboard.
+        g_replica->drawElsewhere = true;
+        ctx->Yield(2);
+        ctx->WindowFocus((std::string("//") + kReplicaWindow).c_str());
+        IM_CHECK(Arm(ctx));
+        ctx->WindowFocus((std::string("//") + kElsewhereWindow).c_str());
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+        IM_CHECK(!CaptureArmed(ctx));
+
+        // Started with the keyboard, the button's own key press does not count as going elsewhere.
+        g_replica->drawElsewhere = false;
+        ctx->WindowFocus((std::string("//") + kReplicaWindow).c_str());
+        ctx->NavMoveTo(RebindButtonRef().c_str());
+        ctx->NavActivate();
+        ctx->Yield(3);
+        IM_CHECK(CaptureArmed(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), "Ctrl+Alt+F9");
+
+        IM_CHECK(Arm(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+    };
+}
+
 bool PageShows(const std::string& text) { return g_replica->pageText.find(text) != std::string::npos; }
 
 // Puts a recording stand-in in place of the OS hook. On the way out the default combo goes back on the real one.
@@ -469,6 +523,103 @@ void RegisterEndToEndProbe(ImGuiTestEngine* engine) {
     };
 }
 
+template <typename Pred> bool YieldForMs(ImGuiTestContext* ctx, int ms, Pred pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An app that starts closing while a probe runs. Its tasks are joined at the end, as ~AppController does.
+class ClosingThreading final : public IAppThreading {
+  public:
+    ~ClosingThreading() override { Join(); }
+    bool IsOnUiThread() const override { return true; }
+    bool AcceptsPosts() const override { return !closing_.load(); }
+    void PostToMainThread(std::function<void()> fn) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        posted_.push_back(std::move(fn));
+    }
+    void LaunchBackgroundTask(std::function<void()> task) override { workers_.emplace_back(std::move(task)); }
+    std::chrono::milliseconds CloseAndJoin() {
+        const auto start = std::chrono::steady_clock::now();
+        closing_.store(true);
+        Join();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    }
+    // The app drops these once it closes. Here they run, so that the page's buttons work again for the next test.
+    void RunPosted() {
+        std::vector<std::function<void()>> run;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            run.swap(posted_);
+        }
+        for (const std::function<void()>& fn : run) {
+            fn();
+        }
+    }
+
+  private:
+    void Join() {
+        for (std::thread& worker : workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+    std::atomic<bool> closing_{false};
+    std::mutex mutex_;
+    std::vector<std::function<void()>> posted_; // guarded by mutex_
+    std::vector<std::thread> workers_;          // UI thread
+};
+
+// Closing the app while a probe records or transcribes does not wait for the probe's 3 or 4 seconds, nor for the
+// transcription (#3124).
+void RegisterClosingEndsAProbe(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperProbes", "ClosingTheAppEndsAProbeAtOnce");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        FakeDeviceScope device;
+        WhisperPlugin::MockTranscription slow;
+        slow.text = "never shown";
+        slow.delay = std::chrono::milliseconds(6000);
+        TrackerConfig& cfg = g_replica->session.cfg;
+        cfg.WhisperMode = "cloud";
+        cfg.WhisperApiKey = "not-a-real-key";
+        struct Step {
+            const char* Button;
+            const char* Shows; // while the probe runs
+            int CloseAfterMs;  // 4500: the end-to-end test records for 4 s, then transcribes
+        };
+        for (const Step& step : {Step{kMicButton, "Capturing...", 200}, Step{kEndToEndButton, "Recording 4 s", 200},
+                                 Step{kEndToEndButton, "Recording 4 s", 4500}}) {
+            device.Set({0, 1200, -16384, 300});
+            const MockTranscriptionScope mock("never shown");
+            WhisperPlugin::SetMockTranscription(slow);
+            ClosingThreading closing;
+            g_replica->threading = &closing;
+            ctx->ItemClick((std::string("**/") + step.Button).c_str());
+            YieldForMs(ctx, step.CloseAfterMs, [] { return false; });
+            const bool running = g_replica->pageText.find(step.Shows) != std::string::npos; // its posts are held back
+            const auto waited = closing.CloseAndJoin();
+            closing.RunPosted();
+            g_replica->threading = &g_replica->inlineThreading;
+            IM_CHECK_NO_RET(running);
+            IM_CHECK_LT_NO_RET(static_cast<long long>(waited.count()), 1000LL);
+            ctx->Yield(2);
+        }
+    };
+}
+
 // Dictation switched on in the settings file, with tap to start and stop. Put back at the end.
 struct TapDictationScope {
     explicit TapDictationScope(int maxClipSec) : saved(ConfigManager::Load()) {
@@ -509,17 +660,6 @@ struct SlowStopDevice {
     };
     std::shared_ptr<Counts> counts = std::make_shared<Counts>();
 };
-
-template <typename Pred> bool YieldForMs(ImGuiTestContext* ctx, int ms, Pred pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    while (std::chrono::steady_clock::now() < deadline) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
 
 // A clip kept recording by a tap is cancelled, which ends the microphone on a worker. The key pressed again meanwhile
 // starts a new clip: it is not lost, and the end of the old one does not switch it off.
@@ -564,6 +704,51 @@ void RegisterPressDuringBackgroundRelease(ImGuiTestEngine* engine) {
             YieldForMs(ctx, 50, [] { return false; });
             IM_CHECK_EQ(device.counts->left.load(), left + 2); // each clip was ended once
         }
+    };
+}
+
+// The key goes down and its key-up never comes, as when a remote session drops or a lock screen takes it. Esc on the
+// overlay and the longest clip length both switch the microphone off, and the key works again afterwards.
+void RegisterHeldKeyWithoutARelease(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperCapture", "HeldKeyWithoutARelease_StillEnds");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx) || WhisperPlugin::InstanceForUi() == nullptr) {
+            return;
+        }
+        FakeHookScope fake;
+        std::string err;
+        IM_CHECK(WhisperPlugin::InstanceForUi()->ReregisterHotkey(kDefaultHotkey, err));
+        const SlowStopDevice device(std::chrono::milliseconds(0));
+        for (const bool cancel : {true, false}) {
+            const TapDictationScope settings(/*maxClipSec=*/cancel ? 60 : 1);
+            const int left = device.counts->left.load();
+            fake.hook->onPress();
+            const bool recording = g_dictationRouter.IsRecording();
+            if (cancel) {
+                g_dictationRouter.RequestDiscard();
+            }
+            const bool ended = YieldForMs(ctx, 10000, [&] { return device.counts->left.load() == left + 1; });
+            const bool off = YieldForMs(ctx, 5000, [] { return !g_dictationRouter.IsRecording(); });
+            fake.hook->onRelease(); // late: nothing is left for it to end
+            YieldForMs(ctx, 50, [] { return false; });
+            IM_CHECK(recording);
+            IM_CHECK(ended);
+            IM_CHECK(off);
+            IM_CHECK_EQ(device.counts->left.load(), left + 1);
+        }
+        // Or the key comes down again before that: the old clip ends and the new press records.
+        const TapDictationScope settings(/*maxClipSec=*/60);
+        const int left = device.counts->left.load();
+        fake.hook->onPress();
+        fake.hook->onPress();
+        const int leftByPress = device.counts->left.load();
+        const bool recordsAgain = g_dictationRouter.IsRecording();
+        g_dictationRouter.RequestDiscard();
+        const bool off = YieldForMs(ctx, 5000, [&] { return device.counts->left.load() == left + 2; });
+        fake.hook->onRelease();
+        IM_CHECK_EQ(leftByPress, left + 1);
+        IM_CHECK(recordsAgain);
+        IM_CHECK(off);
     };
 }
 
@@ -921,10 +1106,13 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
     RegisterKeySet(engine);
     RegisterInAppDispatch(engine);
     RegisterPageAwayDropsCapture(engine);
+    RegisterLeavingTheRowEndsCapture(engine);
     RegisterHotRebind(engine);
     RegisterMicrophoneProbe(engine);
     RegisterEndToEndProbe(engine);
+    RegisterClosingEndsAProbe(engine);
     RegisterPressDuringBackgroundRelease(engine);
+    RegisterHeldKeyWithoutARelease(engine);
     RegisterStopDuringBackgroundRelease(engine);
     RegisterSwitchedOffWhileLatched(engine);
     RegisterSwitchedOffWhileHeld(engine);

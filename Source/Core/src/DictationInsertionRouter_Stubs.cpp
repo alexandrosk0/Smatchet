@@ -59,7 +59,8 @@ float DictationInsertionRouter::GetLastPeakAmplitude() const { return 0.0f; }
 
 void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/) {}
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/, unsigned int /*activeId*/) {}
+void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/, unsigned int /*activeId*/,
+                                                          bool /*mayAutoSend*/) {}
 
 void DictationInsertionRouter::RegisterInputTextWithItemId(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
                                                            unsigned int /*itemId*/, int /*drawnFrame*/) {}
