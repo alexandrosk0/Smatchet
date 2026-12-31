@@ -1,9 +1,10 @@
 // RedactLogLine's hand-written scans (#2304) checked against the std::regex pipeline they replaced,
 // plus long-token inputs that made that pipeline quadratic or throw.
 //
-// The oracle below is the previous implementation, plus the token-prefix shape in the same notation. On a standard
-// library whose matcher has a complexity budget (MSVC STL 14.51+) the oracle itself can throw on a long sample; such a
-// sample is skipped, and the generated lines are kept short so that stays rare.
+// The oracle below is that pipeline. Lines without a secret's name must come out the same; for lines with one the scans
+// hide more, and must never show a piece that the pipeline hid. On a standard library whose matcher has a complexity
+// budget (MSVC STL 14.51+) the oracle itself can throw on a long sample; such a sample is skipped, and the generated
+// lines are kept short so that stays rare.
 
 #include "TextRedaction.h"
 
@@ -165,6 +166,14 @@ const char* const kFragments[] = {
     "ABCDEF",
     "9abc-def0-1234-5678-9abcdef01234",
     "deadbeef",
+    "\\",
+    "\\\"",
+    "\":\"",
+    "\\\":\\\"",
+    "\":",
+    "x-api-key: ",
+    "token ",
+    "::",
     "0123456789abcdef0123456789abcdef01234567",
     "0123456789ABCDEF0123456789ABCDEF01234567",
     "aaaaaaaaaaaaaaaaaaaa",
@@ -206,6 +215,21 @@ std::string GenerateLine(std::mt19937& rng) {
     return line;
 }
 
+// Whether a pass for named secrets can match in `line`.
+bool NamesASecret(const std::string& line) {
+    static const std::regex re(R"(authorization|key|token|password|passwd|pwd|secret)",
+                               std::regex::icase | std::regex::optimize);
+    return std::regex_search(line, re);
+}
+
+std::size_t CountOf(const std::string& text, const std::string& piece) {
+    std::size_t count = 0;
+    for (std::size_t at = text.find(piece); at != std::string::npos; at = text.find(piece, at + piece.size())) {
+        ++count;
+    }
+    return count;
+}
+
 // Returns false (sample skipped) when the oracle's matcher refuses the input.
 bool OracleRedact(const std::string& line, std::string& out) {
     try {
@@ -222,12 +246,10 @@ TEST_CASE("RedactLogLine scans agree with the regex pipeline they replaced (diff
           doctest::test_suite("[high-risk]")) {
     std::mt19937 rng(0x2304u);
     int compared = 0;
-    int skipped = 0;
-    for (int i = 0; i < 20000; ++i) {
+    for (int i = 0; i < 60000; ++i) {
         const std::string line = GenerateLine(rng);
         std::string expected;
-        if (!OracleRedact(line, expected)) {
-            ++skipped;
+        if (NamesASecret(line) || !OracleRedact(line, expected)) {
             continue;
         }
         ++compared;
@@ -239,8 +261,66 @@ TEST_CASE("RedactLogLine scans agree with the regex pipeline they replaced (diff
             break;
         }
     }
-    CHECK(compared > 19000);
-    CHECK(skipped < 1000);
+    CHECK(compared > 10000);
+}
+
+TEST_CASE("RedactLogLine never shows a piece of a named value that the regex pipeline hid (differential)" *
+          doctest::test_suite("[high-risk]")) {
+    std::mt19937 rng(0x2305u);
+    const std::string piece = "Zq9";
+    int compared = 0;
+    for (int i = 0; i < 40000; ++i) {
+        // Names, separators, quotes and the piece are drawn more often than from the common list.
+        static const char* const kDense[] = {
+            "token", "password", "api_key",  "access-token",   "secret", ":",   "=",   " ",
+            " ",     "\"",       "'",        "\\\"",           "Zq9",    "Zq9", "Zq9", "Bearer ",
+            "&",     "[",        "https://", "Authorization:", "@",      "{",   "]",   ",",
+            "[x]",   "{x}"};
+        std::string line;
+        const std::uint32_t pieces = 2 + rng() % 12;
+        for (std::uint32_t k = 0; k < pieces; ++k) {
+            line += (rng() % 5 == 0) ? GenerateLine(rng).substr(0, 12) : kDense[rng() % 26];
+        }
+        std::string before;
+        if (!OracleRedact(line, before)) {
+            continue;
+        }
+        ++compared;
+        const std::string after = RedactLogLine(line);
+        const std::string again = RedactLogLine(after);
+        if (CountOf(after, piece) > CountOf(before, piece) || CountOf(again, piece) > CountOf(after, piece)) {
+            CAPTURE(line);
+            CAPTURE(before);
+            CAPTURE(again);
+            CHECK(after == before);
+            break;
+        }
+    }
+    CHECK(compared > 30000);
+}
+
+TEST_CASE("RedactLogLine hides every part of a quoted named value" * doctest::test_suite("[high-risk]")) {
+    std::mt19937 rng(0x2306u);
+    static const char* const kBefore[] = {"",  R"({"url":"https://h.io",)", R"({"url":"https://u:p@h.io/x",)",
+                                          "{", "GET https://h.io ",         R"({"user":"a@b.io","token":null,)"};
+    static const char* const kName[] = {R"("password":)", R"("token": )",
+                                        "secret=", "api_key := ", R"("client_secret" => )"};
+    static const char* const kPart[] = {"Zq9", "@", " ", ":",      "https://", "[", "]",
+                                        "}",   ",", "'", "token=", "Bearer ",  "&"};
+    for (int i = 0; i < 20000; ++i) {
+        std::string line = std::string(kBefore[rng() % 6]) + kName[rng() % 5] + '"';
+        const std::uint32_t parts = 1 + rng() % 8;
+        for (std::uint32_t k = 0; k < parts; ++k) {
+            line += kPart[rng() % 13];
+        }
+        line += R"(Zq9","n":1})";
+        const std::string actual = RedactLogLine(line);
+        if (CountOf(actual, "Zq9") != 0) {
+            CAPTURE(line);
+            CHECK(actual == "");
+            break;
+        }
+    }
 }
 
 TEST_CASE("RedactLogLine pins the leftmost-match choices the scans reproduce") {
@@ -252,7 +332,7 @@ TEST_CASE("RedactLogLine pins the leftmost-match choices the scans reproduce") {
     CHECK(RedactLogLine("a\x1b[12") == "a [12");
     // The header name, scheme and spacing are case- and space-tolerant; the scheme is replaced.
     CHECK(RedactLogLine("authorization :  BEARER abc.def") == "authorization :  <redacted>");
-    CHECK(RedactLogLine("Authorization: Bearerx abc") == "Authorization: Bearerx abc");
+    CHECK(RedactLogLine("Authorization: Bearerx abc") == "Authorization: <redacted>");
     // A parameter name may end a longer word; the value runs to '&', a quote or whitespace.
     CHECK(RedactLogLine("xtoken=abc&y=1") == "xtoken=<redacted>&y=1");
     CHECK(RedactLogLine("api-key = v1 next") == "api-key = <redacted> next");
@@ -325,6 +405,18 @@ TEST_CASE("RedactLogLine stays linear and does not throw on long unbroken tokens
         }
         CHECK(RedactLogLine(pct) == pct);
     }
+    SUBCASE("repeated names, quotes and brackets") {
+        for (const char* unit : {"token \"", "token:\"\\", "Authorization: Bearer \"", "token=[", "token   ",
+                                 "token:token ", "token 0123456789abcdef0123456789abcdef01234567 "}) {
+            CAPTURE(unit);
+            std::string repeated;
+            repeated.reserve(kLen + 64);
+            while (repeated.size() < kLen) {
+                repeated += unit;
+            }
+            CHECK_FALSE(RedactLogLine(repeated).empty());
+        }
+    }
     SUBCASE("a long local part still becomes one redacted email") {
         std::string local(kLen, 'a');
         CHECK(RedactLogLine(local + "@example.com") == "<redacted-email>");
@@ -332,5 +424,86 @@ TEST_CASE("RedactLogLine stays linear and does not throw on long unbroken tokens
     SUBCASE("a long scheme-shaped run before a userinfo URL") {
         std::string scheme(kLen, 'h');
         CHECK(RedactLogLine(scheme + "://u:pw@h") == "<redacted>://u:<redacted>@h");
+    }
+}
+
+TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
+    struct Row {
+        const char* In;
+        const char* Out;
+    };
+    const Row rows[] = {
+        // Headers and "name: value".
+        {"token: x1", "token: <redacted>"},
+        {"x-api-key: short next", "x-api-key: <redacted> next"},
+        {"X-Smatchet-Token:abc", "X-Smatchet-Token:<redacted>"},
+        {"password : hunter2", "password : <redacted>"},
+        {"token := x1 next", "token := <redacted> next"},
+        {"'token' => 'x y'", "'token' => '<redacted>'"},
+        {"x-relay-key: x1", "x-relay-key: <redacted>"},
+        // An authentication scheme belongs to the value that follows it.
+        {"x-auth-token: Bearer abc123 next", "x-auth-token: <redacted> next"},
+        {R"(token: Basic "a b" next)", R"(token: <redacted>" next)"},
+        // A name inside a value labels a value of its own.
+        {"password: token = x1", "password: token = <redacted>"},
+        {"api_key:password= x1", "api_key:password= <redacted>"},
+        {"secret=abtoken: x1", "secret=<redacted>token: <redacted>"},
+        // An unquoted Authorization value has no safe end but the end of the line.
+        {"Authorization: token abc123, next", "Authorization: <redacted>"},
+        {"Authorization: abc123", "Authorization: <redacted>"},
+        {R"(Authorization: Digest username="a", response="b")", "Authorization: <redacted>"},
+        {"Authorization=Bearer x1", "Authorization=<redacted>"},
+        {"Authorization: token= x1", "Authorization: <redacted>"},
+        {R"({"Authorization":"Digest a=\"b\", c","n":1})", R"({"Authorization":"<redacted>","n":1})"},
+        // Arrays and objects are hidden whole.
+        {R"({"token":["a","b]c"],"n":1})", R"({"token":[<redacted>],"n":1})"},
+        {R"({"token":{"value":"a","x":{}},"n":1})", R"({"token":{<redacted>},"n":1})"},
+        {R"({"token":["a)", R"({"token":[<redacted>)"},
+        // After a plain name a bracket can belong to the secret.
+        {"token=[a b] next", "token=[<redacted>] next"},
+        {"password=[x]hunter2", "password=<redacted>"},
+        {"password=[}hunter2]", "password=<redacted>"},
+        {"token=[]abc next", "token=<redacted> next"},
+        {"password={a}b&c=1", "password=<redacted>&c=1"},
+        {"password=<redacted>@hunter2", "password=<redacted>"},
+        // An address without a path ends at its quote.
+        {R"({"url":"https://h.io","password":"p@ss word","n":1})",
+         R"({"url":"https://h.io","password":"<redacted>","n":1})"},
+        {R"({"url":"https://h.io","token":["p@ss","word"]})", R"({"url":"https://h.io","token":[<redacted>]})"},
+        {R"("{\"url\":\"https://h.io\",\"token\":\"p@ss word\"}")",
+         R"("{\"url\":\"https://h.io\",\"token\":\"<redacted>\"}")"},
+        // The rest of an address stays readable.
+        {"https://x-access-token:abc@h.io/o/r.git", "https://x-access-token:<redacted>@h.io/o/r.git"},
+        // JSON, also inside a JSON string.
+        {R"({"password":"x","user":"bob"})", R"({"password":"<redacted>","user":"bob"})"},
+        {R"({"password" : "two words & more"})", R"({"password" : "<redacted>"})"},
+        {R"({"client_secret":"a\"b","n":1})", R"({"client_secret":"<redacted>","n":1})"},
+        {R"({"password":"a\\","user":"bob"})", R"({"password":"<redacted>","user":"bob"})"},
+        {R"("{\"token\":\"x\\\"y\",\"n\":1}")", R"("{\"token\":\"<redacted>\",\"n\":1}")"},
+        {R"("{\"token\":\"x y\",\"n\":1}")", R"("{\"token\":\"<redacted>\",\"n\":1}")"},
+        {R"({"Authorization":"Bearer x","n":1})", R"({"Authorization":"<redacted>","n":1})"},
+        {"{'api_key': 'v w'}", "{'api_key': '<redacted>'}"},
+        {R"(password="two words" next)", R"(password="<redacted>" next)"},
+        // Cut off before the closing quote: nothing after it is shown.
+        {R"({"password":"two wor)", R"({"password":"<redacted>)"},
+        // Forty lowercase hex digits are a commit unless they are named as a secret.
+        {"commit 0123456789abcdef0123456789abcdef01234567", "commit 0123456789abcdef0123456789abcdef01234567"},
+        {"token 0123456789abcdef0123456789abcdef01234567", "token <redacted>"},
+        {"api_key  0123456789abcdef0123456789abcdef01234567", "api_key  <redacted>"},
+    };
+    for (const Row& row : rows) {
+        CAPTURE(row.In);
+        const std::string once = RedactLogLine(row.In);
+        CHECK(once == row.Out);
+        CHECK(RedactLogLine(once) == once); // a line that is redacted again does not change
+    }
+}
+
+TEST_CASE("RedactLogLine keeps text that only looks like a named value") {
+    for (const char* line : {"CancelToken::Check done", "tokens: 5", "secretary: Ann", R"("password":"")",
+                             "token:", "Authorization::Check done", R"("token":[])", R"(\"token\":\"\")",
+                             "token (3) expired", "Authorization:"}) {
+        CAPTURE(line);
+        CHECK(RedactLogLine(line) == line);
     }
 }
