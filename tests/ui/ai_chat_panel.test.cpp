@@ -27,6 +27,7 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "FontChangeTestHelpers.h"
 #include "SmatchetLocalizedImGui.h"    // InsertDictatedText
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
@@ -668,24 +669,25 @@ ImGuiWindow* HistoryChild() {
     return nullptr;
 }
 
-void AppendTurn() {
+void AppendTurn(const std::string& moreText = std::string()) {
     const std::size_t i = g_ui.assistantHistory.size();
     AiMessage m;
     m.Role = (i % 2 == 0) ? "user" : "assistant";
-    m.Content = "message " + std::to_string(i) + "\n\nsecond paragraph\n\nthird paragraph";
+    m.Content = "message " + std::to_string(i) + "\n\nsecond paragraph\n\nthird paragraph" + moreText;
     g_ui.assistantHistory.push_back(m);
     g_ui.assistantHistoryRowIds.push_back(0);
 }
 
 // Seeds a conversation much taller than the panel and opens it at its newest line.
-bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
+bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved,
+                          const std::string& moreText = std::string()) {
     if (!StartMessageBoxCase(ctx, saved)) {
         return false;
     }
     g_ui.assistantHistory.clear();
     g_ui.assistantHistoryRowIds.clear();
     for (int i = 0; i < 40; ++i) {
-        AppendTurn();
+        AppendTurn(moreText);
     }
     g_ui.assistantAutoScrollAtTail = true;
     // The end moves until every turn has its real height, so wait until it has been still for some frames.
@@ -782,6 +784,28 @@ void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantScrollToMessageIndex < 0; }, 30));
             ctx->Yield(10);
             IM_CHECK_LE_NO_RET(h->Scroll.y, end * 0.25f);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+// Turns out of view are measured again for another font of the same size (#3211).
+void RegisterHistoryHeightsFollowTheFont(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_HeightsFollowTheFont");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        std::string words;
+        for (int i = 0; i < 60; ++i) {
+            words += " wrapping words";
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved, words);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            font_change_test::CheckHeightsFollowFont(ctx, "/##AiAssistantHistory_");
         }
         FinishMessageBoxCase(ctx, saved, ready);
     };
@@ -1167,6 +1191,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterOverlongPrefillCutsOnCharacter(engine);
     RegisterHistoryScrollUpStays(engine);
     RegisterPinJumpFromTheEndStays(engine);
+    RegisterHistoryHeightsFollowTheFont(engine);
     RegisterRetryOpeningKeepsTurns(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);

@@ -25,9 +25,10 @@
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h" // CellWriteKey
 #include "Ui/SmatchetSubmitKeys.h"
-#include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
-#include "two_tracker_panes.h"    // a second pane on another tracker
-#include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
+#include "Ui/SmatchetUiSession.h"  // g_ui: the grid edit pipeline a long-text Save goes through
+#include "two_tracker_panes.h"     // a second pane on another tracker
+#include "FontChangeTestHelpers.h" // another font of the same size
+#include "UiTestWriteScope.h"      // the fresh profile is read-only, which disables the inputs under test
 
 #include "imgui.h"
 #include "imgui_internal.h" // the popup stack: which modal is on top
@@ -317,78 +318,6 @@ static void RegisterFieldViewerHistoryReplacesComments(ImGuiTestEngine* engine) 
     };
 }
 
-// While it lives, the text font is another one of the same size to all that measures with it: it has another id, under
-// which ImGui keeps glyphs of its own, and those are half as wide again. Not every machine has a second font loaded.
-class ScopedOtherFont {
-  public:
-    ScopedOtherFont() : font_(ImGui::GetFont()), fontId_(font_->FontId) {
-        ImFontBaked* const glyphs = UseId(fontId_ + 1000);
-        for (ImWchar c = ' '; c <= '~'; ++c) {
-            glyphs->FindGlyph(c); // loads it
-            glyphs->IndexAdvanceX[c] = glyphs->GetCharAdvance(c) * 1.5f;
-        }
-    }
-    ~ScopedOtherFont() { UseId(fontId_); }
-    ScopedOtherFont(const ScopedOtherFont&) = delete;
-    ScopedOtherFont& operator=(const ScopedOtherFont&) = delete;
-
-  private:
-    ImFontBaked* UseId(ImGuiID id) {
-        font_->FontId = id;
-        const float size = ImGui::GetFontSize();
-        font_->GetFontBaked(size * 2.0f); // another size, so that the glyphs last used are looked up again
-        return font_->GetFontBaked(size);
-    }
-
-    ImFont* font_;
-    ImGuiID fontId_;
-};
-
-// Scrolls the pane to its end and back, so that every text in it is drawn and measured, and returns its scroll range.
-static float ScrollRangeWithAllDrawn(ImGuiTestContext* ctx, ImGuiWindow* pane) {
-    for (int step = 0; step < 200 && pane->Scroll.y < pane->ScrollMax.y; ++step) {
-        ImGui::SetScrollY(pane, pane->Scroll.y + pane->InnerRect.GetHeight() * 0.5f);
-        ctx->Yield(2);
-    }
-    IM_CHECK_NO_RET(pane->Scroll.y >= pane->ScrollMax.y);
-    ImGui::SetScrollY(pane, 0.0f);
-    ctx->Yield(3);
-    return pane->ScrollMax.y;
-}
-
-// The texts out of view have the height of the font in use, or the text jumps when they are scrolled into view.
-static void CheckHeightsFollowFont(ImGuiTestContext* ctx, const char* paneName) {
-    const auto findPane = [paneName]() -> ImGuiWindow* {
-        for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
-            if (window->WasActive && std::strstr(window->Name, paneName) != nullptr) {
-                return window;
-            }
-        }
-        return nullptr;
-    };
-    const bool shown = YieldUntil(ctx, 120, [&findPane] {
-        const ImGuiWindow* const pane = findPane();
-        return pane != nullptr && pane->ScrollMax.y > pane->InnerRect.GetHeight() * 2.0f; // most of it is out of view
-    });
-    IM_CHECK_NO_RET(shown);
-    if (!shown) {
-        return;
-    }
-    ImGuiWindow* const pane = findPane();
-    const float before = ScrollRangeWithAllDrawn(ctx, pane);
-    {
-        const float fontSize = ImGui::GetFontSize();
-        const ScopedOtherFont otherFont;
-        ctx->Yield(4);
-        IM_CHECK_EQ_NO_RET(ImGui::GetFontSize(), fontSize);
-        const float after = pane->ScrollMax.y;
-        IM_CHECK_NO_RET(after > before * 1.1f); // the wider font wraps into more lines
-        IM_CHECK_EQ_NO_RET(after, ScrollRangeWithAllDrawn(ctx, pane));
-    }
-    ctx->Yield(4);
-    IM_CHECK_EQ_NO_RET(pane->ScrollMax.y, before);
-}
-
 // OfflineFirst/FieldViewer_HeightsFollowTheFont: comments and history keep the heights of texts out of view, and
 // measure them again for another font of the same size (#3211).
 static void RegisterFieldViewerHeightsFollowTheFont(ImGuiTestEngine* engine) {
@@ -419,14 +348,15 @@ static void RegisterFieldViewerHeightsFollowTheFont(ImGuiTestEngine* engine) {
             comments[i].Body = text;
             history += "[Ana] 2026-01-02\nsummary: " + text + " -> x\n\n";
         }
-        fake->SetIssueComments("OFF-1", comments);
-        OpenCommentsModal(*app, "OFF-1");
-        CheckHeightsFollowFont(ctx, "##CommentsThread");
+        const std::string issue = "OFF-LONG"; // no other case reads its comments
+        fake->SetIssueComments(issue, comments);
+        OpenCommentsModal(*app, issue);
+        font_change_test::CheckHeightsFollowFont(ctx, "##CommentsThread");
         CloseCommentsViewer(ctx);
-        fake->SetIssueComments("OFF-1", {});
+        fake->SetIssueComments(issue, {});
 
         IM_CHECK_NO_RET(OpenFieldViewerForField(*app, MakeTicketWithHistory("OFF-1", history.c_str()), "history"));
-        CheckHeightsFollowFont(ctx, "##ActivityLogScroll");
+        font_change_test::CheckHeightsFollowFont(ctx, "##ActivityLogScroll");
         CloseCommentsViewer(ctx);
         IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
     };
