@@ -1281,6 +1281,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which local file an icon path may name, and which paths reach the disk at all. Header-only.
+    Core/FieldIconPathConfine.test.cpp
     # Which Lua function names a scenario may bind as a cell provider. Header-only.
     Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
@@ -3109,6 +3111,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        Core/FieldIconPathConfine.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
