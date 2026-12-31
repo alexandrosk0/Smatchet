@@ -1,4 +1,4 @@
-// LinkGestureSession.h — the plain session data of the Jira link gesture (work item 02, design C4) and the pure
+// LinkGestureSession.h — the plain session data of the link gesture (work items 02 and 04) and the pure
 // predicates its stages read: whether a grid has no selection (Ctrl+V may then open links), how the first fetch of
 // a link-opened pane resolved, and the site table built from the live configuration.
 //
@@ -13,6 +13,7 @@
 #include "Sync/SyncSessionStats.h"
 #include "KnownJiraProjects.h"
 #include "Tracker/JiraLinkGesturePure.h"
+#include "Tracker/TrackerLinkGesturePure.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -27,11 +28,22 @@ enum class Stage : std::uint8_t { Idle, AwaitProjects, AwaitEditsDrain, AwaitCon
 enum class Consent : std::uint8_t { None, AddSite, OpenPreferences, Cancel };
 enum class Source : std::uint8_t { Paste, Drop };
 
+/// The view a gesture opens. Both paths fill it, and the stages after the plan read only this.
+struct OpenedView {
+    std::string BackendKey; ///< the views bucket and the pane's tracker: "Jira", "GitHub", "Linear" or "Plane"
+    std::string Query;
+    std::string Label; ///< named in messages: the Jira site, else the place
+    std::vector<std::string> Keys;
+    std::string PlaceId;    ///< this and ApiAddress are compared with the settings again before the view opens;
+    std::string ApiAddress; ///< both empty for Jira, which plans again instead
+};
+
 /// Waits for the first answer to a pane a gesture opened. `BaselineRequestId` is the pane's last finished session
 /// when the watch is armed (`BaselineSet`), so only a later session can answer it. `NextPollAt` and `Deadline` are
 /// the host's clock in seconds.
 struct FirstFetchWatch {
     std::string PaneId;
+    std::string BackendKey = "Jira";
     std::string ViewId;
     std::string Query;
     std::string Authority;
@@ -65,6 +77,10 @@ struct Session {
     /// The links read from the text, kept so Commit can plan again against the live configuration.
     jira_links::ParsedLinks parsed;
     jira_links::GesturePlan plan;
+    /// What the text held for the other trackers. Its counts are reported whichever tracker opens.
+    tracker_links::TrackerPlan trackers;
+    std::size_t claimedLinks = 0; ///< links the Jira reader saw as other web addresses only
+    OpenedView opened;
     /// Written by the site dialog, read at the top of the next Draw.
     Consent consent = Consent::None;
     /// The authority the user picked Add site for ("" when none); an offer for any other host asks again.

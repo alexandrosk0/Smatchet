@@ -133,7 +133,7 @@ Before any request the client builds the place it is about to send to and compar
 - **GitHub:** the place comes from the address that the request will really use. With an empty `GitHubBaseUrl` the client pairs the live token with the address it was built with (`GitHubClientHelpers.cpp:354-375`), so the settings alone do not say where a request goes. A named view also passes the server check that writes use (`WriteAuth`), so the token never reaches another server.
 - **Linear:** the team is part of the place, because the read by key does not look at the configured team (`LinearClient.cpp:325-329`), and with a team id set the cache key ignores the team key (`CacheBackendKeyPure.cpp:86-96`).
 - **Plane:** the place has the port and the path prefix. Cache keys, and so `CheckSite`, drop both.
-- **The Linear workspace address is typed by hand** and could disagree with the API key. Every returned row must have a `url` that the strict grammar accepts, on `linear.app`, in the workspace of the place. A missing or odd `url` fails the read and no row is shown.
+- **The Linear workspace** is the one Linear named for the API key (#3441), so it cannot disagree with it. While it is not known, nothing is read. (The first design used the address typed in Preferences and checked each row's `url`.)
 - **Cached Linear rows of another workspace** are kept out by the rule in C1, at every start and refresh. The cache key names the team, not the workspace, so nothing else would.
 - DEF-03 (the same gap for Jira) stays as it is. Ordinary Linear views keep today's behaviour with such rows; that is noted in `Spawned.md`.
 
@@ -248,7 +248,7 @@ Comparison is exact on the authority, port included, and ignores case on the nam
 | Tracker | Authority | Names |
 |---|---|---|
 | GitHub | web host of `GitHubBaseUrl` | owner, repository |
-| Linear | exactly `linear.app` | workspace slug of `LinearWorkspaceUrl`, `LinearTeamKey` |
+| Linear | exactly `linear.app` | the workspace Linear named for the API key (`cache_keys::LinearIssueUrlPrefix`), `LinearTeamKey` |
 | Plane | web base of `PlaneUrl`, with its path prefix | workspace |
 
 - A link on `github.com` or `app.plane.so`, while that tracker is configured for another server, counts as outside its place. Any other unknown host is an ordinary web link.

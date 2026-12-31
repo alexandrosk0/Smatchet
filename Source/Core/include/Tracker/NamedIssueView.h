@@ -34,6 +34,9 @@ constexpr std::size_t kMaxNamedKeys = 20;
 /// text that is no JSON.
 NamedView ReadNamedView(const std::string& trackerType, const std::string& query);
 
+/// True for a query that has a place but not the form BuildNamedQuery writes: an edit damaged it, and it is refused.
+bool IsDamagedNamedView(const std::string& trackerType, const std::string& query);
+
 /// The query of a named view. ReadNamedView reads it back as Named when the keys are in the form of a row's id, inside
 /// `place`, all different and at most kMaxNamedKeys. Empty for a tracker without named views or without keys.
 std::string BuildNamedQuery(const std::string& trackerType, const std::vector<std::string>& keys,

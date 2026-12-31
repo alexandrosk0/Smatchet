@@ -723,6 +723,29 @@ PY
     [[ "$output" == *'`finding_issues` must name the `author`'* ]]
 }
 
+@test "prove-commit without the owed-escapes argument or its input, or a manifest without the date, is refused (R9)" {
+    _swap "$RELEASE" '          gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` no longer has the line `gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" 'PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}' 'PARAM_OWED_ESCAPES_REASON: "the owner knows about #1 and #2 and releases"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must set `PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    python3 - "$T/scripts/publish/release-gate.json" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+del manifest["release_escapes"]
+json.dump(manifest, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`release_escapes` must give `closed_since`'* ]]
+}
+
 @test "prove-commit without the open-findings argument, its input, or the right to list issues is refused (R7)" {
     _swap "$RELEASE" '          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
 ' ''

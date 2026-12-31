@@ -46,6 +46,8 @@ FAULTS = (
     "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong",
     "lua-no-length", "lua-length-changes", "never-quiet", "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
     "nested-file-changed", "github-body-changed", "github-read-changed", "github-write-not-sent", "github-value-changed",
+    "plane-body-changed", "plane-read-changed", "plane-write-not-sent", "plane-value-changed",
+    "linear-body-changed", "linear-read-changed", "linear-write-not-sent", "linear-value-changed",
     "image-first-differs",
     "grid-commands-added", "stray-request",
 )
@@ -216,15 +218,34 @@ class App:
     def github(self):
         return self.config.get("tracker_type") == "GitHub"
 
+    @property
+    def plane(self):
+        return self.config.get("tracker_type") == "Plane"
+
+    @property
+    def linear(self):
+        return self.config.get("tracker_type") == "Linear"
+
+    @property
+    def backend(self):
+        return self.config.get("tracker_type", "Jira")
+
     def http(self, method, path, body=None):
-        domain = self.config.get("github_base_url" if self.github else "domain")
-        if not domain or self.config.get("tracker_type") not in ("Jira", "GitHub"):
+        domain = self.config.get({"Jira": "domain", "GitHub": "github_base_url", "Plane": "plane_url",
+                                  "Linear": "linear_base_url"}.get(
+            self.config.get("tracker_type"), ""))
+        if not domain:
             raise OSError("no tracker configured")
         token = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
         credentials = "%s:%s" % (self.config.get("email", ""), token)
         headers = {"Authorization": "Bearer " + token if self.github
                    else "Basic " + base64.b64encode(credentials.encode()).decode(),
                    "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Smatchet"}
+        if self.plane:
+            del headers["Authorization"]
+            headers["X-API-Key"] = token
+        if self.linear:
+            headers["Authorization"] = token
         if self.fault == "request-header-changed":
             headers["Accept"] = "*/*"
         request = urllib.request.Request(domain + path, data=None if body is None else json.dumps(body).encode("utf-8"),
@@ -251,9 +272,51 @@ class App:
         self.db.commit()
         return True
 
+    def plane_project(self):
+        """The project the workspace lists: its route and its identifier."""
+        workspace = "/api/v1/workspaces/" + self.config["plane_workspace_slug"]
+        project = self.http("GET", workspace + "/projects/?per_page=100")["results"][0]
+        return "%s/projects/%s" % (workspace, project["id"]), project["identifier"]
+
+    def plane_sync(self):
+        expand = "assignees,labels,state" + (",parent" if self.fault == "plane-read-changed" else "")
+        try:
+            route, identifier = self.plane_project()
+            items = self.http("GET", "%s/work-items/?per_page=100&expand=%s" % (route, urllib.parse.quote(expand)))["results"]
+        except (OSError, ValueError):
+            return False
+        self.db.execute("DELETE FROM tickets_v2")
+        for item in items:
+            name = item["name"] + (" (as the candidate stores it)" if self.fault == "plane-value-changed" else "")
+            self.db.execute("INSERT INTO tickets_v2 VALUES ('Plane', ?, ?, ?, ?)",
+                            ("%s-%d" % (identifier, item["sequence_id"]), name, item["state"]["name"], now_text()))
+        self.db.commit()
+        return True
+
+    def linear_sync(self):
+        document = "query($filter: IssueFilter) { issues(filter: $filter) { nodes { identifier title state { name } } } }"
+        if self.fault == "linear-read-changed":
+            document = document.replace("title", "title url")
+        team = {"team": {"key": {"eq": self.config["linear_team_key"]}}}
+        try:
+            answer = self.http("POST", "", {"query": document, "variables": {"filter": team}})
+        except (OSError, ValueError):
+            return False
+        self.db.execute("DELETE FROM tickets_v2")
+        for issue in answer["data"]["issues"]["nodes"]:
+            title = issue["title"] + (" (as the candidate stores it)" if self.fault == "linear-value-changed" else "")
+            self.db.execute("INSERT INTO tickets_v2 VALUES ('Linear', ?, ?, ?, ?)",
+                            (issue["identifier"], title, issue["state"]["name"], now_text()))
+        self.db.commit()
+        return True
+
     def sync(self):
         if self.github:
             return self.github_sync()
+        if self.plane:
+            return self.plane_sync()
+        if self.linear:
+            return self.linear_sync()
         try:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
             if self.fault == "request-extra-read":
@@ -294,6 +357,20 @@ class App:
                 body["labels"] = ["added-by-the-candidate"]
             created = self.http("POST", "/repos/%s/issues" % payload["projectKey"], body)
             return {"key": "%s#%d" % (payload["projectKey"], created["number"])}
+        if self.plane:
+            route, identifier = self.plane_project()
+            body = {"name": payload["summary"]}
+            if self.fault == "plane-body-changed":
+                body["priority"] = "urgent"
+            created = self.http("POST", route + "/work-items/", body)
+            return {"key": "%s-%d" % (identifier, created["sequence_id"])}
+        if self.linear:
+            given = {"teamId": self.config["linear_team_id"], "title": payload["summary"]}
+            if self.fault == "linear-body-changed":
+                given["priority"] = 1
+            document = "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier } } }"
+            created = self.http("POST", "", {"query": document, "variables": {"input": given}})
+            return {"key": created["data"]["issueCreate"]["issue"]["identifier"]}
         body = {"fields": {"issuetype": {"name": "Task"}, "project": {"key": payload["projectKey"]},
                            "summary": payload["summary"]}}
         if self.fault == "request-body-changed":
@@ -497,7 +574,9 @@ class App:
         payload = {"projectKey": args["projectKey"], "summary": args["summary"]}
         if not args.get("offline"):
             try:
-                if self.fault != ("github-write-not-sent" if self.github else "write-not-sent"):
+                if self.fault != {"GitHub": "github-write-not-sent", "Plane": "plane-write-not-sent",
+                                   "Linear": "linear-write-not-sent"}.get(
+                        self.backend, "write-not-sent"):
                     created = self.send_create(payload)
                     self.sync()
                     return {"queued": False, "id": created["key"]}
@@ -506,7 +585,7 @@ class App:
                 pass
         error = "left by the candidate" if self.fault == "queue-error-set" else None
         self.db.execute("INSERT INTO pending_creates (payload, backend_key, last_error, claimed_at) VALUES (?, ?, ?, ?)",
-                        (json.dumps(payload), "GitHub" if self.github else "Jira", error, now_text()))
+                        (json.dumps(payload), self.backend, error, now_text()))
         self.db.commit()
         # The app looks at its queue at once when the first issue is put in it, and seconds later after that.
         if (self.fault != "queue-not-tried"

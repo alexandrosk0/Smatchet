@@ -1,9 +1,9 @@
 #include "Tracker/JiraLinkGesturePure.h"
 
 #include "StringUtil.h"
+#include "Tracker/HttpsAuthorityPure.h"
 #include "Tracker/JqlEscape.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
-#include "Tracker/UrlTokenBreakPure.h"
 
 #include <algorithm>
 #include <set>
@@ -13,10 +13,6 @@ namespace jira_links {
 
 namespace {
 
-const char kHttps[] = "https://";
-const char kHttp[] = "http://";
-const std::size_t kHttpsLen = sizeof(kHttps) - 1;
-const std::size_t kHttpLen = sizeof(kHttp) - 1;
 const char kCloudSuffix[] = ".atlassian.net";
 const std::size_t kCloudSuffixLen = sizeof(kCloudSuffix) - 1;
 const std::size_t kMaxLabelBytes = 63;
@@ -24,92 +20,6 @@ const std::size_t kMaxLabelBytes = 63;
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 bool IsLower(char c) { return c >= 'a' && c <= 'z'; }
 bool IsUpper(char c) { return c >= 'A' && c <= 'Z'; }
-bool IsAlnum(char c) { return IsDigit(c) || IsLower(c) || IsUpper(c); }
-char ToLower(char c) { return IsUpper(c) ? static_cast<char>(c - 'A' + 'a') : c; }
-
-/// True when [text, text + len) starts with `prefix` (lower case), compared without regard to ASCII case.
-bool StartsWithNoCase(const char* text, std::size_t len, const char* prefix, std::size_t prefixLen) {
-    if (len < prefixLen) {
-        return false;
-    }
-    for (std::size_t i = 0; i < prefixLen; ++i) {
-        if (ToLower(text[i]) != prefix[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// Punctuation that follows a link in a sentence and is not part of it.
-bool IsTrailingPunctuation(char c) { return c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?'; }
-
-/// One host label: 1-63 bytes of letters, digits and '-', with no '-' at either end.
-bool ValidHostLabel(const std::string& host, std::size_t begin, std::size_t end) {
-    if (end <= begin || end - begin > kMaxLabelBytes || host[begin] == '-' || host[end - 1] == '-') {
-        return false;
-    }
-    for (std::size_t i = begin; i < end; ++i) {
-        if (!IsAlnum(host[i]) && host[i] != '-') {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// Every label of `host` is valid; an empty host, a leading dot, ".." and a trailing dot all fail.
-bool ValidHost(const std::string& host) {
-    std::size_t begin = 0;
-    while (true) {
-        const std::size_t dot = host.find('.', begin);
-        const std::size_t end = dot == std::string::npos ? host.size() : dot;
-        if (!ValidHostLabel(host, begin, end)) {
-            return false;
-        }
-        if (dot == std::string::npos) {
-            return true;
-        }
-        begin = dot + 1;
-    }
-}
-
-/// 1-5 digits naming a port from 1 to 65535, with no leading zero (one spelling per port).
-bool ValidPort(const std::string& port) {
-    if (port.empty() || port.size() > 5 || port[0] == '0') {
-        return false;
-    }
-    unsigned long value = 0;
-    for (char c : port) {
-        if (!IsDigit(c)) {
-            return false;
-        }
-        value = value * 10 + static_cast<unsigned long>(c - '0');
-    }
-    return value >= 1 && value <= 65535;
-}
-
-/// The grammar of ParseHttpsAuthority on the authority alone ("host" or "host:port"). Lower-cases on success.
-bool NormalizeAuthority(const std::string& raw, std::string& out) {
-    out.clear();
-    if (raw.empty() || raw.size() > kMaxAuthorityBytes) {
-        return false;
-    }
-    const std::size_t colon = raw.find(':');
-    const std::string host = raw.substr(0, colon);
-    if (!ValidHost(host)) {
-        return false;
-    }
-    if (colon != std::string::npos && !ValidPort(raw.substr(colon + 1))) {
-        return false;
-    }
-    out = ToLowerAsciiCopy(raw);
-    return true;
-}
-
-/// The end of the authority that starts at `begin`: the first '/', '?' or '#', or the end of `url`.
-std::size_t AuthorityEnd(const std::string& url, std::size_t begin) {
-    const std::size_t end = url.find_first_of("/?#", begin);
-    return end == std::string::npos ? url.size() : end;
-}
 
 /// True when `needle` occurs in `path` and ends on a segment boundary (the end of `path` or a '/').
 bool HasWholeSegments(const std::string& path, const std::string& needle) {
@@ -159,7 +69,7 @@ bool ReadJiraLink(const std::string& token, JiraLink& out) {
         return false;
     }
     out.Key = ToUpperAsciiCopy(ref.Key);
-    return KeyOnJiraRoute(token, AuthorityEnd(token, kHttpsLen), out.Key);
+    return KeyOnJiraRoute(token, web_address::AuthorityEnd(token, web_address::kHttpsLen), out.Key);
 }
 
 /// The host of an authority, without its port.
@@ -376,37 +286,27 @@ bool ReadBareKeyAt(const char* text, std::size_t len, std::size_t at, ParsedLink
     return true;
 }
 
-/// Reads the URL token that starts at text[at] (`https` says which scheme) and moves `at` past it. `keyFreeUntil`
-/// becomes the end of the white-space-delimited word the URL sits in: what follows the URL inside that word (a
-/// bracket, a quote, a non-ASCII byte and more of the address) is still the URL's, so no bare key is read from it.
-/// False when the URL cap was hit, which ends the scan.
-bool ReadUrlToken(const char* text, std::size_t len, bool https, std::size_t& at, std::size_t& urls, ParsedLinks& out,
-                  std::size_t& keyFreeUntil) {
-    std::size_t end = at + (https ? kHttpsLen : kHttpLen);
-    while (end < len && !EndsUrlToken(text[end])) {
-        ++end;
-    }
-    const bool reachesCut = end == len && out.TextTruncated;
-    std::size_t tokenEnd = end;
-    while (tokenEnd > at && IsTrailingPunctuation(text[tokenEnd - 1])) {
-        --tokenEnd;
-    }
+/// Reads the URL `url` and moves `at` past it. `keyFreeUntil` becomes the end of the white-space-delimited word the URL
+/// sits in: what follows the URL inside that word (a bracket, a quote, a non-ASCII byte and more of the address) is
+/// still the URL's, so no bare key is read from it. False when the URL cap was hit, which ends the scan.
+bool ReadUrlToken(const char* text, std::size_t len, const web_address::UrlSpan& url, std::size_t& at,
+                  std::size_t& urls, ParsedLinks& out, std::size_t& keyFreeUntil) {
     if (++urls > kMaxUrls) {
         out.UrlCapHit = true;
         return false;
     }
     JiraLink link;
-    if (reachesCut) {
+    if (url.ReachesCut) {
         // Its end is unknown, so it is neither opened nor called "not a Jira link"; TextTruncated reports it.
-    } else if (https && tokenEnd - at <= kMaxUrlTokenBytes &&
-               ReadJiraLink(std::string(text + at, tokenEnd - at), link)) {
+    } else if (url.Https && url.End - url.Begin <= kMaxUrlTokenBytes &&
+               ReadJiraLink(std::string(text + url.Begin, url.End - url.Begin), link)) {
         out.Links.push_back(std::move(link));
     } else {
         ++out.NotJira;
     }
-    at = end;
+    at = url.Next;
     // The word's end is found once: a later URL in the same word starts from where the last scan stopped.
-    keyFreeUntil = std::max(end, keyFreeUntil);
+    keyFreeUntil = std::max(url.Next, keyFreeUntil);
     while (keyFreeUntil < len && static_cast<unsigned char>(text[keyFreeUntil]) > 0x20) {
         ++keyFreeUntil;
     }
@@ -441,12 +341,7 @@ bool KeyLess(const std::string& a, const std::string& b) {
 } // namespace
 
 bool ParseHttpsAuthority(const std::string& url, std::string& outAuthority) {
-    outAuthority.clear();
-    if (!StartsWithNoCase(url.data(), url.size(), kHttps, kHttpsLen)) {
-        return false;
-    }
-    const std::size_t end = AuthorityEnd(url, kHttpsLen);
-    return NormalizeAuthority(url.substr(kHttpsLen, end - kHttpsLen), outAuthority);
+    return web_address::ParseHttpsAuthority(url, outAuthority);
 }
 
 bool IsAtlassianCloudAuthority(const std::string& authority) {
@@ -468,19 +363,15 @@ bool IsAtlassianCloudAuthority(const std::string& authority) {
 
 std::string ConfiguredSiteAuthority(const std::string& configuredDomain) {
     std::string s = TrimCopyAsciiWhitespace(configuredDomain);
-    if (StartsWithNoCase(s.data(), s.size(), kHttps, kHttpsLen)) {
-        s.erase(0, kHttpsLen);
-    } else if (StartsWithNoCase(s.data(), s.size(), kHttp, kHttpLen)) {
-        s.erase(0, kHttpLen);
-    }
-    s.resize(AuthorityEnd(s, 0));
+    s.erase(0, web_address::SchemeLength(s.data(), s.size()));
+    s.resize(web_address::AuthorityEnd(s, 0));
     const std::size_t colon = s.find(':');
     std::string host = s.substr(0, colon);
     while (!host.empty() && host.back() == '.') {
         host.pop_back();
     }
     std::string authority;
-    if (!NormalizeAuthority(colon == std::string::npos ? host : host + s.substr(colon), authority)) {
+    if (!web_address::NormalizeAuthority(colon == std::string::npos ? host : host + s.substr(colon), authority)) {
         return std::string();
     }
     return authority;
@@ -498,11 +389,10 @@ ParsedLinks ParseLinkText(const char* text, std::size_t len, bool truncatedAtSou
     std::size_t keyFreeUntil = 0; // bytes before this belong to a URL's word: no bare key is read from them
     bool otherContent = false;    // a URL or any byte that is not a bare key or one of its separators
     while (i < len) {
-        const bool atWordStart = i == 0 || !IsAlnum(text[i - 1]);
-        const bool https = atWordStart && StartsWithNoCase(text + i, len - i, kHttps, kHttpsLen);
-        if (https || (atWordStart && StartsWithNoCase(text + i, len - i, kHttp, kHttpLen))) {
+        web_address::UrlSpan url;
+        if (web_address::ReadUrlSpan(text, len, out.TextTruncated, i, url)) {
             otherContent = true;
-            if (!ReadUrlToken(text, len, https, i, urls, out, keyFreeUntil)) {
+            if (!ReadUrlToken(text, len, url, i, urls, out, keyFreeUntil)) {
                 break;
             }
             continue;

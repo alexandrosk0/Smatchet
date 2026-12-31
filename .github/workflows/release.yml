@@ -54,11 +54,12 @@ name: Release
 #   R5, job verify-differential: the newest published release and the installer
 #   built by this run are installed one after the other and sent the same
 #   steps (every command, the JSON-RPC envelope, the Lua bindings, the
-#   command-line client, the screenshot scenarios) against Jira and GitHub stand-ins.
+#   command-line client, the screenshot scenarios) against a Jira stand-in, and
+#   reads, writes and an offline queue against a GitHub, a Plane and a Linear one.
 #   What they answer, send, store and draw is compared, and every difference
 #   must be named by one entry of scripts/publish/differential-approved.json,
 #   which is reviewed with the release. An entry that names nothing fails too
-#   (scripts/publish/differential-run.py). Linear and Plane are not compared.
+#   (scripts/publish/differential-run.py).
 #
 #   Only the job publish makes the draft public, and only when every job
 #   before it succeeded. store-fixtures runs after it and pushes the captured
@@ -71,6 +72,16 @@ name: Release
 #   above every public release. The separate workflow release-promote.yml turns
 #   the prerelease into a full release later, by changing its flag and nothing
 #   else (scripts/publish/release-gate.py, subcommands exposure and promote).
+#
+#   R9, release escapes: a defect that reached users in a published version
+#   leaves a record in tests/release-escapes/ naming the test that now fails
+#   on it. prove-commit refuses while an issue names a published version and
+#   has no record, while a record is still open, and when a recorded test is no
+#   longer run in the commit under release (scripts/publish/release-escapes.py;
+#   scripts/publish/SIGNING.md, "Release escapes"). Its waiver is a manual run
+#   with a written reason that names each issue (allow_owed_escapes); it does
+#   not cover a recorded test that is gone. allow_unproven_commit, the override
+#   of the whole commit proof, records what is owed and refuses nothing.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
@@ -137,6 +148,11 @@ on:
         default: ""
       allow_open_findings:
         description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release and naming every issue it waives as #N (an issue it does not name still refuses; a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
+        type: string
+        required: false
+        default: ""
+      allow_owed_escapes:
+        description: "Release although a release escape is owed: an issue names a published version and has no record in tests/release-escapes, or its record is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters that names every owed issue as #N (a bare true or yes fails the run, and so does a reason that leaves one out). Does not waive a recorded test that is gone, nor the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
         type: string
         required: false
         default: ""
@@ -382,6 +398,9 @@ jobs:
           # R7: the written reason for releasing with a lane's finding still open.
           # Empty on every tag push (no inputs there), which keeps the check on.
           PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}
+          # R9: the written reason for releasing with a release escape owed.
+          # Empty on every tag push, which keeps the check on.
+          PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}
         run: |
           set -euo pipefail
           gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
@@ -402,6 +421,9 @@ jobs:
           # R7: an empty reason keeps the open-findings check; release-gate.py
           # refuses one that is not a sentence.
           gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
+          # R9: the same for release escapes. The ledger read is the one of the
+          # tagged commit, checked out above.
+          gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")
           python3 scripts/publish/release-gate.py "${gate_args[@]}"
 
   release:

@@ -64,6 +64,7 @@ extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterFuncSizeGridRenderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterJiraLinkGestureTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterTrackerLinkGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridParentHierarchyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridHeaderDragTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridWheelRouteOwnershipTests(ImGuiTestEngine* engine);
@@ -184,6 +185,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterFuncSizeGridRenderTests(engine);
     SmatchetRegisterGridPaneWindowsTests(engine);
     SmatchetRegisterJiraLinkGestureTests(engine);
+    SmatchetRegisterTrackerLinkGestureTests(engine);
     SmatchetRegisterGridParentHierarchyTests(engine);
     SmatchetRegisterGridHeaderDragTests(engine);
     SmatchetRegisterGridWheelRouteOwnershipTests(engine);

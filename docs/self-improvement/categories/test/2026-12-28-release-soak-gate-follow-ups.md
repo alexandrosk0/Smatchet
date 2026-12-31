@@ -4,7 +4,7 @@
 - **Priority**: P3
 - **Date**: 2026-12-28
 - **Status**: open
-- **Last-reviewed**: 2026-12-30 (all points but 3 are done; 3 needs a test seam)
+- **Last-reviewed**: 2026-12-30 (the nine points are done; what is left is the fingerprint globs, a layer change)
 
 ## What happened
 
@@ -12,7 +12,7 @@ Reviews of release gate R7 ([plan](../../../plans/shipped/release-gate-r7-soak.m
 
 1. Done: a snapshot without `open_issues` is refused as unreadable.
 2. Done: the `--allow-open-findings` reason waives only the issues it names as `#N`, as in the promotion step.
-3. No UI test that the Preferences "Restart Smatchet now" button launches nothing while a test holds quit requests (`SmatchetPreferencesUi_General.cpp`). The hold itself is covered by `CommandDispatch/MenuExit_AsksTheAppToQuit`. Left on purpose (2026-12-29): the button appears only after the storage mode was changed, so a test has to rewrite the marker file beside the exe under test, the changed state stays set until the app ends, and a regression would start a second app from inside the suite. It needs a seam for both first.
+3. Done: the Preferences "Restart Smatchet now" button starts no second instance while a test holds quit requests (`StorageRestart/StartsNothingWhileATestHoldsTheApp`). UI-test builds can put a stand-in in place of the start, and whether the mode was changed is kept in the session, so the test changes no marker file and starts no app.
 4. Done: while a UI test holds quit requests, `AppController::DownloadAndLaunchInstallerUpdate` counts the quit and starts nothing (`CommandDispatch/Update_IsNotStartedWhileATestHoldsTheApp`).
 5. Done: the minidump on a walk that timed out is also tested for exit codes 124 and 137.
 6. Done: the `crash` issue and the comment on a recurrence carry the dump note, and the comments say when a dump is taken.
@@ -24,4 +24,4 @@ Also: the review fingerprint (`RA_ENFORCEMENT_GLOBS`) does not cover `scripts/ci
 
 ## Proposed change
 
-One pull request for the open points with a bats case each; the fingerprint globs are a layer change of their own.
+The fingerprint globs are a layer change of their own.

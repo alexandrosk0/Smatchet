@@ -31,7 +31,8 @@ Everything fails closed. A release that cannot be listed, downloaded or installe
 that cannot create the data, a session that does not exit 0 and a row that did not run are
 failures. No flag skips a row or a check of a candidate that is about to be published
 (--candidate-is-published, for the workflow that tries this script against a published installer, is
-refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). A difference between two versions
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). --only-rows, for the tests of this script, does skip
+rows, and a run that left one out never exits with 0. A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
 comparisons made item by item read it; any other check is changed itself, in the same way). One difference
 needs no entry: an older build cannot list a setting it never had (settings_known_to).
@@ -42,9 +43,10 @@ Usage:
   upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
                         --releases <n> --min-releases <m> --disposable-machine [--candidate-tag <tag>]
                         [--candidate-version <v>] [--baseline-tag <tag>] [--expect-latest]
-                        [--candidate-is-published]
+                        [--candidate-is-published] [--only-rows <row,row>]
 
-Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage.
+Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage · 3 the rows that ran passed, but
+--only-rows left some out.
 """
 
 import argparse
@@ -1761,6 +1763,22 @@ def matrix_tags(options):
     return tags
 
 
+def selected_rows(plan, only_rows):
+    """`plan` without the rows --only-rows does not name, for the tests of this script: a case about one defect
+    needs only the rows that must catch it. Such a run never ends with success (run() returns 3)."""
+    wanted = [part.strip() for part in only_rows.split(",")]
+    known = [row_id for row_id, _, _, _ in plan]
+    unknown = [part for part in wanted if part not in known]
+    if unknown:
+        raise SystemExit("upgrade-matrix: --only-rows names %r; the rows of this run are %s"
+                         % (", ".join(unknown), ", ".join(known)))
+    for row_id, _, body, tag in plan:
+        if body is downgrade_row and row_id in wanted and "upgrade-" + tag not in wanted:
+            # Alone it fails without any defect: which settings the release has is read in its upgrade row.
+            raise SystemExit("upgrade-matrix: --only-rows: %s needs upgrade-%s" % (row_id, tag))
+    return [entry for entry in plan if entry[0] in wanted]
+
+
 def run(options):
     if not options.disposable_machine:
         print("upgrade-matrix: this installs and removes Smatchet for the current user and DELETES its user data. "
@@ -1795,17 +1813,22 @@ def run(options):
     print("upgrade-matrix: upgrading from %s; downgrading to %s" % (", ".join(tags), tags[0]))
     installers = {tag: fetch_installer(options.repo, tag, os.path.join(work, "installers", tag)) for tag in tags}
 
-    plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
-    plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    plan = [("upgrade-" + tag, "upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
+    plan.append(("downgrade-" + tags[0], "downgrade to %s" % tags[0], downgrade_row, tags[0]))
     without_fix = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_ROLLBACK_FIX
     if without_fix:
         print("upgrade-matrix: note: no rollback rows: %s was published before the fix of #3454 and #3460"
               % options.candidate_tag)
     for tag in () if without_fix else tags:
-        plan.append(("back to %s after the upgrade delivered its queue" % tag, rollback_delivered_row, tag))
-        plan.append(("back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
+        plan.append(("delivered-" + tag, "back to %s after the upgrade delivered its queue" % tag,
+                     rollback_delivered_row, tag))
+        plan.append(("queued-" + tag, "back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
+    whole = len(plan)
+    if options.only_rows is not None:
+        plan = selected_rows(plan, options.only_rows)
+    partial = len(plan) < whole
     rows = []
-    for index, (name, body, tag) in enumerate(plan):
+    for index, (_, name, body, tag) in enumerate(plan):
         row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))
         rows.append(row)
         try:
@@ -1824,10 +1847,11 @@ def run(options):
         same_candidate = capture.sha256_file(options.candidate_installer) == options.candidate_sha256
     except OSError:
         same_candidate = False
+    passed = bool(rows) and all(row.ok for row in rows) and not leftovers and same_candidate
     report = {"candidate_installer": os.path.basename(options.candidate_installer),
               "candidate_sha256": options.candidate_sha256, "candidate_unchanged": same_candidate, "releases": tags,
               "leftovers": leftovers, "rows": [row.report() for row in rows],
-              "ok": bool(rows) and all(row.ok for row in rows) and not leftovers and same_candidate}
+              "partial": partial, "ok": passed and not partial}
     capture.write_json(os.path.join(work, "upgrade-matrix-report.json"), report)
     print("")
     for row in rows:
@@ -1841,11 +1865,15 @@ def run(options):
               "above do not speak for the file that was handed in.", file=sys.stderr)
     if leftovers:
         print("upgrade-matrix: could not clean up after the last row: %s" % ", ".join(leftovers), file=sys.stderr)
-    if not report["ok"]:
+    if not passed:
         print("upgrade-matrix: FAILED. The candidate is not fit to publish: an upgrade from a published release "
               "loses or changes data, a row could not run, or the installer is not the file that was handed in. "
               "Fix the cause; do not publish the draft.", file=sys.stderr)
         return 1
+    if partial:
+        print("upgrade-matrix: PARTIAL (%d of %d rows). The rows that ran passed; that says nothing of a candidate, so "
+              "this is not a success. --only-rows is for the tests of this script." % (len(rows), whole), file=sys.stderr)
+        return 3
     print("upgrade-matrix: OK (%d rows)" % len(rows))
     return 0
 
@@ -1875,6 +1903,9 @@ def main(argv):
     runner.add_argument("--candidate-is-published", action="store_true",
                         help="the candidate is the published release --candidate-tag, standing in for a new build "
                              "(testing this script); the known defects of that release then apply to it")
+    runner.add_argument("--only-rows", default=None,
+                        help="tests of this script only: run just these rows (comma-separated, e.g. upgrade-v0.7.0); a "
+                             "run that leaves a row out never succeeds: it exits with 3 when its rows pass")
     runner.add_argument("--renderer", default="dx12", help="SMATCHET_RENDERER for every build ('' to leave unset)")
     runner.set_defaults(handler=run)
     try:

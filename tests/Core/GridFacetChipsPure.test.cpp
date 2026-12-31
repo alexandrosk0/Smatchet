@@ -256,3 +256,9 @@ TEST_CASE("GridFacetChips: a value with a comma in it is offered whole (#3204)")
     gf::AppendJoinedCell(" , ,", values, seen);
     CHECK(values == std::vector<std::string>{"UI, Frontend", "Backend", "Docs", "Ops"});
 }
+
+TEST_CASE("Grid facets: + Filter is off for a view of fixed issues") {
+    const std::string query = "key in (\"ENG-7\") AND place = \"linear.app/acme/eng\"";
+    const qf::FacetDialect d = qf::FacetDialect::LinearSubset;
+    CHECK(gf::MenuBlockFor(true, true, d, Parse(query, d), query) == gf::FacetMenuBlock::FixedIssues);
+}

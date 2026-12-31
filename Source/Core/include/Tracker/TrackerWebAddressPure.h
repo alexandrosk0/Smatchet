@@ -8,6 +8,9 @@
 namespace smatchet {
 namespace web_address {
 
+/// "host[:port][/path]" of an http or https address, the host in lower case; empty when it has another form.
+std::string PlaceBase(const std::string& webBase);
+
 /// The web address for a GitHub API address: api.github.com -> github.com, or an Enterprise address without `/api/v3`.
 std::string GitHubWebHost(const std::string& apiBaseUrl);
 

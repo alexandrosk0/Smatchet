@@ -1,4 +1,4 @@
-// SmatchetLinkGestureUi.cpp — the Jira link gesture's stages, dialogs and paste hook (work item 02, design C4 and
+// SmatchetLinkGestureUi.cpp — the link gesture's stages, dialogs and paste hook (work item 02, design C4 and
 // C9). A pasted or dropped text reaches the slot of Ui/SmatchetLinkGesture.h; applyPendingLinkGesture takes it at
 // the top of the next Draw, plans it (Tracker/JiraLinkGesturePure.h) and moves it through consent, the wait for
 // unsent grid edits, the view and pane request, and the wait for the pane, one step per frame.
@@ -22,6 +22,7 @@
 #include "Ui/LinkGestureSession.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLinkGesture.h"
+#include "Ui/SmatchetLinkGestureTrackers.h"
 #include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
@@ -55,7 +56,15 @@ bool s_authDialogShown = false;
 /// The ImGui context the paste hooks are registered on; cleared by its Shutdown hook.
 ImGuiContext* s_pasteHookContext = nullptr;
 
-const char* ToastTitle() { return SmatchetLocalization::T("link_gesture.toast.title", "Jira links"); }
+/// Jira's title until another tracker's view is planned.
+const char* ToastTitle(const lg::Session& s) {
+    return lg::GestureToastTitle(s.opened.BackendKey.empty() ? std::string(kJiraBackend) : s.opened.BackendKey);
+}
+
+/// The view in `s.opened` is one of GitHub, Linear or Plane.
+bool OpensOtherTracker(const lg::Session& s) {
+    return !s.opened.BackendKey.empty() && s.opened.BackendKey != kJiraBackend;
+}
 
 const char* WritesPendingText() {
     return SmatchetLocalization::T("link_gesture.toast.edits_pending",
@@ -124,7 +133,7 @@ void EndWithWarning(lg::Session& s, const std::string& text) {
         msg += '\n';
         msg += SiteAddedLine(s.plan.Authority);
     }
-    SmatchetToastManager::Instance().Push(ToastTitle(), msg, ToastType::Warning, s.siteAdded ? 8000 : 6000);
+    SmatchetToastManager::Instance().Push(ToastTitle(s), msg, ToastType::Warning, s.siteAdded ? 8000 : 6000);
     ResetGesture(s);
 }
 
@@ -198,7 +207,15 @@ void WarnAboutUnplacedKeys(const lg::Session& s) {
                                            "No Jira site you use is known to have the project %s. Open a view of "
                                            "that project once and Smatchet will know it.",
                                            project.c_str());
-    SmatchetToastManager::Instance().Push(ToastTitle(), msg, ToastType::Warning, 8000);
+    SmatchetToastManager::Instance().Push(ToastTitle(s), msg, ToastType::Warning, 8000);
+}
+
+/// Nothing opens: says why the links of the other trackers in the text were left out, if it had any.
+void WarnAboutTrackerLinks(const lg::Session& s) {
+    const std::string text = lg::LeftOutTrackerLines(s);
+    if (!text.empty()) {
+        SmatchetToastManager::Instance().Push(lg::GestureToastTitle(std::string()), text, ToastType::Warning, 8000);
+    }
 }
 
 /// Plans the parsed text against the live configuration and routes it, or ends the gesture when nothing opens.
@@ -210,6 +227,7 @@ void PlanAndRoute(UiDrawSession& d, double now) {
         LOG_DEBUG("link gesture: %s held no Jira link and no bare key of a known project (%zu not opened)", what,
                   s.bareKeysNotOpened);
         WarnAboutUnplacedKeys(s);
+        WarnAboutTrackerLinks(s);
         ResetGesture(s);
         return;
     }
@@ -228,7 +246,11 @@ void StartGesture(UiDrawSession& d, double now) {
     lg::Session& s = d.linkGesture;
     ResetGesture(s);
     s.source = source;
-    s.parsed = jl::ParseLinkText(text.data(), text.size(), truncated);
+    const GridPane* const focused = FindGridPaneById(d.gridPanes, d.focusedPaneId);
+    if (lg::ReadGestureText(s, d.cfg, focused == nullptr ? d.cfg.TrackerType : focused->backendKey, text, truncated)) {
+        EnterCommit(s, now); // no site to switch and nothing to ask
+        return;
+    }
     if (!s.parsed.BareKeys.empty() && lg::BuildSiteTable(d.cfg).Sites.empty()) {
         // No Jira site is set up, so a bare key has nothing to open on (spec B6.3): the text is read as it was
         // before bare keys, links only, and no lookup or warning follows.
@@ -289,7 +311,7 @@ void StepProjects(UiDrawSession& d, double now) {
     }
     s.projectsCueShown = true;
     const std::string key = s.parsed.BareKeys.empty() ? std::string() : s.parsed.BareKeys.front();
-    SmatchetToastManager::Instance().Push(ToastTitle(),
+    SmatchetToastManager::Instance().Push(ToastTitle(s),
                                           SmatchetLocalization::Format("link_gesture.toast.keys_looking_up",
                                                                        "Looking up the project of %s\xE2\x80\xA6",
                                                                        key.c_str()),
@@ -302,10 +324,12 @@ void ApplyConsent(UiDrawSession& d, double now) {
     case lg::Consent::None:
         return;
     case lg::Consent::Cancel:
+        WarnAboutTrackerLinks(s);
         ResetGesture(s);
         return;
     case lg::Consent::OpenPreferences:
         OpenPreferencesAtJiraSite(d, s.plan.Authority);
+        WarnAboutTrackerLinks(s);
         ResetGesture(s);
         return;
     case lg::Consent::AddSite:
@@ -361,6 +385,15 @@ bool KnownSiteDomain(const TrackerConfig& cfg, const jl::GesturePlan& plan, std:
     return true;
 }
 
+/// Commit for GitHub, Linear and Plane: the settings must still name the place the view was planned for.
+bool CheckTrackerPlace(const UiDrawSession& d, lg::Session& s) {
+    if (lg::PlaceStillSet(s.opened, d.cfg)) {
+        return true;
+    }
+    EndWithWarning(s, lg::PlaceChangedText());
+    return false;
+}
+
 /// Commit, up to the view: waits for a free pane request and a focused pane, plans again against the live
 /// configuration, and adds or checks the site. True with `outDomain` ("" for the active site) when the view and
 /// pane may now be made.
@@ -373,6 +406,10 @@ bool PrepareCommit(UiDrawSession& d, double now, bool switchSafe, std::string& o
             EndWithWarning(s, PaneFailedText());
         }
         return false;
+    }
+    outDomain.clear();
+    if (OpensOtherTracker(s)) {
+        return CheckTrackerPlace(d, s);
     }
     s.plan = jl::PlanGesture(s.parsed, lg::BuildSiteTable(d.cfg));
     if (s.plan.Action == jl::SiteAction::None && s.plan.BareKeysDropped > 0) {
@@ -391,7 +428,6 @@ bool PrepareCommit(UiDrawSession& d, double now, bool switchSafe, std::string& o
         EnterDrain(s, now);
         return false;
     }
-    outDomain.clear();
     bool ok = true;
     if (s.plan.Action == jl::SiteAction::OfferAddSite) {
         ok = AddConsentedSite(d);
@@ -405,8 +441,14 @@ bool PrepareCommit(UiDrawSession& d, double now, bool switchSafe, std::string& o
     }
     if (!ok) {
         EndWithWarning(s, PaneFailedText());
+        return false;
     }
-    return ok;
+    s.opened = lg::OpenedView();
+    s.opened.BackendKey = kJiraBackend;
+    s.opened.Query = s.plan.Jql;
+    s.opened.Label = s.plan.Authority;
+    s.opened.Keys = s.plan.Keys;
+    return true;
 }
 
 void IssuePaneRequest(UiDrawSession& d, const std::string& viewId, bool viewReused, const std::string& domain) {
@@ -424,7 +466,7 @@ void IssuePaneRequest(UiDrawSession& d, const std::string& viewId, bool viewReus
     s.siteSwitched = s.siteSwitched || !domain.empty();
     d.lastPaneAddCreatedId.clear();
     d.paneAddRequest.sourceId = d.focusedPaneId;
-    d.paneAddRequest.targetBackendKey = kJiraBackend;
+    d.paneAddRequest.targetBackendKey = s.opened.BackendKey;
     d.paneAddRequest.targetViewId = viewId;
     d.paneAddRequest.targetJiraDomain = domain;
     d.paneAddRequest.viewIsFixed = true;
@@ -442,7 +484,7 @@ std::string JoinHosts(const std::vector<std::string>& hosts) {
     return out;
 }
 
-/// The one message of a completed gesture (B5.1): what opened where, and what was left out.
+/// The one message of a completed gesture for Jira (B5.1): what opened where, and what was left out.
 void PushResultToast(const lg::Session& s) {
     const jl::GesturePlan& p = s.plan;
     const char* host = p.Authority.c_str();
@@ -462,8 +504,10 @@ void PushResultToast(const lg::Session& s) {
                                              "The active Jira site is now %s, for every Jira pane.", host));
     }
     const std::size_t keysLeft = s.bareKeysNotOpened + p.BareKeysDropped;
-    const bool leftOut = p.OtherSiteLinks > 0 || p.KeysOverCap > 0 || p.NotJira > 0 || p.TextTruncated || p.UrlCapHit ||
-                         keysLeft > 0 || s.parsed.BareKeyCapHit;
+    const std::size_t webLinks = lg::OtherWebLinks(s);
+    const std::string trackerLines = lg::LeftOutTrackerLines(s);
+    const bool leftOut = p.OtherSiteLinks > 0 || p.KeysOverCap > 0 || webLinks > 0 || p.TextTruncated || p.UrlCapHit ||
+                         keysLeft > 0 || s.parsed.BareKeyCapHit || !trackerLines.empty();
     if (p.OtherSiteLinks > 0) {
         const std::string hosts = JoinHosts(p.OtherSiteHosts);
         addLine(SmatchetLocalization::Format("link_gesture.toast.other_sites",
@@ -475,9 +519,12 @@ void PushResultToast(const lg::Session& s) {
                                              "%d more issue key(s) did not fit in one view.",
                                              static_cast<int>(p.KeysOverCap)));
     }
-    if (p.NotJira > 0) {
+    if (!trackerLines.empty()) {
+        addLine(trackerLines.c_str());
+    }
+    if (webLinks > 0) {
         addLine(SmatchetLocalization::Format("link_gesture.toast.not_jira", "%d link(s) were not Jira issue links.",
-                                             static_cast<int>(p.NotJira)));
+                                             static_cast<int>(webLinks)));
     }
     if (keysLeft > 0) {
         addLine(SmatchetLocalization::Format("link_gesture.toast.keys_not_opened",
@@ -494,17 +541,25 @@ void PushResultToast(const lg::Session& s) {
         addLine(SmatchetLocalization::T("link_gesture.toast.key_cap",
                                         "Only the first 200 issue keys without a link were read."));
     }
-    SmatchetToastManager::Instance().Push(ToastTitle(), msg, leftOut ? ToastType::Warning : ToastType::Success,
+    SmatchetToastManager::Instance().Push(ToastTitle(s), msg, leftOut ? ToastType::Warning : ToastType::Success,
                                           leftOut ? 8000 : 5000);
+}
+
+void PushTrackerResultToast(const lg::Session& s) {
+    const lg::ToastText toast = lg::OpenedTrackerText(s);
+    SmatchetToastManager::Instance().Push(ToastTitle(s), toast.Text,
+                                          toast.LeftOut ? ToastType::Warning : ToastType::Success,
+                                          toast.LeftOut ? 8000 : 5000);
 }
 
 void PushWatch(lg::Session& s, const std::string& paneId, double now) {
     lg::FirstFetchWatch w;
     w.PaneId = paneId;
     w.ViewId = s.viewId;
-    w.Query = s.plan.Jql;
-    w.Authority = s.plan.Authority;
-    w.Keys = s.plan.Keys;
+    w.BackendKey = s.opened.BackendKey;
+    w.Query = s.opened.Query;
+    w.Authority = s.opened.Label;
+    w.Keys = s.opened.Keys;
     w.SiteAdded = s.siteAdded;
     w.Deadline = now + kFirstFetchWatchSeconds;
     if (s.watches.size() >= lg::kMaxWatches) {
@@ -522,9 +577,9 @@ void StepAwaitPane(UiDrawSession& d, double now) {
         }
         return;
     }
-    const GridPane* pane =
+    GridPane* const pane =
         d.lastPaneAddCreatedId.empty() ? nullptr : FindGridPaneById(d.gridPanes, d.lastPaneAddCreatedId);
-    if (pane == nullptr || pane->viewId != s.viewId || pane->backendKey != kJiraBackend) {
+    if (pane == nullptr || pane->viewId != s.viewId || pane->backendKey != s.opened.BackendKey) {
         // Another pane request (a "+" click) took the slot that frame, or the request was dropped because a
         // tracker write appeared before the site switch: try once more.
         if (s.commitAttempts < 2) {
@@ -540,8 +595,16 @@ void StepAwaitPane(UiDrawSession& d, double now) {
                                                   "site that was already active."));
         return;
     }
-    LOG_INFO("link gesture: opened %zu key(s) on %s", s.plan.Keys.size(), s.plan.Authority.c_str());
-    PushResultToast(s);
+    if (OpensOtherTracker(s) && !CheckTrackerPlace(d, s)) {
+        pane->open = false; // its view would only say that it belongs to another place
+        return;
+    }
+    LOG_INFO("link gesture: opened %zu key(s) on %s", s.opened.Keys.size(), s.opened.Label.c_str());
+    if (OpensOtherTracker(s)) {
+        PushTrackerResultToast(s);
+    } else {
+        PushResultToast(s);
+    }
     PushWatch(s, pane->id, now);
     ResetGesture(s);
 }
@@ -857,7 +920,7 @@ void SmatchetUI::applyPendingLinkGesture(AppController& app, UiDrawSession& d) {
         return;
     }
     bool reused = false;
-    const std::string viewId = addOrReuseLinkView(d, s.plan, reused);
+    const std::string viewId = addOrReuseLinkView(d, s.opened, reused);
     IssuePaneRequest(d, viewId, reused, domain);
 }
 
