@@ -185,14 +185,7 @@ class GatedTracker : public IAppTicketMutations {
         return PendingActionSubmitResult();
     }
     void StashUnrunFieldEdits(UnrunFieldEditJob) override {}
-    void StashUnrunWrite(UnrunWrite write) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        unrunWrites_.push_back(std::move(write));
-    }
-    std::vector<UnrunWrite> UnrunWrites() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return unrunWrites_;
-    }
+    void StashUnrunWrite(UnrunWrite) override {}
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return WriteResult;
@@ -290,7 +283,6 @@ class GatedTracker : public IAppTicketMutations {
     std::thread::id queueThread_;
     std::string focusedKey_ = "jira:A";
     std::string queuedNamespace_;
-    std::vector<UnrunWrite> unrunWrites_;
     std::string account_ = "userA";
     std::string queuedAccount_;
 };

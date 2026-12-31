@@ -2,6 +2,7 @@
 
 #include "StringUtil.h"
 #include "Tracker/TrackerFieldOptionLookup.h"
+#include "Types/BoardFieldId.h"
 
 #include <cctype>
 #include <cstdio>
@@ -251,7 +252,7 @@ Result<ProjectV2Catalog, TrackerError> ParseProjectV2Catalog(const nlohmann::jso
             slug = SlugifyProjectV2FieldName(name) + "-" + std::to_string(suffix++);
         }
         takenSlugs.insert(slug);
-        field.Id = "pv2." + slug;
+        field.Id = smatchet::kBoardFieldPrefix + slug;
         field.Name = name + " (project)"; // disambiguates vs same-named native columns in pickers
         field.SchemaSystem = "projects_v2";
         field.SchemaCustom = nodeId;

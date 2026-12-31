@@ -152,7 +152,7 @@ Agent discovery entry points.
 
 | Command | Params | Notes |
 |---|---|---|
-| `commands.list` | `category?`, `limit?`, `offset?` | Full catalog; filter by category name |
+| `commands.list` | `category?`, `limit?`, `offset?`, `full?` | Full catalog; filter by category name. With `--full`, a parameter that takes a JSON list has `"array": true` |
 | `commands.help` | `name` *(required)* | Full schema + helpText + examples |
 | `commands.search` | `query` *(required)*, `limit?` | Fuzzy match by name or summary |
 | `commands.recents` | `limit?` | Most recently dispatched names |
@@ -323,7 +323,7 @@ From the palette, a palette shortcut or a script on the UI thread, a command tha
 | Command | Params | Notes |
 |---|---|---|
 | `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits until the settings hold its API key or name its tracker site again, not for the tracker. |
-| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. Dry-run supported. |
+| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. A null value is refused before anything is written. Dry-run supported. |
 | `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets, and on Jira Cloud up to 200, go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
