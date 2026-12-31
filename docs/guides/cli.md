@@ -173,7 +173,7 @@ Smatchet.exe cmd commands.search --query=sync
 |---|---|---|
 | `app.version` | — | `{version, releaseRepo}` |
 | `app.quit` | — | Destructive (`--yes`). Requests graceful shutdown. |
-| `app.check_updates` | — | Queries GitHub for a newer release |
+| `app.check_updates` | — | Queries GitHub for a newer release. Prereleases count when "Include prerelease builds" is on; `includesPrereleases` in the answer says so |
 | `app.set_readonly` | `on` *(bool, required)* | Destructive (`--yes`). Persists to config. Dry-run supported. Turning it off is [local-user-only](#local-user-only-commands-and-settings). |
 
 ---
@@ -321,6 +321,8 @@ Read-only queries against the active view's loaded ticket cache.
 Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
+
+The audit trail names who made a field edit (a transition is one) or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and so are a Jira comment, worklog and attachment. A comment that goes straight to GitHub, Linear or Plane is not listed. The replay of a queued write is listed under the replay (for example `offline_replay`).
 
 | Command | Params | Notes |
 |---|---|---|
