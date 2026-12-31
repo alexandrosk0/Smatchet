@@ -381,6 +381,18 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
             return YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30);
         };
         using SmatchetDockNodeIds::kBottomPanel;
+        // The panel and the reset below move other windows: later cases find the layout as it was.
+        struct LayoutRestore {
+            explicit LayoutRestore(ImGuiTestContext* c) : Ctx(c), Ini(ImGui::SaveIniSettingsToMemory()) {}
+            ~LayoutRestore() {
+                ImGui::LoadIniSettingsFromMemory(Ini.c_str(), Ini.size());
+                Ctx->Yield(8);
+            }
+            LayoutRestore(const LayoutRestore&) = delete;
+            LayoutRestore& operator=(const LayoutRestore&) = delete;
+            ImGuiTestContext* Ctx;
+            std::string Ini;
+        } const layout(ctx);
         const bool panelBefore = SmatchetBottomPanelDrag::IsPanelVisible();
         if (ImGui::DockBuilderGetNode(kBottomPanel) == nullptr) {
             SmatchetUI_ResetLayoutToDefault(g_ui); // an earlier case can leave a layout without the panel
