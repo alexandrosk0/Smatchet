@@ -27,6 +27,8 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "MemoryTelemetry.h" // PlanCacheApproxBytes
+#include "TunableLimits.h"
 #include "SmatchetLocalizedImGui.h"    // InsertDictatedText
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
@@ -787,6 +789,88 @@ void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
     };
 }
 
+// A screen point in the history's own view.
+ImVec2 PointInHistory(const ImGuiWindow& h, float fromLeft, float fromTop) {
+    return ImVec2(h.InnerRect.Min.x + fromLeft, h.InnerRect.Min.y + fromTop);
+}
+
+std::string CopySelection(ImGuiTestContext* ctx) {
+    ImGui::SetClipboardText("");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    ctx->Yield(2);
+    const char* const text = ImGui::GetClipboardText();
+    return text != nullptr ? text : "";
+}
+
+// Text selected in the chat stays the same text while the view scrolls away from it, and Select all takes every turn,
+// not only those on screen (#3217).
+void RegisterHistorySelectionSurvivesScrolling(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_SelectionKeepsItsTextWhileScrolling");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            ImGuiWindow* const h = HistoryChild(); // drawn: the wait above saw it
+            ImGui::SetScrollY(h, h->ScrollMax.y * 0.5f);
+            ctx->Yield(3);
+            const smatchet::limits::LimitsConfig limitsBefore = smatchet::limits::Get();
+            smatchet::limits::LimitsConfig few = limitsBefore;
+            few.AiMaxCachedPlans = 8;
+            smatchet::limits::Set(few);
+            // Drag over several lines in the middle of the conversation.
+            ctx->MouseMoveToPos(PointInHistory(*h, 30.0f, 40.0f));
+            ctx->MouseDown(ImGuiMouseButton_Left);
+            ctx->MouseMoveToPos(PointInHistory(*h, 90.0f, 140.0f));
+            ctx->MouseUp(ImGuiMouseButton_Left);
+            const std::string selected = CopySelection(ctx);
+            IM_CHECK_NO_RET(selected.find("message ") != std::string::npos ||
+                            selected.find("paragraph") != std::string::npos);
+
+            for (const float share : {1.0f, 0.0f}) {
+                ImGui::SetScrollY(h, h->ScrollMax.y * share);
+                ctx->Yield(3);
+                IM_CHECK_STR_EQ_NO_RET(CopySelection(ctx).c_str(), selected.c_str());
+            }
+
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            const std::string all = CopySelection(ctx);
+            std::size_t missing = 0;
+            for (const AiMessage& m : g_ui.assistantHistory) {
+                missing += all.find(m.Content.substr(0, m.Content.find('\n')) + "\n") == std::string::npos ? 1u : 0u;
+            }
+            IM_CHECK_EQ_NO_RET(missing, static_cast<std::size_t>(0));
+
+            // All turns are drawn while text is selected, so their parsed plans stay, over the lowered cap; soon after
+            // it only as many as the cap allows.
+            const std::size_t kept = smatchet::memtel::PlanCacheApproxBytes().load();
+            ctx->MouseMoveToPos(PointInHistory(*h, 30.0f, 40.0f));
+            ctx->MouseClick(ImGuiMouseButton_Left); // drops the selection
+            ctx->Yield(3);
+            const std::size_t rightAfter = smatchet::memtel::PlanCacheApproxBytes().load();
+            const double until = ImGui::GetTime() + 5.5;
+            while (ImGui::GetTime() < until) {
+                ctx->Yield();
+            }
+            const std::size_t later = smatchet::memtel::PlanCacheApproxBytes().load();
+            smatchet::limits::Set(limitsBefore);
+            ctx->LogInfo("plan cache: %zu, %zu, %zu bytes", kept, rightAfter, later);
+            std::size_t total = 0;
+            for (const AiMessage& m : g_ui.assistantHistory) {
+                total += m.Content.size();
+            }
+            IM_CHECK_GE_NO_RET(kept, total);
+            IM_CHECK_EQ_NO_RET(rightAfter, kept);
+            IM_CHECK_LT_NO_RET(later, total / 2);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // The turns of a session-only start, and a reply that ends while the reopened file is being read, are stored once
 // each, below the turns the file already has (#3227).
 void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
@@ -1167,6 +1251,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterOverlongPrefillCutsOnCharacter(engine);
     RegisterHistoryScrollUpStays(engine);
     RegisterPinJumpFromTheEndStays(engine);
+    RegisterHistorySelectionSurvivesScrolling(engine);
     RegisterRetryOpeningKeepsTurns(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);

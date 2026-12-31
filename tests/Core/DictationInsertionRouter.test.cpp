@@ -14,8 +14,11 @@
 #include <doctest/doctest.h>
 
 #include "DictationInsertionRouter.h"
+#include "Ui/NewIssueDraftBuffers.h"
 
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #if SMATCHET_WITH_WHISPER
@@ -25,6 +28,45 @@ TEST_CASE("DictationInsertionRouter: default state has no registered buffers") {
     CHECK(router.RegisteredCountForTest() == 0u);
     CHECK_FALSE(router.IsRecording());
 }
+
+TEST_CASE("DictationInsertionRouter: an issue row's buffers leave the router before they are freed (#3319)") {
+    smatchet::newissue::DraftEditBuffers buffers;
+    for (const char* field : {"description", "summary", "empty"}) {
+        std::string& text = buffers[field];
+        text.assign(std::string(field) == "empty" ? 0u : 64u, '\0');
+        g_dictationRouter.RegisterInputText(&text[0], text.size(), nullptr);
+    }
+    const std::size_t registered = g_dictationRouter.RegisteredCountForTest();
+    smatchet::newissue::EraseDraftEditBuffer(buffers, buffers.find("description"));
+    CHECK(buffers.size() == 2u);
+    CHECK(g_dictationRouter.RegisteredCountForTest() == registered - 1u);
+    smatchet::newissue::ClearDraftEditBuffers(buffers);
+    CHECK(buffers.empty());
+    CHECK(g_dictationRouter.RegisteredCountForTest() == 0u);
+}
+
+#if defined(SMATCHET_WHISPER_SRC_DIR)
+TEST_CASE("DictationInsertionRouter: no UI file frees a registered field's buffer directly (#3319)") {
+    const auto read = [](const char* file) {
+        std::ifstream in(std::string(SMATCHET_WHISPER_SRC_DIR) + "/../../Core/src/Ui/" + file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    for (const char* file : {"SmatchetNewIssueDraftUi.cpp", "SmatchetGridUiSupport.cpp", "SmatchetGridHeaderUi.cpp",
+                             "SmatchetOfflineQueueUi.cpp"}) {
+        CAPTURE(file);
+        const std::string src = read(file);
+        CHECK(src.find("ClearDraftEditBuffers(d.newIssueDraftEditBufs)") != std::string::npos);
+        CHECK(src.find("newIssueDraftEditBufs.clear(") == std::string::npos);
+        CHECK(src.find("newIssueDraftEditBufs.erase(") == std::string::npos);
+    }
+    const std::string report = read("SmatchetBugReportUi.cpp");
+    const std::size_t drop = report.find("UnregisterInputText(d.bugReportPreviewBuf.data())");
+    const std::size_t grow = report.find("bugReportPreviewBuf.assign(cap");
+    REQUIRE(drop != std::string::npos);
+    REQUIRE(grow != std::string::npos);
+    CHECK(drop < grow);
+}
+#endif
 
 TEST_CASE("DictationInsertionRouter: register / unregister round-trip") {
     DictationInsertionRouter router;
@@ -766,13 +808,19 @@ TEST_CASE("DictationInsertionRouter::SendIfDictationEndedTheMessage: sends only 
     both.InsertIntoFocusedInputText(" Bye.", 7u); // back in the AI input: this one is sent
     CHECK(both.SendIfDictationEndedTheMessage(" Bye.", true));
     CHECK(sends == 1);
-    // The active field is one the router has no id for (the command palette): the fallback picks the AI input.
+    // The active field is one the router has no id for: the AI input neither takes nor sends the text (#3319).
     both.InsertIntoFocusedInputText(" Open.", 99u);
-    REQUIRE(both.LastInsertEndedTheText());
+    CHECK_FALSE(both.LastInsertEndedTheText());
+    CHECK(std::string(ai) == "Hello. Bye.");
     CHECK_FALSE(both.SendIfDictationEndedTheMessage(" Open.", true));
     // No field is active any more when the transcription arrives: the AI input was the one dictated into.
     both.InsertIntoFocusedInputText(" Late.", 0u);
     CHECK(both.SendIfDictationEndedTheMessage(" Late.", true));
+    CHECK(sends == 2);
+    // The caller cannot tell that the user sees the box: the text goes in, unsent.
+    both.InsertIntoFocusedInputText(" Off.", 0u, false);
+    REQUIRE(both.LastInsertEndedTheText());
+    CHECK_FALSE(both.SendIfDictationEndedTheMessage(" Off.", true));
     CHECK(sends == 2);
 
     // Only the panel registered its input, the widget never had the keyboard.
@@ -882,6 +930,26 @@ TEST_CASE("DictationInsertionRouter: a field that is no longer drawn gets no tex
     CHECK(std::string(gone).empty());
     CHECK(std::string(shown) == "a");
     CHECK(unclaimed == "b");
+}
+
+TEST_CASE("DictationInsertionRouter: a caret in a field the router does not know takes no other field's text (#3319)") {
+    DictationInsertionRouter router;
+    std::string unclaimed;
+    router.SetUnclaimedTextCallback([&unclaimed](const std::string& text) { unclaimed += text; });
+    char hidden[32] = {0};
+    router.RegisterAiAssistantInputText(hidden, sizeof(hidden), nullptr); // a panel that is open behind another tab
+    router.RegisterInputTextWithItemId(hidden, sizeof(hidden), nullptr, 9u);
+
+    router.InsertIntoFocusedInputText("lost.", 55u);
+    CHECK(std::string(hidden).empty());
+    CHECK(unclaimed == "lost.");
+    CHECK(router.ConsumePendingReloadItemId() == 0u);
+    CHECK_FALSE(router.IsFocusedTargetAiAssistant(55u));
+    CHECK_FALSE(router.SendIfDictationEndedTheMessage("lost.", true));
+
+    router.InsertIntoFocusedInputText("no caret", 0u); // the headless driver names no field
+    CHECK(std::string(hidden) == "no caret");
+    CHECK(unclaimed == "lost.");
 }
 
 TEST_CASE("DictationInsertionRouter: a field its owner registered stays while it is not drawn") {

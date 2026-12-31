@@ -49,15 +49,18 @@ TEST_CASE("HotkeyTapLatch: a press that started nothing, or a cancelled clip, ne
     latch.Press();
     latch.Started(1000);
     CHECK(latch.Release(1010, true, false) == Release::Stop);
-    CHECK_FALSE(latch.CancelLatched());
+    CHECK_FALSE(latch.Cancel());
+    latch.Press(); // no microphone: nothing started
+    CHECK_FALSE(latch.Cancel());
 }
 
-TEST_CASE("HotkeyTapLatch: a cancel before the key comes up keeps the release from latching") {
+TEST_CASE("HotkeyTapLatch: a cancel while the key is down ends the clip, and the key-up has nothing left to do") {
     HotkeyTapLatch latch;
     latch.Press();
     latch.Started(1000);
-    CHECK_FALSE(latch.CancelLatched());
-    CHECK(latch.Release(1010, true, true) == Release::Stop); // the caller read `capturing` before the cancel
+    CHECK(latch.Cancel());
+    CHECK(latch.TakeEnding());
+    CHECK(latch.Release(1010, true, true) == Release::Nothing); // the caller read `capturing` before the cancel
     latch.Press();
     latch.Started(2000);
     CHECK(latch.Release(2010, true, true) == Release::KeepRecording); // only that clip
@@ -69,18 +72,17 @@ TEST_CASE("HotkeyTapLatch: a clip kept recording ends at the limit, once") {
     CHECK(smatchet::whisper::HotkeyLatchLimitMs(0) == 600000); // "unlimited" still ends
     HotkeyTapLatch latch;
     latch.Press();
-    latch.Started(1000);
+    const std::uint64_t first = latch.Started(1000);
     latch.Release(1010, true, true);
-    const std::uint64_t first = latch.LatchedClip();
-    CHECK(latch.Watch(first, 60999, 60000) == Watch::Wait);
-    CHECK(latch.Watch(first, 61000, 60000) == Watch::Stop);
-    CHECK(latch.Watch(first, 61001, 60000) == Watch::Done);
+    CHECK(latch.Watch(first, 60999, 60) == Watch::Wait);
+    CHECK(latch.Watch(first, 61000, 60) == Watch::Stop);
+    CHECK(latch.Watch(first, 61001, 60) == Watch::Done);
     CHECK(latch.Press() == Press::Start); // the key starts a new clip, it does not end the old one
 
-    latch.Started(70000);
+    const std::uint64_t second = latch.Started(70000);
     latch.Release(70010, true, true);
-    CHECK(latch.Watch(first, 999999, 60000) == Watch::Done); // a watch left over from the first clip
-    CHECK(latch.Watch(latch.LatchedClip(), 70020, 60000) == Watch::Wait);
+    CHECK(latch.Watch(first, 999999, 60) == Watch::Done); // a watch left over from the first clip
+    CHECK(latch.Watch(second, 70020, 60) == Watch::Wait);
 }
 
 TEST_CASE("HotkeyTapLatch: a cancel while latched has the caller end the capture, once") {
@@ -88,8 +90,8 @@ TEST_CASE("HotkeyTapLatch: a cancel while latched has the caller end the capture
     latch.Press();
     latch.Started(1000);
     latch.Release(1010, true, true);
-    CHECK(latch.CancelLatched());
-    CHECK_FALSE(latch.CancelLatched());
+    CHECK(latch.Cancel());
+    CHECK_FALSE(latch.Cancel());
     CHECK(latch.Press() == Press::Start);
 }
 
@@ -98,22 +100,22 @@ TEST_CASE("HotkeyTapLatch: a clip ended by a cancel or the limit is ended by one
     CHECK_FALSE(latch.TakeEnding());
     latch.Press();
     latch.Started(1000);
-    CHECK_FALSE(latch.CancelLatched()); // the key is down: its release ends the clip
+    latch.Release(1500, true, true); // a normal end leaves nothing
+    CHECK_FALSE(latch.Cancel());
     CHECK_FALSE(latch.TakeEnding());
-    latch.Release(1010, true, true);
 
     latch.Press();
     latch.Started(2000);
     latch.Release(2010, true, true);
-    CHECK(latch.CancelLatched());
-    CHECK_FALSE(latch.CancelLatched()); // a second Esc does not take it back
-    CHECK(latch.TakeEnding());          // the next press or the worker, whichever is first
+    CHECK(latch.Cancel());
+    CHECK_FALSE(latch.Cancel()); // a second Esc does not take it back
+    CHECK(latch.TakeEnding());   // the next press or the worker, whichever is first
     CHECK_FALSE(latch.TakeEnding());
 
     latch.Press();
-    latch.Started(3000);
+    const std::uint64_t clip = latch.Started(3000);
     latch.Release(3010, true, true);
-    CHECK(latch.Watch(latch.LatchedClip(), 63000, 60000) == HotkeyTapLatch::OnWatchDo::Stop);
+    CHECK(latch.Watch(clip, 63000, 60) == HotkeyTapLatch::OnWatchDo::Stop);
     CHECK(latch.TakeEnding());
     CHECK_FALSE(latch.TakeEnding());
 }
@@ -125,4 +127,42 @@ TEST_CASE("HotkeyTapLatch: the setting turned off while latched still lets the n
     latch.Release(1010, true, true);
     CHECK(latch.Press() == Press::Stop);
     CHECK(latch.Release(1500, false, false) == Release::Nothing);
+}
+
+TEST_CASE("HotkeyTapLatch: a held clip whose key-up never comes ends at the limit too") {
+    using Watch = HotkeyTapLatch::OnWatchDo;
+    HotkeyTapLatch latch;
+    latch.Press();
+    const std::uint64_t held = latch.Started(1000);
+    CHECK(latch.Watch(held, 60999, 60) == Watch::Wait);
+    CHECK(latch.Watch(held, 9999999, 0) == Watch::Wait); // the setting's 0: no limit while the key is held
+    CHECK(latch.Watch(held, 61000, 60) == Watch::Stop);
+    CHECK(latch.TakeEnding());
+    CHECK(latch.Release(62000, true, true) == Release::Nothing); // the key-up came after all
+    CHECK(latch.Press() == Press::Start);
+    latch.Started(70000);
+    CHECK(latch.Release(71000, true, true) == Release::Stop); // and the next clip ends as usual
+}
+
+TEST_CASE("HotkeyTapLatch: a press while a clip is held ends that one, not as the user's, and starts the next") {
+    HotkeyTapLatch latch;
+    latch.Press();
+    const std::uint64_t lost = latch.Started(1000);
+    CHECK(latch.Press() == Press::Start);
+    CHECK(latch.TakeEnding());
+    const std::uint64_t next = latch.Started(9000);
+    CHECK_FALSE(latch.TakeEnding());
+    CHECK(latch.Watch(lost, 9010, 60) == HotkeyTapLatch::OnWatchDo::Done);
+    CHECK(latch.Watch(next, 9010, 60) == HotkeyTapLatch::OnWatchDo::Wait);
+    CHECK(latch.Release(9500, true, true) == Release::Stop); // the key-up counts for the new clip
+}
+
+TEST_CASE("HotkeyTapLatch: a cancel that comes before the start is counted ends that clip") {
+    HotkeyTapLatch latch;
+    latch.Press();
+    CHECK_FALSE(latch.Cancel());
+    const std::uint64_t clip = latch.Started(1000);
+    CHECK(latch.TakeEnding());
+    CHECK(latch.Watch(clip, 1010, 60) == HotkeyTapLatch::OnWatchDo::Done);
+    CHECK(latch.Release(1020, true, true) == Release::Nothing);
 }

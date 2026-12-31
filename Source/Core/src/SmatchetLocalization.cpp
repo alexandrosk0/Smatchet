@@ -2560,7 +2560,7 @@ const TranslationEntry kEntries[] = {
      u8"Smatchet n'a pas pu ouvrir le micro. Vérifiez qu'un micro est branché et que Windows autorise les applications "
      u8"à l'utiliser (Paramètres > Confidentialité > Microphone)."},
     {"whisper.fail.capture.title", "Microphone unavailable", u8"Micro indisponible"},
-    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Tap the dictation key to go on.",
+    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Press the dictation key to go on.",
      u8"L'enregistrement a atteint la durée maximale. Appuyez sur la touche de dictée pour continuer."},
     {"whisper.fail.clip_limit.title", "Recording stopped", u8"Enregistrement arrêté"},
     {"whisper.fail.consent_off.body",

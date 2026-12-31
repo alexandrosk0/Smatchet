@@ -21,6 +21,7 @@
 #include "ProjectResolver.h"
 #include "SmatchetLocalization.h"
 #include "Ui/ActionKeysPure.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
@@ -1116,7 +1117,7 @@ void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* ac
             d.newIssueDraft.FieldValues["parent"] = d.newIssueDraft.ParentKey;
         }
         d.newIssueDraftActive = true;
-        d.newIssueDraftEditBufs.clear();
+        smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
         d.newIssueMissingFieldIds.clear();
         d.newIssueQueueFallbackVisible = false;
         d.newIssueQueueFallbackError.clear();
