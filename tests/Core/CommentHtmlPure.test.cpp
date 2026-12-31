@@ -147,7 +147,7 @@ TEST_CASE("CommentHtmlToMarkdown drops markup and keeps the text (#3168)") {
         {"<s></s>shown\nrest", "shown\nrest"},
         {"<s>~~~shown\nrest", "\\~~~shown\nrest"},
         {"hi <s><b></b></s>x", "hi x"},
-        {"<li>~~done~~</li>", "- ~~done~~"},
+        {"<li>~~done~~</li>", "- \\~\\~done\\~\\~"},
         {"a<br>~~old~~ new", "a\n~~old~~ new"},
         {"<b></b> ~~~shown\nrest", " \\~~~shown\nrest"},
         {"<b></b> ```shown\nrest", " \\```shown\nrest"},
@@ -200,6 +200,36 @@ TEST_CASE("CommentHtmlToMarkdown drops markup and keeps the text (#3168)") {
         {"1. a\n2. <!-- hidden --> b", "1. a\n2.  b"},
         {"1. a\n\n2. <!--\n\nhidden --> b", "1. a\n\n2.  b"},
         {"", ""},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.in);
+        CHECK(CommentHtmlToMarkdown(c.in) == c.out);
+    }
+}
+
+TEST_CASE("Text in an HTML block is not Markdown, as on GitHub (#3544)") {
+    struct Case {
+        const char* in;
+        const char* out;
+    };
+    const std::vector<Case> cases = {
+        {"<summary>__tests__/a.js</summary>", "\\_\\_tests\\_\\_/a.js\n\n"},
+        {"<table><tr><td>`a`</td><td>*b* ~~c~~</td></tr></table>", "\\`a\\`  \\*b\\* \\~\\~c\\~\\~ \n\n"},
+        {"<div>\nC:\\_x [a](http://e.com)\n* b", "C:\\\\\\_x \\[a\\](http://e.com)\n\\* b"},
+        // Up to the next blank line, also behind the end tag.
+        {"<p>_a_</p>\n_b_\n\n_c_", "\\_a\\_\n\n\\_b\\_\n\n_c_"},
+        // Tags keep their meaning in it.
+        {"<p><s>_a_</s><br>`b`", "~~\\_a\\_~~\n\\`b\\`"},
+        // A web address stays one: with a backslash in it the link would end there.
+        {"<p>https://e.com/a_b_c?d=~e _f_", "https://e.com/a_b_c?d=~e \\_f\\_"},
+        // Within a word a '_' marks nothing, and a mail address with a backslash would be another one.
+        {"<p>a_b@e.com www.e.com/a_b", "a_b@e.com www.e.com/a_b"},
+        // Not an HTML block: the tag stands within a line, or is not a block tag.
+        {"see <div>_a_</div>", "see\n\n_a_\n\n"},
+        {"<b>x</b> _a_", "x _a_"},
+        // A code block in it is still drawn as one, which is what its writer meant.
+        {"<details>\n```\na_b\n```\n</details>", "```\na_b\n```\n\n"},
+        {"<pre>a_b</pre>", "```\na_b\n```\n\n"},
     };
     for (const Case& c : cases) {
         CAPTURE(c.in);
