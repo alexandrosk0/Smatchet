@@ -156,7 +156,7 @@ None.
 ## Verification (actual)
 
 - **Unit** (standalone doctest build of `AndroidTouchRoutePure.test.cpp` + `TicketFieldEditorCommitPolicyPure.test.cpp`): 39 cases, all passed. The full unit run is left to CI.
-- **UI tests** (`ninja-ui-test-msvc`): `scripts/dev/test-ui-mobile-first-run.sh` (its default suites, `MobileFirstRun` among them) 23/23, `TouchGestures` 12/12, `TouchCellEditor` 5/5.
+- **UI tests** (`ninja-ui-test-msvc`): `scripts/dev/test-ui-mobile-first-run.sh` (its default suites, `MobileFirstRun` among them) 27/27 (also in a window 1000 pixels wide and 700, 480 or 340 high), `TouchGestures` 12/12, `TouchCellEditor` 5/5.
 - **Builds**: `ninja-ui-test-msvc` `SmatchetStandalone`, `ninja-iter-unreal-msvc` (DX12), Android debug APK (x86_64).
 - **Emulator** (`emulator-5554`, fake Jira on the host; screenshots inspected by the agent, not checked by a human): first run opens without a keyboard and with finger-sized buttons; the field with the caret stays above the keyboard; Enter in the token field connects and the shell opens with the list and detail docked; a sideways swipe pans the grid; a tap opens a text cell with the keyboard and the typed value is saved to the tracker; a hold shows the ring and then the context menu; a tap on the search help icon shows its tooltip; Settings shows the Touchscreen section.
 - **Not checked on the emulator**: "Open Preferences" from the grid's welcome and error states (covered by `MobileFirstRun/OpenPreferences_GoesToTheSettingsPage`), French text, a physical phone, a stylus, a mouse or a Chromebook on Android.

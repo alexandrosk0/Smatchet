@@ -18,6 +18,7 @@
 //   OpenPreferences_GoesToTheSettingsPage — the request the grid's welcome and error states make (the desktop
 //     Preferences window, which the shell never draws) lands on the Settings page and is consumed.
 //   SettingsPage_LabelsAreAboveTheFields — the Tracker sign-in rows of the Settings page use the phone layout.
+//   Page_ScrollsToEveryControlInLandscape — on a short screen with large text the user can scroll to every control.
 //   BottomNav_LabelsFitTheirButtons — every letter of the longest tab label is drawn on a narrow screen.
 //   WelcomeBlock_TakesTheWholeWidth — the grid's welcome text is as wide as the page, not a desktop-width column.
 //
@@ -80,7 +81,7 @@ struct FirstRunStateGuard {
         g_ui.mobilePage = page;
         g_ui.preferencesCategory = category;
         ImGui::GetStyle().FontScaleMain = fontScale;
-        if (ImGui::GetIO().DisplaySize.x != windowSize.x) {
+        if (ImGui::GetIO().DisplaySize.x != windowSize.x || ImGui::GetIO().DisplaySize.y != windowSize.y) {
             RequestWindowSize(windowSize.x, windowSize.y);
         }
         g_ui.mobileDrawerOpen = false;
@@ -102,6 +103,33 @@ bool EnterMobileShell(ImGuiTestContext* ctx, bool firstRun) {
     });
 }
 
+// Scrolls the setup page until the control is in view, as a user on a short screen does. An item outside the view has
+// no label for the test engine to find.
+bool ShowOnPage(ImGuiTestContext* ctx, const char* path) {
+    ImGuiWindow* page = nullptr;
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->WasActive && std::strstr(w->Name, "/##MobileFirstRun_") != nullptr) {
+            page = w;
+        }
+    }
+    if (page == nullptr) {
+        return ctx->ItemExists(path);
+    }
+    for (float y = 0.0f;; y += page->InnerRect.GetHeight() * 0.4f) {
+        ImGui::SetScrollY(page, ImMin(y, page->ScrollMax.y));
+        ctx->Yield(3);
+        if (ctx->ItemExists(path)) {
+            const ImRect item = ctx->ItemInfo(path).RectFull;
+            if (item.Min.y >= page->InnerRect.Min.y && item.Max.y <= page->InnerRect.Max.y) {
+                return true;
+            }
+        }
+        if (y >= page->ScrollMax.y) {
+            return false;
+        }
+    }
+}
+
 void RegisterPageReplacesTheShell(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "Page_ReplacesTheShellUntilSkipped");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -111,11 +139,11 @@ void RegisterPageReplacesTheShell(ImGuiTestEngine* engine) {
         }
         FirstRunStateGuard guard;
         IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Linear"); }));
-        IM_CHECK(ctx->ItemExists("**/Jira"));
-        IM_CHECK(ctx->ItemExists("**/Plane"));
-        IM_CHECK(ctx->ItemExists("**/GitHub"));
-        IM_CHECK(ctx->ItemExists("**/Connect"));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/Linear"); }, 20));
+        IM_CHECK(ShowOnPage(ctx, "**/Jira"));
+        IM_CHECK(ShowOnPage(ctx, "**/Plane"));
+        IM_CHECK(ShowOnPage(ctx, "**/GitHub"));
+        IM_CHECK(ShowOnPage(ctx, "**/Connect"));
         // The shell's own bands are not drawn under the page.
         IM_CHECK(!ctx->ItemExists("**/##MobileMenu"));
 
@@ -123,20 +151,25 @@ void RegisterPageReplacesTheShell(ImGuiTestEngine* engine) {
         const ImGuiWindow* shell = ImGui::FindWindowByName("##MobileShell");
         IM_CHECK(shell != nullptr);
         const float right = shell->Pos.x + shell->Size.x;
+        IM_CHECK(ShowOnPage(ctx, "**/Connect"));
         IM_CHECK_LE(ctx->ItemInfo("**/Connect").RectFull.Max.x, right + 0.5f);
+        IM_CHECK(ShowOnPage(ctx, "**/Linear"));
         IM_CHECK_LE(ctx->ItemInfo("**/Linear").RectFull.Max.x, right + 0.5f);
 
         // Choosing a tracker swaps the sign-in rows; the labels sit above the fields, so a field's id is "##label".
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Linear"));
         ctx->ItemClick("**/Linear");
         IM_CHECK(YieldUntil(ctx, [&] { return std::strcmp(g_ui.trackerTypeBuf, "Linear") == 0; }));
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##Team Key"); }));
-        IM_CHECK(!ctx->ItemExists("**/##Domain"));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/##Team Key"); }, 20));
+        IM_CHECK(!ShowOnPage(ctx, "**/##Domain"));
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Jira"));
         ctx->ItemClick("**/Jira");
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##Domain"); }));
-        IM_CHECK(ctx->ItemExists("**/##Email"));
-        IM_CHECK(ctx->ItemExists("**/##API Token"));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/##Domain"); }, 20));
+        IM_CHECK(ShowOnPage(ctx, "**/##Email"));
+        IM_CHECK(ShowOnPage(ctx, "**/##API Token"));
 
         // "Look around first" hands the shell back, for this session.
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Look around first (read-only)"));
         ctx->ItemClick("**/Look around first (read-only)");
         IM_CHECK(YieldUntil(ctx, [&] { return g_ui.trackerSetupSkipped; }));
         IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##MobileMenu"); }));
@@ -153,14 +186,46 @@ void RegisterConnectDisabledUntilFilled(ImGuiTestEngine* engine) {
         }
         FirstRunStateGuard guard;
         IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Linear"); }));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/Linear"); }, 20));
         // Linear's key is never prefilled, so its Connect is waiting for a field.
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Linear"));
         ctx->ItemClick("**/Linear");
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##Team Key"); }));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/##Team Key"); }, 20));
         g_ui.linearApiKeyBuf[0] = '\0';
         ctx->Yield(2);
+        IM_CHECK(ShowOnPage(ctx, "**/Connect"));
         IM_CHECK((ctx->ItemInfo("**/Connect").ItemFlags & ImGuiItemFlags_Disabled) != 0);
         IM_CHECK(!g_ui.trackerPrefsTestInFlight);
+    };
+}
+
+// A phone held sideways with large text shows a small part of the page: the user can scroll to every control.
+void RegisterPageInLandscape(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "Page_ScrollsToEveryControlInLandscape");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        FirstRunStateGuard guard;
+        IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
+        RequestWindowSize(730.0f, 340.0f);
+        ImGui::GetStyle().FontScaleMain = 1.5f;
+        IM_CHECK(YieldUntil(ctx, [&] { return ImGui::GetIO().DisplaySize.y < 400.0f; }));
+        ctx->Yield(6);
+        IM_CHECK(ShowOnPage(ctx, "**/Jira"));
+        ctx->ItemClick("**/Jira");
+        for (const char* control :
+             {"**/Linear", "**/Plane", "**/GitHub", "**/##Domain", "**/##Email", "**/##API Token", "**/Connect"}) {
+            const bool reached = ShowOnPage(ctx, control);
+            if (!reached) {
+                ctx->LogError("%s cannot be scrolled into view", control);
+            }
+            IM_CHECK(reached);
+        }
+        IM_CHECK(ShowOnPage(ctx, "**/Look around first (read-only)"));
+        ctx->ItemClick("**/Look around first (read-only)");
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.trackerSetupSkipped; }));
     };
 }
 
@@ -177,15 +242,16 @@ void RegisterConnectLatchIsConsumedByThePage(ImGuiTestEngine* engine) {
         FirstRunStateGuard guard;
         const std::string pinBefore = g_ui.trackerPrefsTestVerifiedFingerprint;
         IM_CHECK_NO_RET(EnterMobileShell(ctx, /*firstRun=*/true));
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Connect"); }));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/Connect"); }, 20));
         g_ui.trackerPrefsTestVerifiedFingerprint = "0000000000000000";
         g_ui.trackerPrefsConnectSavePending = true;
         ctx->Yield(3);
         IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
         IM_CHECK_NO_RET(!g_ui.cfg.BackendHasBeenReachable); // nothing was saved: still the first run
-        IM_CHECK_NO_RET(ctx->ItemExists("**/Connect"));
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Connect"));
 
         g_ui.trackerPrefsConnectAfterProbe = true;
+        IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Look around first (read-only)"));
         ctx->ItemClick("**/Look around first (read-only)");
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.trackerSetupSkipped; }));
         IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectAfterProbe);
@@ -207,12 +273,12 @@ void RegisterPreferencesRequestDuringFirstRun(ImGuiTestEngine* engine) {
         }
         FirstRunStateGuard guard;
         IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
-        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Connect"); }));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/Connect"); }, 20));
         g_ui.requestPreferencesFocus = true;
         ctx->Yield(3);
         IM_CHECK(!g_ui.requestPreferencesFocus);
         IM_CHECK_EQ(static_cast<int>(g_ui.mobilePage), static_cast<int>(MobilePage::Grid));
-        IM_CHECK(ctx->ItemExists("**/Connect"));
+        IM_CHECK(ShowOnPage(ctx, "**/Connect"));
     };
 }
 
@@ -365,6 +431,7 @@ extern "C" void SmatchetRegisterMobileFirstRunTests(ImGuiTestEngine* engine) {
     RegisterPreferencesRequestDuringFirstRun(engine);
     RegisterPageReplacesTheShell(engine);
     RegisterConnectDisabledUntilFilled(engine);
+    RegisterPageInLandscape(engine);
     RegisterOpenPreferencesGoesToSettings(engine);
     RegisterSettingsLabelsAboveFields(engine);
     RegisterBottomNavLabelsFit(engine);
