@@ -111,7 +111,7 @@ class DifferentialLinear(recording_jira.RecordingTracker):
 
     def _add(self, given):
         issue = {"number": len(self._issues) + 1, "title": "", "description": "", "stateId": STATES[0]["id"], "priority": 0,
-                 "labelIds": [], "assigneeId": None, "projectId": None}
+                 "labelIds": [], "assigneeId": None, "projectId": None, "writes": 0}
         self._issues.append(issue)
         self._change(issue, given)
         return issue
@@ -130,7 +130,8 @@ class DifferentialLinear(recording_jira.RecordingTracker):
         return {"id": "22222222-aaaa-4bbb-8ccc-%012d" % issue["number"], "identifier": identifier, "number": issue["number"],
                 "title": issue["title"], "description": issue["description"],
                 "url": "%s/fixture/issue/%s" % (self.url, identifier), "priority": priority, "priorityLabel": PRIORITIES[priority],
-                "createdAt": FIXED_TIME, "updatedAt": FIXED_TIME, "state": one_of(STATES, issue["stateId"]),
+                "createdAt": FIXED_TIME,
+                "updatedAt": recording_jira.moved_on(FIXED_TIME, issue["writes"]), "state": one_of(STATES, issue["stateId"]),
                 "assignee": USER if issue["assigneeId"] == USER["id"] else None, "creator": USER,
                 "labels": connection(one_of(LABELS, label) for label in issue["labelIds"] if one_of(LABELS, label)),
                 "team": TEAM, "project": PROJECT if issue["projectId"] == PROJECT["id"] else None, "cycle": None, "parent": None,
@@ -149,6 +150,10 @@ class DifferentialLinear(recording_jira.RecordingTracker):
         variables = body.get("variables") if isinstance(body.get("variables"), dict) else {}
         return (request["status"] == 200 and request["path"] == GRAPHQL_PATH
                 and re.search(r"\bissueCreate\s*\(", str(body.get("query"))) is not None and self._can_create(variables.get("input")))
+
+    @staticmethod
+    def _is_search(method, path, body):
+        return path == GRAPHQL_PATH and isinstance(body, dict) and re.search(r"\bissues\s*\(", str(body.get("query"))) is not None
 
     def _answer(self, method, path, query, body):
         if method != "POST" or path != GRAPHQL_PATH:
@@ -171,14 +176,16 @@ class DifferentialLinear(recording_jira.RecordingTracker):
         if asks("issueUpdate"):
             issue = self._find(variables.get("id"))
             self._change(issue, given)
+            issue["writes"] += 1
             return {"issueUpdate": {"success": True, "issue": self._node(issue)}}
         if asks("issueBatchUpdate"):
             issues = [self._find(wanted) for wanted in variables.get("ids") or []]
             for issue in issues:
                 self._change(issue, given)
+                issue["writes"] += 1
             return {"issueBatchUpdate": {"success": True, "issues": [self._node(issue) for issue in issues]}}
         if asks("commentCreate"):
-            self._find(given.get("issueId"))
+            self._find(given.get("issueId"))["writes"] += 1
             self._notes += 1
             return {"commentCreate": {"success": True, "comment": {"id": "77777777-aaaa-4bbb-8ccc-%012d" % self._notes}}}
         if asks("issueSubscribe"):
