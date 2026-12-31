@@ -152,7 +152,11 @@ TEST_CASE("a stored token keeps the site it was saved for while the environment 
     smatchet::config_detail::SaveScalarFieldsKeepingOverridden(j, image);
     smatchet::config_detail::SaveSecretsAndPurgeLegacy(j, image);
     CHECK(j.value("domain", "") == "a.example.com");
-    CHECK(j.value("token", "") == "stored");
+    // Windows has encrypted it in this save, so it is read as this platform stores it.
+    const SecretCodec platform{smatchet::config_detail::ProtectSecretForConfig,
+                               smatchet::config_detail::UnprotectSecretFieldFromConfig};
+    CHECK(ReadStoredSecret(j, "token", "token_enc", smatchet::config_detail::PlatformSecretStorage(), platform).Value ==
+          "stored");
     CHECK(j.value("token_site", "") == "https://a.example.com");
 
     // A token entered for the environment's site is recorded for that one, so it is not sent to the stored site.
