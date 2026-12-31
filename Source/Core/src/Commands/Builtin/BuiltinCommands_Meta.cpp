@@ -70,6 +70,9 @@ void RegisterCommandsListCommand(CommandRegistry& reg) {
                                                     break;
                                                 }
                                                 pj["type"] = tname;
+                                                if (p.JsonArray) {
+                                                    pj["array"] = true; // a JSON list; "type" stays "json"
+                                                }
                                                 pj["required"] = p.Required;
                                                 if (!p.Description.empty())
                                                     pj["description"] = p.Description;

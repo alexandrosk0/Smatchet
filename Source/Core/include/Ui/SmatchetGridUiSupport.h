@@ -235,6 +235,12 @@ class GridFacetPaneSource {
 void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPane& pane,
                         const ViewDefinition* activeViewForGrid);
 
+/// Notes on each long-text save without a rich value what its field shows now, when a refresh changed it while the
+/// editor was open (PendingFieldEdit::ReplacedValue). An undo and the audit log then name the text the save really
+/// replaced; the conflict check keeps comparing with the text the editor opened with. Each edit must name its pane
+/// already.
+void StampReplacedLongText(AppController& app, std::vector<PendingFieldEdit>& edits);
+
 /// Enqueue half of the grid field-edit pipeline — called once per visible PANE per
 /// frame; folds the pane's freshly committed edits into the session queue
 /// (latest-per-cell). No dispatch / chip decay (review MEDIUM-1 split). Each edit should

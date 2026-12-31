@@ -75,16 +75,17 @@ saved `Links: …` view, and one message that says what was opened and what was 
 ### B4. The view
 
 1. The pane shows exactly the named issues, open or closed, pull requests included when a link names one. Parents and
-   sub-issues are not added (a Jira link view does add them; that stays). An archived Linear issue is reported as not
-   returned until the last step of the plan is in, because reading it needs a new kind of request.
+   sub-issues are not added (a Jira link view does add them; that stays). An archived Linear issue shows like any other;
+   a deleted one, which Linear keeps in its trash for a while, is reported as not returned. (Changed after sign-off:
+   the trash; and an ordinary Linear view now shows the parent of a listed issue even when that parent is archived.)
 2. The same set of links, in any order, finds the same saved view again.
 3. The view belongs to the tracker of its links. It works like any other view: refresh, edit, reopen after a restart.
 4. An issue that does not exist or that the account may not see is missing from the pane, and the message says how many of
    the issues came back. A failed request is reported as a failure, never as a missing issue.
 5. An issue that the tracker does not answer for, such as a GitHub issue moved to another repository, is reported as one
    that could not be read. The others still open. Linear and Plane report a moved issue as not returned.
-6. A view reopened after the settings changed to another server, repository, workspace or team shows no issues, sends
-   nothing and says why.
+6. A view reopened after the settings changed to another server, repository, workspace or team shows no issues, reads
+   none and says why. (Changed after sign-off: it said "sends nothing", but the pane still asks for its field lists.)
 7. A `Links: …` view never removes anything from the local cache. Filters cannot be added to it; its list is fixed.
 
 ### B5. Safety while it runs

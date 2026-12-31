@@ -146,7 +146,7 @@ void SmatchetUI::Draw(AppController& app) {
     // one of these latches — never mid-frame from a click handler.
     applyPendingViewCreate(app, d);
     applyPendingViewDelete(app, d);
-    // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
+    // A pasted or dropped issue link text, and the gesture's next step; it can add a view, so it runs here too.
     applyPendingLinkGesture(app, d);
     UiPerfMonitor::Instance().BeginFrame();
     SmatchetImageTextureCache::TickPendingDestroys();

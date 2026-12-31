@@ -45,11 +45,20 @@ NO_UNSAVED_QUERY = "has no unsaved query change"
 
 GITHUB_PROJECT = "fixture/differential"
 GITHUB_FIRST, GITHUB_SECOND = GITHUB_PROJECT + "#1", GITHUB_PROJECT + "#2"
+PLANE_PROJECT = "DIF"
+PLANE_FIRST, PLANE_SECOND = "DIF-1", "DIF-2"
+LINEAR_PROJECT = "DIF"
+LINEAR_FIRST, LINEAR_SECOND = "DIF-1", "DIF-2"
 
 SESSIONS = ("setup", "reads", "writes", "queue", "replay", "interface")
 # The second set, against lib/differential_github.py, on a profile of its own. Only what goes through the tracker
 # client: the interface, the endpoint, the command line and the pictures do not depend on it.
 GITHUB_SESSIONS = ("github-reads", "github-writes", "github-queue", "github-replay")
+# The third, against lib/differential_plane.py, on another profile of its own.
+PLANE_SESSIONS = ("plane-reads", "plane-writes", "plane-queue", "plane-replay")
+# The fourth, against lib/differential_linear.py, likewise.
+LINEAR_SESSIONS = ("linear-reads", "linear-writes", "linear-queue", "linear-replay")
+OWN_PROFILE_SESSIONS = GITHUB_SESSIONS + PLANE_SESSIONS + LINEAR_SESSIONS
 
 
 def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
@@ -449,6 +458,125 @@ SEQUENCES.update({
     "github-replay": [
         # The sync at start drops the two issues just made from the view when it began before them and ended after
         # them. A second sync brings them back; `sync.fetch_active_view` would not, it only returns what it fetched.
+        step("sync.incremental", settle=True),
+        step("offline.list_pending", {"limit": 200}),
+        step("tickets.list_active", {"limit": 200}),
+    ],
+})
+
+_PLANE_BULK = {"ids": [PLANE_FIRST, PLANE_SECOND], "field": "summary", "value": "Differential bulk edit"}
+
+SEQUENCES.update({
+    "plane-reads": [
+        step("config.get"),
+        step("sync.tracker_status"),
+        step("tickets.list_active", {"limit": 200}),
+        step("tickets.get", {"id": PLANE_FIRST}),
+        step("tickets.exists", {"id": PLANE_FIRST}),
+        step("fields.list_available"),
+        step("users.votes", {"ticketId": PLANE_FIRST}, expect="backend-error", note="Plane has no votes"),
+        step("users.watchers", {"ticketId": PLANE_FIRST}, expect="backend-error", note="Plane does not list them"),
+        step("view.current"),
+        step("sync.incremental", settle=True),
+        step("view.create", {"name": VIEW_NAME, "jql": '{"project_id":"%s"}' % PLANE_PROJECT, "triggerSync": True}, settle=True),
+        step("tickets.list_active", {"limit": 200}),
+        step("view.activate", {"id": _from("view.current", "id")}, settle=True),
+        step("sync.fetch_active_view", settle=True),
+        step("view.refresh_active", settle=True),
+        step("ticket.create", {"projectKey": PLANE_PROJECT, "summary": "Differential dry run"}, cls="dry-run"),
+        step("ticket.transition", {"id": PLANE_FIRST, "toStatus": "Done"}, cls="dry-run"),
+        lua("return tracker.get_type()"),
+        # The later sessions start with this view. v0.6.9 and v0.7.0 look for the project of a queued create in the view's
+        # query and not in the draft: with the default view, which names none, their first attempts fail until a sync has
+        # found the project, and which of the two creates is delivered first is chance.
+        step("view.activate", {"id": _from("view.create", "id")}, settle=True),
+    ],
+    "plane-writes": [
+        step("ticket.create", {"projectKey": PLANE_PROJECT, "summary": "Differential create"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": PLANE_FIRST, "field": "summary", "value": "Differential edit"}, confirm=True, settle=True),
+        step("ticket.set_fields", {"id": PLANE_SECOND, "fields": {"summary": "Differential edit two", "labels": "bug"}},
+             confirm=True, settle=True),
+        step("ticket.set_field", {"id": PLANE_FIRST, "field": "labels", "value": "enhancement"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": PLANE_SECOND, "field": "assignee", "value": "fixture-user"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": PLANE_SECOND, "field": "priority", "value": "urgent"}, confirm=True, settle=True),
+        step("ticket.set_field_bulk", _PLANE_BULK, confirm=True, settle=True),
+        step("ticket.revert_bulk", {"jobId": _from("ticket.set_field_bulk", "jobId")}, confirm=True, settle=True),
+        step("ticket.add_comment", {"id": PLANE_FIRST, "body": "Differential comment"}, confirm=True, settle=True),
+        step("ticket.transition", {"id": PLANE_FIRST, "toStatus": "Done"}, confirm=True, settle=True),
+        lua("local key, err = tracker.create_issue({project = '%s', summary = 'Differential Lua tracker create', "
+            "labels = 'bug', assignee = 'fixture-user', priority = 'high'}) return tostring(key) .. '|' .. tostring(err)" % PLANE_PROJECT),
+        step("sync.incremental", settle=True),
+        step("tickets.get", {"id": PLANE_FIRST}),
+        step("tickets.list_active", {"limit": 200}),
+        step("offline.list_pending", {"limit": 200}),
+    ],
+    "plane-queue": [
+        step("ticket.create", {"projectKey": PLANE_PROJECT, "summary": QUEUED_SUMMARIES[0], "offline": True}, confirm=True),
+        step("ticket.create", {"projectKey": PLANE_PROJECT, "summary": QUEUED_SUMMARIES[1], "offline": True}, confirm=True),
+        step("offline.list_pending", {"limit": 200}),
+        step("sync.tracker_status"),
+    ],
+    # Syncs before it lists, for the reason given at github-replay.
+    "plane-replay": [
+        step("sync.incremental", settle=True),
+        step("offline.list_pending", {"limit": 200}),
+        step("tickets.list_active", {"limit": 200}),
+    ],
+})
+
+_LINEAR_BULK = {"ids": [LINEAR_FIRST, LINEAR_SECOND], "field": "summary", "value": "Differential bulk edit"}
+
+SEQUENCES.update({
+    "linear-reads": [
+        step("config.get"),
+        step("sync.tracker_status"),
+        step("tickets.list_active", {"limit": 200}),
+        step("tickets.get", {"id": LINEAR_FIRST}),
+        step("tickets.exists", {"id": LINEAR_FIRST}),
+        step("fields.list_available"),
+        step("users.votes", {"ticketId": LINEAR_FIRST}, expect="backend-error", note="Linear has no votes"),
+        step("view.current"),
+        step("sync.incremental", settle=True),
+        step("view.create", {"name": VIEW_NAME, "jql": "status = Done", "triggerSync": True}, settle=True),
+        step("tickets.list_active", {"limit": 200}),
+        step("view.activate", {"id": _from("view.current", "id")}, settle=True),
+        step("view.delete", {"id": _from("view.create", "id")}, confirm=True),
+        step("sync.fetch_active_view", settle=True),
+        step("view.refresh_active", settle=True),
+        step("ticket.create", {"projectKey": LINEAR_PROJECT, "summary": "Differential dry run"}, cls="dry-run"),
+        step("ticket.transition", {"id": LINEAR_FIRST, "toStatus": "Done"}, cls="dry-run"),
+        lua("return tracker.get_type()"),
+    ],
+    "linear-writes": [
+        step("ticket.create", {"projectKey": LINEAR_PROJECT, "summary": "Differential create"}, confirm=True, settle=True),
+        # v0.6.9 and v0.7.0 do not list the title among Linear's editable fields; the bulk edit below covers it in
+        # a build that has the command.
+        step("ticket.set_field", {"id": LINEAR_FIRST, "field": "priority", "value": "Low"}, confirm=True, settle=True),
+        step("ticket.set_fields", {"id": LINEAR_SECOND, "fields": {"priority": "Medium", "labels": "bug"}},
+             confirm=True, settle=True),
+        step("ticket.set_field", {"id": LINEAR_FIRST, "field": "labels", "value": "enhancement"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": LINEAR_SECOND, "field": "assignee", "value": "fixture-user"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": LINEAR_SECOND, "field": "priority", "value": "High"}, confirm=True, settle=True),
+        step("ticket.set_field_bulk", _LINEAR_BULK, confirm=True, settle=True),
+        step("ticket.revert_bulk", {"jobId": _from("ticket.set_field_bulk", "jobId")}, confirm=True, settle=True),
+        step("ticket.add_comment", {"id": LINEAR_FIRST, "body": "Differential comment"}, confirm=True, settle=True),
+        step("ticket.transition", {"id": LINEAR_FIRST, "toStatus": "Done"}, confirm=True, settle=True),
+        lua("local key, err = tracker.create_issue({project = '%s', summary = 'Differential Lua tracker create', "
+            "issuetype = 'Task', "
+            "labels = 'bug', assignee = 'fixture-user', priority = 'High'}) return tostring(key) .. '|' .. tostring(err)" % LINEAR_PROJECT),
+        step("sync.incremental", settle=True),
+        step("tickets.get", {"id": LINEAR_FIRST}),
+        step("tickets.list_active", {"limit": 200}),
+        step("offline.list_pending", {"limit": 200}),
+    ],
+    "linear-queue": [
+        step("ticket.create", {"projectKey": LINEAR_PROJECT, "summary": QUEUED_SUMMARIES[0], "offline": True}, confirm=True),
+        step("ticket.create", {"projectKey": LINEAR_PROJECT, "summary": QUEUED_SUMMARIES[1], "offline": True}, confirm=True),
+        step("offline.list_pending", {"limit": 200}),
+        step("sync.tracker_status"),
+    ],
+    # Syncs before it lists, for the reason given at github-replay.
+    "linear-replay": [
         step("sync.incremental", settle=True),
         step("offline.list_pending", {"limit": 200}),
         step("tickets.list_active", {"limit": 200}),

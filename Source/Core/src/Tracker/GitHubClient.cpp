@@ -25,7 +25,6 @@
 #include "Logger.h"
 #include "StringUtil.h"
 #include "Sync/JqlChangedSincePure.h"
-#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
 #include "Tracker/NamedIssueView.h"
@@ -36,6 +35,7 @@
 #include "TrackerHttpUtils.h"
 #include "TrackerLabelListPure.h"
 #include "TrackerLabelsPure.h"
+#include "Types/BoardFieldId.h"
 
 #include <cpr/cpr.h>
 
@@ -113,7 +113,7 @@ bool SavedCatalogHasBoardFields(const TrackerConfig& cfg, const std::string& pro
     return FieldCatalogCache::TryLoadFirstFieldCatalogSnapshot(keys, fields, components, issueTypeMeta, error,
                                                                loadedIndex) &&
            std::any_of(fields.begin(), fields.end(),
-                       [](const TrackerField& field) { return smatchet::sync::IsBoardFieldId(field.Id); });
+                       [](const TrackerField& field) { return smatchet::IsBoardFieldId(field.Id); });
 }
 
 std::string ProjectV2UnavailableText(const TrackerConfig& cfg, const char* what, const TrackerError& error) {
@@ -1234,7 +1234,7 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
     // pipeline calls BuildFieldPayload → UpdateIssueFields). Ids here are the
     // FetchFieldCatalog ids; BuildGitHubIssueUpdatePlan translates them to the REST
     // names (summary→title, status→state, assignee→assignees) at PATCH time.
-    if (field.Id.compare(0, 4, "pv2.") == 0) {
+    if (smatchet::IsBoardFieldId(field.Id)) {
         // Projects v2 custom field — the typed-value conversion happens HERE (this is
         // the only mutation-path stop that still has the catalog TrackerField with the
         // option list and the case-sensitive node id in SchemaCustom); the payload

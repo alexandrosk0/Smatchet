@@ -8,6 +8,7 @@
 #include <httplib.h>
 
 #include <chrono>
+#include <string>
 
 namespace smatchet {
 namespace cli {
@@ -47,6 +48,31 @@ inline McpCallFailure ClassifyMcpCallFailure(httplib::Error error, std::chrono::
     default:
         return McpCallFailure::NotConnected;
     }
+}
+
+/// How long `cmd --spawn` waits for the listener on its port to show that it answers at all. The app does so from a
+/// server thread, also while its UI thread is busy.
+constexpr std::chrono::seconds kListenerAnswerTimeout(5);
+
+enum class McpListener {
+    None,   ///< nothing takes the connection
+    Silent, ///< it is taken, and no HTTP answer comes: not a server that a command can be handed to
+    Answers
+};
+
+/// Asks for headers only and sends no command, so that starting an instance afterwards cannot run one twice.
+inline McpListener ProbeMcpListener(const std::string& host, int port, std::chrono::milliseconds answerTimeout) {
+    httplib::Client client(host, port);
+    client.set_connection_timeout(2, 0);
+    client.set_max_timeout(answerTimeout); // for the whole answer: one byte at a time never reaches a read timeout
+    std::chrono::milliseconds elapsed{0};
+    const httplib::Result result = TimedMcpCall([&client] { return client.Head("/"); }, elapsed);
+    if (result) {
+        return McpListener::Answers;
+    }
+    return ClassifyMcpCallFailure(result.error(), elapsed, answerTimeout) == McpCallFailure::NotConnected
+               ? McpListener::None
+               : McpListener::Silent;
 }
 
 } // namespace cli

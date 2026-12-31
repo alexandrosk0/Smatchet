@@ -41,6 +41,15 @@ std::string EscapeMarkdownText(const std::string& text);
 /// fence. Balanced input is returned unchanged.
 std::string CloseOpenCodeFence(const std::string& md);
 
+/// A fence line as the preview reads it (md4c without indented code blocks): spaces, as many as there are, then a run
+/// of 3 or more '`' or '~'. On a match, reports the indent, the fence character, the run length, and whether only white
+/// space follows the run (a closing fence needs that).
+bool ParseFenceLine(const std::string& line, std::size_t& outIndent, char& outChar, std::size_t& outLen,
+                    bool& outBareRun);
+
+/// The length of the list marker at `pos` ("- ", "1. ") with the blanks after it, or 0.
+std::size_t ListMarkerLength(const std::string& line, std::size_t pos);
+
 /// Markdown header line for one activity entry: `**Author** YYYY-MM-DD`. The author is
 /// trimmed and only its restyling characters (`\ * _ ` < [ ] ~ &`) are escaped, so a stored
 /// blob stays searchable by most names; an empty author becomes "Unknown"; an empty date
@@ -54,8 +63,11 @@ std::string ActivityEntryHeader(const std::string& author, const std::string& da
 std::string PreserveLineBreaks(const std::string& md);
 
 /// The one display transform for a comment body, shared by the Comments tooltip blob and the
-/// comments modal: CleanCommentOutputAscii, then CloseOpenCodeFence, then PreserveLineBreaks.
-std::string CommentBodyDisplayMarkdown(const std::string& body);
+/// comments modal: CommentHtmlToMarkdown when `bodyHasHtml` (TrackerIssueComment::BodyHasHtml), then
+/// CleanCommentOutputAscii, CloseOpenCodeFence and PreserveLineBreaks. A fetched comment goes through the overload that
+/// takes it whole, so its flag cannot be left out.
+std::string CommentBodyDisplayMarkdown(const std::string& body, bool bodyHasHtml);
+std::string CommentBodyDisplayMarkdown(const TrackerIssueComment& comment);
 
 /// Render-time view of a plain activity blob (the History field, which ParseChangelog
 /// stores as plain "[Author] date" / "field: from -> to" text so the grid cell and the
@@ -79,7 +91,7 @@ std::string PlainActivityBlobToMarkdown(const std::string& blob);
 std::string FormatCommentBlob(const std::vector<TrackerIssueComment>& comments);
 
 /// The structured thread stored under kCommentThreadRichKey (CachedTicketTypes.h), next to the
-/// display blob: a JSON array of {id, author, body, created, updated}, oldest first (stable by
+/// display blob: a JSON array of {id, author, body, created, updated, html}, oldest first (stable by
 /// CreatedAtSec). Keeps the newest 50 comments, then drops the oldest until the text is at most
 /// 64 KiB; a comment too large to fit on its own is dropped. Invalid UTF-8 is replaced. Returns ""
 /// for an empty input, when nothing fits, or on any failure. Never throws.
@@ -88,6 +100,12 @@ std::string SerializeCommentThread(const std::vector<TrackerIssueComment>& comme
 /// Inverse of SerializeCommentThread (bounded parse). False on malformed JSON or a non-array, with
 /// `out` cleared; entries that are not objects are skipped and missing fields default. Never throws.
 bool ParseCommentThread(const std::string& json, std::vector<TrackerIssueComment>& out);
+
+/// Whether the comments tooltip needs the thread fetched: nothing is stored yet, or an older version stored the thread
+/// of a GitHub issue without saying that it holds HTML, and `blob` shows the markup. One fetch repairs that. Only for
+/// the focused pane, and never while the tracker is offline (Pillar 6).
+bool ShouldFetchCommentsForTooltip(bool focused, bool offline, const std::string& backendKey, const std::string& blob,
+                                   const std::string& threadJson);
 
 /// Best-effort inverse of FormatCommentBlob, for rows saved before the structured thread existed:
 /// entries come back oldest first, the author unescaped, the date as midnight UTC of the stored day

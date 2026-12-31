@@ -51,7 +51,7 @@ std::string BuildBatchParametersWindows(const std::string& batchPath, const std:
 /// the user pastes back into a shell.
 std::string QuoteArgvPosix(const std::string& arg);
 
-/// UTF-8 to UTF-16, "" when `s` cannot be converted. Off Windows every byte is widened as it is (only tests call it).
+/// UTF-8 to UTF-16, "" when `s` cannot be converted. Off Windows only tests call it.
 std::wstring Utf8ToWide(const std::string& s);
 
 /// Build a Windows CreateProcessW-style env block as a UTF-16 (wide)

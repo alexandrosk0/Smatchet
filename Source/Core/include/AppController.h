@@ -2063,10 +2063,9 @@ class AppController : public IAppThreading,
     /// tracker since `target` was latched: the rows stay cached. A worker only (reads SQLite).
     void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
+    /// A script or command that shows the rows asks TicketsSnapshotForScript, which hides those of a Linear user the
+    /// settings no longer name. The edits do not: a write goes to the account its target was latched with.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
-    /// The same for a script: no rows of a Linear user the settings no longer name (ShowLinearRowsOf). The edits read
-    /// the pane's rows without that check, since a write goes to the account its target was latched with.
-    std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForScript_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued);
     /// SubmitFieldEditOrQueue / QueueFieldEditWithoutSending body: build the request from `target`'s pane, commit or
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.

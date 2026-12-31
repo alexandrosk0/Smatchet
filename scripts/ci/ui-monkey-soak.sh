@@ -19,7 +19,7 @@
 #               made the app quit (or the app has an exit path that is not a crash)
 #   hung        the walk passed, the app was asked to quit or stopped and was still running (or could not
 #               be shown to have exited) after the wait. A minidump of it is taken before it
-#               is killed (see capture_hang_dump); a walk that also failed keeps its own kind
+#               is killed (see scripts/ci/lib/hang-dump.sh); a walk that also failed keeps its own kind
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
 #               output (whatever the counts say). An app still running after a walk that timed
@@ -79,7 +79,6 @@ WALK_SECS="${UI_MONKEY_WALK_SECS:-600}"
 LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
 EXIT_SECS="${UI_MONKEY_EXIT_SECS:-120}"
 DUMP_SECS="${UI_MONKEY_DUMP_SECS:-45}"
-DUMP_PYTHON="${UI_MONKEY_PYTHON:-python}"
 # The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
 # shorter than WALK_SECS, so a slow walk ends as a timeout envelope and not as a kill.
 SPAWN_TIMEOUT_MS=420000
@@ -119,80 +118,16 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 last_number() { grep -aoE "$1" "$2" | grep -oE '[0-9]+' | tail -1; }
 
 : > "$LOG" || usage "cannot write $LOG"
-DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
-dump_note=""
-dump_file=""
+HANG_DUMP_TAG=ui-monkey-soak
+HANG_DUMP_EXE="$EXE"
+HANG_DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
+HANG_DUMP_SECS="$DUMP_SECS"
+HANG_DUMP_PYTHON="${UI_MONKEY_PYTHON:-python}"
+HANG_DUMP_CDB="${UI_MONKEY_CDB:-}"
+# shellcheck source=scripts/ci/lib/hang-dump.sh
+. "$SCRIPT_DIR/lib/hang-dump.sh"
 NO_LIST_NOTE="no dump: the processes started from this exe could not be listed"
 
-# print_stacks <dump>: every thread's stack, named from the PDB beside the exe, into the log, so the
-# diagnosis does not need the dump's download. Needs cdb.exe (Windows SDK); says so when it is missing.
-# Changes no verdict. No symbol server: only the build's own folder is searched.
-print_stacks() {
-    local exe_dir cdb="${UI_MONKEY_CDB:-}" sdk="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
-    if [ -z "$cdb" ]; then
-        cdb="$(command -v cdb.exe || true)"
-        [ -n "$cdb" ] || [ ! -f "$sdk" ] || cdb="$sdk"
-    fi
-    if [ -z "$cdb" ]; then
-        echo "ui-monkey-soak: no stacks: cdb.exe (Windows SDK debugger) is not on this machine; the dump itself is kept."
-        return 0
-    fi
-    exe_dir="$(cygpath -w "$(dirname "$EXE")")"
-    # -i: the dump holds no unwind data, so the stacks need the system DLLs it was taken with.
-    echo "===== stacks of the app that did not exit ====="
-    env -u _NT_SYMBOL_PATH -u _NT_ALT_SYMBOL_PATH MSYS_NO_PATHCONV=1 timeout -k 5 120 "$cdb" \
-        -z "$(cygpath -w "$1")" -y "$exe_dir" -i "$exe_dir;C:\Windows\System32" -c '~*kc 40; q' 2>&1 < /dev/null \
-        | awk 'NR <= 900 { print substr($0, 1, 240) }' \
-        || echo "ui-monkey-soak: cdb did not finish; the dump itself is kept."
-    return 0
-}
-
-# capture_hang_dump <process ids, space separated>
-# The app outlived its quit wait and is about to be killed. Take a minidump of it first, from
-# outside (write-minidump.py: every thread's stack and the module list, no heap). The app's
-# own debug.dump_self cannot be used here: a --spawn instance accepts only the one-time token
-# its parent CLI held, and shutdown stops the command server first. Whatever happens here is
-# logged and changes no verdict. Output goes to the caller's stdout; sets dump_file (the first
-# dump written) and dump_note (one line: what was or was not captured).
-capture_hang_dump() {
-    local id target err rc triage
-    if ! command -v cygpath >/dev/null 2>&1 || ! command -v "$DUMP_PYTHON" >/dev/null 2>&1; then
-        dump_note="no dump: taking one needs Windows (cygpath and $DUMP_PYTHON)"
-        return 0
-    fi
-    if ! mkdir -p "$DUMP_DIR"; then
-        dump_note="no dump: cannot create $DUMP_DIR"
-        return 0
-    fi
-    err="$(mktemp)" || { dump_note="no dump: mktemp failed"; return 0; }
-    dump_note=""
-    for id in $1; do
-        [[ "$id" =~ ^[0-9]+$ ]] || continue
-        target="$DUMP_DIR/smatchet-hang-$id.dmp"
-        rc=0
-        MSYS_NO_PATHCONV=1 timeout -k 5 "$DUMP_SECS" "$DUMP_PYTHON" \
-            "$(cygpath -w "$SCRIPT_DIR/write-minidump.py")" --pid "$id" --out "$(cygpath -w "$target")" \
-            > "$err" 2>&1 < /dev/null || rc=$?
-        if [ "$rc" -eq 0 ] && [ -s "$target" ]; then
-            [ -n "$dump_file" ] || dump_file="$target"
-            dump_note="${dump_note:+$dump_note; }minidump of pid $id: $target (every thread's stack; open it with the PDB of this build)"
-        else
-            rm -f "$target"
-            dump_note="${dump_note:+$dump_note; }no dump of pid $id (exit $rc: $(tr -d '\r' < "$err" | tr '\n' ' ' | cut -c1-300))"
-        fi
-    done
-    rm -f "$err"
-    [ -n "$dump_note" ] || dump_note="no dump: no process id to dump"
-    triage="$SCRIPT_DIR/../../agent-layer/agents/scripts/core/dump-triage.sh"
-    if [ -n "$dump_file" ] && [ -f "$triage" ]; then
-        echo "===== dump triage (no symbols) ====="
-        # awk reads to the end of its input, so the triage is never cut off by a closed pipe.
-        timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | awk 'NR <= 80 { print substr($0, 1, 300) }' \
-            || echo "ui-monkey-soak: dump triage did not finish; the dump itself is kept."
-    fi
-    [ -z "$dump_file" ] || print_stacks "$dump_file"
-    return 0
-}
 walk_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
 dump_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
 homes=()

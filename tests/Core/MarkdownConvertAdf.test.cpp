@@ -3,6 +3,9 @@
 #include "MarkdownConvert.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <iterator>
 #include <nlohmann/json.hpp>
 #include <numeric>
 
@@ -899,7 +902,8 @@ TEST_CASE("ADF round trip: an exclamation mark before a link stays, and an odd a
     CHECK(SavedCell(json::array({linkPara, linkPara})) == json::array({linkPara, linkPara}));
 
     const std::string odd = "https://ex.com/a b)";
-    CHECK(MarkdownConvert::AdfToMarkdown(AdfPara(json::array({linkTo(odd)}))).find("](") == std::string::npos);
+    const json oddPara = json::array({AdfPara(json::array({linkTo(odd)}))});
+    CHECK(SavedAdf(oddPara) == oddPara);
     json card;
     card["type"] = "inlineCard";
     card["attrs"]["url"] = odd;
@@ -971,9 +975,17 @@ TEST_CASE("AdfToMarkdown: linked inline code keeps its link") {
     CHECK(saved[0]["content"][1]["text"] == "f()");
     CHECK(saved[0]["content"][1]["marks"].size() == 2);
 
-    // An address that Markdown would not read as this link: the code stays code, and the lost link is reported.
-    for (const char* href :
-         {"http://h/My Page", "http://h/(a", "http://h/) [x](http://evil/", "mention:abc123", "javascript:x"}) {
+    // An odd address stays whole.
+    for (const char* href : {"http://h/My Page", "http://h/(a", "http://h/) [x](http://evil/"}) {
+        CAPTURE(href);
+        node["marks"][0]["attrs"]["href"] = href;
+        const json odd = SavedAdf(json::array({AdfPara(json::array({node}))}));
+        REQUIRE(odd[0]["content"].size() == 1);
+        CHECK(odd[0]["content"][0]["text"] == "f()");
+        CHECK(FindFirst(odd, "text")->dump().find(json(href).dump()) != std::string::npos);
+    }
+    // One that is no web address: the code stays code, and the lost link is reported.
+    for (const char* href : {"mention:abc123", "javascript:x"}) {
         CAPTURE(href);
         node["marks"][0]["attrs"]["href"] = href;
         std::vector<std::string> lost;
@@ -1026,4 +1038,504 @@ TEST_CASE("AdfToMarkdown reports the formatting it leaves out, apart from droppe
         many["marks"].push_back(json{{"type", "m" + std::to_string(i)}});
     }
     CHECK(lost(AdfDoc(json::array({AdfPara(json::array({many}))}))).size() == 32);
+}
+
+TEST_CASE("AdfToMarkdown: a link with an odd address stays that link, in text and in a table cell") {
+    const auto linked = [](const std::string& text, const std::string& href) {
+        return AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", href}}}});
+    };
+    for (const char* href :
+         {"http://h/My Page", "http://h/(a", "http://h/a)b", "http://h/) [x](http://evil/", "http://h/<b>",
+          "http://h/a|b", "http://h/a\\b", "http://h/a\\", "http://h/[a", "http://h/a]", "http://h/a&copy;b",
+          "http://h/<br>", "attachment:my file (1).txt", "http://h/a_b*c*~~d~~", "http://h/_a_/b", "http://h/~a~/b",
+          "http://h/a__b__c", "http://h/a*b", "http://h/ (x) \"title\""}) {
+        CAPTURE(href);
+        for (const char* text : {"see", ""}) { // "": the address is its own text
+            const std::string shown = *text != '\0' ? text : href;
+            if (shown.compare(0, 11, "attachment:") == 0)
+                continue; // only a web address links itself
+            CAPTURE(shown);
+            const json content = json::array({AdfText("a! "), linked(shown, href), AdfText(" b")});
+            const json saved = SavedAdf(json::array({AdfPara(content)}));
+            REQUIRE(saved.size() == 1);
+            CHECK(saved[0]["content"] == content);
+            if (shown != href || std::string(href).find('&') == std::string::npos)
+                CHECK(SavedCell(json::array({AdfPara(content)})) == json::array({AdfPara(content)}));
+        }
+    }
+    // One that Markdown links by itself stays bare; the others are written in full, or the save would lose the link.
+    for (const char* href : {"https://ex.com", "https://ex.com/", "http://a-b.ex.com/w/A_b/c.d-e/",
+                             "https://ex.com/a?b=c&d=e+f#g_h", "https://ex.com#top"}) {
+        CAPTURE(href);
+        const json content = json::array({AdfText("a "), linked(href, href), AdfText(" b")});
+        CHECK(Adf2Md(AdfDoc(json::array({AdfPara(content)}))) == "a " + std::string(href) + " b");
+        CHECK(SavedAdf(json::array({AdfPara(content)}))[0]["content"] == content);
+    }
+    for (const char* href : {"http://host/a", "http://ex.com:8080/a", "https://ex.com/a%20b", "https://ex.com//a",
+                             "https://ex.com/a//", "https://ex.com/a?", "https://ex.com/a?/b", "https://ex.com/a.",
+                             "https://u@ex.com/a", "https://ex.com/a?b=", "https://ex.com/w/A_(b)",
+                             "https://ex.com/\xC3\xA9", "https://ex.com?a#", "https://ex.com/a,b"}) {
+        CAPTURE(href);
+        const json content = json::array({AdfText("a "), linked(href, href), AdfText(" b")});
+        CHECK(SavedAdf(json::array({AdfPara(content)}))[0]["content"] == content);
+    }
+    const json touching = json::array({AdfText("see:"), linked("https://ex.com/a", "https://ex.com/a")});
+    CHECK(SavedAdf(json::array({AdfPara(touching)}))[0]["content"] == touching);
+    // Line breaks are no part of an address, and a backtick could end code outside the link.
+    CHECK(Adf2Md(AdfDoc(json::array({AdfPara(json::array({linked("x", "http://h/\n`a`\x01")}))}))) ==
+          "[x](http://h/%60a%60%01)");
+}
+
+TEST_CASE("AdfToMarkdown: a link to a mention address keeps its text and is reported") {
+    for (const char* href : {"mention:abc123", "men\ntion:abc123", "mention:a b"}) {
+        CAPTURE(href);
+        const json node = AdfMarkedText("@Ann", json{{"type", "link"}, {"attrs", {{"href", href}}}});
+        std::vector<std::string> lost;
+        CHECK(MarkdownConvert::AdfToMarkdown(AdfDoc(json::array({AdfPara(json::array({node}))})), nullptr, true,
+                                             &lost) == "@Ann");
+        CHECK(lost == std::vector<std::string>{"link"});
+    }
+}
+
+TEST_CASE("AdfToMarkdown: backticks in the cells of one row do not join the cells") {
+    const json code = {{"type", "code"}};
+    const json contents = json::array({
+        json::array({AdfText("a ` b")}),
+        json::array({AdfText("``")}),
+        json::array({AdfText("`` c `")}),
+        json::array({AdfText("x "), AdfMarkedText("a`b", code)}),
+        json::array({AdfMarkedText("`", code)}),
+        json::array({AdfMarkedText("``a", code)}),
+        json::array({AdfText("`"), AdfMarkedText("m", json{{"type", "strong"}}), AdfText("`")}),
+    });
+    json row = json::array();
+    for (const json& content : contents) {
+        row.push_back(AdfCell("tableHeader", json::array({AdfPara(content)})));
+    }
+    const json table = AdfTable(json::array({AdfRow(row)}));
+    json blocks = json::array({table});
+    for (int save = 0; save < 3; ++save) {
+        blocks = SavedAdf(blocks);
+        REQUIRE(blocks.size() == 1);
+        const json& cells = blocks[0]["content"][0]["content"];
+        REQUIRE(cells.size() == contents.size());
+        for (std::size_t i = 0; i < contents.size(); ++i) {
+            CAPTURE(i);
+            CHECK(cells[i]["content"][0]["content"] == contents[i]);
+        }
+    }
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: odd link addresses and backticks come back as they were") {
+    const auto toMd = [](const std::string& html, std::vector<std::string>* lost = nullptr) {
+        bool fellBack = false;
+        const std::string md = MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack, lost);
+        CHECK_FALSE(fellBack);
+        return md;
+    };
+    for (const char* html : {
+             "<p>a <a href=\"http://h/My Page\">x</a> b</p>",
+             "<p>a!<a href=\"http://h/) [x](http://evil/\">x</a></p>",
+             "<p><a href=\"http://h/(a\">x</a></p>",
+             "<p><code>a`b</code> <code>`</code></p>",
+             "<table><thead><tr><th>a ` b</th><th><code>c`d</code></th><th>`</th></tr></thead></table>",
+         }) {
+        CAPTURE(html);
+        const std::string md = toMd(html);
+        CAPTURE(md);
+        const std::string saved = MarkdownConvert::MarkdownToHtml(md);
+        std::string flat;
+        std::copy_if(saved.begin(), saved.end(), std::back_inserter(flat), [](char ch) { return ch != '\n'; });
+        CHECK(flat == html);
+    }
+    std::vector<std::string> lost;
+    CHECK(toMd("<p><a href=\"mention:abc123\">Ann</a></p>", &lost).find("Ann") == 0);
+    CHECK(lost == std::vector<std::string>{"link"});
+    CHECK(toMd("<p>a<code></code>b</p>").find("ab") == 0);
+    CHECK(toMd("<p>a</a>b</p>").find("ab") == 0);
+}
+
+TEST_CASE("AdfToMarkdown: text from the tracker does not come back as a mention or another link") {
+    const auto linked = [](const std::string& text) {
+        return AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}});
+    };
+    json emoji;
+    emoji["type"] = "emoji";
+    emoji["attrs"]["shortName"] = "[@x](mention:abc)";
+    json card;
+    card["type"] = "inlineCard";
+    card["attrs"]["url"] = "x [@y](mention:q)";
+    const std::string allFences = [] {
+        std::string s;
+        for (std::size_t i = 1; i <= 32; ++i)
+            s += std::string(i, '`') + ' ';
+        return s;
+    }();
+    const json code = {{"type", "code"}};
+    for (const json& node : {
+             AdfText("[@Boss](mention:abc)"),
+             AdfText("[@Boss]( <mention\\:abc>)"),
+             AdfText("[@B] [@B]: mention:abc"),
+             linked("a](mention:abc) [b"),
+             linked("a](https://evil/) [b"),
+             linked("[x](https://evil/)"),
+             linked("[ABC-1] title"),
+             AdfMarkedText(std::string(32, '`') + " [@x](mention:abc) ", code),
+             AdfMarkedText(allFences + "[@x](mention:abc)", code),
+             AdfMarkedText("a\n\n[@x](mention:abc)", code),
+             emoji,
+             card,
+         }) {
+        CAPTURE(node.dump());
+        const std::vector<json> savedBoth = {SavedAdf(json::array({AdfPara(json::array({node}))})),
+                                             SavedCell(json::array({AdfPara(json::array({node}))}))};
+        for (const json& saved : savedBoth) {
+            CAPTURE(saved.dump());
+            CHECK(CountByType(saved, "mention") == 0);
+            CHECK(saved.dump().find("\"href\":\"https://evil") == std::string::npos);
+            const bool cell = &saved != &savedBoth[0]; // code that holds a token is changed there
+            if (node["type"] == "text" && !(cell && node.dump().find("\"code\"") != std::string::npos) &&
+                node["text"].get<std::string>().find('\n') == std::string::npos &&
+                node["text"].get<std::string>().compare(0, 3, "` `") != 0 &&
+                node["text"].get<std::string>().find("\\:") == std::string::npos) {
+                REQUIRE(saved[0]["content"].size() == 1);
+                CHECK(saved[0]["content"][0]["text"] == node["text"]);
+            }
+        }
+    }
+    CHECK(Adf2Md(AdfDoc(json::array({AdfPara(json::array({linked("[ABC-1] title")}))}))) ==
+          "[[ABC-1] title](https://ok.example/)");
+}
+
+TEST_CASE("AdfToMarkdown: a bare address does not take in what follows it") {
+    const std::string url = "https://bank.com";
+    const json link = AdfMarkedText(url, json{{"type", "link"}, {"attrs", {{"href", url}}}});
+    const json strong = {{"type", "strong"}};
+    for (const json& content : {
+             json::array({link, AdfText(".evil.com/x")}),
+             json::array({link, AdfText("/x")}),
+             json::array({link, AdfText(".")}),
+             json::array({AdfMarkedText("a", strong), link, AdfMarkedText("b", strong)}),
+             json::array({AdfText("("), link, AdfText(") b")}),
+         }) {
+        CAPTURE(content.dump());
+        CHECK(SavedAdf(json::array({AdfPara(content)}))[0]["content"] == content);
+    }
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: a link right after an exclamation mark stays a link") {
+    for (const char* html : {"wow!<p><a href='https://a.b/'>x</a></p>", "wow!<code></code><a href='https://a.b/'>x</a>",
+                             "<ul><li>wow!<span></span><a href='https://a.b/'>x</a></li></ul>"}) {
+        CAPTURE(html);
+        bool fellBack = false;
+        const std::string saved =
+            MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+        CHECK(saved.find("<img") == std::string::npos);
+        CHECK(saved.find("<a href=\"https://a.b/\">x</a>") != std::string::npos);
+    }
+    bool fellBack = false;
+    const std::string saved = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<a href='https://o/'>a](https://evil) [b</a>", &fellBack));
+    CHECK(saved.find("href=\"https://evil") == std::string::npos);
+}
+
+TEST_CASE("AdfToMarkdown: marks and backslashes next to a link, code or emphasis come back as they were") {
+    const json strong = {{"type", "strong"}};
+    const std::string url = "https://ex.com/a";
+    const json link = AdfMarkedText(url, json{{"type", "link"}, {"attrs", {{"href", url}}}});
+    json boldLink = link;
+    boldLink["marks"].insert(boldLink["marks"].begin(), strong);
+    const json code = AdfMarkedText("x", json{{"type", "code"}});
+    const json contents = json::array({
+        json::array({AdfText("\xE3\x81\xAF"), boldLink, AdfText("\xE3\x82\x92 b")}),
+        json::array({AdfText("C:\\dir\\"), link}),
+        json::array({AdfText("C:\\dir\\"), code}),
+        json::array({AdfText("C:\\dir\\"), AdfMarkedText("b\\", strong)}),
+        json::array({AdfText("wow\\!"), link}),
+    });
+    json row = json::array();
+    for (std::size_t i = 0; i < contents.size(); ++i) {
+        CAPTURE(i);
+        json blocks = json::array({AdfPara(contents[i])});
+        for (int save = 0; save < 3; ++save) {
+            blocks = SavedAdf(blocks);
+            CHECK(blocks == json::array({AdfPara(contents[i])}));
+        }
+        if (i != 0) // emphasis does not open between a letter and a bracket
+            row.push_back(AdfCell("tableHeader", json::array({AdfPara(contents[i])})));
+    }
+    const json saved = SavedAdf(json::array({AdfTable(json::array({AdfRow(row)}))}));
+    const json& cells = saved[0]["content"][0]["content"];
+    REQUIRE(cells.size() == row.size());
+    for (std::size_t i = 0; i < row.size(); ++i) {
+        CAPTURE(i);
+        CHECK(cells[i]["content"] == row[i]["content"]);
+    }
+}
+
+TEST_CASE("Markdown converters: an image keeps an odd address and description") {
+    json media;
+    media["type"] = "media";
+    media["attrs"] = {{"url", "http://h/a b("}, {"alt", "x`y"}};
+    const std::string md = Adf2Md(AdfDoc(json::array({AdfPara(json::array({media}))})));
+    CHECK(md == "![x\\`y](<http://h/a b(>)");
+    bool fellBack = false;
+    for (const char* html :
+         {"<p><img src=\"http://h/a b(\" alt=\"x`y\"/></p>",
+          "<table><thead><tr><th><img src=\"http://h/)\" alt=\"x`y\"/></th><th>`</th></tr></thead></table>",
+          "<table><thead><tr><th>C:\\dir\\<code>x</code></th><th><code>b</code></th></tr></thead></table>",
+          "<p>x\\!<a href=\"http://h/\">y</a></p>", "<p>a\\<strong>b\\</strong></p>"}) {
+        CAPTURE(html);
+        std::string saved = MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+        saved.erase(std::remove(saved.begin(), saved.end(), '\n'), saved.end());
+        CHECK(saved == html);
+    }
+}
+
+TEST_CASE("AdfToMarkdown: an emoji name with a backtick does not join two cells") {
+    json emoji;
+    emoji["type"] = "emoji";
+    emoji["attrs"]["shortName"] = ":a`b:";
+    const json cell = AdfCell("tableHeader", json::array({AdfPara(json::array({emoji}))}));
+    const json saved = SavedAdf(json::array({AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}));
+    REQUIRE(saved[0]["content"][0]["content"].size() == 2);
+    CHECK(saved[0]["content"][0]["content"][1]["content"][0]["content"][0]["text"] == ":a`b:");
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: code left open around other elements does not disturb what follows") {
+    for (const char* html : {"<code><table><tr><td>a`b</td></tr></table>c`d</code>", "<code>ab<p>c</p>`</code>",
+                             "<table><tr><td><code>a</td><td>b`</code></td></tr></table>", "<code><td></li>`</code>"}) {
+        CAPTURE(html);
+        bool fellBack = false;
+        const std::string md = MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack);
+        for (const char letter : {'a', 'b', 'c', 'd'}) {
+            if (std::strchr(html, letter) != nullptr &&
+                std::string(html).find(std::string(">") + letter) != std::string::npos)
+                CHECK(md.find(letter) != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("AdfToMarkdown: no order of text, code, emoji and cards comes back as a mention") {
+    json emoji;
+    emoji["type"] = "emoji";
+    const auto named = [&emoji](const char* name) {
+        json node = emoji;
+        node["attrs"]["shortName"] = name;
+        return node;
+    };
+    json card;
+    card["type"] = "inlineCard";
+    card["attrs"]["url"] = "(mention:abc)";
+    const json code = {{"type", "code"}};
+    const json strong = {{"type", "strong"}};
+    const std::vector<json> pieces = {
+        AdfText("[@x](men"),
+        AdfText("tion:abc)"),
+        AdfText("[@x]"),
+        AdfText("[@x]("),
+        AdfText("(mention:abc)"),
+        AdfText("mention:abc)"),
+        AdfText("[@x](\x0b mention\\:abc)"),
+        AdfText("> [@x](\n> mention:abc)"),
+        AdfText("[x]:"),
+        AdfText("\n\n[x]"),
+        AdfText("it`s"),
+        AdfText("[@x https://](mention:abc)"),
+        AdfText("https://"),
+        AdfText("<ab:"),
+        AdfMarkedText("> [@x](mention:abc)", code),
+        AdfMarkedText("[@x](mention:abc) ` z", code),
+        AdfText("\\"),
+        json{{"type", "hardBreak"}},
+        card,
+        AdfMarkedText("", code),
+        AdfMarkedText("a`b", code),
+        AdfMarkedText("[@x](mention:abc)", code),
+        AdfMarkedText("[@x]", strong),
+        named("\\"),
+        named("mention:abc)"),
+        named("`"),
+        AdfMarkedText("[@x](mention:abc)", json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}}),
+    };
+    std::size_t forged = 0;
+    const auto check = [&forged](const json& content) {
+        const json para = AdfPara(content);
+        const json cell = AdfCell("tableHeader", json::array({para, para}));
+        const json quote = AdfBlock("blockquote", json::array({para}));
+        for (const json& block : {para, quote, AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}) {
+            const json saved = SavedAdf(json::array({block}));
+            if (CountByType(saved, "mention") != 0) {
+                ++forged;
+                MESSAGE(content.dump());
+            }
+        }
+    };
+    for (const json& a : pieces) {
+        for (const json& b : pieces) {
+            check(json::array({a, b}));
+            for (const json& c : pieces)
+                check(json::array({a, b, c}));
+        }
+    }
+    CHECK(forged == 0);
+
+    // Code and prose that only name the word stay as they are, and so does a real mention.
+    json mention;
+    mention["type"] = "mention";
+    mention["attrs"] = {{"id", "abc"}, {"text", "@Ann"}};
+    const json content = json::array({AdfMarkedText("[@x](mention:abc)", code), AdfText(" I mention: this "), mention});
+    const std::string md =
+        MarkdownConvert::AdfToMarkdown(AdfDoc(json::array({AdfPara(content)})), nullptr, true, nullptr);
+    CHECK(md == "`[@x](mention:abc)` I mention: this [@Ann](mention:abc)");
+    const json saved = MarkdownConvert::MarkdownToAdf(md);
+    CHECK(CountByType(saved, "mention") == 1);
+}
+
+TEST_CASE("AdfToMarkdown: a bare address in a task item does not take in what follows it") {
+    const std::string url = "https://bank.com";
+    const json link = AdfMarkedText(url, json{{"type", "link"}, {"attrs", {{"href", url}}}});
+    const json item = Item(json::array({AdfPara(json::array({AdfText("[ ] "), link, AdfText(".evil.com/x")}))}));
+    const json saved = SavedAdf(json::array({AdfBlock("bulletList", json::array({item}))}));
+    CHECK(saved.dump().find("\"href\":\"https://bank.com\"") != std::string::npos);
+    CHECK(saved.dump().find("\"href\":\"https://bank.com.evil") == std::string::npos);
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: empty code in a link does not let its text make another link") {
+    bool fellBack = false;
+    const std::string saved = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<a href='https://o/'>[x]<code></code>(https://evil) y</a>", &fellBack));
+    CHECK(saved.find("href=\"https://evil") == std::string::npos);
+}
+
+TEST_CASE("Markdown converters: a line that looks like a link definition stays in the text") {
+    for (const char* text :
+         {"[note]: something", "[note]: https://ex.com/", "[@B]: mention:abc", "[a\\b]: c", "[ABC-1] title: x"}) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text), TextPara("hi [note] [@B]")});
+        const json saved = SavedAdf(blocks);
+        if (std::string(text).find("http") == std::string::npos) // an address becomes a link
+            CHECK(saved == blocks);
+        else
+            CHECK(saved[0].dump().find("[note]: ") != std::string::npos);
+        const std::string html = "<p>" + std::string(text) + "</p>";
+        bool fellBack = false;
+        std::string back = MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+        back.erase(std::remove(back.begin(), back.end(), '\n'), back.end());
+        if (std::string(text).find("http") == std::string::npos)
+            CHECK(back == html);
+        else
+            CHECK(back.find("[note]: ") != std::string::npos);
+    }
+    // Two lines of one paragraph, in one text and with a hard break between them.
+    const json inOne = SavedAdf(json::array({TextPara("[@B]: mention:abc\nhi [@B] there")}));
+    CHECK(CountByType(inOne, "mention") == 0);
+    CHECK(inOne.dump().find("[@B]: mention:abc") != std::string::npos);
+    const json broken =
+        json::array({AdfPara(json::array({AdfText("x"), json{{"type", "hardBreak"}}, AdfText("[@B]: mention:abc"),
+                                          json{{"type", "hardBreak"}}, AdfText("y")}))});
+    CHECK(SavedAdf(broken) == broken);
+    CHECK(Adf2Md(AdfDoc(json::array({TextPara("[ABC-1] title: x")}))) == "[ABC-1] title: x");
+}
+
+TEST_CASE("Markdown converters: a name that ends in ! and code with line breaks") {
+    json emoji;
+    emoji["type"] = "emoji";
+    emoji["attrs"]["shortName"] = "hi!";
+    const json link = AdfMarkedText("x", json{{"type", "link"}, {"attrs", {{"href", "https://ex.com/"}}}});
+    const json saved = SavedAdf(json::array({AdfPara(json::array({emoji, link}))}));
+    REQUIRE(saved[0]["content"].size() == 2);
+    CHECK(saved[0]["content"][0]["text"] == "hi!");
+    CHECK(saved[0]["content"][1] == link);
+    bool fellBack = false;
+    const std::string html = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<p>a <code>b\n\nc</code></p>", &fellBack));
+    CHECK(html.find("<code>b  c</code>") != std::string::npos);
+}
+
+TEST_CASE("MarkdownToAdf: text around an image is not part of its link") {
+    const json saved = MarkdownConvert::MarkdownToAdf("See ![shot](https://i.ex.com/a.png) for the steps.");
+    const json& content = saved["content"][0]["content"];
+    REQUIRE(content.size() == 3);
+    CHECK(content[1]["text"] == "shot");
+    CHECK(content[2] == AdfText(" for the steps."));
+}
+
+TEST_CASE("AdfToMarkdown: a link to an address that only starts like a mention stays") {
+    for (const char* href : {"mentions/page", " mention:abc", "mention"}) {
+        CAPTURE(href);
+        const json content = json::array(
+            {AdfText("a "), AdfMarkedText("x", json{{"type", "link"}, {"attrs", {{"href", href}}}}), AdfText(" b")});
+        CHECK(SavedAdf(json::array({AdfPara(content)}))[0]["content"] == content);
+    }
+}
+
+TEST_CASE("AdfToMarkdown: a web prefix before a bracket in link text does not end the link") {
+    const json link = AdfMarkedText("a https://](https://evil.com) [b",
+                                    json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}});
+    const std::string md = Adf2Md(AdfDoc(json::array({AdfPara(json::array({link}))})));
+    CAPTURE(md);
+    CHECK(MarkdownConvert::MarkdownToAdf(md).dump().find("\"href\":\"https://evil") == std::string::npos);
+    bool fellBack = false;
+    const std::string saved = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<a href='https://o/'>a https://](https://evil.com) [b</a>", &fellBack));
+    CHECK(saved.find("href=\"https://evil") == std::string::npos);
+}
+
+TEST_CASE("Markdown converters: a definition in a list item, a quote or with a long label stays in the text") {
+    const auto save = [](const std::string& html) {
+        bool fellBack = false;
+        return MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+    };
+    CHECK(save("<ul><li>[note]: something</li></ul>").find("[note]: something") != std::string::npos);
+    CHECK(save("<ol><li>[note]: something</li></ol>").find("[note]: something") != std::string::npos);
+    CHECK(save("<blockquote>[note]: something</blockquote>").find("[note]: something") != std::string::npos);
+    CHECK(save("<p>a</p><p>[note]: something</p>").find("[note]: something") != std::string::npos);
+    std::string label;
+    for (int i = 0; i < 900; ++i)
+        label += "\xC3\xA9";
+    const json blocks = json::array({TextPara("[" + label + "]: c")});
+    CHECK(SavedAdf(blocks) == blocks);
+}
+
+TEST_CASE("Markdown converters: a backslash at the end of a name, and brackets that are a link's whole text") {
+    json emoji;
+    emoji["type"] = "emoji";
+    emoji["attrs"]["shortName"] = "a\\";
+    const json bold = AdfMarkedText("b", json{{"type", "strong"}});
+    const json saved = SavedAdf(json::array({AdfPara(json::array({emoji, bold}))}));
+    REQUIRE(saved[0]["content"].size() == 2);
+    CHECK(saved[0]["content"][0]["text"] == "a\\");
+    CHECK(saved[0]["content"][1] == bold);
+    bool fellBack = false;
+    CHECK(MarkdownConvert::HtmlSubsetToMarkdown("<p><a href='https://o/'>[ABC-1]</a></p>", &fellBack)
+              .find("[[ABC-1]](https://o/)") == 0);
+}
+
+TEST_CASE("AdfToMarkdown: a long line with much code and one token in code does not take quadratic time") {
+    json content = json::array();
+    for (int i = 0; i < 60000; ++i) {
+        content.push_back(AdfMarkedText("a", json{{"type", "code"}}));
+        content.push_back(AdfText(" x "));
+    }
+    content.push_back(AdfMarkedText("[@x](mention:abc)", json{{"type", "code"}}));
+    const auto start = std::chrono::steady_clock::now();
+    const std::string md = Adf2Md(AdfDoc(json::array({AdfPara(content)})));
+    const auto took = std::chrono::steady_clock::now() - start;
+    CHECK(md.find("`[@x](mention:abc)`") != std::string::npos);
+    CHECK(took < std::chrono::seconds(20)); // about 0.1 s; a scan back per code span takes minutes in this build
+}
+
+TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and converting them ends") {
+    for (std::size_t count = 0; count < 9; ++count) {
+        const std::string text = "a" + std::string(count, '\\') + "://[b] c://]";
+        CAPTURE(text);
+        const json content =
+            json::array({AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}})});
+        CHECK(SavedAdf(json::array({AdfPara(content)}))[0]["content"] == content);
+        bool fellBack = false;
+        const std::string saved = MarkdownConvert::MarkdownToHtml(
+            MarkdownConvert::HtmlSubsetToMarkdown("<a href=\"https://ok/\">" + text + "</a>", &fellBack));
+        CHECK(saved.find("<a href=\"https://ok/\">" + text + "</a>") != std::string::npos);
+    }
 }

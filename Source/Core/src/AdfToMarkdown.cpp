@@ -15,8 +15,10 @@ extern "C" {
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <sstream>
 #include <unordered_map>
@@ -191,14 +193,217 @@ void CollectInlineMarks(const json& node, std::vector<const char*>& openWrap, st
 }
 
 bool IsWholeWebAddress(const std::string& url) {
-    int open = 0; // Markdown takes an address with balanced parentheses
-    for (const char ch : url) {
-        open += ch == '(' ? 1 : (ch == ')' ? -1 : 0);
-        if (open < 0 || open > 8)
-            return false;
+    // md4c links a bare address only while each separator stands alone between letters or digits: a host with a dot,
+    // then a path, a query and a fragment. Anything else (a port, a percent escape, `__`) ends the link or prevents it.
+    if (!IsWebAddress(url))
+        return false;
+    const auto isAlnum = [&url](std::size_t i) {
+        return i < url.size() && ((url[i] >= '0' && url[i] <= '9') || (url[i] >= 'a' && url[i] <= 'z') ||
+                                  (url[i] >= 'A' && url[i] <= 'Z'));
+    };
+    const auto skipPart = [&](std::size_t i, const char* separators) {
+        while (isAlnum(i) || (i < url.size() && std::strchr(separators, url[i]) != nullptr && url[i] != '\0' &&
+                              isAlnum(i - 1) && isAlnum(i + 1)))
+            ++i;
+        return i;
+    };
+    const std::size_t host = url.find("//") + 2;
+    std::size_t end = skipPart(host, ".-_");
+    if (!isAlnum(host) || url.find('.', host) >= end)
+        return false;
+    if (end < url.size() && url[end] == '/') {
+        end = skipPart(end + 1, "/.-_");
+        if (end < url.size() && url[end] == '/' && url[end - 1] != '/')
+            ++end;
     }
-    return open == 0 && (url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0) &&
-           url.find_first_of(" \t\r\n[]<>\\|") == std::string::npos;
+    if (end < url.size() && url[end] == '?' && isAlnum(end + 1))
+        end = skipPart(end + 1, "&.-+_=");
+    if (end < url.size() && url[end] == '#' && isAlnum(end + 1))
+        end = skipPart(end + 1, ".-+_");
+    return end == url.size();
+}
+
+bool IsWebAddress(const std::string& url) {
+    return url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0;
+}
+
+std::string MdDestination(const std::string& url) {
+    static const char* const kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(url.size() + 2);
+    int open = 0;
+    bool bare = true; // Markdown takes a bare address with balanced parentheses and no blanks
+    for (const char ch : url) {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (ch == '\t' || ch == '\r' || ch == '\n')
+            continue;
+        if (byte < 0x20 || byte == 0x7F || ch == '`') { // a backtick could end or start code outside the link
+            out += '%';
+            out += kHex[byte >> 4];
+            out += kHex[byte & 0x0F];
+            continue;
+        }
+        if (ch == '<' || ch == '>' || ch == '\\' || ch == '[' || ch == ']')
+            out += '\\';
+        out += ch;
+        open += ch == '(' ? 1 : (ch == ')' ? -1 : 0);
+        bare = bare && ch != ' ' && ch != '<' && ch != '>' && open >= 0 && open <= 8;
+    }
+    return bare && open == 0 ? out : '<' + out + '>';
+}
+
+std::string MdLinkDestination(const std::string& href) {
+    std::string destination = MdDestination(href);
+    if (smatchet::ui::mention::HasMentionScheme(destination) || destination.compare(0, 9, "<mention:") == 0)
+        destination.clear();
+    return destination;
+}
+
+// Plain text with a backslash before each of its characters that is in `special`.
+std::string EscapedChars(const std::string& text, const char* special) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (const char ch : text) {
+        if (ch != '\0' && std::strchr(special, ch) != nullptr)
+            out.append(MarkdownTableCell::BackslashesBefore(out, out.size()) + 1, '\\');
+        out += ch;
+    }
+    return out;
+}
+
+// Plain text for between the brackets of a link. Its own brackets are escaped when they could end that link early or
+// make another one in it; one simple pair (`[ABC-1] title`) is left as it is, unless it is at the end and more of the
+// link's text follows, which could start with a `(`.
+std::string LinkText(const std::string& text, bool moreFollows = false) {
+    int open = 0;
+    bool simple = text.find("](") == std::string::npos && text.find("][") == std::string::npos &&
+                  text.find_first_of("\\`") == std::string::npos &&
+                  !(moreFollows && !text.empty() && text.back() == ']');
+    for (std::size_t i = text.find_first_of("[]"); simple && i != std::string::npos;
+         i = text.find_first_of("[]", i + 1)) {
+        open += text[i] == '[' ? 1 : -1;
+        simple = open == 0 || open == 1;
+    }
+    if (simple && open == 0)
+        return text;
+    const std::string escaped = EscapedChars(text, "[]");
+    // md4c does not look at the character right after `://`, so a backslash there would escape nothing.
+    std::string out;
+    std::size_t copied = 0;
+    for (std::size_t at = escaped.find("://\\"); at != std::string::npos; at = escaped.find("://\\", at + 4)) {
+        out.append(escaped, copied, at - copied);
+        out.append(MarkdownTableCell::BackslashesBefore(escaped, at) + 1, '\\');
+        copied = at;
+    }
+    return out.append(escaped, copied, std::string::npos);
+}
+
+// The Markdown of inline code. The fence is the shortest run of backticks that the code does not have, and blanks keep
+// a backtick at an end apart from it. A line break is a blank there anyway, and a blank line would end the paragraph.
+// Code that has every length md4c takes for a fence is written as text.
+std::string CodeSpanMarkdown(std::string code) {
+    if (code.empty())
+        return code;
+    std::replace_if(code.begin(), code.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+    if (code.find('`') == std::string::npos)
+        return '`' + code + '`';
+    std::array<bool, 33> used{};
+    std::size_t run = 0;
+    for (std::size_t i = 0; i <= code.size(); ++i) {
+        if (i < code.size() && code[i] == '`') {
+            ++run;
+            continue;
+        }
+        if (run < used.size())
+            used[run] = true; // [0] is no fence length
+        run = 0;
+    }
+    used[0] = true;
+    const std::size_t length =
+        static_cast<std::size_t>(std::distance(used.begin(), std::find(used.begin(), used.end(), false)));
+    if (length == used.size())
+        return EscapedChars(code, "`[]");
+    const std::string fence(length, '`');
+    const char* const pad = code.front() == '`' || code.back() == '`' ? " " : "";
+    return fence + pad + code + pad + fence;
+}
+
+// `md`, text that is already escaped as Markdown, for a table cell: nothing in it is read as a break, and no backtick
+// in it pairs with one of another cell.
+std::string EscapedForCell(const std::string& md) {
+    std::string backticks;
+    backticks.reserve(md.size() + 8);
+    MarkdownTableCell::AppendEscapingLoneBackticks(backticks, md);
+    std::string escaped;
+    escaped.reserve(backticks.size() + 8);
+    MarkdownTableCell::AppendEscapingBreaks(escaped, backticks);
+    return escaped;
+}
+
+// A web address as the text of its own link.
+std::string AddressText(const std::string& url) {
+    std::string text;
+    text.reserve(url.size() + 4);
+    for (std::size_t i = 0; i < url.size(); ++i) {
+        const char ch = url[i];
+        if ((ch != '\0' && std::strchr("<>\\[]`*_~", ch) != nullptr) ||
+            (ch == '&' && MdEntityReferenceLength(url, i) != 0))
+            text += '\\';
+        text += ch == '\r' || ch == '\n' ? ' ' : ch;
+    }
+    return text;
+}
+
+// Doubles the backslashes at the end of `text`, so that none of them escapes the markup written next.
+void KeepTrailingBackslashes(std::string& text) {
+    text.append(MarkdownTableCell::BackslashesBefore(text, text.size()), '\\');
+}
+
+// Makes a `!` at the end of `text` stay text when a `[` follows, which would start an image.
+void EscapeBangAtEnd(std::string& text) {
+    if (!text.empty() && text.back() == '!')
+        text.insert(text.size() - 1, MarkdownTableCell::BackslashesBefore(text, text.size() - 1) + 1, '\\');
+}
+
+// What can stand before the text of a line: blanks, quote and list markers.
+const char* const kLineStartChars = " \t\r\n\v\f>-*+.)0123456789";
+
+// Whether text written after `md` starts a line. A line with a long start counts as begun.
+bool AtLineStart(const std::string& md) {
+    constexpr std::size_t kLongestStart = 64;
+    const std::size_t from = md.size() > kLongestStart ? md.size() - kLongestStart : 0;
+    const std::string end = md.substr(from);
+    const std::size_t lineEnd = end.rfind('\n');
+    if (from != 0 && lineEnd == std::string::npos)
+        return false;
+    return end.find_first_not_of(kLineStartChars, lineEnd == std::string::npos ? 0 : lineEnd) == std::string::npos;
+}
+
+// `md` with a backslash before each `[` that starts a line and would make it a link definition, `[label]: address`:
+// md4c takes such a line out of the text. `atLineStart`: whether `md` itself starts a line.
+std::string EscapedDefinitions(const std::string& md, bool atLineStart) {
+    constexpr std::size_t kLongestLabel = 4 * 999; // CommonMark: 999 characters, each up to four bytes
+    std::string out;
+    std::size_t copied = 0;
+    for (std::size_t line = atLineStart ? 0 : md.find('\n'); line != std::string::npos; line = md.find('\n', line)) {
+        line = md.find_first_not_of(kLineStartChars, line);
+        if (line == std::string::npos)
+            break;
+        if (md[line] != '[')
+            continue;
+        const std::size_t limit = (std::min)(md.size(), line + kLongestLabel + 2);
+        std::size_t end = line + 1;
+        while (end < limit && md[end] != ']' && md[end] != '[') // a label has no bracket that is not escaped
+            end += md[end] == '\\' ? 2 : 1;
+        if (end + 1 < md.size() && md[end] == ']' && md[end + 1] == ':') {
+            out.append(md, copied, line - copied);
+            out += '\\';
+            copied = line;
+        }
+    }
+    if (out.empty())
+        return md;
+    return out.append(md, copied, std::string::npos);
 }
 
 // Inline Markdown output for one run of ADF inline nodes. Plain text is held until the next markup (or
@@ -209,39 +414,51 @@ bool IsWholeWebAddress(const std::string& url) {
 // reads with that markup after it.
 class InlineMdOut {
   public:
-    explicit InlineMdOut(std::ostringstream& sink, bool inTableCell = false) : md(sink), tableCell(inTableCell) {}
+    explicit InlineMdOut(bool inTableCell = false) : tableCell(inTableCell) {}
     void Text(const std::string& plain) { pending += plain; }
+    /// `nodes[at]` is written next; a bare address may touch the nodes around it.
+    void SetNeighbors(const json& nodes, std::size_t at) {
+        previous = at > 0 ? &nodes[at - 1] : nullptr;
+        next = at + 1 < nodes.size() ? &nodes[at + 1] : nullptr;
+    }
     std::ostringstream& Markup() {
+        KeepTrailingBackslashes(pending);
         Flush();
         return md;
     }
-    void MarkupString(const std::string& markup) {
+    /// Writes a short name or an address that is read as text: brackets in it make no link, and a `!` at its end no
+    /// image.
+    void MarkupString(const std::string& raw) {
+        std::string markup = EscapedChars(raw, "[]");
+        EscapeBangAtEnd(markup);
+        KeepTrailingBackslashes(markup);
+        KeepTrailingBackslashes(pending);
         if (!pending.empty() && pending.find('&') != std::string::npos) {
             std::string escaped;
             AppendMdTextEscapingEntities(escaped, pending + markup, pending.size());
-            md << escaped;
+            md << (tableCell ? EscapedForCell(escaped) : escaped);
             pending.clear();
         }
-        Markup() << markup;
+        Flush();
+        md << (tableCell ? EscapedForCell(markup) : markup);
     }
     /// Before markup that starts with `[`: a held `!` right before it would turn the link into an image, so it is
     /// written escaped.
-    void EscapeTrailingBang() {
-        if (!pending.empty() && pending.back() == '!') {
-            pending.pop_back();
-            Flush();
-            md << "\\!";
-        }
-    }
+    void EscapeTrailingBang() { EscapeBangAtEnd(pending); }
     /// Whether a link that shows its own address must be written as `[url](url)`. In text the bare address links
     /// itself; in a table cell it can touch a break tag, and then md4c does not see where it starts or ends. Only for a
     /// web address that is whole between brackets: a bare `mention:` or `javascript:` address is plain text, and must
     /// not become a link here.
-    bool NeedsFullLink(const std::string& url) const { return tableCell && IsWholeWebAddress(url); }
+    /// The same goes for a web address that does not link itself whole, or that touches the text around it. With
+    /// `marked`, emphasis stands between that text and the address, and opens there only before a bare address.
+    bool NeedsFullLink(const std::string& url, bool marked = false) const {
+        return IsWebAddress(url) && (tableCell || !IsWholeWebAddress(url) ||
+                                     (!marked && (!EndsAddress(previous, true) || !EndsAddress(next, false))));
+    }
     void Address(const std::string& url) {
         if (NeedsFullLink(url)) {
             EscapeTrailingBang();
-            Markup() << '[' << url << "](" << url << ')';
+            Markup() << '[' << (IsWholeWebAddress(url) ? url : AddressText(url)) << "](" << MdDestination(url) << ')';
         } else {
             MarkupString(url);
         }
@@ -257,6 +474,54 @@ class InlineMdOut {
         MarkdownTableCell::AppendBreak(escaped, /*inParagraph=*/true);
         md << escaped;
     }
+    /// Writes a mention token, which must read back as that mention.
+    void MentionToken(const std::string& token) {
+        EscapeTrailingBang();
+        Record(token, false);
+    }
+    /// Ends a link whose `[` and text are written. `destination` is one of MdLinkDestination, so it is no mention.
+    void LinkEnd(const std::string& destination) { Record("](" + destination + ")", false); }
+    void Code(const std::string& code) {
+        if (!code.empty())
+            Record(CodeSpanMarkdown(code), true);
+    }
+    /// Ends the run and returns its Markdown. Nothing in it but a token of MentionToken reads back as a mention.
+    std::string Finish() {
+        Flush();
+        const std::string text = md.str();
+        std::string out;
+        std::size_t copied = 0;
+        std::size_t range = 0;
+        for (std::size_t at = text.find("mention"); at != std::string::npos; at = text.find("mention", at + 7)) {
+            while (range < written.size() && written[range].End <= at)
+                ++range;
+            const std::size_t bracket = BracketOfAddress(text, at);
+            const bool inside = range < written.size() && written[range].Begin <= at;
+            if ((inside && !written[range].Code) || bracket == std::string::npos)
+                continue;
+            // In a table a fence can also pair with one of another cell, which this run does not see.
+            if (inside && !tableCell && CodeStaysCode(text))
+                continue;
+            std::size_t colon = at + 7;
+            if (colon < text.size() && text[colon] == '\\')
+                ++colon;
+            if (colon >= text.size() || text[colon] != ':')
+                continue; // another word
+            // Escaped, the `]` ends no link text and names no reference. Should md4c not see that backslash, the
+            // address is still no mention: a `:` that is written this way is one in text only.
+            out.append(text, copied, bracket - copied);
+            if (MarkdownTableCell::BackslashesBefore(text, bracket) % 2 == 0)
+                out += '\\';
+            out.append(text, bracket, at + 7 - bracket);
+            out += "&#58;";
+            copied = colon + 1;
+        }
+        if (out.empty())
+            out = text;
+        else
+            out.append(text, copied, std::string::npos);
+        return tableCell || out.find("]:") == std::string::npos ? out : EscapedDefinitions(out, true);
+    }
     void Flush() {
         if (pending.empty())
             return;
@@ -268,18 +533,99 @@ class InlineMdOut {
     }
 
   private:
+    void Record(const std::string& markup, bool code) {
+        const std::size_t begin = static_cast<std::size_t>(Markup().tellp());
+        md << markup;
+        written.push_back({begin, begin + markup.size(), code});
+    }
+
+    // Where the `]` stands when an address at `at` would be the one of a link, `](`, or of a reference, `]:`; else
+    // npos. A `>` before it can be a quote.
+    static std::size_t BracketOfAddress(const std::string& text, std::size_t at) {
+        if (at == 0)
+            return std::string::npos;
+        const std::size_t before = text.find_last_not_of(" \t\r\n\v\f<>\\", at - 1);
+        const bool opens = before != std::string::npos && before > 0 && (text[before] == '(' || text[before] == ':') &&
+                           text[before - 1] == ']';
+        return opens ? before - 1 : std::string::npos;
+    }
+
+    // Whether `text` before `at` ends in `://`, with or without backslashes after it: md4c reads past the next
+    // character.
+    static bool AfterSchemeSlashes(const std::string& text, std::size_t at) {
+        const std::size_t before = at - MarkdownTableCell::BackslashesBefore(text, at);
+        return before >= 3 && text.compare(before - 3, 3, "://") == 0;
+    }
+
+    // Whether all inline code of the run is read as that code. A backtick outside it, code right after code, or a
+    // backslash before it can break a fence. Read once.
+    bool CodeStaysCode(const std::string& text) {
+        if (codeChecked)
+            return codeStays;
+        codeChecked = true;
+        codeStays = true;
+        bool openAngle = false; // after a `<` md4c can take a fence for a part of an address
+        std::size_t from = 0;
+        for (const Written& w : written) {
+            if (!w.Code)
+                continue;
+            for (std::size_t i = from; i < w.Begin; ++i) {
+                if (text[i] == '<' || text[i] == '>')
+                    openAngle = text[i] == '<';
+                codeStays = codeStays && text[i] != '`';
+            }
+            codeStays = codeStays && !openAngle && (from == 0 || from != w.Begin) &&
+                        MarkdownTableCell::BackslashesBefore(text, w.Begin) % 2 == 0 &&
+                        !AfterSchemeSlashes(text, w.Begin);
+            if (!codeStays)
+                return false;
+            from = w.End;
+        }
+        codeStays = text.find('`', from) == std::string::npos;
+        return codeStays;
+    }
+
+    // Whether an address next to `node` starts, or ends, there: only at the end of the line or at plain text that keeps
+    // apart from it.
+    static bool EndsAddress(const json* node, bool before) {
+        if (node == nullptr)
+            return true;
+        const std::string type = StringField(*node, "type");
+        if (type == "hardBreak")
+            return true;
+        const std::string text = StringField(*node, "text");
+        if (type != "text" || text.empty() || node->contains("marks"))
+            return false;
+        const char* const blanks = " \t\r\n";
+        const char touching = before ? text.back() : text.front();
+        if (touching != '\0' && std::strchr(blanks, touching) != nullptr)
+            return true;
+        if (before)
+            return touching != '\0' && std::strchr("({[", touching) != nullptr;
+        return text.size() > 1 && std::strchr(")}].!?,;", touching) != nullptr && touching != '\0' && text[1] != '\0' &&
+               std::strchr(blanks, text[1]) != nullptr;
+    }
+
     static std::string EscapedCellText(const std::string& text) {
         std::string entities;
         AppendMdTextEscapingEntities(entities, text);
-        std::string escaped;
-        escaped.reserve(entities.size() + 8);
-        MarkdownTableCell::AppendEscapingBreaks(escaped, entities);
-        return escaped;
+        return EscapedForCell(entities);
     }
 
-    std::ostringstream& md;
+    std::ostringstream md;
+    /// Where in `md` a mention token or inline code stands: [begin, end), in order.
+    struct Written {
+        std::size_t Begin;
+        std::size_t End;
+        bool Code;
+    };
+    std::vector<Written> written;
     bool tableCell; ///< one line of a pipe table: breaks are tags, and text that looks like one is escaped
     std::string pending;
+    const json* previous = nullptr;
+    const json* next = nullptr;
+    bool codeChecked = false;
+    bool codeStays = false;
 };
 
 void EmitInlineTextNode(const json& node, InlineMdOut& o) {
@@ -301,19 +647,23 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     if (isCode) {
         // Inline code wins: drop other emphasis on this run (ADF allows only a link next to it). md4c decodes no
         // entity inside code.
-        if (!IsWholeWebAddress(href)) {
-            o.Markup() << "`" << text << "`";
-        } else {
+        if (!IsWebAddress(href)) {
+            o.Code(text);
+        } else if (!text.empty()) {
             o.EscapeTrailingBang();
-            o.Markup() << "[`" << text << "`](" << href << ")";
+            o.Markup() << '[';
+            o.Code(text);
+            o.LinkEnd(MdDestination(href));
         }
         return;
     }
     // Autolink shortcut: when the visible text equals the link target, emit a bare URL
     // instead of [url](url). md4c's MD_FLAG_PERMISSIVEAUTOLINKS turns it back into a link
     // on save, so round-trip semantics are preserved with a cleaner editor surface.
-    const bool autolink = !href.empty() && text == href && !o.NeedsFullLink(href) && !HasMdEntityReference(text);
-    const bool bracketed = !href.empty() && !autolink;
+    const bool ownAddress = !href.empty() && text == href;
+    const bool autolink = ownAddress && !o.NeedsFullLink(href, !openWrap.empty()) && !HasMdEntityReference(text);
+    const std::string destination = autolink ? std::string() : MdLinkDestination(href);
+    const bool bracketed = !destination.empty();
     if (bracketed && openWrap.empty())
         o.EscapeTrailingBang();
     if (bracketed || !openWrap.empty()) {
@@ -323,11 +673,14 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
         if (bracketed)
             md << "[";
     }
-    o.Text(text);
+    if (bracketed && ownAddress && IsWebAddress(href))
+        o.Markup() << (IsWholeWebAddress(href) ? href : AddressText(href));
+    else
+        o.Text(bracketed ? LinkText(text) : text);
     if (bracketed || !closeWrap.empty()) {
-        std::ostringstream& md = o.Markup();
         if (bracketed)
-            md << "](" << href << ")";
+            o.LinkEnd(destination);
+        std::ostringstream& md = o.Markup();
         for (auto it = closeWrap.rbegin(); it != closeWrap.rend(); ++it)
             md << *it;
     }
@@ -371,8 +724,7 @@ void EmitInlineMention(const json& node, InlineMdOut& o) {
     // Opt-in (AdfToMarkdown emitMentionTokens): write the mention token back so a save keeps the mention. An id that
     // cannot form a token falls back to today's plain `@Name`, so only that one node is flattened.
     if (EmitMentionTokensFlag() && smatchet::ui::mention::IsValidMentionId(id)) {
-        o.EscapeTrailingBang();
-        o.Markup() << smatchet::ui::mention::FormatMentionToken(mtxt, id);
+        o.MentionToken(smatchet::ui::mention::FormatMentionToken(mtxt, id));
         return;
     }
     o.Text(mtxt);
@@ -386,7 +738,7 @@ void EmitInlineMedia(const json& node, InlineMdOut& o) {
         if (!id.empty())
             url = "attachment:" + id;
     }
-    o.Markup() << "![" << EscapeMdImageAlt(StringField(attrs, "alt")) << "](" << url << ")";
+    o.Markup() << "![" << EscapeMdImageAlt(StringField(attrs, "alt")) << "](" << MdDestination(url) << ")";
 }
 
 using InlineEmitter = void (*)(const json&, InlineMdOut&);
@@ -423,6 +775,13 @@ void EmitInlineText(const json& node, InlineMdOut& o) {
         o.Text(own);
 }
 
+static void EmitInlineNodes(const json& nodes, InlineMdOut& o) {
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        o.SetNeighbors(nodes, i);
+        EmitInlineText(nodes[i], o);
+    }
+}
+
 static bool MatchStoredTaskPrefix(const json& paraContent, bool* doneOut) {
     if (!paraContent.is_array() || paraContent.empty())
         return false;
@@ -453,36 +812,33 @@ static void EmitParagraphInlineSkipTaskPrefix(const json& paraContent, std::ostr
     if (!paraContent.is_array())
         return;
     constexpr size_t kSkip = 4;
-    InlineMdOut o(out);
+    InlineMdOut o;
     bool firstText = true;
-    for (const auto& c : paraContent) {
-        if (firstText && c.is_object() && StringField(c, "type") == "text") {
-            const std::string t = StringField(c, "text");
+    for (std::size_t i = 0; i < paraContent.size(); ++i) {
+        const json& c = paraContent[i];
+        o.SetNeighbors(paraContent, i);
+        const bool isText = StringField(c, "type") == "text";
+        const std::string t = firstText && isText ? StringField(c, "text") : std::string();
+        if (firstText && isText && t.size() >= kSkip) {
             if (t.size() > kSkip) {
                 json c2 = c;
                 c2["text"] = t.substr(kSkip);
                 EmitInlineText(c2, o);
-            } else if (t.size() < kSkip) {
-                EmitInlineText(c, o);
             }
-            firstText = false;
-            continue;
+        } else {
+            EmitInlineText(c, o);
         }
-        EmitInlineText(c, o);
-        if (c.is_object() && StringField(c, "type") == "text")
-            firstText = false;
+        firstText = firstText && !isText;
     }
-    o.Flush();
+    out << o.Finish();
 }
 
 void EmitInlineRun(const json& contentArr, std::ostringstream& out) {
     if (!contentArr.is_array())
         return;
-    InlineMdOut o(out);
-    for (const auto& child : contentArr) {
-        EmitInlineText(child, o);
-    }
-    o.Flush();
+    InlineMdOut o;
+    EmitInlineNodes(contentArr, o);
+    out << o.Finish();
 }
 
 // One inline run as one line of a table cell: a hard break becomes `<br/>`, any other newline a space.
@@ -490,10 +846,9 @@ static std::string MarkdownCellFlattenInline(const json& inlineArr) {
     if (!inlineArr.is_array())
         return std::string();
     std::ostringstream out;
-    InlineMdOut o(out, /*inTableCell=*/true);
-    for (const auto& child : inlineArr)
-        EmitInlineText(child, o);
-    o.Flush();
+    InlineMdOut o(/*inTableCell=*/true);
+    EmitInlineNodes(inlineArr, o);
+    out << o.Finish();
     std::string t = out.str();
     std::replace_if(t.begin(), t.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
     return t;
@@ -742,9 +1097,9 @@ void EmitAdfMediaSingle(const json& node, AdfWalkState& s) {
     if (node.contains("content") && node["content"].is_array()) {
         for (const auto& ch : node["content"]) {
             if (StringField(ch, "type") == "media") {
-                InlineMdOut o(s.out);
+                InlineMdOut o;
                 EmitInlineText(ch, o);
-                o.Flush();
+                s.out << o.Finish();
             }
         }
     }
@@ -1068,6 +1423,7 @@ struct HtmlMdCtx {
     std::vector<std::vector<std::string>> tableRows;
     std::string cellAcc;
     std::size_t itemTextStart = 0; ///< size of the sink right after the last item's marker; 0 = no item yet
+    std::size_t codeStart = 0;     ///< size of the sink right after the open <code>'s backtick; 0 = none
     std::size_t cellBreakEnd = 0;  ///< size of cellAcc when it was last seen to end in a paragraph break; 0 = never
     // The text and the language of the open <pre>.
     std::string preAcc;
@@ -1081,6 +1437,7 @@ struct HtmlMdCtx {
     // since md4c reads no entity reference or escape there.
     std::string pendingText;
     bool pendingVerbatim = false;
+    bool linkCloses = false; ///< the pending text ends the text of its link
 
     HtmlMdCtx() { outPtrStack.push_back(&buffer); }
 
@@ -1095,12 +1452,18 @@ struct HtmlMdCtx {
         if (pendingText.empty())
             return;
         std::string& sink = *outPtrStack.back();
+        if (!pendingVerbatim && !linkHrefs.empty())
+            pendingText = LinkText(pendingText, !linkCloses);
         if (pendingVerbatim) {
             sink += pendingText;
         } else if (inCell()) {
             std::string escaped;
             AppendMdTextEscapingEntities(escaped, pendingText);
-            MarkdownTableCell::AppendEscapingBreaks(sink, escaped);
+            sink += EscapedForCell(escaped);
+        } else if (pendingText.find("]:") != std::string::npos) {
+            std::string escaped;
+            AppendMdTextEscapingEntities(escaped, pendingText);
+            sink += EscapedDefinitions(escaped, AtLineStart(sink));
         } else {
             AppendMdTextEscapingEntities(sink, pendingText);
         }
@@ -1152,6 +1515,8 @@ struct HtmlMdCtx {
         std::string& sink = tail();
         while (!sink.empty() && std::isspace(static_cast<unsigned char>(sink.back())))
             sink.pop_back();
+        if (sink.size() < codeStart)
+            codeStart = 0;
         // Looking for the break reads every backslash before it, so an unchanged cell is not looked at again.
         if (sink.empty() || sink.size() == cellBreakEnd)
             return;
@@ -1166,6 +1531,13 @@ struct HtmlMdCtx {
         return *outPtrStack.back();
     }
 
+    // The same for markup inside a line, which a backslash at the end of the pending text would escape.
+    std::string& inlineTail() {
+        if (!pendingVerbatim)
+            KeepTrailingBackslashes(pendingText);
+        return tail();
+    }
+
     bool insideCode() const {
         return std::any_of(stack.begin(), stack.end(),
                            [](const HtmlMdFrame& f) { return f.tag == "code" || f.tag == "pre"; });
@@ -1178,6 +1550,7 @@ struct HtmlMdCtx {
                 out << tref;
                 tref.clear();
                 itemTextStart = 0; // a position in the text just written out
+                codeStart = 0;
             }
             if (addBlankLine)
                 out << "\n\n";
@@ -1238,6 +1611,7 @@ void HtmlOpenCell(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.cellAcc.clear();
     c.cellBreakEnd = 0;
     c.outPtrStack.push_back(&c.cellAcc);
+    c.codeStart = 0;                     // a position in the sink around the table
     c.stack.push_back({tok.name, 0, 0}); // td / th
 }
 
@@ -1302,7 +1676,7 @@ void HtmlOpenPre(HtmlMdCtx& c, const HtmlTagToken& tok) {
 void AppendHtmlInlineMark(HtmlMdCtx& c, const std::string& tag) {
     const std::string md = HtmlInlineOpenMd(tag);
     if (!md.empty())
-        c.tail() += md;
+        c.inlineTail() += md;
 }
 
 void HtmlOpenInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
@@ -1310,12 +1684,21 @@ void HtmlOpenInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
     if (tok.name == "u")
         AddLostFormatting(c.lostFormatting, "underline");
     AppendHtmlInlineMark(c, tok.name);
+    if (tok.name == "code")
+        c.codeStart = c.tail().size();
 }
 
 void HtmlOpenAnchor(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.stack.push_back({"a", 0, 0});
-    c.tail() += "[";
-    c.linkHrefs.push_back(tok.href);
+    const std::string destination = MdLinkDestination(tok.href);
+    if (destination.empty() && !tok.href.empty()) { // only the text is kept
+        AddLostFormatting(c.lostFormatting, "link");
+        return;
+    }
+    std::string& sink = c.inlineTail();
+    EscapeBangAtEnd(sink);
+    sink += '[';
+    c.linkHrefs.push_back('(' + destination + ')');
     c.stack.back().olCounter = static_cast<int>(c.linkHrefs.size());
 }
 
@@ -1333,7 +1716,7 @@ void HtmlVoidBr(HtmlMdCtx& c, const HtmlTagToken&) {
 void HtmlVoidHr(HtmlMdCtx& c, const HtmlTagToken&) { c.tail() += "\n---\n\n"; }
 
 void HtmlVoidImg(HtmlMdCtx& c, const HtmlTagToken& tok) {
-    c.tail() += "![" + EscapeMdImageAlt(tok.alt) + "](" + tok.src + ")";
+    c.inlineTail() += "![" + EscapeMdImageAlt(tok.alt) + "](" + MdDestination(tok.src) + ")";
 }
 
 // Close-tag handlers: pop the matching open frame off the stack (shared
@@ -1370,6 +1753,7 @@ void HtmlCloseCell(HtmlMdCtx& c, const HtmlTagToken& tok) {
     if (c.outPtrStack.size() > 1 && c.outPtrStack.back() == &c.cellAcc) {
         c.endCellParagraph();
         std::string finished = std::move(c.cellAcc);
+        c.codeStart = 0;
         c.cellAcc.clear();
         if (MarkdownTableCell::EndsWithParagraphBreak(finished))
             finished.resize(finished.size() - 4); // it only ends the last paragraph
@@ -1444,14 +1828,32 @@ bool HtmlBlockTooBigForCell(const std::string& tag) {
 
 void HtmlCloseInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
     HtmlCloseGenericPop(c, tok.name);
+    if (tok.name == "code" && c.codeStart != 0) {
+        std::string& sink = c.tail();
+        const std::size_t start = c.codeStart;
+        c.codeStart = 0;
+        if (sink.size() > start && sink.find_first_of("`\n", start) != std::string::npos) {
+            const std::string code = sink.substr(start);
+            sink.replace(start - 1, std::string::npos, CodeSpanMarkdown(code));
+            return;
+        }
+        if (sink.size() == start) { // empty code would be two backticks of text
+            sink.pop_back();
+            return;
+        }
+    }
     AppendHtmlInlineMark(c, tok.name);
 }
 
 void HtmlCloseAnchor(HtmlMdCtx& c, const HtmlTagToken&) {
-    const std::string href = HtmlCloseGenericPop(c, "a");
-    c.tail() += "](";
-    c.tail() += href;
-    c.tail() += ")";
+    c.linkCloses = true;
+    c.inlineTail(); // while the link still counts as open
+    c.linkCloses = false;
+    const std::string destination = HtmlCloseGenericPop(c, "a");
+    if (destination.empty())
+        return; // its `[` was not written
+    c.tail() += "]";
+    c.tail() += destination;
 }
 
 // Pop-only close (thead / tbody / tr / span) — no suffix emitted.

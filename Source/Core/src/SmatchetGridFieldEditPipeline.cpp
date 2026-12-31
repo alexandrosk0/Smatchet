@@ -716,6 +716,20 @@ void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::strin
     PruneUndoContext(d);
 }
 
+void StampReplacedLongText(AppController& app, std::vector<PendingFieldEdit>& edits) {
+    for (PendingFieldEdit& edit : edits) {
+        if (edit.LongTextDraftScope.empty() || !edit.HasOriginalValue || edit.HasReplacedValue) {
+            continue;
+        }
+        bool found = false;
+        std::string shown = DisplayOf(app, edit.Target, edit.IssueId, edit.Field->Id, &found);
+        if (found && shown != edit.OriginalValue) {
+            edit.ReplacedValue = std::move(shown);
+            edit.HasReplacedValue = true;
+        }
+    }
+}
+
 // Enqueue half (called once per visible PANE per frame — review MEDIUM-1 split):
 // folds this pane's freshly committed edits into the session queue. No dispatch,
 // no chip decay — those run ONCE per frame in PumpGridFieldEdits (host-driven).

@@ -922,12 +922,6 @@ AppController::TicketsSnapshotForTarget_(const PendingActionTarget& target) cons
     return ctx != nullptr ? ctx->ActiveTicketsSnapshot() : nullptr;
 }
 
-std::shared_ptr<const std::vector<CachedTicket>>
-AppController::TicketsSnapshotForScript_(const PendingActionTarget& target) const {
-    const std::shared_ptr<const std::vector<CachedTicket>> rows = TicketsSnapshotForTarget_(target);
-    return !rows || ShowsRowsOf_(target.BackendKey) ? rows : std::make_shared<const std::vector<CachedTicket>>();
-}
-
 void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) {
     GridLiveContext* ctx = liveContextForTarget_(target);
     if (ctx == nullptr) {
@@ -952,6 +946,13 @@ void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, c
         EnsurePaneOwnedIdsRestored_();
     }
     const bool namesItsIssues = paneRowRule_(*ctx)->Restricts(); // it shows none but its own, and records none here
+    if (!namesItsIssues) {
+        // Before they are recorded below: a sync that ends in between replaces the recorded ids, and names these again.
+        std::lock_guard<std::mutex> lock(ctx->activeTicketsMutex_);
+        if (ctx->backendGeneration_.load() == target.BackendGeneration) {
+            ctx->addedDuringSync_.insert(ids.begin(), ids.end());
+        }
+    }
     for (const std::string& id : ids) {
         if (!id.empty() && !namesItsIssues) {
             AddPaneOwnedTicketId(target.BackendKey, ctx->PaneId, id);
@@ -1919,8 +1920,15 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
         applyHere ? 0U
                   : impl_->unappliedFieldEdits_.Add(applyTarget.BackendKey, issueId, outcome.Apply.UpdatedDisplayValues,
                                                     outcome.Apply.UpdatedRichValues);
+    // Ends the entry when an overflow of the dispatcher drops the task unrun: it would go into every later edit of the
+    // ticket. A quit drops the task too, but the edits it left unsent are queued afterwards and build on the entry.
+    const std::shared_ptr<void> endIfDropped(nullptr, [this, unapplied](void*) {
+        if (unapplied != 0U && !mainThreadDispatcher.HasBegunShutdown()) {
+            impl_->unappliedFieldEdits_.Remove(unapplied);
+        }
+    });
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow,
-                                       unapplied]() {
+                                       unapplied, endIfDropped]() {
         bool afterSave = false;
         const smatchet::ScopeExit forget([this, unapplied, &afterSave]() {
             if (!afterSave) {
@@ -1935,7 +1943,8 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
             // The saves of edits applied just before put their whole row into the grid again, without this edit's
             // value, until its own save lands. So the entry ends behind that save, in the same queue.
             afterSave =
-                ticketSaves_.Post([this, unapplied]() { impl_->unappliedFieldEdits_.Remove(unapplied); }).empty();
+                ticketSaves_.Post([this, unapplied, endIfDropped]() { impl_->unappliedFieldEdits_.Remove(unapplied); })
+                    .empty();
         }
         if (probeNow) {
             RequestTrackerProbeNow();

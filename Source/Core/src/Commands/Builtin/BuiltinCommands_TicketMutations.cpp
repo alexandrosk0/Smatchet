@@ -33,6 +33,7 @@
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -472,6 +473,11 @@ OutcomeToast SetFieldsToast(const std::string& id, const nlohmann::json& data) {
             ToastType::Warning};
 }
 
+// Would be written as the text "null": null itself, or a number that JSON has no form for (a Lua 0/0).
+bool DumpsAsNull(const nlohmann::json& v) {
+    return v.is_null() || (v.is_number_float() && !std::isfinite(v.get<double>()));
+}
+
 CommandResult StartSetFields(IAppTicketMutations& app, const CommandContext& ctx, const LanePtr& lane,
                              const std::string& id, const nlohmann::json& fieldsMap) {
     // Every field is resolved before the latch and the first write: the lookup reads the focused pane's catalog, and
@@ -529,6 +535,13 @@ static void RegisterSetFieldsCommand(CommandRegistry& reg, IAppTicketMutations& 
                         if (!fieldsMap.is_object()) {
                             return CommandResult::Failure(ErrorCode::ValidationError,
                                                           "'fields' must be a JSON object of {fieldId: value}.");
+                        }
+                        for (const auto& kv : fieldsMap.items()) {
+                            if (DumpsAsNull(kv.value())) {
+                                return CommandResult::Failure(ErrorCode::ValidationError,
+                                                              "The value for field '" + kv.key() +
+                                                                  "' cannot be read. Nothing was written.");
+                            }
                         }
                         if (ctx.DryRun) {
                             return CommandResult::Success({{"wouldDo", {{"ticket", id}, {"fields", fieldsMap}}}});
@@ -603,6 +616,9 @@ std::string ParseBulkArgs(const nlohmann::json& args, BulkCommandArgs& out) {
     const nlohmann::json valuesJson = args.value("values", nlohmann::json());
     if (valuesJson.is_array()) {
         for (const nlohmann::json& v : valuesJson) {
+            if (DumpsAsNull(v) || v.is_structured()) {
+                return "Every entry of 'values' must be a string, a number or a boolean.";
+            }
             out.Picked.push_back(v.is_string() ? v.get<std::string>() : v.dump());
         }
     } else if (args.contains("value")) {
@@ -1103,8 +1119,8 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
     c.DryRunSupported = true;
     c.Description =
         "Writes `field` on every ticket in `ids` (each is saved, or queued offline, and audited like ticket.set_field; "
-        "on Linear, up to 50 tickets go out in one request). `mode` add / remove merges `values` into the current set "
-        "of a "
+        "on Linear up to 50 tickets, and on Jira Cloud up to 200, go out in one request). `mode` add / remove merges "
+        "`values` into the current set of a "
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
         "Returns {rows:[{id, state: saved|queued|failed|unconfirmed|skipped, message?, offlineId?}], saved, "
         "queued, failed, unconfirmed, skipped, jobId (when a row was written)}; an unconfirmed ticket was sent but the "

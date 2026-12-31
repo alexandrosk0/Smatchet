@@ -13,4 +13,6 @@
   lists, for Plane with the project of the view. Skip that request for a refused view. Security review of PR 2.
 - **English texts of a view of links** — "returned none of the issues" and "could not be read" come from `PublishNamedIssues` in
   English, also in the French interface, as other warnings of the tracker clients do. The second leaves out issues that are gone.
+- **Why an archived Linear issue left its view** — when its history cannot be read, the reason is "cause unknown", where it was "deleted or
+  no longer visible". The row would have to carry `archivedAt`. Code review of PR 3.
 - **Threat map entry for pasted and dropped links** — done in PR 2.

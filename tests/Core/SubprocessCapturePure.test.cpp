@@ -202,6 +202,19 @@ TEST_SUITE("SubprocessCapturePure::BuildEnvBlockWindows") {
         CHECK(block[12] == L'\0'); // entry terminator
         CHECK(block[13] == L'\0'); // block terminator
     }
+
+    TEST_CASE("a value beyond the 16-bit range is a surrogate pair, and a stray byte is replaced") {
+        std::vector<std::pair<std::string, std::string>> env;
+        env.push_back(std::make_pair("K", "\xF0\x9F\x98\x80" // U+1F600
+                                          "\xFF"
+                                          "z"));
+        const std::wstring block = SubprocessCapturePure::BuildEnvBlockWindows(env);
+        REQUIRE(block.size() == 8);
+        CHECK(block[2] == static_cast<wchar_t>(0xD83D));
+        CHECK(block[3] == static_cast<wchar_t>(0xDE00));
+        CHECK(block[4] == static_cast<wchar_t>(0xFFFD));
+        CHECK(block[5] == L'z');
+    }
 }
 
 TEST_SUITE("SubprocessCapturePure::IsSensitiveEnvName") {
