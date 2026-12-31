@@ -19,6 +19,7 @@
 #include "UiPerfMonitor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -244,28 +245,64 @@ void RegisterPerfTogglePanelCommand(CommandRegistry& reg, AppController& app) {
     reg.Register(std::move(c));
 }
 
-CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::string& fieldId,
-                                   const std::string& issueIdArg, const std::string& newValue) {
-    // Never a real ticket by default: the failed commits leave "burst-edit" as the rejected text of its cell, and the
-    // editor would offer that text again.
-    const std::string issueId = issueIdArg.empty() ? std::string("SMATCHET-PERF-1") : issueIdArg;
+// What one debug.grid.edit-burst call asked for.
+struct GridEditBurstRequest {
+    int Count = 0;
+    std::string FieldId;
+    std::string IssueId;
+    std::string NewValue;
+};
 
+// The timings gathered so far. One thread touches it at a time: a UI-thread pass, then the caller, in turn.
+struct GridEditBurstRun {
+    std::vector<double> SamplesMs;
+    double WallMs = 0.0;
+};
+
+// How long one UI-thread pass may spend on edits before it gives the frame back (the dispatcher drains 4 ms a frame).
+constexpr std::int64_t kEditBurstPassBudgetUs = 2000;
+// A caller on the UI thread cannot give the frame back between edits, so its whole burst stops here, one edit
+// past it at most (Pillar 2: 100 ms).
+constexpr std::int64_t kEditBurstInlineBudgetUs = 50000;
+
+std::atomic<std::int64_t>& EditBurstPassBudgetOverrideUs() {
+    static std::atomic<std::int64_t> overrideUs{-1};
+    return overrideUs;
+}
+
+std::chrono::microseconds EditBurstBudget(std::int64_t defaultUs) {
+    const std::int64_t overrideUs = EditBurstPassBudgetOverrideUs().load(std::memory_order_relaxed);
+    return std::chrono::microseconds(overrideUs >= 0 ? (std::min)(overrideUs, defaultUs) : defaultUs); // only shorter
+}
+
+// True for an edit this command put in the pipeline: its own issue, and no tracker to go to.
+bool IsBurstEdit(const PendingFieldEdit& edit, const GridEditBurstRequest& request) {
+    return edit.IssueId == request.IssueId && !edit.Target.Backend && edit.Target.BackendKey.empty();
+}
+
+// One UI-thread pass: runs edits until `request.Count` are timed or `budget` is spent, and always at least one.
+// False, with nothing run, when the grid holds somebody else's edit: the pump below would send it, and a held edit
+// (a tracker error banner holds them) is the user's to release.
+bool RunGridEditBurstPass(AppController& app, const GridEditBurstRequest& request, std::chrono::microseconds budget,
+                          GridEditBurstRun& run) {
+    if (std::any_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                    [&request](const PendingFieldEdit& edit) { return !IsBurstEdit(edit, request); })) {
+        return false;
+    }
     TrackerField field;
-    if (const std::shared_ptr<const TrackerField> meta = app.FindFieldSnapshotById(fieldId)) {
+    if (const std::shared_ptr<const TrackerField> meta = app.FindFieldSnapshotById(request.FieldId)) {
         field = *meta;
     } else {
-        field.Id = fieldId;
-        field.Name = fieldId;
+        field.Id = request.FieldId;
+        field.Name = request.FieldId;
         field.Type = "string";
     }
 
-    // Build the synthetic pending-edit batch once and reuse a fresh
-    // copy per iteration. The vector input shape matches the
-    // SmatchetActiveProjectGridUi caller.
+    // The same input shape as the SmatchetActiveProjectGridUi caller: a fresh one-edit batch per iteration.
     PendingFieldEdit oneEdit;
-    oneEdit.IssueId = issueId;
+    oneEdit.IssueId = request.IssueId;
     oneEdit.Field = field;
-    oneEdit.Values = std::vector<std::string>{newValue};
+    oneEdit.Values = std::vector<std::string>{request.NewValue};
     // The commit runs its real UI-thread and worker path in the focused pane, but with no tracker and no queue to go
     // to: a measurement never changes a ticket (#3095). An empty pane id would bind the edit to the focused tracker.
     oneEdit.Target = app.LatchPendingActionTarget();
@@ -275,24 +312,26 @@ CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::str
         oneEdit.Target.PaneId = "edit-burst";
     }
 
-    std::vector<double> samplesMs;
-    samplesMs.reserve(static_cast<size_t>(count));
-
-    const auto runStart = std::chrono::steady_clock::now();
-    for (int i = 0; i < count; ++i) {
+    const std::size_t wanted = static_cast<std::size_t>(request.Count);
+    const auto passStart = std::chrono::steady_clock::now();
+    const auto deadline = passStart + budget;
+    auto now = passStart;
+    do {
         std::vector<PendingFieldEdit> pendingEdits;
         pendingEdits.push_back(oneEdit);
         const auto t0 = std::chrono::steady_clock::now();
         ProcessGridFieldEdits(app, g_ui, pendingEdits, /*readOnlyMode=*/false);
-        const auto t1 = std::chrono::steady_clock::now();
-        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        samplesMs.push_back(ms);
-    }
-    const auto runEnd = std::chrono::steady_clock::now();
-    const double wallMs = std::chrono::duration<double, std::milli>(runEnd - runStart).count();
+        now = std::chrono::steady_clock::now();
+        run.SamplesMs.push_back(std::chrono::duration<double, std::milli>(now - t0).count());
+    } while (run.SamplesMs.size() < wanted && now < deadline);
+    // The passes only: the frames drawn between them are not the edits' cost.
+    run.WallMs += std::chrono::duration<double, std::milli>(now - passStart).count();
+    return true;
+}
 
-    // Stats: mean, p50, p95, p99, max from samplesMs.
-    std::vector<double> sorted = samplesMs;
+// Stats: mean, p50, p95, p99, max of the timed edits.
+CommandResult GridEditBurstAnswer(const GridEditBurstRequest& request, const GridEditBurstRun& run) {
+    std::vector<double> sorted = run.SamplesMs;
     std::sort(sorted.begin(), sorted.end());
     const auto pct = [&sorted](double q) -> double {
         if (sorted.empty()) {
@@ -304,15 +343,18 @@ CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::str
         const size_t idx = static_cast<size_t>(idxD < capD ? idxD : capD);
         return sorted[idx];
     };
-    const double mean = samplesMs.empty() ? 0.0
-                                          : std::accumulate(samplesMs.begin(), samplesMs.end(), 0.0) /
-                                                static_cast<double>(samplesMs.size());
+    const double mean =
+        sorted.empty() ? 0.0 : std::accumulate(sorted.begin(), sorted.end(), 0.0) / static_cast<double>(sorted.size());
 
     nlohmann::json out;
-    out["field"] = fieldId;
-    out["issue"] = issueId;
-    out["iterations"] = count;
-    out["wall_clock_ms"] = wallMs;
+    out["field"] = request.FieldId;
+    out["issue"] = request.IssueId;
+    out["iterations"] = static_cast<int>(sorted.size());
+    if (sorted.size() < static_cast<std::size_t>(request.Count)) { // only a caller on the UI thread is cut short
+        out["truncated"] = true;
+        out["requested"] = request.Count;
+    }
+    out["wall_clock_ms"] = run.WallMs;
     out["per_event_mean_ms"] = mean;
     out["per_event_p50_ms"] = pct(0.50);
     out["per_event_p95_ms"] = pct(0.95);
@@ -325,33 +367,72 @@ CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::str
     return CommandResult::Success(std::move(out));
 }
 
+// The UI thread never runs the burst in one piece. From a worker (MCP, the command line's spawned instance) each
+// pass is its own posted task, so frames are drawn between passes; a caller already on the UI thread gets one
+// bounded pass and an answer that says how far it got.
+CommandResult RunGridEditBurst(AppController& app, const GridEditBurstRequest& request) {
+    const std::shared_ptr<GridEditBurstRun> run = std::make_shared<GridEditBurstRun>();
+    run->SamplesMs.reserve(static_cast<std::size_t>(request.Count));
+    const bool onUiThread = app.IsOnUiThread();
+    const std::int64_t budgetUs = onUiThread ? kEditBurstInlineBudgetUs : kEditBurstPassBudgetUs;
+    do {
+        const CommandResult pass = RunOnUiThreadAsCommandResult(app, [&app, request, run, budgetUs]() {
+            if (!RunGridEditBurstPass(app, request, EditBurstBudget(budgetUs), *run)) {
+                return CommandResult::Failure(ErrorCode::HandlerError,
+                                              "debug.grid.edit-burst: the grid has edits waiting to be sent.",
+                                              "Run it again once they are sent or discarded.");
+            }
+            return CommandResult::Success(nlohmann::json::object());
+        });
+        if (!pass.Ok) {
+            return pass; // edits of the user's are waiting, the window is closing, or the pass threw
+        }
+    } while (!onUiThread && run->SamplesMs.size() < static_cast<std::size_t>(request.Count));
+    return GridEditBurstAnswer(request, *run);
+}
+
+} // namespace
+
+void SetGridEditBurstPassBudgetForTests(std::int64_t microseconds) {
+    EditBurstPassBudgetOverrideUs().store(microseconds, std::memory_order_relaxed);
+}
+
+namespace {
+
 void RegisterDebugGridEditBurstCommand(CommandRegistry& reg, AppController& app) {
     // debug.grid.edit-burst — headless harness that exercises the grid cell
     // commit pipeline `count` times and reports per-invocation wall-clock
     // statistics. Used by `scripts/dev/test-grid-edit-perf-postfix.sh` to
     // assert the UI thread never blocks for an HTTP roundtrip on edit.
-    // The handler hops to the UI thread (RunOnUiThreadAsCommandResult)
-    // because ProcessGridFieldEdits mutates the singleton UiDrawSession
-    // (g_ui) which is UI-thread owned. Per-iteration timing is therefore a
-    // true measure of UI-thread cost — the same code path the user pays.
+    // The edits run on the UI thread (RunGridEditBurst), a few milliseconds
+    // of them per frame, because ProcessGridFieldEdits mutates the singleton
+    // UiDrawSession (g_ui) which is UI-thread owned. Per-iteration timing is
+    // therefore a true measure of UI-thread cost — the same code path the user pays.
     // The edits carry no tracker and no queue, so each worker stops at
     // "no tracker backend" in every session, a connected one included; the
     // check is about UI-thread cost, not the HTTP transport.
-    Command c =
-        MakeCommand("debug.grid.edit-burst",
-                    "Drive N synthetic cell commits through ProcessGridFieldEdits and report wall-clock stats.",
-                    [&app](const nlohmann::json& args, const CommandContext& /*ctx*/) {
-                        const int count = (std::max)(1, (std::min)(static_cast<int>(args.value("count", 200)), 100000));
-                        const std::string fieldId = args.value("field", std::string("summary"));
-                        const std::string issueIdArg = args.value("issue", std::string());
-                        const std::string newValue = args.value("value", std::string("burst-edit"));
-
-                        return RunOnUiThreadAsCommandResult(app, [&app, count, fieldId, issueIdArg, newValue]() {
-                            return RunGridEditBurstOnUi(app, count, fieldId, issueIdArg, newValue);
-                        });
-                    });
+    Command c = MakeCommand("debug.grid.edit-burst",
+                            "Drive N synthetic cell commits through ProcessGridFieldEdits and report wall-clock stats.",
+                            [&app](const nlohmann::json& args, const CommandContext& /*ctx*/) {
+                                GridEditBurstRequest request;
+                                request.Count =
+                                    (std::max)(1, (std::min)(static_cast<int>(args.value("count", 200)), 100000));
+                                request.FieldId = args.value("field", std::string("summary"));
+                                // Never a real ticket by default: the failed commits leave "burst-edit" as the rejected
+                                // text of its cell, and the editor would offer that text again.
+                                request.IssueId = args.value("issue", std::string());
+                                if (request.IssueId.empty()) {
+                                    request.IssueId = "SMATCHET-PERF-1";
+                                }
+                                request.NewValue = args.value("value", std::string("burst-edit"));
+                                return RunGridEditBurst(app, request);
+                            });
     std::vector<ParamSpec> params;
-    params.push_back(PInt("count", "Number of synthetic edits to drive. Clamped to [1, 100000].", 200));
+    params.push_back(
+        PInt("count",
+             "Number of synthetic edits to drive. Clamped to [1, 100000]; a caller on the UI thread gets as "
+             "many as fit in 50 ms, and the answer then says truncated.",
+             200));
     params.push_back(PString("field", "Tracker field id (default 'summary').", false));
     params.push_back(PString("issue", "Issue id (default: SMATCHET-PERF-1, which no tracker holds).", false));
     params.push_back(PString("value", "New value to write (default 'burst-edit').", false));
@@ -359,6 +440,7 @@ void RegisterDebugGridEditBurstCommand(CommandRegistry& reg, AppController& app)
     c.Destructive = false; // Nothing is sent to a tracker or saved in the offline queue.
     c.Idempotent = false;
     c.DeveloperOnly = true;
+    c.LocalUserOnly = true; // it keeps the UI thread busy for as long as the caller likes
     reg.Register(std::move(c));
 }
 
