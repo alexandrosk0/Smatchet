@@ -1387,6 +1387,36 @@ TEST_CASE("pane-owned ids: offline, a pane hidden past the grace window shows it
     CHECK(PumpUntil(app, [&]() { return PaneRowIds(app, "pane-9") == Ids({"A-1", "A-2"}); }));
 }
 
+// At start the cache opens on a worker: a pane's first kick can read it before it is there and bring no rows.
+TEST_CASE("pane-owned ids: offline, a pane whose kick read the cache too early still shows its saved rows") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "early-kick.example.atlassian.net";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-9", "Jira", cfg);
+    REQUIRE(pane != nullptr);
+    std::atomic<int> seedRows{-1};
+    app.SetPaneSeedReadHookForTest([&seedRows](const std::string& /*paneId*/, const std::vector<CachedTicket>& seed) {
+        seedRows.store(static_cast<int>(seed.size()));
+    });
+    // Between the kick's read and the sync that installs the pane's first client, the rows become readable.
+    app.SetPaneKickApplyHookForTest([&](const std::string& /*paneId*/) {
+        LocalCacheManager late(db.Path);
+        late.SaveTickets(key, {Row("A-1"), Row("A-2")});
+    });
+    app.EnsurePaneLiveSyncStarted("pane-9", cfg, std::string());
+    // PumpUntil gives up before the retry half a minute later could bring them.
+    CHECK(PumpUntil(app, [&]() { return PaneRowIds(app, "pane-9") == Ids({"A-1", "A-2"}); }));
+    CHECK(seedRows.load() == 0);
+}
+
 TEST_CASE("EnsurePaneContextLive (#3094): a new pane's site comes from the given settings, not from the disk") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TrackerConfig cfg = ConfigManager::Load();
