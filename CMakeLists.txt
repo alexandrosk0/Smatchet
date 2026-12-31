@@ -618,6 +618,7 @@ include(FetchContent)
 include(cmake/Hardening.cmake)
 smatchet_enable_hardening()
 include(cmake/SmatchetThirdParty.cmake)
+include(cmake/SmatchetLuaWorkBudget.cmake)
 include(cmake/Sanitizers.cmake)
 include(cmake/SmatchetDepManifest.cmake)
 include(cmake/SmatchetFontAssets.cmake)
@@ -1029,6 +1030,11 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
 
     file(GLOB LUA_SOURCES "${LUA_SRC_DIR}/src/*.c")
     list(REMOVE_ITEM LUA_SOURCES "${LUA_SRC_DIR}/src/lua.c" "${LUA_SRC_DIR}/src/luac.c")
+    # The string and table libraries are compiled from copies whose long loops charge the script work
+    # budget (cmake/SmatchetLuaWorkBudget.cmake, Source/Core/include/Lua/LuaWorkBudget.h).
+    smatchet_lua_work_budget_sources(_lua_work_budget_sources "${LUA_SRC_DIR}")
+    list(REMOVE_ITEM LUA_SOURCES "${LUA_SRC_DIR}/src/lstrlib.c" "${LUA_SRC_DIR}/src/ltablib.c")
+    list(APPEND LUA_SOURCES ${_lua_work_budget_sources})
 
     # Build Lua 5.3 as C++ so LUAI_THROW expands to `throw` instead of `longjmp`. With
     # longjmp, a luaL_error inside a sol2 protected_function skips C++ destructors between
@@ -1082,6 +1088,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     endforeach()
 
     target_include_directories(Smatchet_Lua_Internal PUBLIC "$<BUILD_INTERFACE:${LUA_SRC_DIR}/src>")
+    target_include_directories(Smatchet_Lua_Internal PRIVATE "${CMAKE_SOURCE_DIR}/Source/Core/include")
     # sol2 checks the `self` of a method call only under this switch (Lua/LuaArgCheck.h). Every target that
     # compiles sol2 must agree on it, so it also stands on SmatchetCoreInterface (Source/Core/CMakeLists.txt).
     target_compile_definitions(Smatchet_Lua_Internal PUBLIC SOL_SAFE_USERTYPE=1)

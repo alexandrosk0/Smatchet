@@ -255,6 +255,18 @@ check_flags() {
     [ "$status" -eq 0 ]
 }
 
+@test "flags: a checkout below a directory with a third-party name is still ours" {
+    database SmatchetCore Source/Core/src/a.cpp \
+        "g++ $GNU_FLAGS -I/repo/Source/Core/include -I/repo/build/generated -isystem /repo/build/_deps/json-src/include"
+    sed -i 's|/repo/|/x/ThirdParty/Smatchet/|g' "$DB"
+    run python3 "$REPO_ROOT/scripts/dev/check-warning-flags.py" --repo /x/ThirdParty/Smatchet "$DB"
+    [ "$status" -eq 0 ]
+    sed -i 's|-Wvla||' "$DB"
+    run python3 "$REPO_ROOT/scripts/dev/check-warning-flags.py" --repo /x/ThirdParty/Smatchet "$DB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"missing -Wvla "* ]]
+}
+
 @test "flags: a required target that nothing compiles, and an empty or unreadable database, fail" {
     database SmatchetCore Source/Core/src/a.cpp "g++ $GNU_FLAGS"
     check_flags --require SmatchetTests

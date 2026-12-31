@@ -120,6 +120,16 @@ def overridden(tokens, expected, family):
     return found
 
 
+def has_third_party_name(path, *parents):
+    """Whether a directory below the first of `parents` that holds the path has a third-party name. The names above it
+    do not count: a checkout can itself be in a ThirdParty directory."""
+    for parent in parents:
+        if is_below(path, parent):
+            path = path[len(slashes(parent).rstrip("/")):]
+            break
+    return THIRD_PARTY_DIR.search(path) is not None
+
+
 def problems_in(tokens, target, repo, build_dir):
     family = compiler_family(tokens)
     if family is None:
@@ -147,7 +157,7 @@ def problems_in(tokens, target, repo, build_dir):
                         + ([CPP14_ON_CL] if family != "gnu" else []), family)
     for directory, is_system in include_dirs(tokens):
         ours = is_below(directory, repo) or is_below(directory, build_dir) or not re.match(r"/|[A-Za-z]:", directory)
-        third_party = THIRD_PARTY_DIR.search(directory) is not None or not ours
+        third_party = has_third_party_name(directory, repo, build_dir) or not ours
         if third_party and not is_system:
             found.append("third-party directory is not a system directory: " + directory)
         elif is_system and not third_party:
@@ -162,7 +172,7 @@ def check(database, repo):
     result = {}
     for entry in entries:
         source = slashes(entry["file"])
-        if not re.match(re.escape(repo) + r"/(Source|tests)/", source, re.IGNORECASE) or THIRD_PARTY_DIR.search(source):
+        if not re.match(re.escape(repo) + r"/(Source|tests)/", source, re.IGNORECASE) or has_third_party_name(source, repo):
             continue
         command = entry.get("command") or " ".join('"%s"' % a if " " in a else a for a in entry["arguments"])
         match = re.search(r"CMakeFiles[\\/]+([^\\/]+)\.dir[\\/]", entry.get("output") or command)

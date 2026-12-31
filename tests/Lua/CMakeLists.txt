@@ -21,6 +21,8 @@ add_executable(SmatchetLuaTests
     LuaSandbox.test.cpp
     LuaMemoryLimit.test.cpp
     LuaTimeout.test.cpp
+    # The string and table library functions that loop inside one instruction.
+    LuaLibraryWork.test.cpp
     LuaStubsCompile.test.cpp
     LuaBindings.test.cpp
     # Frozen contract surface (release gate R6): the names InitLuaCore and RegisterLuaUiApi register and what

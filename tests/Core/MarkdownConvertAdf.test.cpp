@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include "../support/TimeGrowth.h"
 #include "MarkdownConvert.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <numeric>
@@ -1358,14 +1360,32 @@ TEST_CASE("AdfToMarkdown: no order of text, code, emoji and cards comes back as 
         named("`"),
         AdfMarkedText("[@x](mention:abc)", json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}}),
     };
+    // Each document once, with the places for the content, because building them takes longer than converting them.
+    const json para = AdfPara(json::array());
+    const json cell = AdfCell("tableHeader", json::array({para, para}));
+    std::vector<json> docs = {AdfDoc(json::array({para})),
+                              AdfDoc(json::array({AdfBlock("blockquote", json::array({para}))})),
+                              AdfDoc(json::array({AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}))};
+    std::vector<json*> places;
+    const std::function<void(json&)> findPlaces = [&](json& node) {
+        if (node["type"] == "paragraph") {
+            places.push_back(&node["content"]);
+            return;
+        }
+        for (json& child : node["content"])
+            findPlaces(child);
+    };
+    for (json& doc : docs)
+        findPlaces(doc);
+    REQUIRE(places.size() == 6);
     std::size_t forged = 0;
-    const auto check = [&forged](const json& content) {
-        const json para = AdfPara(content);
-        const json cell = AdfCell("tableHeader", json::array({para, para}));
-        const json quote = AdfBlock("blockquote", json::array({para}));
-        for (const json& block : {para, quote, AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}) {
-            const json saved = SavedAdf(json::array({block}));
-            if (CountByType(saved, "mention") != 0) {
+    const auto check = [&](const json& content) {
+        for (json* const place : places)
+            *place = content;
+        for (const json& doc : docs) {
+            std::vector<std::string> dropped;
+            const std::string md = MarkdownConvert::AdfToMarkdown(doc, &dropped);
+            if (!dropped.empty() || CountByType(MarkdownConvert::MarkdownToAdf(md), "mention") != 0) {
                 ++forged;
                 MESSAGE(content.dump());
             }
@@ -1512,18 +1532,27 @@ TEST_CASE("Markdown converters: a backslash at the end of a name, and brackets t
               .find("[[ABC-1]](https://o/)") == 0);
 }
 
-TEST_CASE("AdfToMarkdown: a long line with much code and one token in code does not take quadratic time") {
-    json content = json::array();
-    for (int i = 0; i < 60000; ++i) {
-        content.push_back(AdfMarkedText("a", json{{"type", "code"}}));
-        content.push_back(AdfText(" x "));
-    }
-    content.push_back(AdfMarkedText("[@x](mention:abc)", json{{"type", "code"}}));
-    const auto start = std::chrono::steady_clock::now();
-    const std::string md = Adf2Md(AdfDoc(json::array({AdfPara(content)})));
-    const auto took = std::chrono::steady_clock::now() - start;
-    CHECK(md.find("`[@x](mention:abc)`") != std::string::npos);
-    CHECK(took < std::chrono::seconds(20)); // about 0.1 s; a scan back per code span takes minutes in this build
+TEST_CASE("AdfToMarkdown: a long line with a token in each of many code spans does not take quadratic time") {
+    const auto line = [](std::size_t spans) {
+        json content = json::array();
+        for (std::size_t i = 0; i < spans; ++i) {
+            content.push_back(AdfMarkedText("[@x](mention:abc)", json{{"type", "code"}}));
+            content.push_back(AdfText(" x "));
+        }
+        return AdfDoc(json::array({AdfPara(content)}));
+    };
+    const std::size_t spans = 250;
+    const json small = line(spans);
+    const json large = line(spans * 4);
+    const double limit = 7; // reading the line again for each token, character by character, gives over 10
+    const double growth = smatchet_tests::TimeGrowth(
+        [&](std::size_t count) {
+            const std::string md = Adf2Md(count == spans ? small : large);
+            CHECK(md.size() ==
+                  count * std::strlen("`[@x](mention:abc)` x ") - 1); // still code, and no blank at the end
+        },
+        spans, limit);
+    CHECK(growth < limit);
 }
 
 TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and converting them ends") {
