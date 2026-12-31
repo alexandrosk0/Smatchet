@@ -443,8 +443,8 @@ EOF
 
 # Drift pin: every tests/support file the exe compiles — a TU tests/ui/CMakeLists.txt
 # adds, or a header (transitively) included from Source/{Core,Plugins,Standalone} or
-# tests/ui — must be in the staleness guard's list, or an edit to it leaves a stale exe
-# "fresh".
+# tests/ui, by name or by a relative path ("../support/X.h") — must be in the staleness
+# guard's list, or an edit to it leaves a stale exe "fresh".
 @test "the staleness guard lists every tests/support file compiled into the exe" {
     # shellcheck source=/dev/null
     . "$LIB"
@@ -453,8 +453,8 @@ EOF
         grep -oE 'tests/support/[A-Za-z0-9_]+\.cpp' "$REPO_ROOT/tests/ui/CMakeLists.txt" | sort -u)
     while read -r h; do
         [ -f "$REPO_ROOT/tests/support/$h" ] && queue+=("tests/support/$h")
-    done < <(grep -rhoE '#include "[A-Za-z0-9_]+\.h"' "$REPO_ROOT/Source/Core" "$REPO_ROOT/Source/Plugins" \
-        "$REPO_ROOT/Source/Standalone" "$REPO_ROOT/tests/ui" | sed -E 's/#include "(.*)"/\1/' | sort -u)
+    done < <(grep -rhoE '^[[:space:]]*#include "[A-Za-z0-9_./]+\.h"' "$REPO_ROOT/Source/Core" "$REPO_ROOT/Source/Plugins" \
+        "$REPO_ROOT/Source/Standalone" "$REPO_ROOT/tests/ui" | sed -E 's|^.*["/]([^"/]+)"$|\1|' | sort -u)
     [ "${#queue[@]}" -gt 0 ]
     while [ "$i" -lt "${#queue[@]}" ]; do
         f="${queue[$i]}"
@@ -463,7 +463,7 @@ EOF
         seen="$seen$f "
         while read -r h; do
             [ -f "$REPO_ROOT/tests/support/$h" ] && queue+=("tests/support/$h")
-        done < <(grep -oE '#include "[A-Za-z0-9_]+\.h"' "$REPO_ROOT/$f" | sed -E 's/#include "(.*)"/\1/')
+        done < <(grep -oE '^[[:space:]]*#include "[A-Za-z0-9_./]+\.h"' "$REPO_ROOT/$f" | sed -E 's|^.*["/]([^"/]+)"$|\1|')
     done
     for f in $seen; do
         [[ " ${_UI_TEST_EXE_SOURCES[*]} " == *" $f "* ]] || missing="$missing $f"
