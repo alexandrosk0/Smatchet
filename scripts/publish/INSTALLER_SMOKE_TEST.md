@@ -66,7 +66,7 @@ Six streams are compared, each difference at the smallest unit that can be named
 | `files` | the settings and layout files after each session, and the names of every file in the user data |
 | `images` | seven screenshot scenarios, each drawn twice by each build |
 
-Eleven rules make two runs comparable, and nothing else is left out: times that fall inside the run
+These rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
 kept), three columns of the queue tables that move with each replay tick, the order in which two
 threads wrote to the audit log (each source's own order is compared, a change of order between
@@ -85,7 +85,11 @@ for the logs, whose number is printed: Windows may give two processes one id). T
 ports a run picked (the tracker stand-in's, the build's endpoint's, the command-line client's) read
 `127.0.0.1:<tracker port>`, `<endpoint port>` and `<cli port>`, in a value, a key and a row's identity
 (each run picks free ports, so the number would make an approved entry of one run match nothing in the
-next); any other port stays, so a build that uses a wrong one differs. The
+next); any other port stays, so a build that uses a wrong one differs. The hash of the run's API key, which
+the current build stores with a Linear account and in the names of its caches, reads `<api key hash>` for the same reason, and only
+if it is that key's hash. A Linear field catalog stored under that hash is left out (the build files it
+there only when it arrives before Linear has said whose key it is); the one under the account is
+compared. In "Failed to connect to ... after 3 ms" the number is replaced. The
 compiler and CMake versions a build reports are compared by major and minor only (the runner
 image moves by a patch between a draft run and the tag build; the report prints both). The
 pretty-printed version answer is compared by its layout (indentation, line breaks, names); its
@@ -207,9 +211,15 @@ to more than 3 MiB is not printed, and the log says so. After a release is publi
 - **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
   value replaced even when it is not a credential (a `next_page_token`); only whether it is
   empty is compared.
-- **Jira and GitHub only.** The trackers are stand-ins on `127.0.0.1`; the Linear and Plane clients
-  are not compared. The GitHub sessions cover the tracker client (reads, writes, an offline queue and
-  its replay) on a profile of their own; the interface, the command line and the pictures run with Jira.
+- **GitHub, Plane and Linear are compared in part.** The trackers are stand-ins on `127.0.0.1`. For these
+  three the sessions cover the tracker client (reads, writes, an offline queue and its replay), each on a
+  profile of its own; the interface, the command line and the pictures run with Jira.
+- **The stand-ins accept more than the trackers do.** The Plane one takes a state by its name, where Plane
+  wants an id: v0.7.0 sends the name. The Linear one takes any state, label or person id. The write is
+  recorded and compared either way.
+- **A fault in reading a Plane assignee can stay hidden.** The stand-in sends the name twice, as
+  `assignee_details` (the only place v0.6.9 and v0.7.0 read it) and as the expanded user, which some Plane
+  servers send alone. A build that no longer reads the second one shows no difference.
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
   1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
   not compared. The report prints the size drawn.
@@ -219,7 +229,7 @@ to more than 3 MiB is not printed, and the log says so. After a release is publi
 - **A request without the run's credential fails the run.** Both builds get a token made for that run.
   A request without it came from another program on the machine, or from a build that lost its token. It
   is reported as a problem of the run, not as a difference, and is not in the record. The app also fetches
-  priority icons without a credential, so an issue of the stand-in must not have a priority.
+  priority icons without a credential, so an issue of the Jira stand-in must not have a priority.
 - **The `updated` time of a stand-in issue never moves**, not even after a write, so nothing here shows
   how a build reacts to an issue that someone else changed.
 - **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.

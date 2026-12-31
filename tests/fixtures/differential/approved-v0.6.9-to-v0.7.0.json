@@ -198,7 +198,13 @@
         "cli",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4",
       "kind": "regression",
@@ -225,7 +231,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -256,7 +270,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -287,7 +309,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -318,7 +348,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -349,7 +387,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -380,7 +426,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -411,7 +465,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -442,7 +504,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -473,7 +543,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -504,7 +582,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -535,7 +621,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -566,7 +660,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -597,7 +699,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -628,7 +738,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -659,7 +777,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -690,7 +816,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -723,7 +857,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -755,7 +897,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -787,7 +937,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -818,7 +976,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -849,7 +1015,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -880,7 +1054,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -911,7 +1093,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -942,7 +1132,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -973,7 +1171,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -1004,7 +1210,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -1035,7 +1249,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -1066,7 +1288,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -1092,7 +1322,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -1230,7 +1468,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ]
     },
     {
@@ -1251,7 +1497,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ]
     },
     {
@@ -1272,7 +1526,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ]
     },
     {
@@ -1623,6 +1885,116 @@
       "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
     },
     {
+      "from": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
+      "from": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
+      "from": 7,
+      "kind": "regression",
+      "ref": "#3482",
+      "to": 5,
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
+      "from": 5,
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": 7,
+      "where": [
+        "answers",
+        "linear-reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "The race of the `reads` entries above, on Linear, where the two builds list the same seven fields. In 22 Linux runs of the two releases it dropped the two fields five times, in both builds; a build of develop kept them in 24 runs out of 24."
+    },
+    {
       "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
       "kind": "regression",
       "ref": "#3350",
@@ -1707,7 +2079,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
@@ -1737,7 +2117,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
@@ -1767,7 +2155,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
@@ -1797,7 +2193,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
@@ -1825,7 +2229,15 @@
         "github-reads",
         "github-writes",
         "github-queue",
-        "github-replay"
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
       ],
       "from": false,
       "kind": "regression",

@@ -15,5 +15,9 @@
   fails on. (2) Start the suites that split themselves first in `run-selftests-parallel.sh`. Measured in one
   container with four cores: a full run took 712 seconds instead of 809. The agent layer holds the canonical copy of that
   script, so the change goes there first and the host copy follows with the pointer.
+  Progress 2026-12-30: (1) is done with `--only-rows`; a run that leaves a row out exits with 3 even when its rows pass. The
+  suite runs 248 rows instead of 725 and took 202 seconds instead of 544 in one container with four cores. Each row that
+  still runs failed the same checks as before. For (2) the two suites carry the line `# selftests: first`; it takes effect
+  once the layer pointer holds the runner that reads it.
   Status: open
   Last-reviewed: 2026-12-30

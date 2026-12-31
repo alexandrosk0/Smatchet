@@ -6,9 +6,9 @@ both the same steps: the candidate's own command list expanded by lib/differenti
 (every command over the local command endpoint, the JSON-RPC envelope, the Lua bindings, the
 command-line client, the screenshot scenarios), against a recording Jira stand-in on
 127.0.0.1 (lib/differential_jira.py), and a shorter set of reads, writes and an offline queue
-against a GitHub one (lib/differential_github.py). Each build leaves a RECORD: its surface, its answers,
-the requests it sent, its cache database and settings files after each session, its
-screenshots. The two records are compared (lib/differential.py) and every difference must be
+against a GitHub, a Plane and a Linear one (lib/differential_github.py, differential_plane.py,
+differential_linear.py). Each build leaves a RECORD: its surface, its answers, the requests it
+sent, its cache database and settings files after each session, its screenshots. The two records are compared (lib/differential.py) and every difference must be
 named by one entry of the approved-changes file, which is reviewed with the release. An
 entry that names nothing fails too.
 
@@ -17,8 +17,8 @@ generated from it), then the old build runs the script, then the candidate does.
 a command the old build does not list is sent to the candidate alone, in a last session,
 after its record is complete: the one difference to approve is the new command itself.
 
-Trackers: Jira and GitHub. No stand-in exists for Linear or Plane, and this script says so in
-its report; it does not compare those clients.
+Trackers: Jira, GitHub, Plane and Linear. The interface, the command line and the pictures run with
+Jira only, and the report says so.
 
 Nothing is built here. The old installer is downloaded with package-contents.py
 (digest-checked). No real tracker, token or user data is involved. The run wipes the current
@@ -70,6 +70,8 @@ sys.path.insert(0, os.path.join(HERE, "lib"))
 import differential  # noqa: E402
 import differential_github  # noqa: E402
 import differential_jira  # noqa: E402
+import differential_linear  # noqa: E402
+import differential_plane  # noqa: E402
 import differential_script as script  # noqa: E402
 
 
@@ -86,7 +88,7 @@ matrix = _load("upgrade_matrix", "upgrade-matrix.py")
 capture = matrix.capture
 recording_jira = matrix.recording_jira  # its free_port is the one the tests pin to a range
 
-TRACKERS = "Jira and GitHub"
+TRACKERS = "Jira, GitHub, Plane and Linear"
 # New for every run: both builds of the run send it, and no other program can, a second run on this machine included.
 FIXTURE_TOKEN = "differential-run-fixture-token-" + secrets.token_hex(16)
 # What a screenshot is drawn with instead. A picture depends on the token's length: Preferences draws the token field
@@ -120,6 +122,15 @@ SEED_CONFIG = {"read_only_mode": False, "update_check_enabled": False, "mcp_allo
 # the window narrow, which depends on the frame.
 SEED_GITHUB = {"tracker_type": "GitHub", "github_owner": differential_github.OWNER, "github_repo": differential_github.REPO,
                "views_sidebar_width": 180.0}
+SEED_PLANE = {"tracker_type": "Plane", "plane_workspace_slug": differential_plane.WORKSPACE, "views_sidebar_width": 180.0}
+SEED_LINEAR = {"tracker_type": "Linear", "linear_team_key": differential_linear.TEAM["key"],
+               "linear_team_id": differential_linear.TEAM["id"], "views_sidebar_width": 180.0}
+# The trackers besides Jira: the stand-in, its log, the setting that holds its address, the other settings, the sessions.
+OWN_PROFILES = (
+    (differential_github.DifferentialGitHub, "github-requests.jsonl", "github_base_url", SEED_GITHUB, script.GITHUB_SESSIONS),
+    (differential_plane.DifferentialPlane, "plane-requests.jsonl", "plane_url", SEED_PLANE, script.PLANE_SESSIONS),
+    (differential_linear.DifferentialLinear, "linear-requests.jsonl", "linear_base_url", SEED_LINEAR, script.LINEAR_SESSIONS),
+)
 CONFIG_NAME = "smatchet_config.json"
 # Files whose presence is timing (a lock, the instance file, a rotated log, SQLite's journal): not named.
 VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
@@ -686,6 +697,11 @@ class Driver:
                       "%s %s. Another program on this machine sent them, the build lost its token, or it fetched a "
                       "priority icon, which it does without one; the record is not complete"
                       % (self.session, len(refused), refused[0]["method"], refused[0]["path"]))
+        unanswered = [request for request in received if request.get("stand_in_fault")]
+        if unanswered:
+            self.fail("session %s: the tracker stand-in could not answer %d request(s), the first: %s %s (%s). That is a "
+                      "fault of the stand-in" % (self.session, len(unanswered), unanswered[0]["method"],
+                                                 unanswered[0]["path"], unanswered[0]["stand_in_fault"]))
         self.requests[self.session] = [
             {"method": request["method"], "path": request["path"], "query": split_query(request["query"]),
              "headers": request.get("headers"), "body": request["body"], "status": request["status"]}
@@ -697,13 +713,14 @@ class Driver:
         return [spec for spec in plan[session][part]]
 
     def drive(self, plan, candidate_only):
-        """Runs every session of `plan` (session -> {"head", "sweep", "tail"} lists of steps). The GitHub sessions
-        come first, on an install of their own, and the others start from a clean one: neither set can change
-        what the other finds. In the record they stand last, so a difference both sets show is listed at the
-        Jira session."""
-        self.drive_github(plan)
-        github_steps, self.steps = self.steps, []
-        self.install()
+        """Runs every session of `plan` (session -> {"head", "sweep", "tail"} lists of steps). The sets of
+        OWN_PROFILES come first, each on an install of its own, and the others start from a clean one: no set can
+        change what another finds. In the record they stand last, so a difference several sets show is listed at
+        the Jira session."""
+        for own_profile in OWN_PROFILES:
+            self.drive_own_profile(*own_profile, plan=plan)
+            self.install()
+        own_profile_steps, self.steps = self.steps, []
         self.tracker = differential_jira.DifferentialJira(os.path.join(self.work, "tracker-requests.jsonl"),
                                                           self.ports["tracker"], FIXTURE_TOKEN)
         try:
@@ -736,15 +753,15 @@ class Driver:
         finally:
             self.stop()
             self.tracker.close()
-        self.steps.extend(github_steps)
+        self.steps.extend(own_profile_steps)
 
-    def drive_github(self, plan):
-        self.tracker = differential_github.DifferentialGitHub(os.path.join(self.work, "github-requests.jsonl"),
-                                                              self.ports["tracker"], FIXTURE_TOKEN)
+    def drive_own_profile(self, stand_in, log_name, address_key, seed, sessions, plan):
+        """One tracker's sessions, on a profile that starts with its settings."""
+        self.tracker = stand_in(os.path.join(self.work, log_name), self.ports["tracker"], FIXTURE_TOKEN)
         capture.write_json(os.path.join(self.machine.user_data, CONFIG_NAME),
-                           dict(SEED_CONFIG, github_base_url=self.tracker.url, **SEED_GITHUB))
+                           dict(SEED_CONFIG, **dict(seed, **{address_key: self.tracker.address})))
         try:
-            for name in script.GITHUB_SESSIONS:
+            for name in sessions:
                 self.recorded_session(name, plan)
         finally:
             self.stop()
@@ -782,7 +799,7 @@ class Driver:
             self.read_surface()
         elif not name.endswith("replay"):
             self.wait_synced()
-        if name.endswith("queue") or (name in script.GITHUB_SESSIONS and not name.endswith("replay")):
+        if name.endswith("queue") or (name in script.OWN_PROFILE_SESSIONS and not name.endswith("replay")):
             # The list comes from the cache, before the sync at start is through. A sync cut off by the outage below
             # also puts the queue off for longer than the session waits.
             self.settle()
@@ -827,8 +844,10 @@ class Driver:
     def record(self, window):
         return {"schema": differential.RECORD_SCHEMA,
                 "meta": {"tag": self.build.tag, "version": self.reported_version or self.build.version, "role": self.build.role,
-                         "installer_sha256": self.build.sha256, "window": window, "tracker": "Jira, GitHub",
+                         "installer_sha256": self.build.sha256, "window": window, "tracker": "Jira, GitHub, Plane, Linear",
                          "ports": dict(self.ports),
+                         # What `key-hash` holds a stored hash against. The token is random and used for this run alone.
+                         "api_key_sha256": hashlib.sha256(FIXTURE_TOKEN.encode("utf-8")).hexdigest(),
                          "failures": self.failures, "notes": self.notes},
                 "surface": self.surface, "steps": self.steps, "candidate_only_steps": list(self.candidate_only),
                 "candidate_only_requests": list(self.candidate_only_requests),
@@ -990,7 +1009,7 @@ def build_plan(candidate_commands):
     returned in the second value; the caller fails the run."""
     known = script.classified_commands()
     unclassified = sorted(name for name in candidate_commands if name not in known)
-    plan = {name: {"head": [], "sweep": [], "tail": []} for name in script.SESSIONS + script.GITHUB_SESSIONS}
+    plan = {name: {"head": [], "sweep": [], "tail": []} for name in script.SESSIONS + script.OWN_PROFILE_SESSIONS}
     for name in plan:
         plan[name]["head" if name == "interface" else "tail"] = [
             spec for spec in script.SEQUENCES.get(name, []) if spec["command"] in candidate_commands]
@@ -1027,7 +1046,7 @@ def coverage_of(candidate, plan, only):
         not_called[name] = reason or ("a table; its members are listed" if lua[name] == "table" else "NOT CLASSIFIED")
     scenarios = candidate["surface"]["scenarios"]
     return {
-        "tracker": "%s; Linear and Plane are not compared" % TRACKERS,
+        "tracker": "%s; the interface, the command line and the pictures with Jira only" % TRACKERS,
         "commands": {"listed": len(commands), "sent": len(sent & set(commands)), "excluded": excluded,
                      "sent_to_the_candidate_only": sorted(set(spec["command"] for spec in only))},
         "tools": {"listed": len(candidate["surface"]["tools"]),

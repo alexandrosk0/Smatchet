@@ -71,12 +71,13 @@ class RecordingTracker:
     issues and answers: _seed(), _answer(), issue_keys(), and create_path, the route of an issue create."""
 
     create_path = ""
+    credential_header = "Authorization"
 
     def __init__(self, log_path, authorization, port=None, record_headers=()):
-        """`authorization`: the header value a request must carry; any other gets 401.
+        """`authorization`: the value a request must carry in `credential_header`; any other gets 401.
         `port`: listen there and not on a free port (release gate R5 gives two builds the same address).
         `record_headers`: lower-case names of request headers to keep with each recorded request; none by
-        default, and never Authorization (see _serve)."""
+        default, and never one that holds a credential (see _serve)."""
         self._lock = threading.Lock()
         self._log_path = log_path
         self._expected_auth = authorization
@@ -87,9 +88,15 @@ class RecordingTracker:
         self._thread = None
         # The port is picked once and kept: the builds save the address in their config.
         self.port = free_port() if port is None else int(port)
-        self._record_headers = tuple(name.lower() for name in record_headers if name.lower() != "authorization")
+        self._record_headers = tuple(name.lower() for name in record_headers
+                                     if name.lower() not in ("authorization", self.credential_header.lower()))
         self.url = "http://127.0.0.1:%d" % self.port
         self.up()
+
+    @property
+    def address(self):
+        """What a build is given as the tracker's address."""
+        return self.url
 
     # ----------------------------------------------------------------- switch
 
@@ -133,16 +140,14 @@ class RecordingTracker:
     def creates_since(self, mark):
         """The create requests the stand-in accepted since `mark`, in the order they arrived."""
         with self._lock:
-            return [request for request in self._requests[mark:]
-                    if request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201]
+            return [request for request in self._requests[mark:] if self._is_accepted_create(request)]
 
     def other_writes_since(self, mark):
         """Every request since `mark` that could change the tracker and is not an accepted create: any method
         but a read, whatever the stand-in answered. A real Jira the user is signed in to might accept it."""
         with self._lock:
             return [request for request in self._requests[mark:]
-                    if request["method"] not in READ_METHODS
-                    and not (request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201)]
+                    if request["method"] not in READ_METHODS and not self._is_accepted_create(request)]
 
     def refused_since(self, mark):
         """Copies of the requests since `mark` that did not carry the right credentials."""
@@ -172,6 +177,9 @@ class RecordingTracker:
         """Returns (status, JSON value)."""
         raise NotImplementedError
 
+    def _is_accepted_create(self, request):
+        return request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201
+
     def _record(self, entry):
         with self._lock:
             self._requests.append(entry)
@@ -198,7 +206,7 @@ class RecordingTracker:
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 raw = b""
                 length = int(self.headers.get("Content-Length") or 0)
-                truncated = False
+                truncated, fault = False, None
                 if length > 0:
                     try:
                         raw = self.rfile.read(length)
@@ -210,18 +218,27 @@ class RecordingTracker:
                         body = json.loads(raw.decode("utf-8"))
                     except ValueError:
                         body = {"unparsed": raw.decode("utf-8", "replace")[:2000]}
-                if self.headers.get("Authorization") != owner._expected_auth:
+                if self.headers.get(owner.credential_header) != owner._expected_auth:
                     status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
                 else:
-                    status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
+                    try:
+                        status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
+                    except Exception as error:  # noqa: BLE001 - a fault of the stand-in: the request must still be recorded
+                        fault = type(error).__name__
+                        status, answer = 500, {"errorMessages": ["The stand-in could not answer: %s." % fault]}
                 entry = {"method": method, "path": parsed.path, "query": parsed.query, "body": body,
                          "status": status, "user_agent": self.headers.get("User-Agent", "")}
                 if owner._record_headers:
                     # The credential itself is never kept: only whether it was the fixture's.
                     entry["headers"] = dict({name: self.headers.get(name) for name in owner._record_headers},
                                             authorization="<fixture credentials>" if status != 401 else "<other>")
+                    if (status != 401 and owner.credential_header.lower() != "authorization"
+                            and self.headers.get("Authorization") is not None):
+                        entry["headers"]["authorization"] += ", and an Authorization header"
                 if truncated:
                     entry["truncated"] = True
+                if fault:
+                    entry["stand_in_fault"] = fault
                 owner._record(entry)
                 payload = b"" if answer is None else json.dumps(answer).encode("utf-8")
                 try:
