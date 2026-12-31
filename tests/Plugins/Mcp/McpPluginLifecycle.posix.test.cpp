@@ -12,8 +12,11 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
 #include "ConfigManager.h"
+#include "Json/BoundedJsonParse.h"
 #include "RetiredPlugins.h"
 #include "ScopeExit.h"
+#include "CliSpawnProof.h"
+#include "SpawnReadyProofPure.h"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -29,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using smatchet::cmd::Command;
 using smatchet::cmd::CommandContext;
@@ -258,6 +262,377 @@ TEST_CASE("a spawned instance's MCP server takes its spawn token and nothing els
     REQUIRE(served);
     CHECK(served->status == 200);
     server.OnStop();
+}
+
+namespace {
+
+constexpr const char* kSpawnToken = "00112233445566778899aabbccddeeff";
+constexpr const char* kToolsCall = "{\"name\":\"app.version\",\"arguments\":{}}";
+
+/// A server that is a spawned instance: started with a one-time token in the environment.
+struct SpawnedServer {
+    explicit SpawnedServer(AppController& app) : port(FreePort()), server(port) {
+        ::setenv("SMATCHET_MCP_SPAWN_TOKEN", kSpawnToken, 1);
+        server.StartWith(ServerConfig(port));
+        server.AcceptSpawnToken();
+        server.OnStart(app);
+        ::unsetenv("SMATCHET_MCP_SPAWN_TOKEN"); // the server scrubs it too
+    }
+    int port;
+    McpPlugin server;
+};
+
+/// A program that is not the child: records what it is sent and answers with whatever `answer` returns.
+struct Stranger {
+    explicit Stranger(std::function<std::string(const httplib::Request&)> answer, const char* address = "127.0.0.1",
+                      int wantedPort = 0) {
+        const auto handle = [this, answer](const httplib::Request& req, httplib::Response& res) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                ++requests;
+                if (req.has_header("X-Smatchet-Token")) {
+                    ++tokensSeen;
+                }
+            }
+            res.set_content(answer(req), "application/json");
+        };
+        server.Get(".*", handle);
+        server.Post(".*", handle);
+        if (wantedPort > 0) {
+            port = server.bind_to_port(address, wantedPort) ? wantedPort : 0;
+        } else {
+            port = server.bind_to_any_port(address);
+        }
+        thread = std::thread([this]() { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+    ~Stranger() {
+        server.stop();
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+    int Requests() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return requests;
+    }
+    int TokensSeen() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return tokensSeen;
+    }
+    httplib::Server server;
+    std::thread thread;
+    std::mutex mutex;
+    int port = 0;
+    int requests = 0;
+    int tokensSeen = 0;
+};
+
+} // namespace
+
+TEST_CASE("a spawned instance's MCP server proves that it holds its token, to a caller that has not sent it") {
+    using smatchet::cli::SpawnedChildClient;
+    using smatchet::cli::SpawnProof;
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    SpawnedServer child(app);
+    const int port = child.port;
+    REQUIRE(WaitFor([&]() { return child.server.GetStatus().ServerRunning; }));
+
+    // The answer is for the connection it was asked on, and carries nothing of the token.
+    SpawnedChildClient parent("127.0.0.1", port, kSpawnToken);
+    const std::string nonce = "0123456789abcdef0123456789abcdef";
+    const auto answer = parent.Http().Get((std::string(smatchet::spawn::kSpawnReadyPath) + "?nonce=" + nonce).c_str());
+    REQUIRE(answer);
+    REQUIRE(answer->status == 200);
+    std::string localAddress;
+    std::string remoteAddress;
+    int localPort = 0;
+    REQUIRE(parent.Endpoints(localAddress, localPort, remoteAddress));
+    std::string err;
+    const nlohmann::json body = smatchet::json_safe::ParseBounded(answer->body, err);
+    REQUIRE(err.empty());
+    const std::string proof = body.value("proof", std::string());
+    CHECK(smatchet::spawn::IsSpawnReadyProof(proof, kSpawnToken, nonce, remoteAddress, port, localAddress, localPort));
+    CHECK_FALSE(smatchet::spawn::IsSpawnReadyProof(proof, kSpawnToken, nonce, remoteAddress, port, localAddress,
+                                                   localPort + 1));
+    CHECK_FALSE(
+        smatchet::spawn::IsSpawnReadyProof(proof, kSpawnToken, nonce, "127.0.0.2", port, localAddress, localPort));
+    CHECK(answer->body.find(kSpawnToken) == std::string::npos);
+
+    // A malformed or missing nonce, or a Host that is not this computer's, gets no answer; and the proof admits
+    // nobody: the other routes still want the token.
+    httplib::Client plain("127.0.0.1", port);
+    for (const char* bad : {"/mcp/spawn-ready", "/mcp/spawn-ready?nonce=short", "/mcp/spawn-ready?nonce="}) {
+        const auto refused = plain.Get(bad);
+        REQUIRE(refused);
+        CHECK(refused->status == 404);
+    }
+    const std::string good = std::string(smatchet::spawn::kSpawnReadyPath) + "?nonce=" + nonce;
+    const auto otherHost = plain.Get(good.c_str(), httplib::Headers{{"Host", "example.test"}});
+    REQUIRE(otherHost);
+    CHECK(otherHost->status == 404);
+    const auto otherOrigin = plain.Get(good.c_str(), httplib::Headers{{"Origin", "https://example.test"}});
+    REQUIRE(otherOrigin);
+    CHECK(otherOrigin->status == 404);
+    const auto tools = plain.Get("/mcp/tools/list");
+    REQUIRE(tools);
+    CHECK(tools->status == 401);
+
+    // The parent's check, and a call through it: the call goes out on the connection that was proved.
+    CHECK(parent.Prove() == SpawnProof::Proven);
+    SpawnProof callProof = SpawnProof::NoAnswer;
+    const auto called = parent.PostToolCall(kToolsCall, &callProof);
+    CHECK(callProof == SpawnProof::Proven);
+    REQUIRE(called);
+    CHECK(called->status == 200);
+    std::string addressAfter;
+    std::string remoteAfter;
+    int portAfter = 0;
+    REQUIRE(parent.Endpoints(addressAfter, portAfter, remoteAfter));
+    CHECK(portAfter == localPort);
+
+    SpawnedChildClient wrongToken("127.0.0.1", port, "ffeeddccbbaa99887766554433221100");
+    CHECK(wrongToken.Prove() == SpawnProof::Stranger);
+    SpawnedChildClient noToken("127.0.0.1", port, "");
+    CHECK(noToken.Prove() == SpawnProof::Stranger);
+    child.server.OnStop();
+}
+
+TEST_CASE("a spawned instance still proves itself while a configured token has replaced its spawn token") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    TrackerConfig changed = ServerConfig(port);
+    changed.McpAuthToken = "a-configured-token-that-is-not-the-spawn-token";
+    McpPlugin server(port); // the server that replaces the first one after the setting changed
+    server.StartWith(changed);
+    server.InheritSpawnToken({kSpawnToken, kToken});
+    server.OnStart(app);
+    REQUIRE(WaitFor([&]() { return server.GetStatus().ServerRunning; }));
+
+    smatchet::cli::SpawnedChildClient parent("127.0.0.1", port, kSpawnToken);
+    smatchet::cli::SpawnProof proof = smatchet::cli::SpawnProof::NoAnswer;
+    const auto called = parent.PostToolCall(kToolsCall, &proof);
+    CHECK(proof == smatchet::cli::SpawnProof::Proven); // its child, so the token may go to it
+    REQUIRE(called);
+    CHECK(called->status == 401); // and the child says plainly that it wants the other token
+    server.OnStop();
+}
+
+TEST_CASE("an MCP server that is not a spawned instance gives no proof") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    std::unique_ptr<IPlugin> server = StartServer(app, port);
+    REQUIRE(WaitFor([&]() { return Running(server); }));
+    httplib::Client plain("127.0.0.1", port);
+    const auto answer = plain.Get("/mcp/spawn-ready?nonce=0123456789abcdef0123456789abcdef");
+    REQUIRE(answer);
+    CHECK(answer->status == 404);
+    smatchet::cli::SpawnedChildClient parent("127.0.0.1", port, kToken);
+    CHECK(parent.Prove() == smatchet::cli::SpawnProof::Stranger);
+    server->OnStop();
+}
+
+TEST_CASE("the spawn parent sends neither the token nor the call to a program that is not its child") {
+    using smatchet::cli::SpawnedChildClient;
+    using smatchet::cli::SpawnProof;
+    std::mutex replyMutex;
+    std::string reply;
+    int port = 0;
+    {
+        Stranger stranger([&](const httplib::Request&) {
+            std::lock_guard<std::mutex> lock(replyMutex);
+            return reply;
+        });
+        port = stranger.port;
+        REQUIRE(port > 0);
+        const std::string wellFormed = "{\"proof\":\"" + std::string(64, '0') + "\"}";
+        int asked = 0;
+        for (const std::string& body :
+             {wellFormed, std::string("{\"proof\":\"0000\"}"), std::string("{}"), std::string("[]"),
+              std::string("not json"), std::string("{\"proof\":7}"), std::string(), std::string(4096, ' ')}) {
+            {
+                std::lock_guard<std::mutex> lock(replyMutex);
+                reply = body;
+            }
+            SpawnedChildClient parent("127.0.0.1", port, kSpawnToken);
+            SpawnProof proof = SpawnProof::NoAnswer;
+            const auto called = parent.PostToolCall(kToolsCall, &proof);
+            CHECK(proof == SpawnProof::Stranger);
+            CHECK_FALSE(called);
+            ++asked;
+        }
+        CHECK(stranger.Requests() == asked); // the proof request each time, and never the call
+        CHECK(stranger.TokensSeen() == 0);
+    }
+    SpawnedChildClient nobody("127.0.0.1", port, kSpawnToken); // the port is closed now
+    nobody.Http().set_connection_timeout(0, 200000);
+    SpawnProof proof = SpawnProof::Stranger;
+    CHECK_FALSE(nobody.PostToolCall(kToolsCall, &proof));
+    CHECK(proof == SpawnProof::NoAnswer);
+}
+
+TEST_CASE("the spawn parent's wait tells its child, another program and an empty port apart") {
+    using smatchet::cli::McpReadyStatus;
+    using smatchet::cli::WaitForMcpReady;
+    const std::chrono::milliseconds pause(5);
+    {
+        smatchet_tests::TestEnvGuard env;
+        AppController app;
+        SpawnedServer child(app);
+        CHECK(WaitForMcpReady("127.0.0.1", child.port, 20000, kSpawnToken, pause) == McpReadyStatus::Ready);
+        child.server.OnStop();
+    }
+    int port = 0;
+    {
+        Stranger stranger([](const httplib::Request&) { return "{\"proof\":\"" + std::string(64, '0') + "\"}"; });
+        port = stranger.port;
+        CHECK(WaitForMcpReady("127.0.0.1", port, 300, kSpawnToken, pause) == McpReadyStatus::NotOurChild);
+        CHECK(stranger.Requests() > 1); // it kept asking, in case the child took the port later
+        CHECK(stranger.TokensSeen() == 0);
+    }
+    CHECK(WaitForMcpReady("127.0.0.1", port, 300, kSpawnToken, pause) == McpReadyStatus::Timeout);
+    {
+        // The child is up and wants another token: said at once, not after the whole wait.
+        smatchet_tests::TestEnvGuard env;
+        AppController app;
+        const int changedPort = FreePort();
+        TrackerConfig changed = ServerConfig(changedPort);
+        changed.McpAuthToken = "a-configured-token-that-is-not-the-spawn-token";
+        McpPlugin server(changedPort);
+        server.StartWith(changed);
+        server.InheritSpawnToken({kSpawnToken, kToken});
+        server.OnStart(app);
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(WaitForMcpReady("127.0.0.1", changedPort, 20000, kSpawnToken, pause) == McpReadyStatus::AuthRejected);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
+        server.OnStop();
+    }
+}
+
+TEST_CASE("the spawn parent rejects the child's answer when another program passes it on") {
+    using smatchet::cli::SpawnedChildClient;
+    using smatchet::cli::SpawnProof;
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    SpawnedServer child(app);
+    REQUIRE(WaitFor([&]() { return child.server.GetStatus().ServerRunning; }));
+
+    // The program in the middle asks the real child the parent's question and hands the answer back. It has the
+    // child's own port number, on another address of this computer, so the port tells the parent nothing.
+    std::atomic<int> passedOn{0};
+    Stranger middle(
+        [&](const httplib::Request& req) {
+            httplib::Client toChild("127.0.0.1", child.port);
+            const auto answer = toChild.Get((req.path + "?nonce=" + req.get_param_value("nonce")).c_str());
+            if (answer && answer->status == 200) {
+                ++passedOn;
+                return answer->body;
+            }
+            return std::string("{}");
+        },
+        "127.0.0.2", child.port);
+    REQUIRE(middle.port == child.port);
+    SpawnedChildClient parent("127.0.0.2", middle.port, kSpawnToken);
+    SpawnProof proof = SpawnProof::NoAnswer;
+    const auto called = parent.PostToolCall(kToolsCall, &proof);
+    CHECK(passedOn.load() == 1); // the child did answer the program in the middle
+    CHECK(proof == SpawnProof::Stranger);
+    CHECK_FALSE(called);
+    CHECK(middle.TokensSeen() == 0);
+    child.server.OnStop();
+}
+
+TEST_CASE("a spawned instance that listens on every address signs the address it was asked on") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    TrackerConfig cfg = ServerConfig(port);
+    cfg.McpAllowRemote = true;
+    ::setenv("SMATCHET_MCP_SPAWN_TOKEN", kSpawnToken, 1);
+    McpPlugin server(port);
+    server.StartWith(cfg);
+    server.AcceptSpawnToken();
+    server.OnStart(app);
+    ::unsetenv("SMATCHET_MCP_SPAWN_TOKEN");
+    REQUIRE(WaitFor([&]() { return server.GetStatus().ServerRunning; }));
+
+    // Asked on 127.0.0.2 from 127.0.0.1, with the Host a caller of 127.0.0.1 would send.
+    smatchet::cli::SpawnedChildClient asker("127.0.0.2", port, kSpawnToken);
+    asker.Http().set_interface("127.0.0.1");
+    const std::string nonce = "0123456789abcdef0123456789abcdef";
+    const auto answer = asker.Http().Get((std::string(smatchet::spawn::kSpawnReadyPath) + "?nonce=" + nonce).c_str(),
+                                         httplib::Headers{{"Host", "127.0.0.1:" + std::to_string(port)}});
+    REQUIRE(answer);
+    REQUIRE(answer->status == 200);
+    std::string localAddress;
+    std::string remoteAddress;
+    int localPort = 0;
+    REQUIRE(asker.Endpoints(localAddress, localPort, remoteAddress));
+    CHECK(localAddress == "127.0.0.1");
+    CHECK(remoteAddress == "127.0.0.2");
+    std::string err;
+    const std::string proof = smatchet::json_safe::ParseBounded(answer->body, err).value("proof", std::string());
+    using smatchet::spawn::IsSpawnReadyProof;
+    CHECK(IsSpawnReadyProof(proof, kSpawnToken, nonce, "127.0.0.2", port, localAddress, localPort));
+    // So it is not the answer that a connection to 127.0.0.1 from the same address and port would need.
+    CHECK_FALSE(IsSpawnReadyProof(proof, kSpawnToken, nonce, "127.0.0.1", port, localAddress, localPort));
+    server.OnStop();
+}
+
+TEST_CASE("spawn quit: only a program that answers in the child's place makes the parent stop the child") {
+    using smatchet::cli::SpawnProof;
+    using smatchet::cli::SpawnQuitRefusalFor;
+    CHECK_FALSE(SpawnQuitRefusalFor(SpawnProof::Stranger).empty());
+    CHECK(SpawnQuitRefusalFor(SpawnProof::Proven).empty());
+    CHECK(SpawnQuitRefusalFor(SpawnProof::NoAnswer).empty());
+    CHECK(SpawnQuitRefusalFor(SpawnProof::Unproven).empty());
+}
+
+TEST_CASE("the spawn parent treats a listener that says it is unavailable as one that did not prove itself") {
+    httplib::Server busy;
+    busy.Get(".*", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 503;
+        res.set_content("The MCP server is stopping.", "text/plain");
+    });
+    const int port = busy.bind_to_any_port("127.0.0.1");
+    std::thread serving([&busy]() { busy.listen_after_bind(); });
+    busy.wait_until_ready();
+    smatchet::cli::SpawnedChildClient parent("127.0.0.1", port, kSpawnToken);
+    smatchet::cli::SpawnProof proof = smatchet::cli::SpawnProof::Proven;
+    CHECK_FALSE(parent.PostToolCall(kToolsCall, &proof));
+    CHECK(proof == smatchet::cli::SpawnProof::Stranger); // so at quit time the child is stopped, not left hidden
+    busy.stop();
+    serving.join();
+}
+
+TEST_CASE("the spawn parent sends nothing to a listener that takes the connection and does not answer") {
+    using smatchet::cli::SpawnedChildClient;
+    using smatchet::cli::SpawnProof;
+    httplib::Server silent;
+    std::atomic<bool> release{false};
+    std::atomic<int> tokens{0};
+    silent.Get(".*", [&](const httplib::Request& req, httplib::Response&) {
+        tokens += req.has_header("X-Smatchet-Token") ? 1 : 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!release.load() && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const int port = silent.bind_to_any_port("127.0.0.1");
+    std::thread serving([&silent]() { silent.listen_after_bind(); });
+    silent.wait_until_ready();
+    SpawnedChildClient parent("127.0.0.1", port, kSpawnToken);
+    parent.Http().set_read_timeout(0, 300000);
+    SpawnProof proof = SpawnProof::Proven;
+    CHECK_FALSE(parent.PostToolCall(kToolsCall, &proof));
+    CHECK(proof == SpawnProof::Unproven);
+    release = true;
+    silent.stop();
+    serving.join();
+    CHECK(tokens.load() == 0);
 }
 
 TEST_CASE("an MCP server that replaces a spawned one stops after its quick tries") {

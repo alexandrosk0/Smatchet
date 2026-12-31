@@ -26,14 +26,12 @@
 
 #include <nlohmann/json.hpp>
 
-// Only a reference is taken to httplib::Client in one declared overload; forward-declare
-// it so this header does not drag <httplib.h> (and its winsock preamble) into every TU.
-namespace httplib {
-class Client;
-}
-
 namespace smatchet {
 namespace cli {
+
+// Only references are taken here, so this header does not drag CliSpawnProof.h and <httplib.h> (and its winsock
+// preamble) into every TU.
+class SpawnedChildClient;
 namespace detail {
 
 struct ParsedArgs {
@@ -179,17 +177,17 @@ SpawnedChildStatus PollSpawnedChild(SpawnedChild& child, int& outExitCode);
 bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild* outChild,
                              const std::string& authToken);
 /// Returns the AppQuitRefusal; never throws.
-std::string PostAppQuitBestEffort(httplib::Client& cli);
+std::string PostAppQuitBestEffort(SpawnedChildClient& cli);
 /// Asks the child to quit, and stops it when it refuses: it was then never asked to end and would run on, hidden, for
 /// good. That happens when the command changed the MCP token, because the app then rightly refuses the parent's
-/// one-time token (#3479). A child that takes the request, does not answer or has already exited is left alone. Returns
-/// whether it was stopped.
-bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child);
+/// one-time token (#3479), and when another program answers on the child's port, which is then sent nothing. A child
+/// that takes the request, does not answer or has already exited is left alone. Returns whether it was stopped.
+bool QuitSpawnedChild(SpawnedChildClient& cli, SpawnedChild& child);
 bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child);
 /// The same after the command ran out of time. With SMATCHET_SPAWN_KEEP_REFUSING_APP=1 an app that refuses is left
 /// running and its process id is printed: it may hang, and the caller (scripts/ci/ui-monkey-soak.sh) takes a dump of it
 /// and ends it.
-void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child);
+void QuitTimedOutChild(SpawnedChildClient& cli, SpawnedChild& child);
 std::string SwapOutLogForConfineSafeBasename(nlohmann::json& args);
 void RelocateChildOutLog(const std::string& requestedOutLog, const std::string& childResolvedOutLog);
 

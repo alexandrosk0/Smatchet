@@ -24,6 +24,7 @@
 #include "StringUtil.h" // Base64Encode — single-sourced base64 (was duplicated in mcp::pure)
 #include "McpListenSocket.h"
 #include "McpRateLimitPure.h"
+#include "SpawnReadyProofPure.h"
 #include <cstdio>  // std::remove, std::fopen/fwrite/fclose
 #include <cstdlib> // std::getenv — spawn-token handshake (SMATCHET_MCP_SPAWN_TOKEN)
 #if !defined(_WIN32)
@@ -220,7 +221,8 @@ void DenyRequest(AppController* app, const httplib::Request& req, httplib::Respo
 
 namespace {
 
-// 128 random bits. Not a credential (every route still checks the token), but one client must not guess another's.
+// 128 random bits. Not a credential (the routes that take it still check the token), but one client must not guess
+// another's.
 std::string NewSseSessionId() {
     std::random_device random;
     char hex[33] = {};
@@ -579,6 +581,7 @@ void McpPlugin::OnStart(AppController& app) {
     if (!impl_->routes_installed) {
         impl_->routes_installed = true;
         RegisterTicketRoutes();
+        RegisterSpawnReadyRoute();
         RegisterToolsListRoute();
         RegisterToolsCallRoute();
         RegisterSseRoute();
@@ -763,6 +766,37 @@ void McpPlugin::HandleSearchTickets(const httplib::Request& req, httplib::Respon
         }
     }
     res.set_content(smatchet::cmd::DumpWireJson(j), "application/json");
+}
+
+void McpPlugin::RegisterSpawnReadyRoute() {
+    // The one route that answers without the token: it is how a --spawn parent learns that this listener is its
+    // child before it sends the token anywhere (SpawnReadyProofPure.h). The answer names both ends of this
+    // connection, opens nothing and says nothing about the token. An instance without a spawn token says 404. It is
+    // signed with the spawn token even while a configured token has replaced it, so the parent still recognises its
+    // child and then gets the ordinary 401.
+    impl_->svr.Get(smatchet::spawn::kSpawnReadyPath, [this](const httplib::Request& req, httplib::Response& res) {
+        if (impl_->shuttingDown.load()) {
+            res.status = 503;
+            res.set_content("The MCP server is stopping.", "text/plain");
+            return;
+        }
+        std::string hostOriginReason;
+        const bool local =
+            IsLoopbackAddress(req.remote_addr) &&
+            IsMcpHostOriginAllowed(req.get_header_value("Host"), req.get_header_value("Origin"), hostOriginReason);
+        const std::string proof =
+            local ? smatchet::spawn::SpawnReadyProof(impl_->adopted_spawn_token, req.get_param_value("nonce"),
+                                                     req.local_addr, req.local_port, req.remote_addr, req.remote_port)
+                  : std::string();
+        if (proof.empty()) {
+            res.status = 404;
+            res.set_content("Not found.", "text/plain");
+            return;
+        }
+        nlohmann::json body = nlohmann::json::object();
+        body["proof"] = proof;
+        res.set_content(body.dump(), "application/json");
+    });
 }
 
 void McpPlugin::RegisterToolsListRoute() {

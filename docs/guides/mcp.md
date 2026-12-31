@@ -50,6 +50,7 @@ To connect a client (like Claude Desktop), use the following configuration patte
 
 - **Port:** MCP stays on, on the port the instance was launched with, whatever **Enable MCP server** and **MCP Port** say. The launching command picks a free port. If another program takes it first, that command can fail: run it again.
 - **Token:** the launching process passes a one-time token, which the instance uses in place of **MCP auth token** and keeps when its MCP server restarts. While a different **MCP auth token** is set in that instance, that one is required instead. Clearing it or restoring the earlier one makes the one-time token valid again.
+- **Proof before the token:** the launching command sends the token, and any command, only after the listener on that port has proved, on that same connection, that it holds the token (`GET /mcp/spawn-ready`, which answers with a keyed hash of a fresh random value and both ends of the connection, never the token). It asks again before every request. If another program answers on the port, the command sends it nothing, stops the instance it started and fails (`not-connected` when this happens before the command was sent, `transport` after): run it again.
 
 ---
 

@@ -77,13 +77,14 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     /// OnStart registration phases. Each installs a disjoint set of routes on
     /// `impl_->svr`; OnStart calls them in declaration order, preserving the
     /// original route-registration order (route precedence is order-sensitive).
-    void RegisterTicketRoutes();   ///< /mcp/list_tickets, /mcp/attachment_proxy, /mcp/search
-    void RegisterToolsListRoute(); ///< GET /mcp/tools/list
-    void RegisterToolsCallRoute(); ///< POST /mcp/tools/call (REST)
-    void RegisterSseRoute();       ///< GET <kSsePath> (SSE event stream)
-    void RegisterJsonRpcRoutes();  ///< POST /mcp/messages + POST <kSsePath>
-    void StartServerThread();      ///< bind + listen on the worker thread
-    void RunServer();              ///< the worker thread's body
+    void RegisterTicketRoutes();    ///< /mcp/list_tickets, /mcp/attachment_proxy, /mcp/search
+    void RegisterSpawnReadyRoute(); ///< GET /mcp/spawn-ready (a spawned instance proves it holds its token)
+    void RegisterToolsListRoute();  ///< GET /mcp/tools/list
+    void RegisterToolsCallRoute();  ///< POST /mcp/tools/call (REST)
+    void RegisterSseRoute();        ///< GET <kSsePath> (SSE event stream)
+    void RegisterJsonRpcRoutes();   ///< POST /mcp/messages + POST <kSsePath>
+    void StartServerThread();       ///< bind + listen on the worker thread
+    void RunServer();               ///< the worker thread's body
     /// Binds the port and publishes instance.json, trying a busy port again until it is free. False when a stop
     /// came first, or when a spawned instance gave up. Worker thread.
     bool BindAndPublish();
