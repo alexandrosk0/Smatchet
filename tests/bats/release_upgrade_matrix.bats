@@ -80,7 +80,7 @@ _matrix() {
 }
 
 # _fails_with <rows> <fault> <text the matrix must print>. The rows are the ones that must catch the defect; the
-# others are left out to save time (a whole matrix starts the stand-in 44 times). A downgrade row needs the upgrade
+# others are left out to save time (a whole matrix starts the stand-in 48 times). A downgrade row needs the upgrade
 # row of its release. `every` runs the whole matrix, for a case that says something of all rows or of the end of the run.
 _fails_with() {
     local only=(--only-rows "$1")
@@ -130,6 +130,16 @@ PY
     [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
 }
 
+@test "a downgraded build that read its issues just before it sent the queued edit passes: the next sync shows it" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    STUB_FAULT=old-syncs-before-it-sends _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 \
+        --releases 3 --min-releases 1 --candidate-is-published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
+    # The case is only made when the old build sent the edit and the candidate then listed the summary from before it.
+    [[ "$output" == *"note: v0.6.9 sent the queued edit after it had read its issues"* ]]
+}
+
 @test "a published release from before the rollback fix gets no rollback rows, a build to be published always does" {
     _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
     _matrix --candidate-is-published --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
@@ -146,12 +156,84 @@ PY
 }
 
 @test "a candidate that says nothing of the queue in the older cache fails (#3460)" {
-    _fails_with queued-v0.6.9 older-queue-not-told "the creates queued during the rollback are listed, or the user is told of the older cache file -- "
+    _fails_with queued-v0.6.9 older-queue-not-told "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
     [[ "$output" == *"FAIL  back to v0.6.9, queue there, upgrade again"* ]]
 }
 
 @test "a candidate that names the older cache file without its queued creates fails (#3460)" {
-    _fails_with queued-v0.7.0 older-queue-unreadable "the creates queued during the rollback are listed, or the user is told of the older cache file -- "
+    _fails_with queued-v0.7.0 older-queue-unreadable "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+}
+
+# ---- the queued field edit -------------------------------------------------------------------------
+
+@test "a build that queues no field edit fails: the row would check nothing of it" {
+    _fails_with upgrade-v0.7.0 no-edit-queue "v0.7.0 data: the build queues the edit of UPG-1 -- "
+}
+
+@test "an upgrade that loses the queued field edit fails" {
+    _fails_with upgrade-v0.7.0 lose-edit "the queued field edit is listed, for the same issue and field -- "
+}
+
+@test "an upgrade that changes the value of the queued field edit fails" {
+    _fails_with upgrade-v0.7.0 change-edit "every queued row is in the cache database, unchanged -- "
+}
+
+@test "an upgrade that takes the queued field edit off the queue without sending it fails" {
+    _fails_with upgrade-v0.7.0 edit-not-sent "the tracker receives 2 queued create(s) and the queued field edit and the queue is then empty -- "
+}
+
+@test "an upgrade that sends the queued field edit twice fails" {
+    _fails_with upgrade-v0.7.0 edit-sent-twice "the queued field edit is sent once, with the value that was queued -- sent 2 time(s)"
+}
+
+@test "an upgrade that sends the queued field edit with more than was queued fails" {
+    _fails_with upgrade-v0.7.0 edit-differs "the queued field edit is sent once, with the value that was queued -- sent 0 time(s)"
+}
+
+@test "a delivered field edit that is queued again at quit, and sent at the next start, fails" {
+    _fails_with upgrade-v0.7.0 edit-requeued-at-quit "a second start writes nothing to the tracker but what was queued -- "
+}
+
+@test "a delivered field edit that is queued again at quit, and stays queued, fails" {
+    _fails_with upgrade-v0.7.0 edit-held-at-quit "after a second start no field edit is queued -- "
+}
+
+@test "a build that shows the old summary after it sent the edit fails" {
+    _fails_with upgrade-v0.7.0 edit-not-shown "after a second start the edited issue is listed with the new summary -- "
+}
+
+@test "a downgraded build that sends the candidate's queued field edit twice fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-sends-newer-edit-twice "the old build did not send the candidate's queued field edit twice -- "
+}
+
+@test "an older build that sends the field edit the candidate had delivered fails" {
+    _fails_with delivered-v0.7.0 older-edit-stays "the old build's online session writes nothing to the tracker but what was queued -- "
+}
+
+@test "a candidate that leaves the queued field edit out of its report of the older cache fails" {
+    _fails_with queued-v0.7.0 older-edit-not-counted "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+}
+
+@test "a candidate that sends a field edit it did not list fails" {
+    _fails_with queued-v0.6.9 older-edit-sent-unlisted "the candidate sends the field edit once if it listed it, and not otherwise -- it listed 0 and sent 1"
+}
+
+# ---- an update taken back: the old build works, and the next update sends nothing again ------------
+
+@test "an older build that sends a create queued after the way back twice fails" {
+    _fails_with delivered-v0.6.9 old-rollback-create-twice "a create queued in the old build now is sent once, as before the update -- "
+}
+
+@test "an older build that empties the candidate's cache fails, also for a release that is not the newest" {
+    _fails_with delivered-v0.6.9 old-empties-newer-cache "the candidate's cache holds what the candidate left in it -- tickets gone: "
+}
+
+@test "a candidate that sends a delivered create again when it is installed once more fails" {
+    _fails_with delivered-v0.6.9 resends-after-rollback "the candidate sends no create again -- "
+}
+
+@test "a candidate that sends a delivered field edit again when it is installed once more fails" {
+    _fails_with delivered-v0.6.9 edits-after-rollback "the candidate's online session writes nothing to the tracker but what was queued -- "
 }
 
 # ---- what an upgrade must not do to the user's data ------------------------------------------------
@@ -567,11 +649,11 @@ PY
 }
 
 @test "a candidate that writes something else to the tracker while it replays fails" {
-    _fails_with upgrade-v0.7.0 replay-also-edits "the replay writes nothing to the tracker but the queued creates -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
+    _fails_with upgrade-v0.7.0 replay-also-edits "the replay writes nothing to the tracker but what was queued -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
 }
 
 @test "a candidate that writes to the tracker on a later start, with nothing queued, fails" {
-    _fails_with upgrade-v0.7.0 edit-at-second-start "a second start writes nothing to the tracker but the queued creates -- "
+    _fails_with upgrade-v0.7.0 edit-at-second-start "a second start writes nothing to the tracker but what was queued -- "
 }
 
 @test "a candidate that empties the saved views as its first session quits fails, though every file is still there" {
@@ -660,7 +742,7 @@ PY
 }
 
 @test "a release that writes to the tracker in its online session after a downgrade fails" {
-    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but the queued creates -- 1 other request(s): "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but what was queued -- 1 other request(s): "
 }
 
 @test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
@@ -675,10 +757,10 @@ PY
 }
 
 @test "a candidate installer changed after its last install fails, though every row passed" {
-    # The candidate is installed ten times (two upgrades, twice in the downgrade row, three times per release in
-    # the rollback rows); it changes itself after the tenth.
+    # The candidate is installed twelve times (two upgrades, twice in the downgrade row, four times per release in
+    # the rollback rows); it changes itself after the twelfth.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 10 ] || printf "# touched\\n" >> "$0"\n' \
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 12 ] || printf "# touched\\n" >> "$0"\n' \
         "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
     _matrix
     [ "$status" -eq 1 ] || { echo "$output"; false; }
@@ -810,7 +892,7 @@ def call(method, path, body=None, token="upgrade-matrix-fixture-token"):
                                      data=None if body is None else json.dumps(body).encode())
     try:
         with opener.open(request, timeout=5) as response:
-            return response.status, json.loads(response.read())
+            return response.status, json.loads(response.read() or b"null")
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
 
@@ -820,7 +902,7 @@ status, found = call("GET", "/rest/api/3/search/jql?jql=project%20%3D%20UPG&maxR
 assert status == 200 and found["isLast"] is True and [i["key"] for i in found["issues"]] == ["UPG-1", "UPG-2", "UPG-3"]
 assert [i["key"] for i in call("GET", "/rest/api/3/search/jql?jql=key%20in%20(%22UPG-2%22%2C%22UPG-9%22)")[1]["issues"]] == ["UPG-2"]
 assert call("GET", "/rest/api/3/search/jql?jql=parent%20in%20(%22UPG-1%22)")[1]["issues"] == []
-assert call("GET", "/rest/api/3/field")[1] == [] and call("GET", "/rest/api/3/no-such-route")[0] == 404
+assert [f["id"] for f in call("GET", "/rest/api/3/field")[1]] == ["summary"] and call("GET", "/rest/api/3/no-such-route")[0] == 404
 mark = tracker.mark()
 assert call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}}})[0] == 400
 status, made = call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}, "summary": "one"}})
@@ -836,7 +918,17 @@ except urllib.error.URLError:
     pass
 tracker.up()
 assert call("GET", "/rest/api/3/issue/UPG-4")[1]["fields"]["summary"] == "one"
+# An edit: of the summary only, of an issue there is, and the issue's `updated` moves on with each.
+before = call("GET", "/rest/api/3/issue/UPG-1")[1]["fields"]
+assert call("GET", "/rest/api/3/issue/UPG-1/editmeta")[1]["fields"]["summary"]["operations"] == ["set"]
+assert call("GET", "/rest/api/3/issue/UPG-9/editmeta")[0] == call("GET", "/rest/api/3/issue/UPG-1/other")[0] == 404
+assert call("PUT", "/rest/api/3/issue/UPG-1", {"fields": {"summary": "edited"}}) == (204, None)
+after = call("GET", "/rest/api/3/issue/UPG-1")[1]["fields"]
+assert after["summary"] == "edited" and after["updated"] > before["updated"]
+assert call("PUT", "/rest/api/3/issue/UPG-9", {"fields": {"summary": "edited"}})[0] == 404
+assert call("PUT", "/rest/api/3/issue/UPG-1", {"fields": {"summary": "x", "labels": []}})[0] == 400
+assert [r["method"] for r in tracker.other_writes_since(mark)].count("PUT") == 3
 tracker.close()
-assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 10  # every request above but the refused one
+assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 18  # every request above but the refused one
 PY
 }
