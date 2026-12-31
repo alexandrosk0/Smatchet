@@ -219,7 +219,7 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 - **4.** Paste a Linear link copied from the browser, with its title => it opens.
 - **5.** Paste a Linear issue that has moved to another team, by its old link => note what comes back.
 - **6.** Paste an archived Linear issue => not returned before S9, shown after it.
-- **7.** Paste two Plane links of different projects on a self-hosted server => both open, and a status edit works on each.
+- **7.** Paste two Plane links of different projects on a self-hosted server => both open, and a status edit works on the first one's project. On the other it is refused (`Spawned.md`).
 
 ## Open questions
 
@@ -283,6 +283,9 @@ PR 3, branch `claude/parity-s12-linear-archived`:
 - **A13 says "reads no issue", not "sends nothing":** a pane asks the configured server for its field lists whatever its view is. For a refused Plane view that request names the project of the view. It goes to the server and account in the settings, as before this item. Skipping it is in `Spawned.md`.
 - **S8, the list of fixed keys:** `Config/FixedShortcuts.h` and its French text say "issue links" too, as the guide does; a test holds the two together.
 - **S8, no new driver and no fixture per tracker:** the new cases run in `test-ui-jira-link-gesture.sh`, so CI starts no more apps and the credential scan covers them. `NamedViewFakeClient` stands for the three trackers in every run on a Jira fixture. The fixture backends of `src/Tracker/` are not changed: the scripted-server tests of PR 1 cover the real clients.
+
+- **S8, `QA.md`** was written only after the review of the finished work. Its steps are also in the backlog entry named under § Verification (actual), which stays after the close.
+- **S8, three planned UI cases are missing:** the empty request log for refused addresses (A2), a paste with a GitHub pane focused (A4), and a view reopened after its place changed (A13). Unit and scripted-server tests cover the rules. A4 and A13 are in `Spawned.md`.
 
 - **S9, the trash:** `includeArchived` also brings back issues that were deleted less than 30 days ago. The read asks for `trashed` and drops them, or a view would show a deleted issue as an open one.
 - **S9, all reads by key:** they share one function, so a re-read after an edit, the details of an issue that left a view, and the parents loaded beside an ordinary view get archived issues too. Lists and sub-issues still leave them out. The parent of a listed issue therefore shows even when it is archived, and an offline edit of an issue archived meanwhile is compared and sent, where it was retried and then put to the user.
