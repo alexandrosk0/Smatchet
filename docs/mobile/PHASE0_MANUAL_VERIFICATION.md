@@ -39,6 +39,40 @@ Single consolidated checklist for the Phase-0 (epic [#1018](https://github.com/a
 
 ---
 
+## VC-14b — Unsent grid edits survive a background kill
+
+Run by hand; a scripted form is tracked in `docs/self-improvement/categories/test/2026-12-30-android-kill-and-link-checks-are-manual.md`.
+
+Emulator only for the injected steps; use a fixture or fake tracker, never real tickets.
+
+**Precondition:** app at the grid, connected to a fake tracker, Read-only mode off.
+
+**Steps:**
+1. Open a labels cell and tick two labels. Leave the dropdown open.
+2. Press Home. logcat shows no `SAVE_STATE: unsent edits were not all written` line.
+3. Kill the process: `adb -s emulator-5554 shell am kill com.smatchet.mobile`.
+4. Open the app again.
+
+**Expected:** the row shows the two labels from the saved copy, the offline queue holds one edit for that cell, and it is sent once the tracker is reachable. If the app is resumed instead of killed, a toast says the edits were kept and nothing is sent twice.
+
+**Not covered:** an edit whose request was already being sent when the app was killed, and text still inside an open inline editor.
+
+**Pass / fail:** ☐ pass ☐ fail — notes: ____________________
+
+---
+
+## VC-14c — A link opens the browser
+
+Run by hand; a scripted form is tracked in `docs/self-improvement/categories/test/2026-12-30-android-kill-and-link-checks-are-manual.md`.
+
+**Steps:** double-tap a ticket's key in the grid (it opens the ticket's web page).
+
+**Expected:** the system browser opens the address. An address that is not `http`, `https` or `mailto` is refused with a "Link not opened" toast; with no browser installed the toast says the system could not open the link.
+
+**Pass / fail:** ☐ pass ☐ fail — notes: ____________________
+
+---
+
 ## VC-15 — In-place density rebuild within Pillar-2 budget (item 15)
 
 **Precondition:** app running; ability to change the system font scale / display size (Settings → Display → Font size) or rotate the device.

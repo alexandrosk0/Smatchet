@@ -12,6 +12,7 @@
 
 #include "SmatchetAndroidEgl.h"
 #include "SmatchetAndroidImeBridge.h"
+#include "SmatchetAndroidLinkBridge.h"
 #include "SmatchetAndroidPlatform.h"
 #include "SmatchetAndroidSecretBridge.h"
 #include "SurfaceBringUpPure.h"
@@ -27,6 +28,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetUiModeIds.h"
 #include "Tracker/TrackerHttpPure.h"
+#include "Ui/ExternalUrlOpen.h"
 #include "Ui/SmatchetImGuiTextureGuardRuntime.h"
 #include "Ui/SmatchetThemeDensity.h"
 
@@ -289,6 +291,7 @@ struct AndroidHostState {
     SmatchetAndroidEgl egl;
     smatchet::mobile::SmatchetAndroidImeBridge ime;
     smatchet::mobile::SmatchetAndroidSecretBridge secret; // audit H2: Keystore secret-at-rest provider
+    smatchet::mobile::SmatchetAndroidLinkBridge link;     // opens ticket links with an Intent
     std::unique_ptr<AppController> app;
     std::unique_ptr<PluginHost> pluginHost;
     std::unique_ptr<SmatchetUI> mainWindow;
@@ -393,6 +396,15 @@ void BootCoreOnce(android_app* app, AndroidHostState& s) {
     } else {
         SLOGE("Config secret provider NOT installed — Android config secrets FAIL CLOSED (dropped, not "
               "persisted as plaintext); re-enter once Keystore is available (audit H2)");
+    }
+
+    // Links: Core has no opener on Android, so every ExternalUrlOpen::Open goes to the Activity. Without the bridge
+    // a link still reports "could not open" instead of doing nothing.
+    if (app->activity != nullptr && s.link.Init(app->activity->vm, app->activity->clazz)) {
+        smatchet::mobile::SmatchetAndroidLinkBridge* links = &s.link;
+        ExternalUrlOpen::SetSystemLauncher([links](const std::string& checkedUrl) { return links->Open(checkedUrl); });
+    } else {
+        SLOGE("Link bridge NOT installed: links will not open");
     }
 
     TrackerConfig cfg = ConfigManager::Load();
@@ -718,6 +730,10 @@ void TeardownAll(AndroidHostState& s) {
     // empty and would wipe a stored secret). Final process teardown only — never a window re-init.
     ConfigManager::SetAndroidSecretProvider(nullptr, nullptr);
     s.secret.Shutdown();
+    // Every worker that could open a link went with the app and the plugin host. A call that copied the launcher
+    // earlier still finds a live bridge object, which answers false after Shutdown.
+    ExternalUrlOpen::SetSystemLauncher(ExternalUrlOpen::SystemLauncher());
+    s.link.Shutdown();
     if (s.imguiReady) {
         // After the backend Shutdown (it freed the GPU side of every user texture), before the context goes.
         SmatchetImageTextureCache::DropAllForContextTeardown();
@@ -737,18 +753,18 @@ void TeardownAll(AndroidHostState& s) {
     SLOG("Teardown complete");
 }
 
-// item 14: APP_CMD_SAVE_STATE — the system may kill a backgrounded process at any time. Layout
-// (imgui.ini) + config already write through to the private dir, but ImGui only flushes the ini on
-// its ~5 s timer, so force a flush now or recent docking/layout edits are lost on a background-kill.
+// item 14: APP_CMD_SAVE_STATE — the system may kill a backgrounded process at any time. Config writes
+// through to the private dir, but the layout file is written on a timer or from a frame and grid edits
+// wait for a frame to be sent, so SmatchetUI::SaveBeforeSuspend writes both now.
 // The native_app_glue savedState blob then carries a versioned sentinel + resume counter (round-trip
 // proof, visible in logcat); we malloc it and glue frees it (free_saved_state), matching the
 // native-activity sample contract — do NOT free a previous blob here or it double-frees.
 void PersistSavedState(android_app* app, AndroidHostState& s) {
-    if (s.imguiReady) {
-        ImGuiIO& io = ImGui::GetIO();
-        if (io.IniFilename != nullptr) {
-            ImGui::SaveIniSettingsToDisk(io.IniFilename);
-        }
+    // The layout file (the mobile shell keeps its own, written only from a frame) and the grid edits not sent yet: no
+    // frame runs while backgrounded, and a kill skips the clean exit that would hand those edits to the offline queue.
+    // Before the cache flush below, which also saves the values those edits show.
+    if (s.mainWindow && s.app && !s.mainWindow->SaveBeforeSuspend(*s.app, std::chrono::seconds(1))) {
+        SLOGE("SAVE_STATE: unsent edits were not all written to the offline queue");
     }
     // Queued cache writes (UpdateTicket's saves, left-view history, the user roster, edit-permission scopes) would be
     // lost if the system kills the backgrounded process before their worker runs; wait for them, bounded so the

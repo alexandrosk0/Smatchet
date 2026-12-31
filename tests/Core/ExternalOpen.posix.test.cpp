@@ -23,9 +23,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace opener = smatchet::system_opener;
@@ -126,6 +128,71 @@ TEST_CASE("a link reports failure when the system has no opener") {
     const OnlyThisDirOnPath path(empty.Path());
 
     CHECK_FALSE(ExternalUrlOpen::Open("https://example.com/", "test"));
+}
+
+namespace {
+
+// Installs a launcher for one test and restores the platform's own after it.
+struct ScopedSystemLauncher {
+    explicit ScopedSystemLauncher(ExternalUrlOpen::SystemLauncher launcher) {
+        ExternalUrlOpen::SetSystemLauncher(std::move(launcher));
+    }
+    ~ScopedSystemLauncher() { ExternalUrlOpen::SetSystemLauncher(ExternalUrlOpen::SystemLauncher()); }
+    ScopedSystemLauncher(const ScopedSystemLauncher&) = delete;
+    ScopedSystemLauncher& operator=(const ScopedSystemLauncher&) = delete;
+};
+
+} // namespace
+
+TEST_CASE("a host's launcher gets the checked, encoded link in place of the desktop opener") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet_tests::ScopedTempDir bin("smatchet_fake_opener_");
+    InstallFakeOpener(bin.Path());
+    const OnlyThisDirOnPath path(bin.Path());
+    std::vector<std::string> got;
+    {
+        const ScopedSystemLauncher launcher([&got](const std::string& url) {
+            got.push_back(url);
+            return true;
+        });
+        CHECK(ExternalUrlOpen::Open("https://example.com/a\"b", "test"));
+        CHECK(ExternalUrlOpen::Open("mailto:someone@example.com", "test"));
+        // The policy runs first: a refused link never reaches the host.
+        CHECK_FALSE(ExternalUrlOpen::Open("file:///etc/passwd", "test"));
+        CHECK_FALSE(ExternalUrlOpen::Open("intent://example.com#Intent;scheme=https;end", "test"));
+        CHECK_FALSE(ExternalUrlOpen::Open("content://com.example/secret", "test"));
+        CHECK_FALSE(ExternalUrlOpen::Open("javascript:alert(1)", "test"));
+    }
+    REQUIRE(got.size() == 2);
+    CHECK(got[0] == "https://example.com/a%22b");
+    CHECK(got[1] == "mailto:someone@example.com");
+    CHECK(opener::OutstandingForTest() == 0); // the desktop opener was not started beside it
+    CHECK(OpenedArgument(bin.Path()).empty());
+
+    // Cleared again, the platform's own opener is back.
+    AppController app;
+    REQUIRE(ExternalUrlOpen::Open("https://example.com/", "test"));
+    REQUIRE(TickUntilOpenersReaped(app));
+    CHECK(OpenedArgument(bin.Path()) == "1 https://example.com/");
+}
+
+TEST_CASE("a host launcher that cannot open the link is reported like a failed launch") {
+    smatchet_tests::TestEnvGuard env;
+    UiThreadAffinity::SetUiThread(); // toasts belong to the UI thread; this thread stands for it
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+    {
+        const ScopedSystemLauncher refuses([](const std::string&) { return false; });
+        CHECK_FALSE(ExternalUrlOpen::Open("https://example.com/", "test"));
+    }
+    {
+        const ScopedSystemLauncher throws([](const std::string&) -> bool { throw std::runtime_error("no activity"); });
+        CHECK_FALSE(ExternalUrlOpen::Open("https://example.com/", "test"));
+    }
+    CHECK(toasts.History().size() == 2); // each said the link was not opened
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }
 
 TEST_CASE("the host URL handler receives the encoded link, and only one that still passes the policy") {

@@ -1194,6 +1194,103 @@ PY
     _fails "COULD NOT BE DRIVEN"
 }
 
+@test "approved: a draft prints its proposed entries into the log, and they are read back whole or not at all" {
+    # Where the report's files cannot be fetched, the job log is what a reviewer has: it cuts a value at 200
+    # characters, and an entry needs the whole one.
+    _one_difference
+    # Text that does not pack small (several pieces), non-ASCII, and half a surrogate pair, which a build's JSON may hold.
+    _edit new 'import random; random.seed(7)
+r["steps"][0]["answer"]["data"]["long"] = "".join(random.choice("0123456789abcdef") for _ in range(20000)) + " ünïcode " + chr(0xd83d)'
+    _compare --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"differential-run: PROPOSED ENTRIES 2 entr"* && "$output" == *"differential-run: PROPOSED END"* ]] || { echo "$output"; false; }
+    # As a job log has it: a time before each line, Windows line ends, other text around.
+    printf '%s\n' "$output" | sed 's/^/2026-12-30T05:40:11.1234567Z /; s/$/\r/' > "$W/job.log"
+    run "$PY" "$RUN" proposed --log "$W/job.log" --out "$W/read-back.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"2 proposed entr"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/report/proposed-entries.json" "$W/read-back.json" <<'PY'
+import json, sys
+written, read = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+assert written == read and len(read) == 2, read
+assert any(len(entry["to"]) > 20000 and entry["to"].endswith(" ünïcode " + chr(0xd83d)) for entry in read), read
+PY
+    # Each way a block can be damaged fails for its own reason and writes nothing.
+    "$PY" - "$RUN" "$W/job.log" "$W" <<'PY'
+import os, re, subprocess, sys
+run, log, work = sys.argv[1:4]
+lines = open(log, encoding="utf-8", newline="").read().split("\n")
+head = next(i for i, line in enumerate(lines) if "PROPOSED ENTRIES" in line)
+pieces = [i for i, line in enumerate(lines) if re.search(r"  PE \d+/\d+ ", line)]
+end = next(i for i, line in enumerate(lines) if "PROPOSED END" in line)
+assert len(pieces) >= 3, len(pieces)  # the random text below does not pack into one piece
+
+def changed(index, old, new):
+    out = list(lines)
+    assert re.search(old, out[index]), (old, out[index])
+    out[index] = re.sub(old, new, out[index], count=1)
+    return out
+
+def swapped():
+    out = list(lines)
+    out[pieces[0]], out[pieces[1]] = out[pieces[1]], out[pieces[0]]
+    return out
+
+digit = re.search(r"sha256 ([0-9a-f])", lines[head]).group(1)
+letter = re.search(r"  PE 2/\d+ (.)", lines[pieces[1]]).group(1)
+cases = {
+    "a lost piece": ([l for i, l in enumerate(lines) if i != pieces[1]], "stands where piece 2/"),
+    "two pieces in the wrong order": (swapped(), "stands where piece 1/"),
+    "a changed character": (changed(pieces[1], r"(  PE 2/\d+ ).", r"\g<1>" + ("B" if letter != "B" else "C")), ("checksum", "unpack")),
+    "another checksum": (changed(head, r"sha256 .", "sha256 " + ("0" if digit != "0" else "1")), "checksum"),
+    "another number of entries": (changed(head, r"ENTRIES \d+", "ENTRIES 7"), "states 7 entries"),
+    "no end line": ([l for i, l in enumerate(lines) if i != end], "cut off"),
+    "no block": (lines[:head] + lines[end + 1:], "holds no block"),
+    "two blocks": (lines[:end + 1] + lines[head:], "more than one block"),
+}
+for name, (text, wanted) in cases.items():
+    broken, out = os.path.join(work, "broken.log"), os.path.join(work, "none.json")
+    open(broken, "w", encoding="utf-8", newline="").write("\n".join(text))
+    done = subprocess.run([sys.executable, run, "proposed", "--log", broken, "--out", out], capture_output=True, text=True, timeout=60)
+    said = done.stdout + done.stderr
+    assert done.returncode == 1 and "Traceback" not in said, (name, done.returncode, said)
+    assert any(part in said for part in ([wanted] if isinstance(wanted, str) else wanted)), (name, said)
+    assert not os.path.exists(out), name
+# A place that cannot be written is said in one line.
+done = subprocess.run([sys.executable, run, "proposed", "--log", log, "--out", os.path.join(work, "no-such-dir", "o.json")],
+                      capture_output=True, text=True, timeout=60)
+assert done.returncode == 1 and "cannot write" in done.stderr and "Traceback" not in done.stderr, done.stderr
+PY
+    # A run that is not a draft, and a draft with nothing to propose, print no block.
+    _compare
+    [[ "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
+    _records
+    _compare --draft
+    [[ "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
+}
+
+@test "approved: proposed entries too large for a log are not printed, and the log says so" {
+    "$PY" - "$RUN" <<'PY'
+import importlib.util, io, contextlib, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(sys.argv[1]), "lib"))
+spec = importlib.util.spec_from_file_location("differential_run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+entries = [{"where": ["answers", "reads", "x"], "from": os.urandom(4000).hex(), "to": "", "kind": "", "why": "", "ref": ""}]
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    run.print_proposed(entries, limit=1000)
+text = out.getvalue()
+assert "not printed" in text and " PE " not in text and "PROPOSED END" not in text, text
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    run.print_proposed(entries)
+lines = out.getvalue().splitlines()
+assert all(len(line) <= run.PROPOSED_LINE + 40 for line in lines) and len(lines) > 3, [len(line) for line in lines]
+assert run.read_proposed(lines) == entries
+PY
+}
+
 @test "approved: a sometimes entry may match nothing, is printed either way, and approves nothing else" {
     _one_difference
     local entry='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "old-build-defect", "why": "the old build loses the capital letters in some runs", "ref": "#77", "sometimes": "two fetches race in the old build"}'

@@ -2295,6 +2295,10 @@ void RegisterQuickCreateWaitsForItsTracker(ImGuiTestEngine* engine) {
             ctx->SetRef("Quick Create Issue");
             ctx->WindowFocus("");
             IM_CHECK_NO_RET(ctx->ItemExists("Move to the active tracker"));
+            // The shortcut again: only the button moves an issue with a text to the other tracker.
+            IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "SMAT");
+            IM_CHECK_NO_RET(ctx->ItemExists("Move to the active tracker"));
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
             ctx->Yield(3);
             IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);

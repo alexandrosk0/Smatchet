@@ -118,6 +118,8 @@ bool s_quickCreateMarkedBeforeSend = false;
 // The type was picked for another project: its name waits for that project's catalog, which gives the id
 // (ResolveCarriedType).
 bool s_quickCreateTypeCarried = false;
+// The window holds an issue that SeedOnOpen started: an open asked for now finds it there, instead of an empty window.
+bool s_quickCreateHoldsIssue = false;
 // How a create that failed after the popup was closed ended, shown again when the kept draft comes back.
 std::string s_quickCreateClosedError;
 // The host snapshot the description was filled from, and whether a newer one is replacing it unasked (the popup then
@@ -637,7 +639,33 @@ QuickCreateKeys ReadQuickCreateKeys() {
     return keys;
 }
 
+// The shortcut pressed again in an open window must not take the chosen project and type back (#3097). An open with
+// arguments starts over, and so does one for another tracker while nothing is typed that a new start could lose.
+bool OpenOnlyRefocuses(const AppController& app, const UiDrawSession& d) {
+    const bool hasArgs = !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty() ||
+                         !d.quickCreateArgProject.empty() || !d.quickCreateArgIssueType.empty();
+    return s_quickCreateHoldsIssue && !hasArgs && (QuickCreateHasUserContent(d) || !OtherTrackerFocused(app, d));
+}
+
+// What an open would have filled in and the open window has not (no tracker was set up yet, or its issue was created
+// while its panel was hidden) is filled in now. A type picked already stays, by name: its id is another project's.
+void FillOpenWindow(AppController& app, UiDrawSession& d) {
+    if (d.quickCreateDraft.ProjectKey.empty() && !OtherTrackerFocused(app, d)) {
+        if (d.quickCreateDraft.IssueTypeName.empty()) {
+            SeedProjectAndType(app, d);
+            d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
+        } else {
+            ChangeProject(d, app.BuildDraftFromLastTicket(d.cfg).ProjectKey);
+            FetchProjectCatalog(app, d, d.quickCreateDraft.ProjectKey);
+        }
+    }
+    if (BufText(d.quickCreateDescBuf).empty()) {
+        LaunchContextPrefill(app, d);
+    }
+}
+
 void ResetAndClose(UiDrawSession& d) {
+    s_quickCreateHoldsIssue = false;
     smatchet::ui::composer::Reset(s_quickCreateComposer);
     d.showQuickCreateIssue = false;
     d.quickCreateDraft = IssueDraft{};
@@ -1021,10 +1049,14 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     PollCreateFuture(app, d);
 
     if (!d.showQuickCreateIssue) {
+        s_quickCreateHoldsIssue = false;
         return;
     }
 
     if (d.quickCreateOpenLatch) {
+        if (s_quickCreateHoldsIssue && !smatchet::ui::AnyModalDialogOpen()) {
+            ImGui::SetNextWindowFocus(); // it may be behind another tab; a dialog would be closed by this
+        }
         if (d.quickCreateInFlight && d.quickCreateFuture.valid()) {
             // Reopened while its create still runs: show what was sent, as it was, and keep polling. Seeding
             // would bring the kept text back over it and drop the running create, so its result could not settle
@@ -1034,10 +1066,13 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
                 LOG_INFO("QuickCreateIssueUi: open arguments ignored, a create is still running");
             }
             ClearOpenArgs(d);
+        } else if (OpenOnlyRefocuses(app, d)) {
+            FillOpenWindow(app, d);
         } else {
             SeedOnOpen(app, d);
             LaunchContextPrefill(app, d);
         }
+        s_quickCreateHoldsIssue = true;
     }
 
     ImGui::SetNextWindowSize(ImVec2(580, 520), ImGuiCond_FirstUseEver);
@@ -1045,6 +1080,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (!ImGui::Begin("Quick Create Issue", &d.showQuickCreateIssue)) {
         s_quickCreatePopupOpenLastFrame = false;
         d.quickCreateOpenLatch = false;
+        s_quickCreateHoldsIssue = d.showQuickCreateIssue;
         ImGui::End();
         return;
     }
@@ -1113,6 +1149,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     s_quickCreatePopupOpenLastFrame = PopupOpenOverCurrentWindow();
 
     d.quickCreateOpenLatch = false;
+    s_quickCreateHoldsIssue = d.showQuickCreateIssue; // closed in this frame: an open before the next one starts over
     ImGui::End();
 }
 

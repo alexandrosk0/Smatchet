@@ -380,8 +380,17 @@ void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string
     } else {
         app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
     }
-    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
-    ++c.syncRostersRecorded_;
+    // An issue added while the session ended is noted first and recorded after that: either its own record lands after
+    // the set above, or it is named here.
+    std::unordered_set<std::string> added;
+    {
+        std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+        ++c.syncRostersRecorded_;
+        added = c.addedDuringSync_;
+    }
+    for (const std::string& id : added) {
+        app_.AddPaneOwnedTicketId(c.CacheBackendKeyCopy(), c.PaneId, id);
+    }
 }
 
 void GridContextDepsAdapter::ResetSyncAppliedIds() {
@@ -400,6 +409,16 @@ std::uint64_t GridContextDepsAdapter::MarkLocalEdits() { return ctx().localRefre
 
 bool GridContextDepsAdapter::LocallyEditedSince(const std::string& id, std::uint64_t mark) const {
     return ctx().localRefreshGate_.EditedSince(id, mark);
+}
+
+void GridContextDepsAdapter::ResetLocallyAddedIds() {
+    GridLiveContext& c = ctx();
+    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+    c.addedDuringSync_.clear();
+}
+
+bool GridContextDepsAdapter::LocallyAddedDuringSync(const std::string& id) const {
+    return ctx().addedDuringSync_.count(id) != 0;
 }
 
 void GridContextDepsAdapter::KeepRecentEdits(std::vector<CachedTicket>& rows) const {

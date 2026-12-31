@@ -77,6 +77,25 @@ TEST_CASE("CLI: nobody listening is not-connected") {
     CHECK(ClassifyMcpCallFailure(res.error(), milliseconds(0), seconds(30)) == McpCallFailure::NotConnected);
 }
 
+TEST_CASE("CLI: a program that holds the port without answering is told from a server and from a free port") {
+    using smatchet::cli::McpListener;
+    using smatchet::cli::ProbeMcpListener;
+
+    httplib::Server silent; // takes connections from bind on, and never serves one
+    const int silentPort = silent.bind_to_any_port("127.0.0.1");
+    REQUIRE(silentPort > 0);
+    CHECK(ProbeMcpListener("127.0.0.1", silentPort, milliseconds(200)) == McpListener::Silent);
+    silent.stop();
+
+    int freePort = 0;
+    {
+        SlowServer server; // has no answer for "/" but 404, and that is an answer
+        freePort = server.Port();
+        CHECK(ProbeMcpListener("127.0.0.1", freePort, seconds(5)) == McpListener::Answers);
+    }
+    CHECK(ProbeMcpListener("127.0.0.1", freePort, seconds(5)) == McpListener::None);
+}
+
 TEST_CASE("CLI: errors after the connection was made are not not-connected") {
     const auto classify = [](httplib::Error error) {
         return ClassifyMcpCallFailure(error, milliseconds(100), seconds(30));
