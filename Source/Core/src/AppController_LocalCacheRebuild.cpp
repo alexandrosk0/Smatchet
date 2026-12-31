@@ -708,6 +708,7 @@ void AppController::ForgetSyncAppliedRows_() {
         if (entry.second) {
             std::lock_guard<std::mutex> lock(entry.second->activeTicketsMutex_);
             entry.second->syncAppliedIds_.clear();
+            entry.second->addedDuringSync_.clear();
         }
     }
 }
