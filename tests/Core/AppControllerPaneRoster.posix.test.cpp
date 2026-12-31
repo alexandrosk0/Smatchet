@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/SavedViews.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
@@ -1400,7 +1401,7 @@ TEST_CASE("pane roster: after a start, before any sync, the pane reads the rows 
     ViewWorkspaceState& bucket = views.Backends[ConfigManager::NormalizeViewsBackendKey("GitHub")];
     bucket.Views = {open, named};
     bucket.ActiveViewId = open.Id;
-    REQUIRE(ConfigManager::SavePersistentViewsToDisk(views));
+    REQUIRE(smatchet_tests::StoreViewsFile(views));
     GridLiveContext* const pane = rig.Base.App.EnsurePaneContextLive("main", "GitHub");
     REQUIRE(pane != nullptr);
     pane->PaneId = "main";

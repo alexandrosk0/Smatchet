@@ -8,6 +8,7 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
+#include "Config/ConfigFileWait.h"
 #include "FileIo.h"
 #include "UiThreadAffinity.h"
 
@@ -759,6 +760,9 @@ RawRead ProbeFile(const std::string& path, std::string& reason) {
     const DWORD attrs = ::GetFileAttributesW(wPath.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
         const DWORD err = ::GetLastError();
+        if (smatchet::fileio::IsFileBusyWin32Error(err)) {
+            return RawRead::Ok; // it may be in the middle of a replace: ReadRawFile tries more than once and decides
+        }
         reason = Win32Failure("reading its attributes", err);
         return IsNoSuchFileError(err) ? RawRead::Missing : RawRead::Failed;
     }
@@ -768,10 +772,21 @@ RawRead ProbeFile(const std::string& path, std::string& reason) {
 // Win32 read avoids MinGW/libstdc++ ifstream/stringstream issues seen in release at startup.
 RawRead ReadRawFile(const std::string& path, std::string& raw, std::string& reason) {
     const std::wstring wPath = smatchet::config_detail::Utf8ToWide(path);
-    const HANDLE opened = ::CreateFileW(wPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // FILE_SHARE_DELETE: a read never keeps another instance from replacing the file. While one does, the file can be
+    // busy for a moment, which must not pass for a file that cannot be read.
+    constexpr int kBusyRetries = 5;
+    HANDLE opened = INVALID_HANDLE_VALUE;
+    DWORD err = 0;
+    for (int attempt = 0; attempt <= kBusyRetries; ++attempt) {
+        opened = ::CreateFileW(wPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        err = opened == INVALID_HANDLE_VALUE ? ::GetLastError() : 0;
+        if (!smatchet::fileio::IsFileBusyWin32Error(err)) {
+            break;
+        }
+        ::Sleep(10);
+    }
     if (opened == INVALID_HANDLE_VALUE) {
-        const DWORD err = ::GetLastError();
         reason = Win32Failure("opening it", err);
         return IsNoSuchFileError(err) ? RawRead::Missing : RawRead::Failed;
     }
@@ -936,11 +951,11 @@ ConfigFileRead ReadConfigFile(const std::string& path) {
     const bool isUserConfig = path == ConfigManager::GetConfigPath();
     std::string raw;
     std::string reason;
-    std::lock_guard<std::mutex> lock(GetIoMutexRef());
     // The probe comes before the file lock, which creates a sidecar: a file that is not there must not get one.
     RawRead read = ProbeFile(path, reason);
+    const std::unique_ptr<ScopedFileLock> fileLock = read == RawRead::Ok ? LockForRead(path) : nullptr;
+    std::lock_guard<std::mutex> lock(GetIoMutexRef());
     if (read == RawRead::Ok) {
-        ScopedFileLock fileLock(path);
         read = ReadRawFile(path, raw, reason);
     }
     if (read == RawRead::Missing) {
@@ -1104,8 +1119,18 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
     // debug assert once Slice 1b clears the live violators.
     UiThreadAffinity::WarnIfOnUiThread("ConfigManager::WriteConfigJson");
     const std::string path = GetConfigPath();
+    std::unique_ptr<ScopedFileLock> fileLock; // before the IO mutex, see ConfigFileTransaction
+    if (!smatchet::config_detail::ConfigFileTransaction::HeldByThisThread(path)) {
+        fileLock = std::make_unique<ScopedFileLock>(
+            path, std::chrono::duration_cast<std::chrono::milliseconds>(smatchet::config_file_wait::WriteDeadline() -
+                                                                        std::chrono::steady_clock::now()));
+        if (fileLock->TimedOut()) {
+            LOG_WARN("ConfigManager: another instance is using '%s', so it was not changed", path.c_str());
+            smatchet::config_detail::NoteConfigWriteOutcome(false);
+            return false;
+        }
+    }
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(path);
     // Defense-in-depth (security backlog 2026-06-15): strip CR/LF/NUL from the header/URL-bound keys
     // at this central chokepoint so the `config.set` / Lua direct-write paths (which bypass Save's
     // per-field sanitize) cannot persist an HTTP-header/URL-smuggling payload. Copy-then-sanitize
@@ -1164,37 +1189,42 @@ std::string ConfigManager::GetMobileImGuiSettingsPath() {
     return base + "imgui_mobile.ini";
 }
 
-bool ConfigManager::WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg) {
-    const std::string path = GetImGuiSettingsPath();
+namespace {
+
+// The check for an existing file and the write are one step for another instance that starts now.
+bool WriteDefaultImGuiLayout(const TrackerConfig& cfg, bool onlyIfMissing) {
+    const std::string path = ConfigManager::GetImGuiSettingsPath();
+    const ScopedFileLock fileLock(path,
+                                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      smatchet::config_file_wait::WriteDeadline() - std::chrono::steady_clock::now()));
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(path);
-    EnsureParentDirectoryForFile(path);
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) {
+    if (onlyIfMissing && std::ifstream(path, std::ios::binary).good()) {
+        return true;
+    }
+    if (fileLock.TimedOut() ||
+        !ConfigManager::AtomicWriteTextFile(path, ConfigManager::DefaultImGuiDockLayoutIniFor(cfg))) {
         LOG_WARN("ConfigManager: could not write default ImGui layout '%s'.", path.c_str());
         return false;
     }
-    file << DefaultImGuiDockLayoutIniFor(cfg);
-    return file.good();
+    return true;
+}
+
+} // namespace
+
+bool ConfigManager::WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg) {
+    return WriteDefaultImGuiLayout(cfg, /*onlyIfMissing=*/false);
 }
 
 void ConfigManager::EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg) {
-    const std::string path = GetImGuiSettingsPath();
-    {
-        std::lock_guard<std::mutex> lock(GetIoMutexRef());
-        ScopedFileLock fileLock(path);
-        std::ifstream file(path, std::ios::binary);
-        if (file.good()) {
-            return;
-        }
-    }
-    WriteDefaultImGuiSettingsFile(cfg);
+    (void)WriteDefaultImGuiLayout(cfg, /*onlyIfMissing=*/true); // logged; ImGui starts with its own layout then
 }
 
 void ConfigManager::PrepareImGuiSettingsForBoot() {
     TrackerConfig bootCfg = Load();
     if (bootCfg.LayoutSchemaVersion < kCurrentLayoutSchemaVersion) {
-        WriteDefaultImGuiSettingsFile(bootCfg);
+        if (!WriteDefaultImGuiSettingsFile(bootCfg)) {
+            return; // the version stays, so the next start tries again
+        }
         bootCfg.LayoutSchemaVersion = kCurrentLayoutSchemaVersion;
         Save(bootCfg);
     } else {

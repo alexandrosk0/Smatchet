@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+using smatchet::config_detail::ConfigFileTransaction;
 using smatchet::config_detail::GetCachedConfigRef;
 using smatchet::config_detail::GetConfigRmwMutexRef;
 using smatchet::config_detail::SanitizeConfigStringValue;
@@ -217,6 +218,11 @@ std::atomic<RequeueFailedFn>& RequeueHookRef() {
     return hook;
 }
 
+std::atomic<ReplacePendingFn>& ReplaceHookRef() {
+    static std::atomic<ReplacePendingFn> hook{nullptr};
+    return hook;
+}
+
 std::atomic<PatchPendingFn>& PatchHookRef() {
     static std::atomic<PatchPendingFn> hook{nullptr};
     return hook;
@@ -238,6 +244,13 @@ void RequeueFailed(const TrackerConfig& failed, bool newChange) {
     if (fn != nullptr) {
         fn(failed, newChange);
     }
+}
+
+void SetReplacePendingHook(ReplacePendingFn fn) { ReplaceHookRef().store(fn, std::memory_order_release); }
+
+bool ReplacePending(const TrackerConfig& newer) {
+    const ReplacePendingFn fn = ReplaceHookRef().load(std::memory_order_acquire);
+    return fn != nullptr && fn(newer);
 }
 
 void SetPatchPendingHook(PatchPendingFn fn) { PatchHookRef().store(fn, std::memory_order_release); }
@@ -553,7 +566,7 @@ bool TakeWritablePendingLocked(TrackerConfig& out) {
 
 void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j);
 
-// Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
+// Whole-image tracker write. The caller must already hold a ConfigFileTransaction: every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
 // Builds the merged config JSON with `configIn`'s tracker image laid over it; writes nothing. Split
@@ -721,9 +734,16 @@ bool DrainPendingTrackerLocked(TrackerConfig& failed) {
 
 void ConfigManager::Save(const TrackerConfig& configIn) {
     // Serialize the whole read-modify-write so a concurrent writer (the config-save worker, or
-    // SaveAnnotateAnalysis on another thread) can't lose-update. Distinct from GetIoMutexRef that
-    // WriteConfigJson holds internally — no recursive-lock deadlock.
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    // SaveAnnotateAnalysis on another thread) or another instance can't lose-update.
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
+    if (!change.Owns()) {
+        // An image of defaults is never written (#2646), so it is not queued either.
+        if (configIn.FromUnreadableFile || !smatchet::config_save_queue::ReplacePending(configIn)) {
+            LOG_ERROR("ConfigManager: a settings change was not saved: another instance is using the file");
+            smatchet::config_detail::NoteConfigWriteOutcome(false);
+        }
+        return;
+    }
     TrackerConfig failedPending;
     const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
     // A failed queued snapshot needs no hand-back on either non-throwing branch: `configIn` is the newer whole
@@ -759,7 +779,14 @@ nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config) {
 }
 
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom) {
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    // Long enough for a reader, which has the lock for a moment, but a load does not wait for a busy instance.
+    constexpr std::chrono::milliseconds kReaderWait{50};
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), ConfigManager::GetConfigPath(),
+                                       std::chrono::steady_clock::now() + kReaderWait);
+    if (!change.Owns()) {
+        LOG_WARN("ConfigManager: the secret migration waits for the next save or start");
+        return true; // `migrated` is still what was read; false would make every load read the file again
+    }
     TrackerConfig pending;
     if (TakeWritablePendingLocked(pending)) {
         if (!WriteTrackerConfigLocked(pending)) {
@@ -825,7 +852,15 @@ bool HasRunningValues() {
 
 namespace {
 
-// The body of UpdateConfigJson; the caller holds GetConfigRmwMutexRef(). `takePending` false: the caller already
+// False, with the failure noted for the UI, when another instance kept the file: nothing may be written.
+bool OwnsOrReports(const ConfigFileTransaction& change) {
+    if (!change.Owns()) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
+    }
+    return change.Owns();
+}
+
+// The body of UpdateConfigJson; the caller holds a ConfigFileTransaction. `takePending` false: the caller already
 // wrote the queued snapshot in this critical section, and one queued since is newer than its own write.
 bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, bool takePending = true) {
     bool ok = false;
@@ -881,14 +916,17 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
 } // namespace
 
 bool ConfigManager::UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate) {
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
-    return UpdateConfigJsonLocked(mutate);
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
+    return OwnsOrReports(change) && UpdateConfigJsonLocked(mutate);
 }
 
 bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::json& value, KeyEffect effect,
                                  KeyWrite* outWrite) {
     static std::uint64_t lastNumber = 0; // guarded by the write lock, so numbers follow the order of the file writes
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
+    if (!OwnsOrReports(change)) {
+        return false;
+    }
     // A queued snapshot is a copy of the live config newer than the file. Write it first, so the value read below is
     // the one the live config holds.
     TrackerConfig failedPending;
@@ -1075,8 +1113,21 @@ ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, Trac
 }
 
 void ConfigManager::FlushPendingTrackerSave() {
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    bool isQueued = false; // the save worker asks on every pass: no file lock for nothing
+    smatchet::config_save_queue::PatchPending([&isQueued](TrackerConfig&) { isQueued = true; });
+    if (!isQueued) {
+        return;
+    }
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
     TrackerConfig failedPending;
+    if (!OwnsOrReports(change)) {
+        // Counted as a failed write, so that the worker's retries have a delay and an end.
+        std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+        if (TakeWritablePendingLocked(failedPending)) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+        }
+        return;
+    }
     if (DrainPendingTrackerLocked(failedPending)) {
         smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false); // #2641: the worker retries it
     }
@@ -1097,6 +1148,37 @@ void NoteConsentIfNewlySettled(const TrackerConfig& cfg, const TrackerConfig& co
 
 } // namespace
 
+namespace {
+
+// `Update` while another instance keeps the file. Its image is not queued: see the policy in TrackerConfigSaveQueue.h.
+TrackerConfig UpdateWithoutFile(const std::function<void(TrackerConfig&)>& mutate) {
+    bool isQueued = false;
+    TrackerConfig patched;
+    {
+        std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+        smatchet::config_save_queue::PatchPending([&](TrackerConfig& queued) {
+            TrackerConfig consent; // a consent change that is not stored now is dropped, as after a failed write
+            CopyLuaConsentFields(queued, consent);
+            mutate(queued);
+            CopyLuaConsentFields(consent, queued);
+            patched = queued;
+            isQueued = true;
+        });
+    }
+    if (!isQueued) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
+    }
+    TrackerConfig cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
+    TrackerConfig consentOnDisk;
+    CopyLuaConsentFields(cfg, consentOnDisk);
+    mutate(cfg);
+    NoteConsentIfNewlySettled(cfg, consentOnDisk);
+    CopyLuaConsentFields(consentOnDisk, cfg);
+    return isQueued ? patched : cfg; // the first is what will be written
+}
+
+} // namespace
+
 TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored) {
     if (outStored != nullptr) {
         *outStored = false;
@@ -1104,7 +1186,10 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     if (!mutate) {
         return Load();
     }
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
+    if (!change.Owns()) {
+        return UpdateWithoutFile(mutate);
+    }
     // Order matters: flush the queued snapshot FIRST, then read, so the image we mutate already
     // contains it. Reading before the flush would mutate a pre-snapshot image and write it back on
     // top — the same revert #2191 is about, with the two writers swapped.
@@ -1161,8 +1246,10 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
 }
 
 bool ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
-    // Serialize the read-modify-write (see ConfigManager::Save for rationale + lock-order note).
-    std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    const ConfigFileTransaction change(GetConfigRmwMutexRef(), GetConfigPath());
+    if (!OwnsOrReports(change)) {
+        return false;
+    }
     if (b.FromUnreadableFile) { // defaults, not the user's annotate settings (#2646)
         // Always noted: an annotate save carries a change that is now lost, and the startup warning speaks for the main
         // config.

@@ -799,7 +799,7 @@ struct ViewWorkspaceState {
 /** Full smatchet_views.json on disk (version 2 with per-backend buckets). */
 struct PersistentViewsFile {
     // As TrackerConfig::FromUnreadableFile: the file exists but could not be read, so this is empty or holds defaults,
-    // and SavePersistentViewsToDisk refuses it (#2898). Never persisted.
+    // and no save writes it over the file (#2898). Never persisted.
     bool FromUnreadableFile = false;
     int Version = 2;
     std::unordered_map<std::string, ViewWorkspaceState> Backends;
@@ -1129,9 +1129,9 @@ class ConfigManager {
     /// cannot revert an edit made between its read and its write, which the `Load()`-modify-`Save()` shape it replaces
     /// could
     /// (#2191). `mutate` runs with the write lock held: keep it to plain field assignment, and
-    /// never call back into `ConfigManager` from it or it will deadlock. An empty `mutate` writes
+    /// never call back into `ConfigManager` from it: a write there throws std::logic_error. An empty `mutate` writes
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
-    /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
+    /// queued snapshot could not be written, it is also applied to that snapshot before it goes back to
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
     /// call's own write fails, the mutated image goes to the worker to retry. The Lua consent fields
     /// are the exception: a failed change to them is dropped, from the retry and from the returned
@@ -1139,6 +1139,8 @@ class ConfigManager {
     /// LuaScriptConsentInitialized is still stored by the next write that holds the consent keys, so the next
     /// launch does not approve every script present. With a failed queued snapshot, the returned
     /// image is that snapshot with `mutate` applied (what will be written).
+    /// When another instance does not release the file in time, nothing is written and `outStored` is false; the change
+    /// then lives on only in a queued snapshot, if there is one.
     /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
     /// that must know a change is saved uses it: the returned image does not say.
     /// False also when `mutate` is empty or throws.
@@ -1200,11 +1202,18 @@ class ConfigManager {
     /** True iff the minimum credentials for `backendKey` are non-empty in `cfg`. */
     static bool BackendCredentialsPresent(const TrackerConfig& cfg, const std::string& backendKey);
 
+    /// Only to look at the views. What is changed in the result cannot be saved: use UpdatePersistentViews.
     static PersistentViewsFile LoadPersistentViewsFromDisk();
-    /// Whole-file write of smatchet_views.json. False when it did not reach the disk (logged, and raised
-    /// through TakeConfigWriteFailureNotice): a failed write, or a file that must be kept because it cannot be read.
-    /// A damaged file is copied beside itself first.
-    static bool SavePersistentViewsToDisk(const PersistentViewsFile& disk);
+    enum class ViewsUpdate {
+        Stored,
+        Unchanged, ///< `change` returned false; nothing was written.
+        Failed,    ///< Nothing was written; logged, and raised through TakeConfigWriteFailureNotice.
+    };
+    /// The one way to write smatchet_views.json: loads it, applies `change` and writes it back, with other threads and
+    /// other instances kept out in between (#3076). `change` returns whether there is something to write, and is not
+    /// called for a file that cannot be read, which is kept as it is. Fails too when another instance does not release
+    /// the file in time. A damaged file is copied beside itself first. Blocking; not from inside `change`.
+    static ViewsUpdate UpdatePersistentViews(const std::function<bool(PersistentViewsFile&)>& change);
     static void EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                              const TrackerConfig& cfg, bool& outDirty);
     static ViewsStore ViewWorkspaceToViewsStore(const ViewWorkspaceState& ws);
@@ -1221,7 +1230,7 @@ class ConfigManager {
     // --- Grid panes (smatchet_panes.json — multi-grid-tabs Slice 2, ADR-0018) ---
     static std::string GetPanesPath();
     static PersistentPanesFile LoadPanesFromDisk();
-    /// Whole-file write of smatchet_panes.json, with the rules of SavePersistentViewsToDisk. A refused `disk` that is
+    /// Whole-file write of smatchet_panes.json, with the rules of UpdatePersistentViews. A refused `disk` that is
     /// itself FromUnreadableFile raises no notice: the pane layout is saved without the user asking for it.
     static bool SavePanesToDisk(const PersistentPanesFile& disk);
     /** Load smatchet_panes.json; when empty/absent, default-bootstrap exactly ONE pane

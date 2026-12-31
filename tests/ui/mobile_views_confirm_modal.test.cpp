@@ -21,7 +21,7 @@
 // ActiveViewId set, via MakeDefaultViewWorkspaceForBackend) whenever the backend
 // key CHANGES. Flipping cfg.TrackerType to a fresh key ("Plane") therefore forces
 // a non-null active view deterministically. (This writes the default workspace to
-// disk via SavePersistentViewsToDisk — a pure local write — so teardown restores
+// disk via UpdatePersistentViews — a pure local write — so teardown restores
 // the original TrackerType.)
 //
 // PROBE — the modal is opened by setting the same latch the drawer's

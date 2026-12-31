@@ -63,6 +63,9 @@ bool TakePending(TrackerConfig& out);
 //   - `UpdateConfigJson`: writes the snapshot and its own keys as ONE image, and hands the snapshot
 //     back only when that single write fails, so a retry can never revert a key it set.
 //   - the secret migration: the failed snapshot.
+// When another instance keeps the file locked (ConfigFileTransaction), nothing was taken from the slot. `Save` then
+// queues its image instead (ReplacePending). `Update` applies its mutation to a queued snapshot; with none it only
+// reports: its image was read while the other instance was at work, and written later it would undo that.
 // Never handed back, and dropped when taken: an image loaded while the config file could not be read
 // (`TrackerConfig::FromUnreadableFile`, #2646). It holds defaults, so no retry may write it.
 // The worker keeps it only if no newer snapshot was enqueued meanwhile (latest wins), and retries it
@@ -79,6 +82,17 @@ void SetRequeueFailedHook(RequeueFailedFn fn);
 /// Hand a snapshot whose write failed back to the worker. A no-op when no hook is installed (no
 /// worker: the write was synchronous and the visible failure cue is all there is).
 void RequeueFailed(const TrackerConfig& failed, bool newChange);
+
+/// Queue `newer`, an image `Save` could not write because another instance was using the file, in place of whatever is
+/// queued: it is the newest image of the live config. Unlike the hooks around it, called without the write lock, which
+/// `Save` did not get. False when it was not taken: nobody would write it.
+using ReplacePendingFn = bool (*)(const TrackerConfig& newer);
+
+/// Install (non-null) or clear (null) the replace hook; installed and cleared with the take hook.
+void SetReplacePendingHook(ReplacePendingFn fn);
+
+/// Queue `newer` through the installed hook. False when no hook is installed.
+bool ReplacePending(const TrackerConfig& newer);
 
 /// Change the queued snapshot in place, if one is waiting. `ConfigManager::ApplyKeyWrite` uses it: the snapshot was
 /// copied from the live config before that took the new value. Same locking rule as above; keep `patch` to plain field
