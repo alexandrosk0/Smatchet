@@ -47,7 +47,7 @@ bool JiraFetchIssueCommentsPages(const std::string& base, const cpr::Header& hea
                                         "&maxResults=" + std::to_string(maxResults);
         auto commentsResp = TrackerGetLogged("JiraClient", commentsUrl, headers);
         if (commentsResp.status_code != 200) {
-            LOG_WARN("JiraClient: failed to fetch comments for issue %s. HTTP %d", issueKey.c_str(),
+            LOG_WARN("JiraClient: failed to fetch comments for issue %s. HTTP %ld", issueKey.c_str(),
                      commentsResp.status_code);
             // Signal failure on a mid-stream page error rather than returning the pages gathered
             // so far — a partial-Ok would silently truncate the thread shown in the modal.
@@ -268,7 +268,7 @@ void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& ba
                  "identity.",
                  fetchedPages, who.c_str());
     } else {
-        LOG_WARN("JiraClient: API returned 0 issues and /myself was not authenticated (HTTP %d). "
+        LOG_WARN("JiraClient: API returned 0 issues and /myself was not authenticated (HTTP %ld). "
                  "This usually means the app sent invalid credentials (often a truncated API token). "
                  "Re-open Preferences → Tracker → Backend & credentials and paste the full API token.",
                  myselfResp.status_code);
@@ -330,7 +330,7 @@ std::string BuildParentInJql(const std::vector<std::string>& keys, std::size_t o
 
 // Log a non-200 page response and return the summary fetch-error string.
 std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
-    LOG_ERROR("JiraClient: failed to fetch issues page %d. HTTP %d, error code %d.", page, response.status_code,
+    LOG_ERROR("JiraClient: failed to fetch issues page %d. HTTP %ld, error code %d.", page, response.status_code,
               static_cast<int>(response.error.code));
     if (response.status_code == 401 || response.status_code == 403 ||
         (response.text.find("authenticated") != std::string::npos)) {

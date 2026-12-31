@@ -3577,31 +3577,28 @@ const char* WindowTitleFromSource(const char* title) { return BuildLabelFromSour
 // be unit- and fuzz-tested in isolation; SECURITY_AUDIT.md #1 / CPP_CODE_AUDIT.md #7.
 using smatchet::l10n::FormatSpecifiersMatch;
 
+namespace {
+
+// SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable. It may serve as a printf-family format
+// only when its conversion-specifier sequence is identical to the trusted English literal the caller passed; otherwise
+// a crafted override (e.g. "%s %s %n") would read/write varargs that don't exist. On a mismatch the English literal is
+// returned, which the caller's varargs always match. That guarantee is what SMATCHET_FORMAT_ARG tells the compiler.
+SMATCHET_FORMAT_ARG(2)
+const char* TrustedFormat(const char* translated, const char* english) {
+    return translated == english || FormatSpecifiersMatch(translated, english) ? translated : english;
+}
+
+} // namespace
+
 const char* TranslateSourceAsFormat(const char* englishSource) {
     if (!englishSource) {
         return "";
     }
-    const char* translated = TranslateSource(englishSource);
-    // SECURITY: same guard as Format() (CPP_CODE_AUDIT.md #7) — TranslateSource's override
-    // is attacker-influenceable and this call's result is about to be handed to a printf-
-    // family sink (SmatchetLocalizedImGui's Text*/SetTooltip/SliderInt wrappers). Only use it
-    // as the format string when its conversion-specifier sequence is identical to the trusted
-    // englishSource; otherwise fall back to englishSource itself, whose specifiers the caller's
-    // varargs always match.
-    if (translated == englishSource || FormatSpecifiersMatch(translated, englishSource)) {
-        return translated;
-    }
-    return englishSource;
+    return TrustedFormat(TranslateSource(englishSource), englishSource);
 }
 
 const char* Format(const char* key, const char* englishFallbackFmt, ...) {
-    const char* translated = T(key, englishFallbackFmt);
-    // SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable.
-    // Only use it as the vsnprintf format when its conversion-specifier sequence is
-    // identical to the trusted English literal the caller passed; otherwise a crafted
-    // override (e.g. "%s %s %n") would read/write varargs that don't exist. On
-    // mismatch, fall back to the caller's literal — the varargs always match it.
-    const char* fmt = FormatSpecifiersMatch(translated, englishFallbackFmt) ? translated : englishFallbackFmt;
+    const char* const fmt = TrustedFormat(T(key, englishFallbackFmt), englishFallbackFmt);
 
     va_list args;
     va_start(args, englishFallbackFmt);

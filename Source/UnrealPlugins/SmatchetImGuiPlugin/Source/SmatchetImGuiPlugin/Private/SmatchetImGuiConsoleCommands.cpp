@@ -1,5 +1,7 @@
 #include "SmatchetImGuiCommandBridge.h"
 
+#include "CompilerAttributes.h"
+
 #include "Containers/Set.h"
 #include "Containers/StringConv.h"
 #include "Containers/Ticker.h"
@@ -17,8 +19,8 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogSmatchetImGuiConsole, Log, All);
 
-#define LOG_INFO(fmt, ...) SmatchetConsoleLogf(ELogVerbosity::Log, (fmt), ##__VA_ARGS__)
-#define LOG_WARN(fmt, ...) SmatchetConsoleLogf(ELogVerbosity::Warning, (fmt), ##__VA_ARGS__)
+#define LOG_INFO(fmt, ...) SmatchetConsoleLogf(ELogVerbosity::Log, fmt, ##__VA_ARGS__)
+#define LOG_WARN(fmt, ...) SmatchetConsoleLogf(ELogVerbosity::Warning, fmt, ##__VA_ARGS__)
 
 namespace {
 
@@ -55,6 +57,7 @@ bool TickSmatchetConsoleRequests(float);
 void ExecuteSmatchetConsoleCommand(const FString& CommandName, const TArray<FString>& Args);
 bool RequestSmatchetConsoleDiscovery();
 
+SMATCHET_PRINTF_LIKE(2, 3)
 void SmatchetConsoleLogf(ELogVerbosity::Type Verbosity, const char* Fmt, ...) {
     char Buffer[4096];
     va_list Args;

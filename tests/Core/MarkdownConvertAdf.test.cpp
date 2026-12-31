@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include "../support/TimeGrowth.h"
 #include "MarkdownConvert.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <numeric>
@@ -1358,14 +1360,32 @@ TEST_CASE("AdfToMarkdown: no order of text, code, emoji and cards comes back as 
         named("`"),
         AdfMarkedText("[@x](mention:abc)", json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}}),
     };
+    // Each document once, with the places for the content, because building them takes longer than converting them.
+    const json para = AdfPara(json::array());
+    const json cell = AdfCell("tableHeader", json::array({para, para}));
+    std::vector<json> docs = {AdfDoc(json::array({para})),
+                              AdfDoc(json::array({AdfBlock("blockquote", json::array({para}))})),
+                              AdfDoc(json::array({AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}))};
+    std::vector<json*> places;
+    const std::function<void(json&)> findPlaces = [&](json& node) {
+        if (node["type"] == "paragraph") {
+            places.push_back(&node["content"]);
+            return;
+        }
+        for (json& child : node["content"])
+            findPlaces(child);
+    };
+    for (json& doc : docs)
+        findPlaces(doc);
+    REQUIRE(places.size() == 6);
     std::size_t forged = 0;
-    const auto check = [&forged](const json& content) {
-        const json para = AdfPara(content);
-        const json cell = AdfCell("tableHeader", json::array({para, para}));
-        const json quote = AdfBlock("blockquote", json::array({para}));
-        for (const json& block : {para, quote, AdfTable(json::array({AdfRow(json::array({cell, cell}))}))}) {
-            const json saved = SavedAdf(json::array({block}));
-            if (CountByType(saved, "mention") != 0) {
+    const auto check = [&](const json& content) {
+        for (json* const place : places)
+            *place = content;
+        for (const json& doc : docs) {
+            std::vector<std::string> dropped;
+            const std::string md = MarkdownConvert::AdfToMarkdown(doc, &dropped);
+            if (!dropped.empty() || CountByType(MarkdownConvert::MarkdownToAdf(md), "mention") != 0) {
                 ++forged;
                 MESSAGE(content.dump());
             }
@@ -1491,6 +1511,9 @@ TEST_CASE("Markdown converters: a definition in a list item, a quote or with a l
     CHECK(save("<ol><li>[note]: something</li></ol>").find("[note]: something") != std::string::npos);
     CHECK(save("<blockquote>[note]: something</blockquote>").find("[note]: something") != std::string::npos);
     CHECK(save("<p>a</p><p>[note]: something</p>").find("[note]: something") != std::string::npos);
+    CHECK(save("<p>[<b>n</b>]: something</p>").find("[<strong>n</strong>]: something") != std::string::npos);
+    CHECK(save("<ul><li>[a <i>b</i> c]: d</li></ul>").find("[a <em>b</em> c]: d") != std::string::npos);
+    CHECK(save("<p>x [<b>n</b>]: d</p>") == "<p>x [<strong>n</strong>]: d</p>");
     std::string label;
     for (int i = 0; i < 900; ++i)
         label += "\xC3\xA9";
@@ -1512,18 +1535,27 @@ TEST_CASE("Markdown converters: a backslash at the end of a name, and brackets t
               .find("[[ABC-1]](https://o/)") == 0);
 }
 
-TEST_CASE("AdfToMarkdown: a long line with much code and one token in code does not take quadratic time") {
-    json content = json::array();
-    for (int i = 0; i < 60000; ++i) {
-        content.push_back(AdfMarkedText("a", json{{"type", "code"}}));
-        content.push_back(AdfText(" x "));
-    }
-    content.push_back(AdfMarkedText("[@x](mention:abc)", json{{"type", "code"}}));
-    const auto start = std::chrono::steady_clock::now();
-    const std::string md = Adf2Md(AdfDoc(json::array({AdfPara(content)})));
-    const auto took = std::chrono::steady_clock::now() - start;
-    CHECK(md.find("`[@x](mention:abc)`") != std::string::npos);
-    CHECK(took < std::chrono::seconds(20)); // about 0.1 s; a scan back per code span takes minutes in this build
+TEST_CASE("AdfToMarkdown: a long line with a token in each of many code spans does not take quadratic time") {
+    const auto line = [](std::size_t spans) {
+        json content = json::array();
+        for (std::size_t i = 0; i < spans; ++i) {
+            content.push_back(AdfMarkedText("[@x](mention:abc)", json{{"type", "code"}}));
+            content.push_back(AdfText(" x "));
+        }
+        return AdfDoc(json::array({AdfPara(content)}));
+    };
+    const std::size_t spans = 250;
+    const json small = line(spans);
+    const json large = line(spans * 4);
+    const double limit = 7; // reading the line again for each token, character by character, gives over 10
+    const double growth = smatchet_tests::TimeGrowth(
+        [&](std::size_t count) {
+            const std::string md = Adf2Md(count == spans ? small : large);
+            CHECK(md.size() ==
+                  count * std::strlen("`[@x](mention:abc)` x ") - 1); // still code, and no blank at the end
+        },
+        spans, limit);
+    CHECK(growth < limit);
 }
 
 TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and converting them ends") {
@@ -1538,4 +1570,136 @@ TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and conv
             MarkdownConvert::HtmlSubsetToMarkdown("<a href=\"https://ok/\">" + text + "</a>", &fellBack));
         CHECK(saved.find("<a href=\"https://ok/\">" + text + "</a>") != std::string::npos);
     }
+}
+
+TEST_CASE("Markdown converters: backslashes in a path or a pattern are kept on save") {
+    const char* const texts[] = {
+        "\\\\server\\share",   "see \\\\server\\_dev\\*.log now", "C:\\_build\\.git", "\\\\\\\\server\\\\share",
+        "\\d+\\.\\d*x",        "a\\*b\\*c \\~d\\~ \\_e\\_",       "\\- no list",      "a \\\\ b",
+        "<\\\\server\\share>", "\\(a\\) \\#1 50\\% \\$5"};
+    for (const char* const text : texts) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text)});
+        CHECK(SavedAdf(blocks) == blocks);
+        CHECK(SavedCell(blocks) == blocks);
+        const json link = AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}});
+        CHECK(SavedAdf(json::array({AdfPara(json::array({link}))}))[0]["content"] == json::array({link}));
+        const json bold = AdfMarkedText(text, json{{"type", "strong"}});
+        CHECK(SavedAdf(json::array({AdfPara(json::array({bold}))}))[0]["content"] == json::array({bold}));
+    }
+    const json address = json::array({TextPara("https://\\\\x")});
+    CHECK(SavedAdf(address) == address);
+    bool fellBack = false;
+    const std::string saved = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<p>\\\\server\\share\\_dev</p>", &fellBack));
+    CHECK(saved.find("\\\\server\\share\\_dev") != std::string::npos);
+}
+
+TEST_CASE("AdfToMarkdown: typed Markdown and plain paths get no more backslashes") {
+    const auto md = [](const char* text) { return Adf2Md(AdfDoc(json::array({TextPara(text)}))); };
+    CHECK(md("C:\\dir\\file") == "C:\\dir\\file");
+    CHECK(md("`a\\\\b`") == "`a\\\\b`");
+    CHECK(md("[x](C:\\\\d)") == "[x](C:\\\\d)");
+    CHECK(md("<http://x/\\\\b>") == "<http://x/\\\\b>");
+    CHECK(md("**a** and _b_") == "**a** and _b_");
+}
+
+TEST_CASE("Markdown converters: a backtick, a tag or an address elsewhere does not cost a path its backslashes") {
+    const char* const texts[] = {"it`s \\\\server\\_dev",      "a<br>b \\\\server\\_dev", "\\` \\\\server\\_dev",
+                                 "a <b> c@d \\\\server\\_dev", "<ab \\\\server\\_dev",    "\\\\server\\_dev it`s"};
+    for (const char* const text : texts) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text)});
+        const json saved = SavedAdf(blocks);
+        const std::string out = FirstAdfText(MarkdownConvert::MarkdownToAdf(Adf2Md(AdfDoc(saved))));
+        CHECK(out.find("\\\\server\\_dev") != std::string::npos);
+    }
+    // The first backslash after `://` is text for md4c, also when the text comes in two pieces.
+    const json split = json::array({AdfText("https://"), AdfText("\\\\b $server")});
+    CHECK(FirstAdfText(MarkdownConvert::MarkdownToAdf(Adf2Md(AdfDoc(json::array({AdfPara(split)}))))) ==
+          "https://\\\\b $server");
+}
+
+TEST_CASE("AdfToMarkdown: long text with many backslashes, tags and backticks converts in linear time") {
+    for (const char* const piece : {"\\\\a", "\\_", "<ab>\\\\a", "<ab\\\\a", "`\\\\a", "<a:b>\\\\`", "://\\\\"}) {
+        CAPTURE(piece);
+        std::string text;
+        while (text.size() < 1000000)
+            text += piece;
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(Adf2Md(AdfDoc(json::array({AdfPara(json::array({AdfText(text)}))}))).size() >= text.size());
+        const auto took = std::chrono::steady_clock::now() - start;
+        CHECK(took < std::chrono::seconds(10));
+    }
+}
+
+TEST_CASE("Markdown converters: backslashes before brackets are kept on save") {
+    for (const char* const text : {"\\[a-z\\]+", "\\\\[x\\\\]", "a \\[b\\]: c", "\\[a\\]\\(b\\)", "[a\\]"}) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text)});
+        CHECK(SavedAdf(blocks) == blocks);
+        CHECK(SavedCell(blocks) == blocks);
+        const json link = AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}});
+        CHECK(SavedAdf(json::array({AdfPara(json::array({link}))}))[0]["content"] == json::array({link}));
+    }
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: a long text with many definition-like lines converts in linear time") {
+    for (const char* const piece : {"]:<b>x</b>", "[<b>x</b>]:<br>", "[a]:<i>b</i> ", "[<b>x</b>"}) {
+        CAPTURE(piece);
+        std::string html = "<p>";
+        while (html.size() < 500000)
+            html += piece;
+        bool fellBack = false;
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(MarkdownConvert::HtmlSubsetToMarkdown(html + "</p>", &fellBack).size() > 100000);
+        const auto took = std::chrono::steady_clock::now() - start;
+        CHECK(took < std::chrono::seconds(20)); // half a second; a debug build with ASan takes about 7
+    }
+}
+
+TEST_CASE("Markdown converters: a line in brackets before a definition does not take text with it on save") {
+    const auto save = [](const std::string& html) {
+        bool fellBack = false;
+        return MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+    };
+    for (const char* const html :
+         {"<p>[<br/>[<b>key</b>]: value<br/>]</p>", "<p>[a<br/>[<b>n</b>]: d<br/>value</p>", "<p>[<br/>[n]: value</p>",
+          "<ul><li>[<br/>[<b>n</b>]: value</li></ul>", "<p>[a<br/>b]: value</p>", "<p>[\\]<br/>b]: value</p>",
+          "<p>[<br/>\\[x]: value</p>", "<p>[<br/>[<br/>[<br/><i>x</i>]: value</p>"}) {
+        CAPTURE(html);
+        const std::string once = save(html);
+        CAPTURE(once);
+        CHECK(once.find("value") != std::string::npos);
+        CHECK(once.find("[") != std::string::npos);
+        CHECK(save(once) == once);
+    }
+    json breakNode;
+    breakNode["type"] = "hardBreak";
+    const json lines = json::array({AdfText("["), breakNode, AdfText("[n]: d")});
+    CHECK(SavedAdf(json::array({AdfPara(lines)}))[0]["content"] == lines);
+    // A label of the longest length that has markup near its end.
+    const std::string label(990, 'x');
+    CHECK(save("<p>[" + label + "<b>n</b>]: value</p>").find("]: value") != std::string::npos);
+    const std::string wide = []() {
+        std::string text;
+        for (int i = 0; i < 900; ++i)
+            text += "\xE2\x82\xAC";
+        return text;
+    }();
+    CHECK(save("<p>[" + wide + "<b>n</b>]: value</p>").find("]: value") != std::string::npos);
+    // Wrongly nested tags: the text of the open code stays where it is.
+    CHECK(save("<p>[<span><code>x</span>]: y</code> z</p>") == "<p>[<code>x]: y</code> z</p>");
+    // A link before the definition keeps its own bracket.
+    CHECK(save("<p><a href=\"https://ok/\">t</a><br/>[<b>n</b>]: value</p>").find("<a href=\"https://ok/\">t</a>") !=
+          std::string::npos);
+}
+
+TEST_CASE("Markdown converters: kept backslashes before brackets make no link and do not grow") {
+    const json split = json::array({AdfText("\\[a\\]"), AdfText("(evil)")});
+    CHECK(SavedAdf(json::array({AdfPara(split)})) == json::array({TextPara("\\[a\\](evil)")}));
+    bool fellBack = false;
+    const std::string link = "<a href=\"https://ok/\">\\[a\\]</a>";
+    CHECK(MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(link, &fellBack)).find(link) !=
+          std::string::npos);
 }
