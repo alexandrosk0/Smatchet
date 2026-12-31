@@ -1,11 +1,15 @@
 package com.smatchet.mobile;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.View;
@@ -17,6 +21,10 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
@@ -216,6 +224,60 @@ public class SmatchetActivity extends NativeActivity {
     public int pollUnicodeChar() {
         Integer codePoint = unicodeQueue.poll();
         return codePoint != null ? codePoint : 0;
+    }
+
+    // Called from native (SmatchetAndroidLinkBridge), on the render thread or a worker: opens a link from a ticket
+    // in the browser, or an email address in the mail app. Core has already run its link policy and encoded the
+    // URL; the scheme is checked again here so that nothing but a web or mail link can become an Intent (never
+    // intent:, content:, file: or a custom app scheme). A web link gets CATEGORY_BROWSABLE, so only an activity that
+    // declares itself safe to start from a link can take it. Returns false when the scheme is not allowed or no app
+    // can open the link; the caller then tells the user. The URL is not logged: it can hold a private address.
+    // Android drops an activity start from a backgrounded app without an error, so true means "asked", and a link
+    // opened by a background command while the app is not on screen may not appear. Keep this free of any wait on
+    // the main thread: the caller holds the bridge's lock.
+    @SuppressWarnings("unused")
+    public boolean openExternalUrl(byte[] utf8Url) {
+        if (utf8Url == null || utf8Url.length == 0) {
+            return false;
+        }
+        final String url;
+        try {
+            // Strict: an ill-formed sequence is refused, never decoded into a character Core's byte check did not see.
+            url = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(utf8Url)).toString();
+        } catch (CharacterCodingException e) {
+            Log.w("Smatchet", "openExternalUrl: the link is not valid UTF-8");
+            return false;
+        }
+        // Lower-case scheme in the Intent itself: Android matches a scheme exactly, so "HTTPS://" would find no
+        // browser, or only an app that declared that spelling.
+        final Uri uri = Uri.parse(url).normalizeScheme();
+        final String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+        final Intent intent;
+        if (scheme.equals("https") || scheme.equals("http")) {
+            final String host = uri.getHost();
+            if (!uri.isHierarchical() || host == null || host.isEmpty() || uri.getUserInfo() != null) {
+                Log.w("Smatchet", "openExternalUrl: not a plain web address");
+                return false;
+            }
+            intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        } else if (scheme.equals("mailto")) {
+            intent = new Intent(Intent.ACTION_SENDTO, uri);
+        } else {
+            Log.w("Smatchet", "openExternalUrl: scheme not allowed");
+            return false;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w("Smatchet", "openExternalUrl: no app could open the link (" + e.getClass().getSimpleName() + ")");
+            return false;
+        }
     }
 
     /**

@@ -315,6 +315,10 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         for (const bool opening : {false, true}) {
             IM_CHECK_NO_RET(OpenQuickCreate(ctx));
             if (opening) {
+                ImGui::ClearActiveID();
+                g_ui.showQuickCreateIssue = false;
+                ctx->Yield(2);
+                g_ui.showQuickCreateIssue = true;
                 g_ui.quickCreateOpenLatch = true;
             }
             g_ui.quickCreateDraft.ProjectKey = "PROJ";
@@ -334,6 +338,130 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
         ctx->Yield(3);
         IM_CHECK_NO_RET(GImGui->ActiveId != 0);
+        CloseQuickCreate(ctx);
+    };
+
+    // The shortcut brings an open Quick Create window to the front, but not over a dialog: that would close the dialog.
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainLeavesADialogOpen");
+    static bool s_openDialog = false;
+    static bool s_dialogShown = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_openDialog) {
+            s_openDialog = false;
+            ImGui::OpenPopup("Dialog over Quick Create");
+        }
+        s_dialogShown = ImGui::BeginPopupModal("Dialog over Quick Create");
+        if (s_dialogShown) {
+            ImGui::TextUnformatted("A dialog");
+            ImGui::EndPopup();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        s_openDialog = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return s_dialogShown; }, 30));
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(s_dialogShown);
+        ImGui::ClosePopupToLevel(0, true); // also after a failed check, unlike PopupCloseAll
+        ctx->Yield(2);
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainKeepsTheChosenProject");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto openAgain = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            return YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30);
+        };
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+
+        // Chosen before anything is typed: kept as well (#3097).
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+
+        // A window without a project takes the one an open would start with (none in a run without tickets). A type
+        // picked first keeps its name, and its id only while there is no project that could have another one.
+        const AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::string seededProject = app->BuildDraftFromLastTicket(g_ui.cfg).ProjectKey;
+        std::string typeName = "Picked type";
+        const auto catalog = app->GetAvailableFields();
+        for (const TrackerField& field : *catalog) {
+            if (field.Id == "issuetype" && !field.AllowedValueOptions.empty()) {
+                typeName = field.AllowedValueOptions.back().Value;
+            }
+        }
+        g_ui.quickCreateDraft = IssueDraft();
+        g_ui.quickCreateDraft.IssueTypeId = "id-elsewhere";
+        g_ui.quickCreateDraft.IssueTypeName = typeName;
+        g_ui.quickCreateLastFetchedProjectKey = "EARLIER";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), seededProject.c_str());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), typeName.c_str());
+        IM_CHECK_NO_RET((g_ui.quickCreateDraft.IssueTypeId == "id-elsewhere") == seededProject.empty());
+        // The project filled in has its catalog fetched, for its types and required fields.
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateLastFetchedProjectKey.c_str(),
+                               seededProject.empty() ? "EARLIER" : seededProject.c_str());
+
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+        g_ui.quickCreateError = "Why it failed";
+        ctx->Yield(2); // the caret asked for lands
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("Typed");
+        ctx->Yield(2);
+        // Hidden behind another tab: it comes to the front again.
+        ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
+        const ImGuiWindow* const grid = ImGui::FindWindowByName("Smatchet - Active Project");
+        IM_CHECK(window != nullptr && grid != nullptr);
+        const ImVec2 oldPos = window->Pos;
+        const ImVec2 oldSize = window->SizeFull;
+        const ImGuiID gridDockId = grid->DockId;
+        const ImGuiDockNode* const oldNode = ImGui::DockBuilderGetNode(gridDockId);
+        const ImGuiDockNodeFlags oldNodeFlags = oldNode != nullptr ? oldNode->LocalFlags : 0;
+        ctx->DockInto("//Quick Create Issue", "//Smatchet - Active Project");
+        ctx->WindowFocus("//Smatchet - Active Project");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(window->Hidden || window->SkipItems);
+
+        // The shortcut in an open window: the caret goes to the summary, and nothing that was chosen changes.
+        IM_CHECK_NO_RET(openAgain());
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Why it failed");
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "Typed");
+        IM_CHECK_NO_RET(GImGui->ActiveId != 0 &&
+                        GImGui->ActiveId == ctx->ItemInfo("##quickcreate_summary", ImGuiTestOpFlags_NoError).ID);
+        IM_CHECK_NO_RET(!window->Hidden && !window->SkipItems);
+        // The layout as it was, for the tests after this one. Without the mouse: a banner can cover the tab.
+        ImGui::DockContextQueueUndockWindow(GImGui, window);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!window->DockIsActive);
+        ImGui::SetWindowPos("Quick Create Issue", oldPos);
+        ImGui::SetWindowSize("Quick Create Issue", oldSize);
+        if (ImGuiDockNode* const node = ImGui::DockBuilderGetNode(gridDockId)) {
+            node->SetLocalFlags(oldNodeFlags);
+        }
+        ctx->Yield(2);
+
+        // Opened for a project: that one is taken.
+        g_ui.quickCreateArgProject = "ASKED";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "ASKED");
+
+        // Closed and opened: a new issue, which starts from the last one's project again.
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        CloseQuickCreate(ctx);
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        IM_CHECK_NO_RET(g_ui.quickCreateDraft.ProjectKey != "PICKED");
         CloseQuickCreate(ctx);
     };
 

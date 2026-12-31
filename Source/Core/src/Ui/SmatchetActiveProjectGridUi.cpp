@@ -469,6 +469,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // Enqueue only — the pane-window host runs the dispatch pump + chip decay ONCE per
     // frame (review MEDIUM-1: a per-pane pump faded chips N× faster).
     BindUnboundEditsToPane(app, pane.id, pendingEdits);
+    StampReplacedLongText(app, pendingEdits);
     EnqueueGridFieldEdits(d, pendingEdits, readOnlyMode);
     DrawGridBulkDialogs(app, d, pane, readOnlyMode);
     if (pane.focused) {

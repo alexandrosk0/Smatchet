@@ -55,6 +55,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SpreadsheetState.h"
+#include "TicketFieldEditor_detail.h"
 #include "TicketGridModel.h"
 #include "ToastHistoryTestHelpers.h"
 #include "Ui/BulkFieldEditPure.h"
@@ -1018,6 +1019,45 @@ static void RegisterEditUndoRestoresReplaced(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(entry->Changes.front().BeforeDisplay.c_str(), live.c_str());
 
         ctx->Yield(4);
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == live; }));
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// GridSpreadsheet/LongTextSave_UndoRestoresTheReplacedValue (#3370)
+// The same for a save from the long-text editor: it opened with an older text than the ticket shows by then. The
+// conflict check still gets the text it opened with.
+static void RegisterLongTextUndoRestoresReplaced(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "LongTextSave_UndoRestoresTheReplacedValue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const std::string id = IdAtRow(5);
+        const std::string live = SummaryOf(*app, id);
+        TrackerField field;
+        field.Id = "summary";
+        field.Name = "Summary";
+        field.Family = TrackerFieldFamily::Text;
+        const PendingActionTarget target = app->LatchPendingActionTargetForPane(Pane().id);
+        OpenLongTextEditor(*app, target, {target.BackendKey}, id, field, "Summary", "Opened on this", std::string());
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, [] { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        ctx->Yield(4);
+        ctx->KeyChars("Mine ");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, [] { return SmatchetTest_GetLongTextEditorSnapshot().Dirty; }));
+        const std::string wanted = SmatchetTest_GetLongTextEditorSnapshot().Buffer;
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == wanted; }));
+        const smatchet::grid::undo::Entry* entry = g_ui.gridUndo.PeekNewest(Pane().id);
+        SPREADSHEET_REQUIRE(entry != nullptr && entry->Changes.size() == 1);
+        IM_CHECK_STR_EQ_NO_RET(entry->Changes.front().BeforeDisplay.c_str(), live.c_str());
+
+        ctx->Yield(4);
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
         IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == live; }));
         SmatchetToastManager::Instance().DismissAllLive();
@@ -3202,6 +3242,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterReboundSearchKeyOpensNoEditor(engine);
     RegisterSearchKeyKeepsCharacterForPopup(engine);
     RegisterEditUndoRestoresReplaced(engine);
+    RegisterLongTextUndoRestoresReplaced(engine);
     RegisterEditOpensDropdown(engine);
     RegisterEditOnClippedColumn(engine);
     RegisterEditF2ThenTypedOnClippedColumn(engine);

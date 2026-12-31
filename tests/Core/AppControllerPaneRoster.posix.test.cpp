@@ -1366,6 +1366,25 @@ TEST_CASE("pane roster: a row saved while the pane shows named issues joins neit
     CHECK(rig.Recorded() == std::vector<std::string>({"o/r#1", "o/r#7"}));
 }
 
+TEST_CASE("pane roster: an issue created while the pane shows named issues is not noted for the sync's end (#3566)") {
+    NamedViewRig rig;
+    GridLiveContext* const pane = rig.Base.App.EnsurePaneContextLive("main", "GitHub");
+    REQUIRE(pane != nullptr);
+    LatchedReplayBackend latched;
+    latched.PaneId = pane->PaneId;
+    latched.CacheKey = rig.Key;
+    latched.Generation = pane->backendGeneration_.load();
+    const auto noted = [pane](const std::string& id) {
+        std::lock_guard<std::mutex> lock(pane->activeTicketsMutex_);
+        return pane->addedDuringSync_.count(id) != 0;
+    };
+    rig.Base.Adapter.ShowCreatedIssues(latched, {"o/r#8"});
+    CHECK(noted("o/r#8"));
+    rig.Ask(NamedIssues({"o/r#7"}));
+    rig.Base.Adapter.ShowCreatedIssues(latched, {"o/r#9"});
+    CHECK_FALSE(noted("o/r#9"));
+}
+
 TEST_CASE("pane roster: after a start, before any sync, the pane reads the rows of its saved view (#3518)") {
     NamedViewRig rig;
     ConfigManager::Save(NamedViewConfig("status = Open"));

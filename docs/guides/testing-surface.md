@@ -166,6 +166,14 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
   `cd build/ninja-test-msvc && ctest --output-on-failure`, the form CI uses). In a Linux
   container: `cmake --preset ninja-test-linux && cmake --build --preset ninja-test-linux
   && ctest --preset ninja-test-linux`.
+- **Before a push from Linux**, run the whole unit suite too: the presets above leave most of it
+  out, and CI runs `SmatchetTests` on Windows only.
+  `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON && cmake --build --preset posix-core-check
+  --target SmatchetTests SmatchetCommandsTests`, then run both programs in
+  `build/posix-core-check/tests/` from the repo root. After a change under `tests/support/` or
+  `tests/ui/`, also run `bats tests/bats/ui_test_driver_lib.bats`: it checks the list of files a
+  UI-test exe is rebuilt for. An unused parameter stops only the MSVC build (C4100); compiling
+  the changed file with `-Wunused-parameter` finds it.
 
 ---
 

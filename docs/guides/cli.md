@@ -152,7 +152,7 @@ Agent discovery entry points.
 
 | Command | Params | Notes |
 |---|---|---|
-| `commands.list` | `category?`, `limit?`, `offset?` | Full catalog; filter by category name |
+| `commands.list` | `category?`, `limit?`, `offset?`, `full?` | Full catalog; filter by category name. With `--full`, a parameter that takes a JSON list has `"array": true` |
 | `commands.help` | `name` *(required)* | Full schema + helpText + examples |
 | `commands.search` | `query` *(required)*, `limit?` | Fuzzy match by name or summary |
 | `commands.recents` | `limit?` | Most recently dispatched names |
@@ -207,7 +207,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
-| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R) |
+| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R). `{triggered, full}`; `triggered` is false when the focus is about to move and no pane shows the active view: nothing runs then |
 | `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
 | `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
 | `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
@@ -323,7 +323,7 @@ From the palette, a palette shortcut or a script on the UI thread, a command tha
 | Command | Params | Notes |
 |---|---|---|
 | `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits until the settings hold its API key or name its tracker site again, not for the tracker. |
-| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. Dry-run supported. |
+| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. A null value is refused before anything is written. Dry-run supported. |
 | `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets, and on Jira Cloud up to 200, go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |

@@ -17,11 +17,14 @@
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
 #include "StagedCopyLeases.h"
+#include "Sync/TicketSyncService.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -43,6 +46,17 @@ class CountingClient : public smatchet_tests::FakeTrackerClient {
             OnCreate();
         }
         return FakeTrackerClient::CreateIssue(fields);
+    }
+    std::function<void()> OnListed; ///< runs on the sync's worker once it has the listing, before the app gets it
+    std::vector<CachedTicket> FetchIssues(bool* outFullSyncCompleted, const TrackerConfig* configOverride,
+                                          const ViewsStore* viewsOverride, std::string* outFetchError,
+                                          std::string* outWarning, TrackerError* outFetchErrorStructured) override {
+        std::vector<CachedTicket> listed = FakeTrackerClient::FetchIssues(
+            outFullSyncCompleted, configOverride, viewsOverride, outFetchError, outWarning, outFetchErrorStructured);
+        if (OnListed) {
+            OnListed();
+        }
+        return listed;
     }
     std::shared_ptr<std::atomic<int>> Reads = std::make_shared<std::atomic<int>>(0);
     explicit CountingClient(const std::string& type = "Jira") : FakeTrackerClient(type) {
@@ -227,6 +241,130 @@ TEST_CASE("Saved issue: an offline create sent later gets the tracker's own fiel
     REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight("PROJ-9"); }));
     CHECK(rig.Client->Reads->load() == 1);
     CHECK_FALSE(Shows(*rig.Other, "PROJ-9"));
+}
+
+namespace {
+
+/// A full sync of one pane that stops after the tracker has answered with A-1, until `Finish`.
+struct HeldSync {
+    Rig& Base;
+    GridLiveContext& Pane;
+    GridContextDepsAdapter Adapter;
+    std::promise<void> Release;
+    std::atomic<bool> Listed{false};
+    bool Released = false;
+
+    HeldSync(Rig& rig, GridLiveContext& pane) : Base(rig), Pane(pane), Adapter(rig.App, pane) {
+        Base.Client->SetFetchIssuesResult({Row("A-1", "one")});
+        const std::shared_future<void> released = Release.get_future().share();
+        Base.Client->OnListed = [this, released]() {
+            Listed.store(true);
+            (void)released.wait_for(std::chrono::seconds(20));
+        };
+        Pane.ticketSync_ = std::make_unique<TicketSyncService>(Adapter);
+        Start();
+        REQUIRE(WaitUntil([this]() { return Listed.load(); }));
+    }
+    ~HeldSync() {
+        Let();
+        Pane.ticketSync_.reset(); // before the adapter it reads
+    }
+    HeldSync(const HeldSync&) = delete;
+    HeldSync& operator=(const HeldSync&) = delete;
+
+    void Start() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Jira";
+        cfg.Domain = "saved-issue.example";
+        const ViewsStore views;
+        Base.App.SyncWithBackendMode(&cfg, &views, smatchet::sync::SyncMode::Full);
+    }
+    void Let() {
+        if (!Released) {
+            Released = true;
+            Release.set_value();
+        }
+    }
+    bool Finish() {
+        Let();
+        return WaitUntil([this]() {
+            Base.App.mainThreadDispatcher.Drain();
+            Base.App.TickStreamingApply();
+            return !Base.App.IsSyncPendingOrActive();
+        });
+    }
+};
+
+} // namespace
+
+TEST_CASE("Saved issue: a sync that listed the issues before a new one was sent keeps the new one") {
+    Rig rig;
+    GridLiveContext* pane = rig.Pane;
+    bool queued = false;
+    SUBCASE("a queued create") { queued = true; }
+    SUBCASE("a queued create, in a pane that has not synced yet") {
+        queued = true;
+        pane = rig.Open("fresh", rig.Client);
+        rig.App.SetFocusedPane("fresh");
+    }
+    SUBCASE("a direct create") {}
+    CachedTicket onTracker = Row("PROJ-9", "X");
+    onTracker.fieldValues["status"] = "To Do";
+    rig.Client->SetFetchIssuesForKeysResult(true, {onTracker});
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    const auto showsStatus = [&]() {
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = pane->ActiveTicketsSnapshot();
+        return rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) {
+                   return t.id == "PROJ-9" && t.GetFieldValue("status") == "To Do";
+               });
+    };
+
+    HeldSync sync(rig, *pane);
+    if (queued) {
+        REQUIRE(rig.App.QueueCreateOffline(Draft()) > 0);
+        REQUIRE(WaitUntil([&]() { return !rig.App.GetOfflineQueueSnapshot()->PendingCreates.empty(); }));
+        rig.App.RetryOfflineQueuesNow();
+    } else {
+        REQUIRE(rig.App.CreateIssueAsync(Draft()).get().Ok);
+    }
+    REQUIRE(WaitUntil([&]() {
+        rig.App.TickOfflineCreates();
+        return showsStatus();
+    }));
+
+    REQUIRE(sync.Finish());
+    CHECK(showsStatus());
+    CHECK(Shows(*pane, "A-1"));
+    rig.App.RefreshLocalData(); // it was recorded as this pane's too
+    CHECK(showsStatus());
+    CHECK_FALSE(Shows(*rig.Other, "PROJ-9"));
+
+    // The next sync lists the view after the issue was created: not in the answer means not in the view.
+    sync.Start();
+    REQUIRE(sync.Finish());
+    CHECK(Shows(*pane, "A-1"));
+    CHECK_FALSE(Shows(*pane, "PROJ-9"));
+}
+
+// The issue is stored and noted, but not in the grid yet, when the sync replaces the pane's recorded ids.
+TEST_CASE("Saved issue: a sync that ends while a new issue is being shown records it too") {
+    Rig rig;
+    GridContextDepsAdapter adapter(rig.App, *rig.Pane);
+    adapter.CacheShared()->SaveTickets(kKey, {Row("PROJ-9", "X")});
+    {
+        std::lock_guard<std::mutex> lock(rig.Pane->activeTicketsMutex_);
+        rig.Pane->addedDuringSync_.insert("PROJ-9");
+    }
+    adapter.PublishOwnedTicketIds({"A-1"});
+    rig.App.RefreshLocalData();
+    CHECK(Shows(*rig.Pane, "A-1"));
+    CHECK(Shows(*rig.Pane, "PROJ-9"));
+
+    adapter.ResetLocallyAddedIds(); // the next session
+    adapter.PublishOwnedTicketIds({"A-1"});
+    rig.App.RefreshLocalData();
+    CHECK(Shows(*rig.Pane, "A-1"));
+    CHECK_FALSE(Shows(*rig.Pane, "PROJ-9"));
 }
 
 TEST_CASE("Saved issue: an offline create stays shown with its draft fields when reading it back fails") {

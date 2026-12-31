@@ -25,12 +25,14 @@
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "FakeNetworkSwitch.h"
+#include "FieldEditPipelineService.h" // UnsentFieldEdits
 #include "GridPane.h"
 #include "ILookupCache.h"
 #include "JiraFakeTrackerFixture.h"
 #include "LookupPayloadsPure.h"
 #include "Persistence/ISyncCache.h"
 #include "RequestedDomainLog.h"
+#include "SmatchetGridUiSupport.h" // SaveUnsentGridFieldEditsBeforeSuspend
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "Tracker/JiraLinkGesturePure.h"
@@ -40,6 +42,7 @@
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
+#include "../../Source/Core/src/SmatchetGridBulkCommit.h" // FailCommitsAtForTest
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -1414,6 +1417,51 @@ void CaseKnownSiteSwitchWaitsForOpenTicks(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(!switched);
 }
 
+// Edits a save before suspend handed to its worker are a write still on its way, though the grid's own queue is empty.
+void CaseKnownSiteSwitchWaitsForSuspendSave(ImGuiTestContext* ctx, Sandbox& sb) {
+    BucketE::UiTestWriteScope writeScope;
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    LINK_REQUIRE(YieldUntil(ctx, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }, 600));
+    PendingFieldEdit edit;
+    edit.IssueId = "LG-1";
+    TrackerField field;
+    field.Id = "summary";
+    field.Name = "Summary";
+    field.Type = "string";
+    edit.Field = field;
+    edit.Values = {"Held by a save before suspend"};
+    edit.Target = sb.App()->LatchPendingActionTarget();
+    g_ui.queuedFieldEdits.push_back(edit);
+    // The worker is made and never runs, as when a quit follows: the rows stay with the save.
+    smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::RunSuspendSave);
+    SaveUnsentGridFieldEditsBeforeSuspend(*sb.App(), g_ui, std::chrono::milliseconds(100));
+    const bool held = g_ui.suspendSave != nullptr && g_ui.queuedFieldEdits.empty();
+    const std::string domainBefore = g_ui.cfg.Domain;
+    bool waits = false;
+    bool gaveUp = false;
+    bool switched = false;
+    if (held) {
+        Paste(ctx, Link(kSecondHost, "LG-2"));
+        waits = YieldUntil(ctx, [] { return g_ui.linkGesture.stage == lg::Stage::AwaitEditsDrain; }, 60);
+        gaveUp = YieldUntil(
+            ctx,
+            [&] {
+                switched = switched || g_ui.cfg.Domain != domainBefore || !sb.NewPaneIds().empty();
+                return GestureIdle();
+            },
+            1200);
+    }
+    const bool stillHeld = g_ui.suspendSave != nullptr;
+    smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::None);
+    StashUnsentGridFieldEditsForShutdown(*sb.App(), g_ui); // nothing is sent or queued: the rows are taken back
+    sb.App()->StashUnsentFieldEdits(UnsentFieldEdits());
+    LINK_REQUIRE(held);
+    IM_CHECK_NO_RET(waits);
+    IM_CHECK_NO_RET(gaveUp);
+    IM_CHECK_NO_RET(stillHeld);
+    IM_CHECK_NO_RET(!switched);
+}
+
 void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     BucketE::UiTestWriteScope writeScope;
     HoldRelease release;
@@ -1523,6 +1571,8 @@ const LinkCase kCases[] = {
      CaseKnownSiteSwitchWaitsForEdits},
     {"KnownSiteSwitch_WithOpenTicks_WaitsThenGivesUp", kBasicFixture, Sites::SecondWithOwnAccount,
      CaseKnownSiteSwitchWaitsForOpenTicks},
+    {"KnownSiteSwitch_WithASaveBeforeSuspendUnfinished_WaitsThenGivesUp", kBasicFixture, Sites::SecondWithOwnAccount,
+     CaseKnownSiteSwitchWaitsForSuspendSave},
 };
 
 void RunLinkCase(ImGuiTestContext* ctx) {

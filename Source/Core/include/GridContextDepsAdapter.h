@@ -139,6 +139,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
     std::uint64_t MarkLocalEdits() override;
     bool LocallyEditedSince(const std::string& id, std::uint64_t mark) const override;
+    void ResetLocallyAddedIds() override;
+    bool LocallyAddedDuringSync(const std::string& id) const override;
     void KeepRecentEdits(std::vector<CachedTicket>& rows) const override;
     void ResaveShownRows(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;

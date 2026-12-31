@@ -53,6 +53,9 @@ struct UnrunFieldEditJob {
     /// Optional: builds the rows again when their turn comes, on the shutdown's worker, from what the jobs queued
     /// before this one left. `Rows` is used when it is empty or throws.
     std::function<std::vector<UnrunFieldEditRow>()> Replan;
+    /// Who started the edits, for the audit trail; a string constant of FieldEditAuditSource. StashUnrunFieldEdits
+    /// sets it.
+    const char* AuditSource = nullptr;
 };
 
 /// A comment, worklog or create whose background task the app's quit destroyed before its body ran, so nothing was
@@ -62,6 +65,8 @@ struct UnrunWrite {
     /// Saves the write to the offline queue with no network request; false when the queue refused it. It must
     /// capture values only, plus the facet the write goes through.
     std::function<bool()> QueueOffline;
+    /// Who started the write, as in UnrunFieldEditJob. StashUnrunWrite sets it.
+    const char* AuditSource = nullptr;
 };
 
 class IAppTicketMutations {
@@ -204,9 +209,11 @@ class IAppTicketMutations {
         (void)target;
         return false;
     }
-    /// TicketsSnapshotForTarget for what a command shows its caller or plans with: null when those rows are hidden.
+    /// TicketsSnapshotForTarget for what a command or a script shows its caller or plans with: no tickets when those
+    /// rows are hidden. Null still means that the pane is gone.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForScript(const PendingActionTarget& target) const {
-        return RowsHiddenFromScript(target) ? nullptr : TicketsSnapshotForTarget(target);
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = TicketsSnapshotForTarget(target);
+        return !rows || !RowsHiddenFromScript(target) ? rows : std::make_shared<const std::vector<CachedTicket>>();
     }
     /// Puts into `ticket`, a copy from that snapshot, the edits already saved or queued whose grid update waits for the
     /// next frame. A write that merges with the current value calls it, or it would undo the edit before it.

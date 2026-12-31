@@ -43,7 +43,7 @@
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
-#include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
+#include "Ui/LinkGestureSession.h"   // Session (the link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -141,6 +141,14 @@ class SharedTrackerField {
     }
     std::shared_ptr<const TrackerField> m_field;
 };
+
+namespace smatchet {
+namespace grid {
+namespace commit {
+struct SuspendSave; // SmatchetGridFieldEditPipeline.cpp
+}
+} // namespace grid
+} // namespace smatchet
 
 struct PendingFieldEdit {
     std::string IssueId;
@@ -1272,7 +1280,7 @@ struct UiDrawSession {
     PaneAddRequest paneAddRequest;
     /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
     std::string lastPaneAddCreatedId;
-    /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
+    /// The link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
     smatchet::linkgesture::Session linkGesture;
     /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
     /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
@@ -1366,6 +1374,10 @@ struct UiDrawSession {
     /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
     /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
+    /// The waiting edits a save before suspend (SaveUnsentGridFieldEditsBeforeSuspend) gave to a worker that writes
+    /// them to the offline queue, until their results are applied. While set, the pump sends nothing: an edit made
+    /// after a resume must not overtake them. Null otherwise.
+    std::shared_ptr<smatchet::grid::commit::SuspendSave> suspendSave;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;
     std::string inFlightIssueTypeKeySnapshot;
