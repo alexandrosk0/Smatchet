@@ -1,5 +1,8 @@
 include(FetchContent)
 
+# Before the early returns below, so that every preset with tests runs it.
+add_subdirectory(compile_fail)
+
 # doctest — header-only C++ unit test framework. Latest stable v2.4.x.
 # Pinned to the exact commit the v2.4.11 lightweight tag resolves to (reproducible
 # builds / supply chain) — same content the floating tag points to today, zero
@@ -2657,6 +2660,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        Core/HotkeyHookRules.test.cpp
         # The push-to-talk hook thread itself, not the fake. Windows only.
         Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
@@ -2664,6 +2668,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
         Core/WhisperMockSeams.test.cpp
+        Core/WhisperStopCheck.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiKeyResolve.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiClient.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"

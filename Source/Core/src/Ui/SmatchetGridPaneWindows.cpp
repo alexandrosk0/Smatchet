@@ -13,6 +13,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "DictationInsertionRouter.h"
 #include "GridListEdit.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ITrackerBackend.h"
@@ -32,6 +33,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -147,6 +149,14 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     // consumes next frame as a real focus switch (review HIGH-2).
     const bool hadAddRequest = !d.paneAddRequest.sourceId.empty();
     const std::string keyboardPaneId = d.lastPaneFocusReport;
+    if (hadAddRequest ||
+        std::any_of(d.gridPanes.begin(), d.gridPanes.end(), [](const GridPane& pane) { return !pane.open; })) {
+        // The panes, and with them the text of their search boxes, move in memory. A box with the caret registers again
+        // when it is drawn.
+        for (GridPane& pane : d.gridPanes) {
+            g_dictationRouter.UnregisterInputText(pane.gridSearchBuf);
+        }
+    }
     const detail::PaneRequestApplyOutcome outcome =
         detail::ApplyPaneAddAndCloseRequestsCore(d.gridPanes, d.focusedPaneId, d.paneAddRequest, viewBuckets);
     // The link gesture reads which pane its request made (empty: none was made).
@@ -458,7 +468,8 @@ bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d)
     (void)app;
     // A write that is still being sent stays on the site its client was built for (#2734), but its result would land
     // on a pane that already shows the new site, so a link does not switch sites under one the session knows of.
-    if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
+    if (d.hasInFlightEdit || d.suspendSave || d.newIssueCreateInFlight || d.quickCreateInFlight ||
+        d.pendingBulkConfirm.Active) {
         return false;
     }
     for (const PendingFieldEdit& edit : d.queuedFieldEdits) {

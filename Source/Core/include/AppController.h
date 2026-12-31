@@ -1527,6 +1527,10 @@ class AppController : public IAppThreading,
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
     FieldEditCommitOutcome CommitOrQueueFieldEdit(const FieldEditCommitRequest& req);
+    /// Worker-safe: writes `req` to the offline queue without sending it (FieldEditPipelineService::
+    /// QueueWithoutSending), for a save before the app is suspended. Failed, with Error set, when the queue cannot
+    /// hold the field or the Read-only preference is on.
+    FieldEditCommitOutcome QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req);
     std::size_t FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
                                        const std::vector<std::string>& values) const override;
     /// The same for many issues that get one value (FieldEditPipelineService::CommitBatchOrQueue). A quit stops the

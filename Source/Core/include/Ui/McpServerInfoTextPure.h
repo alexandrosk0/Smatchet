@@ -11,6 +11,7 @@
 
 #if defined(SMATCHET_WITH_MCP)
 
+#include "CompilerAttributes.h"
 #include "ConfigManager.h"
 #include "McpServerStatus.h"
 #include "SmatchetDefaults.h"
@@ -23,6 +24,7 @@
 namespace smatchet {
 namespace mcp_ui {
 
+SMATCHET_PRINTF_LIKE(2, 3)
 inline void AppendInfoLine(std::string& out, const char* fmt, ...) {
     char stack[640];
     va_list ap;

@@ -3701,7 +3701,10 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create uploads a staged file from 
     IssueDraft draft = MakeBasicCreateDraft();
     draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
     OfflineQueueService svc(deps);
-    const IssueCreateResult result = RunLive(deps, svc, draft);
+    // With the lease of the submit, which must not outlive the uploads: the copy would stay.
+    const IssueCreateResult result =
+        svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), "Jira", draft, RequiredFieldSet(),
+                          std::vector<TrackerField>(), deps.StagedLeases().AcquireWithoutWaiting({id}));
 
     REQUIRE(result.Ok);
     REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
@@ -3818,6 +3821,27 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create that fails on the network k
     const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].Payload.find(id) != std::string::npos); // the queued draft still names the staged copy
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a refused live create hands the lease of the submit back with its result") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    PendingCreate row;
+    row.Id = 1;
+    draft.ReplacesPending = std::make_shared<const smatchet::sync::PendingCreateHold>(
+        std::make_shared<smatchet::sync::PendingCreateHolds>(), row);
+    OfflineQueueService svc(deps);
+    smatchet::staging::StagedCopyLeases::Lease submitted = deps.StagedLeases().AcquireWithoutWaiting({id});
+    const auto* const held = submitted.get();
+    // Without a cache the queued row this draft replaces cannot be deleted, so nothing is sent.
+    const IssueCreateResult refused = svc.RunLiveCreate(*deps.BackendImpl, nullptr, "Jira", draft, RequiredFieldSet(),
+                                                        std::vector<TrackerField>(), std::move(submitted));
+    REQUIRE_FALSE(refused.Ok);
+    CHECK(deps.BackendImpl->CreateIssueCalls().empty());
+    CHECK(refused.StagedLease.get() == held);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a live create that fails keeps its file from another row's replay until it is "

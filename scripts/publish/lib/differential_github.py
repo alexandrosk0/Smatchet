@@ -59,7 +59,7 @@ class DifferentialGitHub(recording_jira.RecordingTracker):
 
     def _add(self, title, state="open", labels=(), assignees=(), pull=False, body=""):
         issue = {"number": len(self._issues) + 1, "title": title, "state": state, "labels": list(labels),
-                 "assignees": list(assignees), "pull": pull, "body": body, "milestone": None}
+                 "assignees": list(assignees), "pull": pull, "body": body, "milestone": None, "writes": 0}
         self._issues.append(issue)
         return issue
 
@@ -76,8 +76,8 @@ class DifferentialGitHub(recording_jira.RecordingTracker):
                  "state": issue["state"], "body": issue["body"], "user": {"login": USER},
                  "assignee": {"login": issue["assignees"][0]} if issue["assignees"] else None,
                  "assignees": named(issue["assignees"]), "labels": [{"name": name} for name in issue["labels"]],
-                 "milestone": issue["milestone"], "comments": 0, "created_at": FIXED_TIME, "updated_at": FIXED_TIME,
-                 "repository_url": self.url + REPOSITORY,
+                 "milestone": issue["milestone"], "comments": 0, "created_at": FIXED_TIME,
+                 "updated_at": recording_jira.moved_on(FIXED_TIME, issue["writes"]), "repository_url": self.url + REPOSITORY,
                  "html_url": "%s/%s/%s/issues/%d" % (self.url, OWNER, REPO, number)}
         if issue["pull"]:
             value["pull_request"] = {"merged_at": FIXED_TIME}
@@ -87,7 +87,8 @@ class DifferentialGitHub(recording_jira.RecordingTracker):
     def _node(issue):
         node = {"__typename": "PullRequest" if issue["pull"] else "Issue", "id": "node-%d" % issue["number"],
                 "number": issue["number"], "title": issue["title"], "state": issue["state"].upper(), "body": issue["body"],
-                "createdAt": FIXED_TIME, "updatedAt": FIXED_TIME, "author": {"login": USER},
+                "createdAt": FIXED_TIME,
+                "updatedAt": recording_jira.moved_on(FIXED_TIME, issue["writes"]), "author": {"login": USER},
                 "assignees": {"nodes": named(issue["assignees"])},
                 "labels": {"nodes": [{"name": name} for name in issue["labels"]]},
                 "milestone": issue["milestone"], "comments": {"totalCount": 0},
@@ -108,6 +109,10 @@ class DifferentialGitHub(recording_jira.RecordingTracker):
             if path == "/graphql" and method == "POST":
                 return 200, self._graphql(body if isinstance(body, dict) else {})
             return self._rest_answer(method, path, body if isinstance(body, dict) else {})
+
+    @staticmethod
+    def _is_search(method, path, body):
+        return path == "/graphql" and isinstance(body, dict) and re.search(r"\bsearch\s*\(", str(body.get("query"))) is not None
 
     def _rest_answer(self, method, path, body):
         if method == "GET":
@@ -141,20 +146,24 @@ class DifferentialGitHub(recording_jira.RecordingTracker):
             return 200, self._rest(issue)
         if part == "" and method == "PATCH":
             self._change(issue, body)
+            issue["writes"] += 1
             return 200, self._rest(issue)
         if part == "/labels" and method == "POST" and isinstance(body.get("labels"), list):
+            issue["writes"] += 1
             issue["labels"] += [str(name) for name in body["labels"] if str(name) not in issue["labels"]]
             return 200, [{"name": name} for name in issue["labels"]]
         if part == "/labels" and method == "DELETE" and match.group(3):
             name = urllib.parse.unquote(match.group(3))
             if name not in issue["labels"]:
                 return 404, {"message": "Label does not exist"}
+            issue["writes"] += 1
             issue["labels"].remove(name)
             return 200, [{"name": left} for left in issue["labels"]]
         if part == "/comments" and method == "GET":
             return 200, []
         if part == "/comments" and method == "POST":
             self._notes += 1
+            issue["writes"] += 1
             return 201, {"id": 20000 + self._notes, "body": body.get("body"), "user": {"login": USER},
                          "created_at": FIXED_TIME, "updated_at": FIXED_TIME}
         return 404, {"message": "Not Found"}

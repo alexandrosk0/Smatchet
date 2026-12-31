@@ -145,15 +145,28 @@ IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations,
 
 // Sends the draft, or holds it back when the settings name another site or account by now. Staged files go through
 // their checked copies, and the files the issue did not get are queued (OfflineQueueService::RunLiveCreate).
+// `submitted` covers the files since the submit; a draft that was not sent keeps a lease on them, in the result.
 IssueCreateResult SendLiveDraft(OfflineQueueService* queue, ITrackerIssueMutations& mutations, ISyncCache* cache,
                                 const std::string& backendKey, const IssueDraft& draft,
-                                const RequiredFieldSet& required, const std::vector<TrackerField>& catalog) {
+                                const RequiredFieldSet& required, const std::vector<TrackerField>& catalog,
+                                smatchet::staging::StagedCopyLeases& leases,
+                                smatchet::staging::StagedCopyLeases::Lease& submitted) {
+    // Unlike the submit, this waits for a deletion that is under way. From here on only this lease is left.
+    smatchet::staging::StagedCopyLeases::Lease lease = leases.Acquire(OfflineQueueService::StagedIdsOf(draft));
+    submitted.reset();
     IssueCreateResult result;
     if (HoldLiveDraft(backendKey, draft, result)) {
+        result.StagedLease = std::move(lease);
         return result;
     }
-    result = queue != nullptr ? queue->RunLiveCreate(mutations, cache, backendKey, draft, required, catalog)
-                              : RunCreateWithoutStagedFiles(mutations, cache, backendKey, draft, required, catalog);
+    if (queue != nullptr) {
+        result = queue->RunLiveCreate(mutations, cache, backendKey, draft, required, catalog, std::move(lease));
+    } else {
+        result = RunCreateWithoutStagedFiles(mutations, cache, backendKey, draft, required, catalog);
+        if (!result.Ok) {
+            result.StagedLease = std::move(lease);
+        }
+    }
     if (IsOfflineQueueableFailure(result)) {
         // The client can refuse it for the settings too, when they changed after the check above.
         MarkWaitsForSettings(result, ConfigManager::Load(), backendKey, draft);
@@ -186,9 +199,15 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     std::shared_ptr<std::promise<IssueCreateResult>> promise = std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
 
+    // From the submit on, no replay of another row that shares the draft's files deletes them. In a holder, because the
+    // launched closure may be copied and exactly one lease must be left to end.
+    const auto lease = std::make_shared<smatchet::staging::StagedCopyLeases::Lease>(
+        impl_->stagedLeases_.AcquireWithoutWaiting(OfflineQueueService::StagedIdsOf(draft)));
+
     // An early refusal: the future is already settled with `message` when this returns.
-    const auto refuse = [&promise, &future](const char* message) {
+    const auto refuse = [&promise, &future, &lease](const char* message) {
         IssueCreateResult err;
+        err.StagedLease = std::move(*lease);
         err.Error = message;
         promise->set_value(std::move(err));
         return std::move(future);
@@ -234,7 +253,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // `target` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
     LaunchBackgroundTask([this, claim, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required,
-                          cancel, queueOnNetworkFailure]() {
+                          cancel, queueOnNetworkFailure, lease]() {
         if (!claim->TakeForRun()) {
             return;
         }
@@ -249,8 +268,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
-        IssueCreateResult result =
-            SendLiveDraft(offlineQueue_.get(), *mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        IssueCreateResult result = SendLiveDraft(offlineQueue_.get(), *mutations, cache, cacheBackendKey, draftCopy,
+                                                 required, *catalogCopy, impl_->stagedLeases_, *lease);
         result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,

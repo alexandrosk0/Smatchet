@@ -15,7 +15,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #if defined(_WIN32)
 #include "FileIo.h"
@@ -83,8 +86,48 @@ void ReportRefusal(const std::string& url, const ExternalUrlCheck& check, const 
     }
 }
 
-// Launch an already-checked URL with the OS default handler.
+std::mutex& LauncherMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+ExternalUrlOpen::SystemLauncher& HostLauncher() {
+    static ExternalUrlOpen::SystemLauncher launcher;
+    return launcher;
+}
+
+void ToastSystemCouldNotOpen() {
+    ToastLinkNotOpened(SmatchetLocalization::T("openurl.failed.generic",
+                                               "The system could not open the link. Copy it and paste it into "
+                                               "your browser."));
+}
+
+// The host's launcher, when one is installed. It is copied out and called without the lock: it may block in the
+// host (a JNI call), and a link opened on another thread must not wait for it.
+bool LaunchWithHost(const ExternalUrlOpen::SystemLauncher& launcher, const std::string& url, const char* caller) {
+    bool opened = false;
+    try {
+        opened = launcher(url);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("%s: the host's link launcher threw: %s", caller, ex.what());
+    }
+    if (!opened) {
+        LOG_ERROR("%s: the host could not open url=%s", caller, TruncateForLog(url, 300).c_str());
+        ToastSystemCouldNotOpen();
+    }
+    return opened;
+}
+
+// Launch an already-checked URL with the host's launcher, else the OS default handler.
 bool LaunchChecked(const std::string& url, const char* caller) {
+    ExternalUrlOpen::SystemLauncher hostLauncher;
+    {
+        std::lock_guard<std::mutex> lock(LauncherMutex());
+        hostLauncher = HostLauncher();
+    }
+    if (hostLauncher) {
+        return LaunchWithHost(hostLauncher, url, caller);
+    }
 #if defined(_WIN32)
     const std::wstring wideUrl = smatchet::fileio::Utf8ToWide(url);
     if (wideUrl.empty()) {
@@ -114,14 +157,12 @@ bool LaunchChecked(const std::string& url, const char* caller) {
         return true;
     }
 #if defined(__ANDROID__)
-    LOG_ERROR("%s has no system opener on Android; the host sets the URL handler. url=%s", caller,
+    LOG_ERROR("%s has no system opener on Android; the host installs one with SetSystemLauncher. url=%s", caller,
               TruncateForLog(url, 300).c_str());
 #else
     LOG_ERROR("%s failed to launch %s url=%s", caller, opener, TruncateForLog(url, 300).c_str());
 #endif
-    ToastLinkNotOpened(SmatchetLocalization::T("openurl.failed.generic",
-                                               "The system could not open the link. Copy it and paste it into "
-                                               "your browser."));
+    ToastSystemCouldNotOpen();
     return false;
 #endif
 }
@@ -142,6 +183,11 @@ bool PrepareOrNotify(const std::string& url, const char* caller, std::string& ou
 bool Open(const std::string& url, const char* caller) {
     std::string launchUrl;
     return PrepareOrNotify(url, caller, launchUrl) && LaunchChecked(launchUrl, caller);
+}
+
+void SetSystemLauncher(SystemLauncher launcher) {
+    std::lock_guard<std::mutex> lock(LauncherMutex());
+    HostLauncher() = std::move(launcher);
 }
 
 void NotifyNoLink(const char* caller) {

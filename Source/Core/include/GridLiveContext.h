@@ -225,6 +225,10 @@ struct GridLiveContext {
     /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
     /// Guarded by activeTicketsMutex_.
     std::unordered_set<std::string> syncAppliedIds_;
+    /// The issues the app added to this pane since its last sync session started (a create, a queued create that was
+    /// sent, an import). That session may have listed the view before they existed, so its end keeps them.
+    /// Guarded by activeTicketsMutex_.
+    std::unordered_set<std::string> addedDuringSync_;
     /// How many syncs have ended and recorded their issues: a read of the cache that spans one is stale.
     /// Guarded by activeTicketsMutex_.
     std::uint64_t syncRostersRecorded_ = 0;
