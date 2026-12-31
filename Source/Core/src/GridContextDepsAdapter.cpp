@@ -323,7 +323,7 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
         }
     }
     const std::string previousKey = ctx().CacheBackendKeyCopy();
-    if (!previousKey.empty() && cacheKey != previousKey &&
+    if (cacheKey != previousKey &&
         !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), previousKey, cacheKey)) {
         // The other site's catalog goes before its client does: no write is then checked or built by it, and it does
         // not answer for the new site, so that one's catalog is fetched.
@@ -691,11 +691,12 @@ void GridContextDepsAdapter::BumpFocusedFieldCatalogRevision() {
 // Null-queue guard lives here (moved off the service per the plan) so the service stays unaware of
 // offlineQueue_ lifetime. Forwards to OfflineQueueService's replay-timer controls.
 void GridContextDepsAdapter::PushReplayTimers(std::chrono::steady_clock::time_point pushTo) {
+    const std::string key = CacheBackendKey();
     if (app_.offlineQueue_) {
-        app_.offlineQueue_->PushReplayTimersForward(pushTo);
+        app_.offlineQueue_->PushReplayTimersForward(key, pushTo);
     }
     if (app_.pendingActions_) {
-        app_.pendingActions_->PushReplayTimersForward(pushTo);
+        app_.pendingActions_->PushReplayTimersForward(key, pushTo);
     }
 }
 

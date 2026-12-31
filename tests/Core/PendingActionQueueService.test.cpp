@@ -112,6 +112,21 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue offline saves the comment wi
     CHECK(rig.svc.Snapshot()->Pending.size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService: the pass after a sent row is due within seconds, after a failure in 30 (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    Rig rig;
+    REQUIRE(rig.QueueComment("hello", "pending") > 0);
+    bool sent = false;
+    SUBCASE("sent") { sent = true; }
+    SUBCASE("not taken") { rig.Tracker().EnqueueAddCommentResult(TrackerErrorRateLimited("slow down")); }
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty() == sent);
+    const auto due = rig.svc.NextReplayAtForTest("Jira");
+    const auto now = std::chrono::steady_clock::now();
+    CHECK(due <= now + std::chrono::seconds(sent ? 6 : 31));
+    CHECK(due > now + std::chrono::seconds(sent ? 0 : 20));
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues nothing") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -631,7 +646,7 @@ TEST_CASE("PendingActionQueueService replay never sends a comment discarded afte
     rig.QueueComment("keep", PendingActionState::kPending);
     const std::int64_t drop = rig.QueueComment("drop", PendingActionState::kPending);
     // Load the snapshot with replay held back, so the next load is the replay pass's own.
-    rig.svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    rig.svc.PushReplayTimersForward("Jira", std::chrono::steady_clock::now() + std::chrono::hours(1));
     rig.svc.RequestSnapshotRefresh();
     rig.svc.Tick();
     REQUIRE(rig.Tracker().AddCommentCalls().empty());

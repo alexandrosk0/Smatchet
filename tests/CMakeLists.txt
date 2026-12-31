@@ -569,6 +569,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
         Core/QueuedRowDiscards.test.cpp
+        Core/ReplaySchedule.test.cpp
         Core/PendingActionPolicyPure.test.cpp
         Core/PendingActionSubmitAsync.test.cpp
         Core/AnnotateContextCommentPure.test.cpp
@@ -1374,6 +1375,7 @@ add_executable(SmatchetTests
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/PendingActionPolicyPure.test.cpp
     Core/PendingActionSubmitAsync.test.cpp
     Core/AnnotateContextCommentPure.test.cpp
@@ -2851,6 +2853,7 @@ set(_smatchet_pure_sync_test_files
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
     Core/OfflineQueueBackendSwap.test.cpp
     Core/OfflineQueueBackendKey.test.cpp

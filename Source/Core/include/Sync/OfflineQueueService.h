@@ -15,14 +15,13 @@
 // concrete `GridContextDepsAdapter` to the service; tests substitute `FakeOfflineQueueDeps`
 // so they can exercise the service without constructing an AppController.
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +36,7 @@
 
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
 #include "Sync/PendingCreateHold.h"
+#include "Sync/ReplaySchedule.h"
 #include "Sync/SourcedSnapshot.h"
 
 namespace OfflineFieldEditMergeDetail {
@@ -203,22 +203,21 @@ class OfflineQueueService {
     ::DeadFieldEditDeleteSummary DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds);
 
     // --- Phase 1C: replay loops + replay-timer accessors ---------------------------------
-    /// Replay queued offline creates. Called from the UI tick. Rate-limited internally via
-    /// `nextOfflineReplayAt_` and guarded by `offlineReplayInFlight_` so concurrent ticks
-    /// (or re-entry from worker callbacks) become no-ops.
+    /// Replay queued offline creates. Called from the UI tick. `createSchedule_` limits the
+    /// rate and lets one pass run per lane, so concurrent ticks (or re-entry from worker callbacks) become no-ops.
     void TickOfflineCreates();
 
-    /// Replay queued offline field edits. Same rate-limit + in-flight guard as
-    /// `TickOfflineCreates`; uses its own pair of state variables.
+    /// Replay queued offline field edits. Same rate limit and guard as `TickOfflineCreates`,
+    /// in a schedule of its own.
     void TickOfflineFieldEdits();
 
-    /// Push both replay timers (creates + field-edits) forward to at least `pushTo`. Called
+    /// Push both replay timers (creates + field-edits) of the tracker `key` forward to at least `pushTo`. Called
     /// from `AppController::PushOfflineReplayTimersDuringTransportOutage` when a tracker
     /// connectivity probe reports the transport is down — there's no point retrying replay
     /// against an unreachable server. Existing schedule is preserved via `max(current, pushTo)`.
-    void PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo);
+    void PushReplayTimersForward(const std::string& key, std::chrono::steady_clock::time_point pushTo);
 
-    /// Reset both replay timers to `now`, scheduling immediate replay on the next tick.
+    /// Reset both replay timers of every tracker to `now`, scheduling immediate replay on the next tick.
     /// Called from `AppController::ConsumeTrackerConnectivityRecovery` when transport
     /// reachability is regained.
     void RestartReplayTimersNow(std::chrono::steady_clock::time_point now);
@@ -245,10 +244,13 @@ class OfflineQueueService {
     bool RunLegacyProjectSweepOn(ISyncCache& cache, const std::string& trackerType,
                                  const std::string& legacyProjectKey = std::string());
 
-    /// When the next pass over the queued creates is due.
-    std::chrono::steady_clock::time_point NextCreateReplayAtForTest() {
-        std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-        return nextOfflineReplayAt_;
+    /// When the next pass over the queued creates of `key` is due.
+    std::chrono::steady_clock::time_point NextCreateReplayAtForTest(const std::string& key) const {
+        return createSchedule_->NextAt(key);
+    }
+    /// The same for its queued field edits.
+    std::chrono::steady_clock::time_point NextFieldEditReplayAtForTest(const std::string& key) const {
+        return fieldEditSchedule_->NextAt(key);
     }
 
   private:
@@ -441,11 +443,6 @@ class OfflineQueueService {
     /// How long to wait after a pass that found rows (`hadRows`) or left one to its open draft (`leftToDraft`).
     static std::chrono::seconds NextCreatePassDelay(const CreateReplayTally& tally, bool hadRows, bool leftToDraft);
 
-    /// End a create replay pass: publish the queue it left, then allow the next pass after `delay`. `onlyHeld` says
-    /// that the pass held a row and failed no send: the next one is then also due once the settings differ from
-    /// `settingsAtStart`.
-    void FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld, std::uint64_t settingsAtStart);
-
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
     /// `backendKey` is the cache namespace CAPTURED at work-capture time (issue #1081) — the
@@ -508,33 +505,25 @@ class OfflineQueueService {
     IOfflineQueueDeps& deps_;
     smatchet::SourcedSnapshot<OfflineQueueSnapshot, ISyncCache> snapshot_;
 
-    /// Outcomes of sent creates whose row could not be updated yet, by row id. Only the create replay pass uses it, and
-    /// passes never overlap (offlineReplayInFlight_, handed over under offlineReplayScheduleMutex_).
+    /// When each tracker's next pass of a queue is due, and which passes run. Shared with the passes.
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> createSchedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> fieldEditSchedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
+
+    /// The outcome of a sent create, kept until its row is updated; null when none is.
+    std::shared_ptr<const IssueCreateResult> UnsavedCreateResult(std::int64_t id) const;
+    void KeepCreateResult(std::int64_t id, std::shared_ptr<const IssueCreateResult> result);
+    void DropCreateResult(std::int64_t id);
+    /// Guards the two members below; never held across a request or a database call.
+    mutable std::mutex createSendMutex_;
     std::unordered_map<std::int64_t, std::shared_ptr<const IssueCreateResult>> unsavedCreateResults_;
+    /// The queued creates whose request is out. A row's claim in the database protects it from a delete for one lease
+    /// only, and a create that uploads files can take longer.
+    std::set<std::int64_t> sendingCreateIds_;
 
-    // Offline-replay throttle + in-flight guards. Moved here from AppController in Phase 1C.
-    // All accesses go through `offlineReplayScheduleMutex_`. UI thread sets the schedule
-    // (via the public methods above); the background worker spawned by `TickOffline*` reads
-    // the in-flight flags + updates `next*ReplayAt_` when it finishes.
-    mutable std::mutex offlineReplayScheduleMutex_;
-    std::chrono::steady_clock::time_point nextOfflineReplayAt_ = std::chrono::steady_clock::now();
-    bool offlineReplayInFlight_ = false;
-    std::chrono::steady_clock::time_point nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now();
-    bool offlineFieldEditReplayInFlight_ = false;
-    // ConfigManager::ChangeCount() before a pass that held a row and failed no send: a later change makes
-    // the next pass due at once.
-    static constexpr std::uint64_t kNothingHeld = (std::numeric_limits<std::uint64_t>::max)();
-    /// Whether a replay pass may start: its wait is over, or the settings changed since a pass that held a row and
-    /// failed no send.
-    static bool IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings);
-    std::uint64_t createsHeldAtSettings_ = kNothingHeld;
-    std::uint64_t fieldEditsHeldAtSettings_ = kNothingHeld;
-
-    /// The field edit whose request is out, 0 when none is. Its mutex is held across the re-read before a send and
-    /// across a delete, never across a request.
+    /// The field edits whose request is out. The mutex is held across the re-read before a send and across a delete,
+    /// never across a request.
     std::mutex fieldEditSendMutex_;
-    std::int64_t sendingFieldEditId_ = 0;
-    /// The queued create whose request is out, 0 when none is. Its claim in the database protects it from a delete for
-    /// one lease only, and a create that uploads files can take longer.
-    std::atomic<std::int64_t> sendingCreateId_{0};
+    std::set<std::int64_t> sendingFieldEditIds_;
 };

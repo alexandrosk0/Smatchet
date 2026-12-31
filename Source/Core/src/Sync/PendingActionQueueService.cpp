@@ -590,33 +590,21 @@ void PendingActionQueueService::Tick() {
     if (cfg.ReadOnlyMode || smatchet::cache_keys::WaitsForWithheldToken(cfg, backendKey)) {
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(scheduleMutex_);
-        if (replayInFlight_ || std::chrono::steady_clock::now() < nextReplayAt_) {
-            return;
-        }
-        replayInFlight_ = true;
+    const std::shared_ptr<smatchet::sync::ReplaySchedule::Pass> pass =
+        schedule_->TryBegin(backendKey, ConfigManager::ChangeCount());
+    if (!pass) {
+        return;
     }
     try {
-        deps_.LaunchBackgroundTask([this, cache, collab, mutations, backendKey]() {
-            std::chrono::seconds nextDelay = kReplayBackoff;
-            // Clears the in-flight latch on every exit, a throw included, so replay can never stop.
-            ScopeExit endPass([this, &nextDelay]() {
-                const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
-                std::lock_guard<std::mutex> lock(scheduleMutex_);
-                nextReplayAt_ = nextAt;
-                replayInFlight_ = false;
-            });
+        deps_.LaunchBackgroundTask([this, pass, cache, collab, mutations, backendKey]() {
+            ScopeExit endPass([pass]() { pass->End(); }); // on every exit, a throw included
             SendInterfaces send;
             send.Collab = collab.get();
             send.Mutations = mutations.get();
-            nextDelay = RunReplayPass(*cache, send, backendKey);
+            pass->NextIn(RunReplayPass(*cache, send, backendKey));
         });
     } catch (const std::exception& ex) {
         LOG_WARN("PendingActionQueueService: could not start a replay pass: %s", ex.what());
-        std::lock_guard<std::mutex> lock(scheduleMutex_);
-        replayInFlight_ = false;
-        nextReplayAt_ = std::chrono::steady_clock::now() + kReplayBackoff;
     }
 }
 
@@ -627,14 +615,13 @@ void PendingActionQueueService::LoadSnapshotAsync() {
 
 void PendingActionQueueService::RequestSnapshotRefresh() { snapshot_.Invalidate(); }
 
-void PendingActionQueueService::PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo) {
-    std::lock_guard<std::mutex> lock(scheduleMutex_);
-    nextReplayAt_ = (std::max)(nextReplayAt_, pushTo);
+void PendingActionQueueService::PushReplayTimersForward(const std::string& key,
+                                                        std::chrono::steady_clock::time_point pushTo) {
+    schedule_->PushForward(key, pushTo);
 }
 
 void PendingActionQueueService::RestartReplayTimersNow(std::chrono::steady_clock::time_point now) {
-    std::lock_guard<std::mutex> lock(scheduleMutex_);
-    nextReplayAt_ = now;
+    schedule_->RestartAll(now);
 }
 
 std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache, const SendInterfaces& send,

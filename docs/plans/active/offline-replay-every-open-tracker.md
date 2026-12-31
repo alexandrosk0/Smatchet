@@ -281,16 +281,19 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 
 - Slice 0: four characterization cases over the real controller, `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.
 - Slice 1: a create is checked and built with the field list and issue types of its own tracker.
+- Slice 2: `ReplaySchedule` (due time per cache key, one running pass per lane), draft holds per lane, id sets and a guarded map of unsaved results in `OfflineQueueService`, and the field-edit loop stops at shutdown.
 
 ## Deviations from plan
 
 - Slice 1: the field list and the issue types travel in `LatchedReplayBackend` (`Fields`, `IssueTypes`), read together with the client. There is no keyed `GetRequiredFieldSet`: `AvailableFields()` and `GetRequiredFieldSet()` left `IOfflineQueueDeps`, and `IssueDraftHelpers::RequiredFieldsOf` works on the latched issue types. One latch cannot mix two trackers; separate reads by key could. A pane drops its catalog right before it gets another site's client (`GridContextDepsAdapter::SetBackend`), so the old site's rules never apply to the new one's rows. Before, the focused pane kept them until the next frame, and a pane that took over a closed pane's id could keep them for good.
 - Slice 1: the issue types of a pane are a copy-on-write list now, like its fields, so a latch copies a pointer.
+- Slice 2: the key parameter of `PushReplayTimersForward` came here, with the schedule it writes to, not in slice 3.
 
 ## Verification (actual)
 
 - Slice 0: the four cases pass on unmodified product code (Linux, Clang).
 - Slice 1: `SmatchetCommandsTests` and `SmatchetTests` on Linux, Clang.
+- Slice 2: the same two programs, and the `ReplaySchedule` cases under ThreadSanitizer.
 
 ## Archive
 

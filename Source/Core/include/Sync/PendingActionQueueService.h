@@ -14,6 +14,7 @@
 // service and joins its background tasks before destroying it (OfflineQueueService's contract).
 
 #include "PendingActionTypes.h"
+#include "Sync/ReplaySchedule.h"
 #include "Sync/SourcedSnapshot.h"
 #include "Types/ConnectivityTypes.h"
 
@@ -92,10 +93,14 @@ class PendingActionQueueService {
     /// a row this context can replay and the replay timer has passed — launches one replay pass.
     void Tick();
 
-    /// Replay timers, driven like OfflineQueueService's: pushed forward while the transport is down,
-    /// reset on reconnect and by an explicit "retry now".
-    void PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo);
+    /// Replay timers, driven like OfflineQueueService's: those of `key` pushed forward while its transport is down,
+    /// all reset on reconnect and by an explicit "retry now".
+    void PushReplayTimersForward(const std::string& key, std::chrono::steady_clock::time_point pushTo);
     void RestartReplayTimersNow(std::chrono::steady_clock::time_point now);
+    /// When the next pass over the queued rows of `key` is due.
+    std::chrono::steady_clock::time_point NextReplayAtForTest(const std::string& key) const {
+        return schedule_->NextAt(key);
+    }
 
     /// The queue as last read by a worker; never null. Any thread.
     std::shared_ptr<const PendingActionsSnapshot> Snapshot() const;
@@ -178,7 +183,7 @@ class PendingActionQueueService {
 
     smatchet::SourcedSnapshot<PendingActionsSnapshot, ISyncCache> snapshot_;
 
-    mutable std::mutex scheduleMutex_;
-    std::chrono::steady_clock::time_point nextReplayAt_ = std::chrono::steady_clock::now();
-    bool replayInFlight_ = false;
+    /// When each tracker's next pass is due, and which passes run. Shared with the passes.
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> schedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
 };
