@@ -27,7 +27,7 @@ The three critical entries are two distinct defects: `CMD-01` (a use-after-free 
 
 ## Withheld items
 
-Eight entries are replaced by a one-line stub (`S-1` to `S-8`). They are security-sensitive and go through the private route in [`SECURITY.md`](../../SECURITY.md). Their text is published here when the fix ships.
+Sixteen items are withheld (`S-1` to `S-16`). Fourteen whole entries are replaced by a one-line stub; in three other entries one sub-item is left out. They are security-sensitive and go through the private route in [`SECURITY.md`](../../SECURITY.md). Their text is published here when the fix ships.
 
 ## Corrections to earlier statements
 
@@ -426,12 +426,7 @@ _Zone report header: COR (Source/Core root) audit_
 - Already covered by: nothing · Effort: M (nodiscard will light up call sites) · Risk: low · Test: `static_assert`s in `tests/Core/SmatchetResult.test.cpp`
 - Preventing gate: clang CI job with the class attribute = error
 
-#### COR-12 `std::regex` still runs on uncapped Perforce output  [sev: LOW] [class: safety]
-- Evidence: `Source/Core/src/P4AnnotateParse.cpp:51` explains "std::regex matches by recursion, one level per character" and caps annotate lines at 4096, but `:133-137` (`(.*?)'?\s*$` on every `p4 changes` line), `:110-112` (`regex_search` over the whole stdout) and `Source/Core/src/P4Annotate.cpp:535-542` (two `regex_search` over the whole describe output, up to `P4CaptureMaxMiB`) have no cap. Plus up to four regex matches per annotate line (`:76-99`) for a 50k-line file.
-- Why it is wrong: one very long matching line overflows a worker stack on libstdc++/MSVC: process death from server data (needs a trigger/broker that emits such a line: normal `p4 changes` cuts descriptions at 31 characters, hence LOW). Same class was already fixed in the callstack parser (#2311) and half-fixed here. `P4AnnotateParse` compiles into the Unreal host, whose worker stacks are smaller.
-- Best fix: four hand scanners over `{number, token, token, rest}` (the grammar is trivially regular); delete `<regex>` from Core. Pin with the same regex-equivalence test style as `CallstackParserScan.test.cpp`.
-- Already covered by: #2311 (other parser only) · Effort: S · Risk: low · Test: 1 MiB single-line describe/changes fixtures
-- Preventing gate: lint `no-std-regex` in Source/ (allow-list empty)
+#### COR-12 Withheld: security-sensitive, tracked privately as S-10 [sev: LOW] [class: safety]
 
 #### COR-13 Localization: 3,619 lines of data compiled as code, and a global mutex + heap strings per translated label  [sev: MEDIUM] [class: perf]
 - Evidence: `Source/Core/src/SmatchetLocalization.cpp:27-3304` is `kEntries[]` (~1,800 rows, English + French columns). `TranslationEntry` hard-codes the two languages as struct members and `:3387` tests `CurrentLanguageRef() == "fr-FR"` by string compare per lookup, so a third language is a code change.
@@ -867,17 +862,12 @@ Paths: `P/` = Source/Core/src/Persistence, `S/` = Source/Core/src/Sync, `C/` = S
 - Already covered by: nothing · Effort: S · Risk: low · Test: an injected launcher that throws, then a second StartStreamingSync runs
 - Preventing gate: lint: bare `std::thread(` outside the helper
 
-#### DAT-15 Audit events are lost when a cut or raw string is not valid UTF-8 [sev: MEDIUM] [class: correctness]
-- Evidence: `P/BackendAuditTrail.cpp:123` "s.substr(0, kMaxAuditString)" can cut inside a multi-byte character; `:393` "Writer().Post(j.dump())" is strict and throws type_error 316; `:394-396` catch (...) logs at Debug.
-- Why it is wrong: any audited string over 1000 bytes with Greek, French or emoji text has a real chance of dropping the whole event. Same strict dump on user text at `S/OfflineQueueService.cpp:1423`, `:1492`, `:1559` (a conflict marker is then not saved).
-- Best fix: `Utf8SafePrefix(s, maxBytes)` in StringUtil + one `json_safe::DumpLossy(j)` (error_handler_t::replace, as PendingActionPolicyPure's DumpPayload does) for all persisted JSON.
-- Already covered by: ledger #3074/#3075 (same class in views/panes) · Effort: S · Risk: low · Test: 999 ASCII bytes + one 3-byte character, the event is readable back
-- Preventing gate: lint `bare-json-dump-untrusted`, twin of bare-json-parse-untrusted
+#### DAT-15 Withheld: security-sensitive, tracked privately as S-13 [sev: MEDIUM] [class: correctness]
 
 #### DAT-16 The audit log grows without limit and its reader drifts [sev: MEDIUM] [class: perf]
-- Evidence: no rotation in P/BackendAuditTrail.cpp; `:404-436` ReadRecentEvents parses the whole file into `cache.Events` before `:437` TrimCache, under the same AuditMutex the writer needs (`:182`); `:436` "cache.Offset = file.eof() ? end : file.tellg()" uses `end` measured before the read; `:301` drops the oldest queued event with no counter.
+- Evidence: no rotation in P/BackendAuditTrail.cpp; `:404-436` ReadRecentEvents parses the whole file into `cache.Events` before `:437` TrimCache, under the same AuditMutex the writer needs (`:182`); `:436` "cache.Offset = file.eof() ? end : file.tellg()" uses `end` measured before the read.
 - Why it is wrong: after a long time the first open of the audit window parses the complete history. Another process appending during the read makes the next read repeat lines; a half-written line is skipped for good.
-- Best fix: rotate at 8 MiB (keep 2 files); first read from the last 1 MiB; advance the offset only past complete lines; count dropped events and write one "N dropped" record.
+- Best fix: rotate at 8 MiB (keep 2 files); first read from the last 1 MiB; advance the offset only past complete lines.
 - Already covered by: nothing · Effort: M · Risk: low · Test: BackendAuditTrail tests: partial last line, then completed, appears exactly once
 - Preventing gate: none
 
@@ -959,7 +949,6 @@ Paths: `P/` = Source/Core/src/Persistence, `S/` = Source/Core/src/Sync, `C/` = S
 - Whole-container copies and whole-table loads for small questions (DAT-03, 08, 18, 19).
 - Process-local mutexes guard files that several processes share (DAT-07, 16).
 - Lock and thread contracts live in comments; Clang's thread-safety annotations would check them.
-- Strict `json::dump()` on user text throws where a lossy dump would do (DAT-15).
 - Thread start is treated as infallible in three places (DAT-14).
 
 ### Things that are good and must be preserved
@@ -1007,13 +996,7 @@ Read-only review at a6ca5ae. Nothing was built or run: every item is from readin
 - Effort: M · Risk: med (ordering of press and release) · Test: `tests/Plugins/Whisper/` with a slow handler, assert the proc returns at once.
 - Preventing gate: assert handler time under a few ms in debug builds.
 
-#### CMD-04 The Lua time limit does not cover one long C function  [sev: HIGH] [class: safety]
-- Evidence: `Lua/LuaHookGuard.h` installs a VM instruction-count hook only; it guards the console, providers and windows (`AppController_LuaBindings.cpp:679-680`, `_Draw.cpp:522,1188`).
-- Why it is wrong: `string.find(("a"):rep(1e5), ("a*"):rep(20).."b")` is one VM instruction that backtracks inside `lstrlib`, so the hook never fires. On the UI thread the app hangs with no way to stop it; on a worker, shutdown waits.
-- Best fix: add a step counter to `lstrlib`'s matcher that raises a Lua error, or replace `find/match/gmatch/gsub` in the sandbox with wrappers that bound subject x pattern-quantifier cost.
-- Already covered by: nothing; `tests/Lua/LuaTimeout.test.cpp` covers loops.
-- Effort: M · Risk: med (legitimate heavy patterns) · Test: extend `LuaTimeout.test.cpp` with the pattern above.
-- Preventing gate: sandbox test that lists every exposed C function with its worst-case cost.
+#### CMD-04 Withheld: security-sensitive, tracked privately as S-9 [sev: HIGH] [class: safety]
 
 #### CMD-05 Narrow paths mix ANSI and UTF-8  [sev: HIGH] [class: correctness]
 - Evidence: the user-data directory comes from `GetEnvironmentVariableA("LOCALAPPDATA")` (`ConfigManager_PathUtils.cpp:626-634`; `:676-677` admits ANSI). It is fed to `ghc::filesystem::path(std::string)`, which expects UTF-8 (`PathConfinement.h`), and to narrow opens: `BuiltinCommands_Perf.cpp:139,167`, `BuiltinCommands_Debug.cpp:277,611`, `ScenarioRunner.cpp:127,209`, `ModelDownloader.cpp:91,150,161,228`, `WhisperLocal.cpp:92,100`, `McpPlugin.cpp:109-114`, `CommandRegistry.cpp:478`, `BugReportService.cpp:87`, `CrashSink.cpp:94-211`, `LuaConsolePlugin.cpp:82,662`, `LuaConsolePlugin_detail.h:146`.
@@ -1029,25 +1012,13 @@ Read-only review at a6ca5ae. Nothing was built or run: every item is from readin
 #### CMD-07 Withheld: security-sensitive, tracked privately as S-2  [sev: MEDIUM] [class: safety]
 - Reported through the private route in `SECURITY.md`. The fix ships under wave S of the plan; details are published with the fix.
 
-#### CMD-08 Scenario and test code ships and can be started remotely  [sev: MEDIUM] [class: maintainability]
-- Evidence: `SmatchetScenarioRegistry.cpp:81-178` registers about 36 factories in every build (only AI and Whisper are `#if`ed). `BuiltinCommands_Scenario.cpp:66` is `Destructive`, not `LocalUserOnly`; `ScenarioRunner.cpp:78-85` refuses remote callers only for scenarios that opt in.
-- Why it is wrong: an MCP client passing `__confirm:true`, or a script, can switch themes, seed mock data, pin settings and resize the UI in a user's session. Test seams also sit in product classes (`SetMockTranscription`, `SetFakeDeviceForTests`, `WhisperApiClient::SetMockResponse`, `McpPlugin::SetBindRetryForTest`).
-- Best fix: make `LocalUserOnly()` default to true and opt out per scenario now (S). Then add `SMATCHET_WITH_SCENARIOS`, off in packages, and move the seams behind an injected interface.
-- Already covered by: nothing for the default.
-- Effort: S, then L · Risk: med (release smoke tests use scenarios) · Test: registry test listing remote-startable scenarios.
-- Preventing gate: snapshot of that list; a new entry needs review.
+#### CMD-08 Withheld: security-sensitive, tracked privately as S-14 [sev: MEDIUM] [class: maintainability]
 
-#### CMD-09 `debug.grid.edit-burst` can block the UI for a long time  [sev: MEDIUM] [class: perf]
-- Evidence: `BuiltinCommands_Perf.cpp:344` allows a count of up to 100000, run in one UI-thread lambda (`:282-290`); `:359` `Destructive = false`, and it is not `LocalUserOnly`.
-- Why it is wrong: any authorised MCP client or script can freeze the window with one unconfirmed call.
-- Best fix: slice over frames with a time budget, and set `LocalUserOnly`.
-- Already covered by: #3095 is a different defect of this command (it writes to a real ticket).
-- Effort: S · Risk: low · Test: `tests/Commands/` flag check.
-- Preventing gate: `DeveloperOnly` commands default to `LocalUserOnly` unless marked otherwise.
+#### CMD-09 Withheld: security-sensitive, tracked privately as S-12 [sev: MEDIUM] [class: perf]
 
 #### CMD-10 `RunOnUiThread` has no timeout and ignores `TimeoutMs`  [sev: MEDIUM] [class: concurrency]
 - Evidence: `MainThreadDispatch.h:23-28` - "Posting blocks indefinitely"; `Command.h:199` `TimeoutMs` is read only by `BuiltinCommands_Sync.cpp:219`. MCP has 8 workers (`McpPlugin.cpp:1442-1444`).
-- Why it is wrong: while the UI thread is held (modal loop, CMD-02, CMD-09), eight calls use up the pool and even read-only requests hang.
+- Why it is wrong: while the UI thread is held (modal loop, CMD-02), eight calls use up the pool and even read-only requests hang.
 - Best fix: `wait_for` with `ctx.TimeoutMs` and a default, returning a `timeout` error. The posted task needs shared ownership and a claim flag so that a timed-out task does not run later against a caller that has given up (`LaunchClaim` already does this).
 - Checked and refuted: no shutdown deadlock; `BeginClosing()` runs before `pluginHost->OnStop()`.
 - Already covered by: nothing. Effort: M · Risk: med · Test: `tests/Commands/` with a dispatcher that never drains.
@@ -1182,9 +1153,7 @@ Read-only review at a6ca5ae. Nothing was built or run: every item is from readin
 - State mutated while a callback runs over it; windows are queued, cells are not (CMD-01).
 - The registry's declaration and the handler's reads can disagree, and nothing checks (CMD-11, 12, 23).
 - Two path encodings and many hand-written file writers (CMD-05, 13).
-- A rule applied on one path and missed on its sibling (three withheld items).
 - Good helpers exist but are re-written locally (time, UTF-8 cut, atomic write, mode choice).
-- Test and scenario code inside product classes and packages (CMD-08).
 - Success reported without checking (CMD-13, 15, 23).
 
 ### Things that are good and must be preserved
@@ -1388,7 +1357,7 @@ Paths without a directory are under `Source/Core/src/Ui/`. Nothing was built or 
 
 #### UIA-23 Code-highlight cache: thrash and regex recompilation  [sev: MEDIUM] [class: perf]
 - Evidence: `CodeColorView.cpp:466` compiles each `std::regex` per `Tokenize` call; `:614-634` tokenises while holding `g_cacheMutex`, evicts FIFO by `erase(begin())`; `:97, 149, 192` `static bool inited` though the comment claims thread safety.
-- Why it is wrong: more visible blocks than the cap gives a miss on every block every frame. One further sub-item is withheld and tracked privately as S-7.
+- Why it is wrong: more visible blocks than the cap gives a miss on every block every frame.
 - Best fix: compile patterns once per language; LRU by last-used frame; tokenise outside the lock; return the language definition from a function-local `static const` built by a lambda.
 - Already covered by: CPP_CODE_AUDIT #24 fixed lifetime only
 - Effort: S · Risk of the fix: low · Test that should pin it: `CodeColorViewLang.test.cpp`
@@ -1576,11 +1545,7 @@ Read-only; nothing was built or run. Every finding cites lines I opened.
 - Already covered by: historical batch-36 (`ConfigManager_Views.cpp`), recorded, still open in code · Effort: M · Risk: low · Test: two-thread doctest with a hook between load and save; add to TSan target
 - Preventing gate: lint: `SavePersistentViewsToDisk(` outside `Config/` and `ConfigSaveWorker.cpp`
 
-#### UIB-15 A translated string is used directly as a printf format  [sev: MEDIUM] [class: safety]
-- Evidence: `SmatchetInput.cpp:169-172` `std::snprintf(message, sizeof(message), SmatchetLocalization::T("input.text_limit_message", "...%d characters..."), ...)`. `SmatchetLocalization.cpp:3592-3599` explains why this is forbidden: a locale file can carry `%s %s %n`, so `Format()` checks the specifiers first. This site skips it. `Format` itself (`SmatchetLocalization.h:50`) has no printf attribute, and the build sets no `-Wformat-nonliteral`, so none of its 153 callers in `src/Ui` is type-checked.
-- Best fix: `Format("input.text_limit_message", "...", n)` here. Add `SMATCHET_PRINTF_ARGS(2, 3)` (GCC/Clang `__attribute__((format))`, empty on MSVC) to `Format` and to the `SmatchetLocalizedImGui` `Text*`/`SetTooltip` wrappers.
-- Already covered by: CPP_CODE_AUDIT #7 fixed the other two sinks · Effort: S · Risk: low (new warnings will surface) · Test: `Format` guard test exists; add this key
-- Preventing gate: `-Werror=format -Werror=format-nonliteral` in the Clang lane
+#### UIB-15 Withheld: security-sensitive, tracked privately as S-11 [sev: MEDIUM] [class: safety]
 
 #### UIB-16 `*A` Win32 path calls on UTF-8 or non-ACP paths: icons vanish and "Restart" fails  [sev: MEDIUM] [class: correctness]
 - Evidence: `SmatchetImGuiFonts.cpp:85` `GetFileAttributesA(path)` is given the UTF-8 string built at :182-186, so a path with any non-ASCII letter is "not found". `SmatchetPreferencesUi_General.cpp:65` `GetModuleFileNameA` and `:111` `CreateProcessA`: characters outside the active code page become `?`. No manifest sets `activeCodePage` (grep over .rc/.manifest/CMake).
@@ -1813,7 +1778,7 @@ _Zone report header: PLT audit — Standalone, Mobile, Unreal plugin, build, C++
 
 #### PLT-20 Spawn handshake: sleep polling, no child-liveness, port TOCTOU  [sev: MEDIUM] [class: concurrency]
 - Evidence: `CliDispatch.cpp:82-104` loop with 250 ms sleep never looks at the child; `:146` "Bumped 15s → 30s post Phase D/E AI merges"; `:315-326` 250/500/150 ms sleeps ("flush"); `CliArgs.cpp:105` 500 ms; `CliSpawn.cpp:99-101` "Small TOCTOU race is acceptable".
-- Why it is wrong: a child that dies in 100 ms costs the full 30 s; the fixed 150 ms flush delay is a race, not a barrier; the readiness probe sends the token to whichever process grabbed the port.
+- Why it is wrong: a child that dies in 100 ms costs the full 30 s; the fixed 150 ms flush delay is a race, not a barrier.
 - Best fix: child binds port 0 itself and writes `{port,pid,nonce}` via temp + rename; parent waits on the process handle and the file with one deadline (`WaitForMultipleObjects` / pidfd+poll); result file also temp + rename, so its existence means complete.
 - Already covered by: nothing · Effort: M · Risk: med · Test: spawn a stub that exits at once, assert < 1 s · Preventing gate: lint `sleep_for` in Source/Standalone (ratchet)
 
@@ -1979,13 +1944,7 @@ Nothing was built or run. All counts are static scans at the audited checkout. I
 - Effort: L (mechanical, per class) · Risk: low-med · Test: existing suites
 - Preventing gate: count of unguarded `ForTest` identifiers under `Source/`, ratchet from 107 down.
 
-#### TST-07 The scenario harness ships in Core and is dispatchable  [sev: MEDIUM] [class: safety]
-- Evidence: `Source/Core/src/Commands/Scenarios/` — 36 files, 6,115 lines, registered unconditionally in `SmatchetScenarioRegistry.cpp:81-169`. `DeveloperOnly` only hides the command from the palette (`CommandPaletteUi.cpp:247`); CLI and MCP dispatch still reach `scenario.run`.
-- Why it is wrong: benchmark and mutation-style scenarios are callable from an MCP client in a customer build, and 6K lines of harness count toward Core size, coverage denominator and both Core builds.
-- Best fix: move to a `SmatchetScenarios` library linked by dev/test presets only; keep a minimal set if perf runs need the release binary. Refuse `DeveloperOnly` in non-dev builds at dispatch.
-- Already covered by: nothing
-- Effort: M · Risk: med (perf lanes use the iter preset) · Test: publish-build command list contains no `scenario.*`
-- Preventing gate: golden list of registered commands for the publish preset.
+#### TST-07 Withheld: security-sensitive, tracked privately as S-15 [sev: MEDIUM] [class: safety]
 
 #### TST-08 Other developer env hooks in the shipped binary  [sev: LOW] [class: consistency]
 - Evidence: `Source/Standalone/main.cpp:963-968` `SMATCHET_FPS_MEASURE_SECONDS` (`atof`, no validation), `:1027` `SMATCHET_AUTORUN_SCENARIO`; `CliSpawn.cpp:339` `SMATCHET_SPAWN_KEEP_REFUSING_APP`; `Commands/Scenarios/UiTestScenario.cpp:324,329`.
@@ -2144,14 +2103,14 @@ Nothing was built or run. All counts are static scans at the audited checkout. I
 
 ### Systemic themes
 - The missing seam is the root cause: where a class cannot be constructed in a test, authors wrote a replica (TST-01), a `…ForTest` public (TST-06) or a global fault switch (TST-05). Splitting AppController pays back in all three.
-- Test-only behaviour is reachable in release in four forms: env fixtures, one withheld item (S-6), fault injectors, scenario commands. One option plus one scan of the shipped binary closes all of them.
+- Test-only behaviour is reachable in release in more than one form (TST-03 is the public example). One option plus one scan of the shipped binary closes all of them.
 - Gates that fail open when their input disappears: per-file coverage MISSING, stale mutants, unlisted `Commands/` and `Lua/` tests, fuzz path filters.
 - The headline metrics are honest about what they measure and silent about what they leave out (unlinked TUs, TSan subset, stale mutants). Publish the denominator.
 - Time is used as a synchronisation tool because no clock can be injected.
 - Contract testing is excellent for the cache and absent for tracker clients, the riskier boundary.
 - Copy-paste in test infrastructure (YieldUntil, bats wrappers, UI drivers, CMake lists) is outside the DRY gates that product code obeys.
 
-Suggested order: TST-03/04 (release exposure) → TST-18, 16 fail-open parts, 15 guard, 20 paths (each S, restores trust in existing gates) → TST-06 mechanism → TST-01/02 → TST-09/10/11 → TST-14, 19, 21 → tooling clean-up.
+Suggested order: TST-03 (release exposure) → TST-18, 16 fail-open parts, 15 guard, 20 paths (each S, restores trust in existing gates) → TST-06 mechanism → TST-01/02 → TST-09/10/11 → TST-14, 19, 21 → tooling clean-up.
 
 ### Things that are good and must be preserved
 - `SyncCacheContract` run against both the fake and the real cache.
