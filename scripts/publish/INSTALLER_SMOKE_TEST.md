@@ -180,9 +180,10 @@ the commit `release.yml` proved) and, in a publishing run, the ref (`--candidate
 - `ref` is the pull request that made the change, or the issue that tracks it.
 
 The run writes `proposed-entries.json` with an entry for each difference no entry names;
-`kind`, `why` and `ref` are left empty for a person to fill in. A draft run also prints those entries
-into its log, packed, between `PROPOSED ENTRIES` and `PROPOSED END` (the log cuts a printed value at 200
-characters and an entry needs the whole one); `differential-run.py proposed --log <saved log> --out <file>`
+`kind`, `why` and `ref` are left empty for a person to fill in. A draft run whose two builds were
+driven also prints those entries into its log, packed, between `PROPOSED ENTRIES` and `PROPOSED END`
+(the log cuts a printed value at 200 characters and an entry needs the whole one);
+`differential-run.py proposed --log <saved log> --out <file>`
 reads them back, and writes nothing unless the block is whole and has its stated checksum. A list that packs
 to more than 3 MiB is not printed, and the log says so. After a release is published, set
 `baseline` to its tag and empty the list, as for the package contents.

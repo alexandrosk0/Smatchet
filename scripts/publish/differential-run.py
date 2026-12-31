@@ -31,8 +31,8 @@ exit 0, a candidate step that does not come to what the script expects, a comman
 does not classify, a stream that cannot be read, an unstable screenshot, an unreadable
 approved-changes file. There is no flag that skips a step or a stream. `--draft` (the
 installer lane of build-and-test.yml, never release.yml) still runs and reports everything
-and exits 0 when the only thing wrong is the approved-changes file: it is how the entries
-for the next release are written before the tag.
+and exits 0 when the only things wrong are the approved-changes file and a candidate that
+differs from itself: it is how the entries for the next release are written before the tag.
 
 Usage:
   differential-run.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
@@ -1133,9 +1133,9 @@ def self_differences(first, again):
 def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, coverage=None, again=None, again_error=""):
     """Compares two loaded records, applies the approved-changes file, writes the report. Returns the exit code.
     `again`: the candidate's second record, when it was driven twice; `again_error`: why there is none, when it was tried."""
-    harness, changes, unsteady = [], [], None
+    harness, second_drive, changes, unsteady = [], [], [], None
     if again_error:
-        harness.append("%s, driven again: %s" % (new["meta"]["tag"], again_error))
+        second_drive.append("%s, driven again: %s" % (new["meta"]["tag"], again_error))
     for record in (old, new):
         harness.extend("%s: %s" % (record["meta"]["tag"], text) for text in record["meta"].get("failures") or [])
     harness.extend(differential.script_problems(new))
@@ -1147,18 +1147,20 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
                   if isinstance(request, dict) and not differential.is_read(request)]
     if again is not None:
         unsteady = []
-        harness.extend("%s, driven again: %s" % (again["meta"]["tag"], text) for text in
-                       (again["meta"].get("failures") or []) + differential.script_problems(again))
+        second_drive.extend("%s, driven again: %s" % (again["meta"]["tag"], text) for text in
+                            (again["meta"].get("failures") or []) + differential.script_problems(again))
         try:
             unsteady = self_differences(new, again)
         except differential.RecordError as error:
-            harness.append("the candidate's second record: %s" % error)
+            second_drive.append("the candidate's second record: %s" % error)
     differences, notes = [], {}
     try:
         differences, notes = differential.compare(old, new, os.path.join(report_dir, "image-differences") if report_dir else None)
     except differential.RecordError as error:
         harness.append(str(error))
     harness.extend(notes.get("failures") or [])
+    compared = not harness  # a failed second drive leaves the comparison of the two builds whole
+    harness.extend(second_drive)
     unapproved, counts, entries, cases = differences, [], [], {}
     try:
         baseline, entries = differential.load_approved(approved_path)
@@ -1261,12 +1263,12 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     if ok:
         say("differential-run: OK")
         return 0
+    if draft and compared and report["proposed_entries"]:
+        print_proposed(report["proposed_entries"])
     if draft and not harness:
         if unapproved or changes:
             say("differential-run: DRAFT. The differences above are not approved; proposed-entries.json holds an entry for "
                 "each, to be completed (kind, why, ref) and reviewed before the release.")
-            if report["proposed_entries"]:
-                print_proposed(report["proposed_entries"])
         else:
             say("differential-run: DRAFT. Nothing to approve; the candidate differs from itself, see above.")
         return 0
@@ -1332,7 +1334,7 @@ def read_proposed(lines):
         elif PROPOSED_END in line:
             ended = True
     if head is None:
-        raise ValueError("the log holds no block of proposed entries (a draft run prints one when a difference is not approved)")
+        raise ValueError("the log holds no block of proposed entries (a draft run prints one when both builds were driven and a difference is not approved)")
     if not ended or len(pieces) != head[1]:
         raise ValueError("the block of proposed entries is cut off: %d of %d piece(s)%s"
                          % (len(pieces), head[1], "" if ended else ", no end line"))

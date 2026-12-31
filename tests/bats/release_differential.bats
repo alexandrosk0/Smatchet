@@ -2028,6 +2028,11 @@ PY
     _fails "COULD NOT BE DRIVEN  candidate, driven again: DriveError: the tool list cannot be read" "NOT APPROVED  answers / reads / app.version#1"
     [ -s "$W/work/differential-report.json" ]
     [ "$(grep -c '"where"' "$W/work/proposed-entries.json")" -ge 1 ]
+    # The comparison is whole, so its entries are in the log too, and read back the same.
+    printf '%s\n' "$output" > "$W/draft.log"
+    "$PY" "$RUN" proposed --log "$W/draft.log" --out "$W/read-back.json"
+    "$PY" -c 'import json, sys; a, b = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:]); sys.exit(a != b)' \
+        "$W/read-back.json" "$W/work/proposed-entries.json"
     rm -rf "$W/work"
     BREAK=uninstaller REAL_RUN="$RUN" RUN="$W/break.py" DIFF_STUB_FAULT=answer-changed _run --repeat-candidate --draft
     _fails "COULD NOT BE DRIVEN  candidate, driven again: TimeoutExpired" "NOT APPROVED  answers / reads / app.version#1"
@@ -2748,6 +2753,8 @@ PY
     _builds
     DIFF_STUB_FAULT=exit-nonzero DIFF_STUB_FAULT_VERSION=0.7.0 _run --draft
     _fails "the old build ended with 'exit 3'" "COULD NOT BE DRIVEN"
+    # Its differences are no list to approve: the entries stay out of the log.
+    [[ "$output" == *"NOT APPROVED"* && "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
 }
 
 @test "run: the candidate installer handed in is the old release's own; a publishing run without a version" {
