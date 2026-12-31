@@ -833,9 +833,15 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
 
 // Cached path for kPara / kHeading — decompose once, emit many.
 static void RenderBlockRuns(const PreviewPlan::Block& b, const RenderState& r) {
-    if (!b.wordsBuilt) {
+    // Measured again under another font. A bug report's screenshot depends on it: widths from the readable font would
+    // show in the picture which words the blocks stand for.
+    const int fontId = static_cast<int>(ImGui::GetFont()->FontId);
+    const float fontSize = ImGui::GetFontSize();
+    if (!b.wordsBuilt || b.wordsFontId != fontId || b.wordsFontSize != fontSize) {
         DecomposeAndMeasure(b.runs, r, b.words);
         b.wordsBuilt = true;
+        b.wordsFontId = fontId;
+        b.wordsFontSize = fontSize;
     }
     EmitWordsRS(b.words, r);
 }
@@ -1179,11 +1185,6 @@ static void SyncPlanLayout(const PreviewPlan& plan, MarkdownPreviewRender::PlanL
     const float fontSize = ImGui::GetFontSize();
     const int fontId = static_cast<int>(ImGui::GetFont()->FontId);
     const bool fontChanged = layout.fontId != fontId || layout.fontSize != fontSize;
-    if (fontChanged) {
-        for (const PreviewPlan::Block& b : plan.blocks) {
-            b.wordsBuilt = false; // word widths were measured with the old font
-        }
-    }
     if (fontChanged || layout.wrapWidth != wrapWidth) {
         for (MarkdownPreviewRender::PlanLayout::BlockSize& size : layout.blocks) {
             size.measured = false;

@@ -94,6 +94,8 @@ struct PreviewPlan {
         // invariant makes the laundered const-correctness safe in practice.
         mutable std::vector<PlanWord> words; // kPara, kHeading
         mutable bool wordsBuilt = false;
+        mutable int wordsFontId = 0; // the font the words were measured with
+        mutable float wordsFontSize = 0.0f;
     };
     std::vector<Block> blocks;
 };

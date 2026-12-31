@@ -235,6 +235,14 @@ static void SmatchetWritePendingScreenshot(BootstrapContext& ctx) {
 
     g_ui.requestScreenshot = false;
     const std::string screenshotPath = g_ui.requestScreenshotPath;
+    if (g_ui.requestScreenshotBugReport) {
+        // This loop does not redact frames, so it takes no screenshot for a report.
+        const std::string error = "The frame was not redacted.";
+        g_ui.requestScreenshotBugReport = false;
+        smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, error);
+        smatchet::ui::FinishBugReportShot(g_ui, screenshotPath, /*isRedacted=*/false, error);
+        return;
+    }
     int fw = 0;
     int fh = 0;
     std::vector<unsigned char> rgb;

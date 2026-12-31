@@ -321,39 +321,6 @@ MarkdownVariantFonts BuildMarkdownVariantFonts(ImGuiIO& io, const std::string& f
     return out;
 }
 
-// Bug-report censor font. ImGui 1.92 bakes glyphs ON DEMAND, so restricting
-// the glyph range does NOT stop other glyphs loading — instead we load the
-// body font + merged FA normally, then AddRemapChar() every TEXT codepoint to
-// U+2588 (█). When this font is active the whole UI renders as blocks while FA
-// icons stay real. Used for the bug-report screenshot capture frame.
-ImFont* BuildRedactionFont(ImGuiIO& io, const char* path, float fontSizePixels, const ImWchar* glyphRanges) {
-    ImFontConfig redact_cfg;
-    redact_cfg.GlyphRanges = glyphRanges;
-    ImFont* redactFont = io.Fonts->AddFontFromFileTTF(path, fontSizePixels, &redact_cfg, glyphRanges);
-    if (redactFont != nullptr) {
-        const std::string faRedactPath = ResolveAssetTtfPath("fa-solid-900.ttf");
-        if (!faRedactPath.empty()) {
-            ImFontConfig fa_redact;
-            fa_redact.MergeMode = true;
-            fa_redact.PixelSnapH = true;
-            fa_redact.GlyphOffset.y = 1.0f;
-            fa_redact.GlyphMinAdvanceX = fontSizePixels;
-            io.Fonts->AddFontFromFileTTF(faRedactPath.c_str(), fontSizePixels, &fa_redact, kFontAwesomeRange);
-        }
-        redactFont->FallbackChar = static_cast<ImWchar>(0x2588);
-        // Point every text codepoint at the block glyph; keep the FA icon
-        // range (0xe005..0xf8ff) and the block itself real.
-        for (const ImWchar* gr = glyphRanges; gr[0] != 0 && gr[1] != 0; gr += 2) {
-            for (unsigned cp = gr[0]; cp <= gr[1]; ++cp) {
-                if ((cp >= 0xe005 && cp <= 0xf8ff) || cp == 0x2588) {
-                    continue;
-                }
-                redactFont->AddRemapChar(static_cast<ImWchar>(cp), static_cast<ImWchar>(0x2588));
-            }
-        }
-    }
-    return redactFont;
-}
 #endif
 
 // Build the UI font from host-injected TTF bytes (#12, mobile seam). Returns true and fully
@@ -405,7 +372,8 @@ bool TryBuildInjectedFont(ImGuiIO& io, const ImFontConfig& main_cfg, const ImWch
     g_PreviewFonts.Italic = newFont;
     g_PreviewFonts.BoldItalic = newFont;
     g_PreviewFonts.Mono = newFont;
-    g_PreviewFonts.Redaction = newFont; // injected path: no real block glyph; degrade to no-op
+    g_PreviewFonts.Redaction =
+        SmatchetAddRedactionFont(*io.Fonts, std::string(), std::string(), g_InjectedFontSizePixels);
     std::lock_guard<std::mutex> lock(g_FontReloadMutex);
     g_CurrentFontName = "Injected (host)";
     g_CurrentFontSize = g_InjectedFontSizePixels;
@@ -414,6 +382,40 @@ bool TryBuildInjectedFont(ImGuiIO& io, const ImFontConfig& main_cfg, const ImWch
 }
 
 } // namespace
+
+// The font of a bug report's screenshot: text shows as U+2588 blocks, and the Font Awesome icons stay readable. ImGui
+// loads glyphs on demand, so glyph ranges limit nothing; the sources exclude every other character instead, and
+// what no source has is drawn as the fallback, the block. Without a body font, or when it has no U+2588, the fallback
+// is an empty glyph, and text is missing from the picture. Pass empty paths for fonts that are not there.
+ImFont* SmatchetAddRedactionFont(ImFontAtlas& atlas, const std::string& bodyFontPath, const std::string& iconFontPath,
+                                 float fontSizePixels) {
+    static const ImWchar kAllButBlock[] = {0x0001, 0x2587, 0x2589, IM_UNICODE_CODEPOINT_MAX, 0};
+    static const ImWchar kAllButIcons[] = {0x0001, 0xE004, 0xF900, IM_UNICODE_CODEPOINT_MAX, 0};
+    static const ImWchar kAll[] = {0x0001, IM_UNICODE_CODEPOINT_MAX, 0};
+    ImFont* font = nullptr;
+    if (!bodyFontPath.empty()) {
+        ImFontConfig body;
+        body.GlyphExcludeRanges = kAllButBlock;
+        font = atlas.AddFontFromFileTTF(bodyFontPath.c_str(), fontSizePixels, &body);
+    }
+    if (font == nullptr) {
+        ImFontConfig blank;
+        blank.SizePixels = fontSizePixels;
+        blank.GlyphExcludeRanges = kAll;
+        font = atlas.AddFontDefault(&blank);
+    }
+    font->FallbackChar = static_cast<ImWchar>(0x2588);
+    if (!iconFontPath.empty()) {
+        ImFontConfig icons;
+        icons.MergeMode = true;
+        icons.PixelSnapH = true;
+        icons.GlyphOffset.y = 1.0f;
+        icons.GlyphMinAdvanceX = fontSizePixels;
+        icons.GlyphExcludeRanges = kAllButIcons;
+        atlas.AddFontFromFileTTF(iconFontPath.c_str(), fontSizePixels, &icons);
+    }
+    return font;
+}
 
 void SmatchetSetInjectedFontBytes(const void* data, int dataSize, float sizePixels) {
     // CPP_CODE_AUDIT.md #28: stage into g_PendingInjectedFontBytes rather than mutating
@@ -509,14 +511,13 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
         ImFont* boldItalicFont = variantFonts.boldItalic;
         ImFont* monoFont = variantFonts.mono;
 
-        ImFont* redactFont = BuildRedactionFont(io, path.c_str(), fontSizePixels, glyph_ranges.Data);
-
         g_PreviewFonts.Regular = newFont;
         g_PreviewFonts.Bold = boldFont ? boldFont : newFont;
         g_PreviewFonts.Italic = italicFont ? italicFont : newFont;
         g_PreviewFonts.BoldItalic = boldItalicFont ? boldItalicFont : (boldFont ? boldFont : newFont);
         g_PreviewFonts.Mono = monoFont ? monoFont : newFont;
-        g_PreviewFonts.Redaction = redactFont ? redactFont : newFont;
+        g_PreviewFonts.Redaction =
+            SmatchetAddRedactionFont(*io.Fonts, path, ResolveAssetTtfPath("fa-solid-900.ttf"), fontSizePixels);
 
         std::lock_guard<std::mutex> lock(g_FontReloadMutex);
         g_CurrentFontName = fontName;
@@ -533,7 +534,7 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
     g_PreviewFonts.Italic = newFont;
     g_PreviewFonts.BoldItalic = newFont;
     g_PreviewFonts.Mono = newFont;
-    g_PreviewFonts.Redaction = newFont; // default-font path: no real block glyph; degrade to no-op
+    g_PreviewFonts.Redaction = SmatchetAddRedactionFont(*io.Fonts, std::string(), std::string(), fontSizePixels);
     std::lock_guard<std::mutex> lock(g_FontReloadMutex);
     g_CurrentFontName = "Proggy (Clean/Default)";
     g_CurrentFontSize = fontSizePixels;
@@ -548,13 +549,13 @@ ImFont* g_FontDefaultBackup = nullptr;
 bool g_RedactActive = false;
 } // namespace
 
-void SmatchetPushRedactionFonts() {
+bool SmatchetPushRedactionFonts() {
     if (g_RedactActive) {
-        return;
+        return true;
     }
     ImFont* r = g_PreviewFonts.Redaction;
     if (r == nullptr) {
-        return; // no redaction font — leave the frame normal
+        return false; // no font was ever applied
     }
     g_RedactFontBackup = g_PreviewFonts;
     ImGuiIO& io = ImGui::GetIO();
@@ -568,6 +569,22 @@ void SmatchetPushRedactionFonts() {
     g_PreviewFonts.BoldItalic = r;
     g_PreviewFonts.Mono = r;
     g_RedactActive = true;
+    return true;
+}
+
+void SmatchetHideImagesForRedaction(ImDrawData* drawData) {
+    if (drawData == nullptr) {
+        return;
+    }
+    const ImVector<ImTextureData*>& fontTextures = ImGui::GetIO().Fonts->TexList;
+    for (ImDrawList* list : drawData->CmdLists) {
+        for (ImDrawCmd& cmd : list->CmdBuffer) {
+            const bool isFont = cmd.TexRef._TexData != nullptr && fontTextures.contains(cmd.TexRef._TexData);
+            if (cmd.UserCallback == nullptr && !isFont) {
+                cmd.ElemCount = 0;
+            }
+        }
+    }
 }
 
 void SmatchetPopRedactionFonts() {

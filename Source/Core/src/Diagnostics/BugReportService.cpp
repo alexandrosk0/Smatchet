@@ -331,7 +331,7 @@ SubmitResult SubmitViaRelay(const ResolvedBugTarget& target, const BugReportOpti
     const std::string title = BuildIssueTitle(opts.UserDescription);
 
     std::string screenshotBase64;
-    if (opts.IncludeScreenshot && !opts.ScreenshotAbsPath.empty()) {
+    if (HasScreenshotToSend(opts)) {
         std::vector<unsigned char> bytes;
         if (ReadFileBytes(opts.ScreenshotAbsPath, bytes)) {
             screenshotBase64 = Base64EncodeBytes(bytes);
@@ -413,8 +413,10 @@ std::string BuildScreenshotMarkdown(const ResolvedBugTarget& target, const BugRe
         return std::string();
     }
     const std::string stamp = TimestampStamp();
-    const std::string rawUrl = UploadScreenshotAsset(target.BaseUrl, target.Pat, target.AssetsOwner, target.AssetsRepo,
-                                                     opts.ScreenshotAbsPath, stamp);
+    const std::string rawUrl = HasScreenshotToSend(opts)
+                                   ? UploadScreenshotAsset(target.BaseUrl, target.Pat, target.AssetsOwner,
+                                                           target.AssetsRepo, opts.ScreenshotAbsPath, stamp)
+                                   : std::string();
     if (!rawUrl.empty()) {
         return "![screenshot](" + rawUrl + ")";
     }
