@@ -20,6 +20,7 @@
 #include "Types/BoardFieldId.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/QueuedRowDiscards.h"
+#include "Sync/ReplayPassLaunch.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -54,6 +55,7 @@ bool IsReplayPaused(const std::string& backendKey) {
 // Shared RAII exit guard (ScopeExit.h): TickOfflineCreates / TickOfflineFieldEdits reset
 // offlineReplayInFlight_ through it so the latch clears on exception unwind too (CPP_CODE_AUDIT.md #6).
 using smatchet::ScopeExit;
+using smatchet::sync::LaunchReplayPass;
 
 // How soon a failed first read of the queues (no view published yet) is retried.
 constexpr std::chrono::seconds kSnapshotLoadRetryAfter{5};
@@ -1191,7 +1193,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, backendKey, cache, reader, mutations, capturedGeneration]() {
+        LaunchReplayPass(deps_, [this, &depsRef, backendKey, cache, reader, mutations, capturedGeneration]() {
             // Guarantees offlineFieldEditReplayInFlight_ resets on every exit path from this lambda —
             // normal return OR an exception unwinding out of ReplayOneFieldEdit (RefreshLocalData
             // rethrows SQLite errors; the clean-merge MarkdownToAdf path can also throw), mirroring
@@ -2574,7 +2576,7 @@ void OfflineQueueService::TickOfflineCreates() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, mutations2, cache, catalogCopy, latched, capturedBackendKey]() {
+        LaunchReplayPass(deps_, [this, &depsRef, mutations2, cache, catalogCopy, latched, capturedBackendKey]() {
             // Guarantees offlineReplayInFlight_ resets on every exit path from this lambda —
             // normal return, an early return, OR an exception unwinding out of
             // ReplayOneCreate (LaunchBackgroundTask's own top-level catch prevents a crash but

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace smatchet_tests {
@@ -25,6 +26,30 @@ class AuditEventWindow {
     /// (2 s budget), so a missing line is never mistaken for an absent event.
     std::vector<nlohmann::json> FailedResults(const std::string& action, bool& ok) const {
         std::vector<nlohmann::json> failed;
+        for (nlohmann::json& e : Rows(action, ok)) {
+            if (e.value("phase", std::string()) == "result" && !e.value("success", true)) {
+                failed.push_back(std::move(e));
+            }
+        }
+        return failed;
+    }
+
+    /// Every row of `action` recorded since construction, as "<phase> <source> <caller>", with " failed" after a failed
+    /// result; {"unread"} when a sentinel never read back.
+    std::vector<std::string> Attributions(const std::string& action) const {
+        bool ok = false;
+        std::vector<std::string> lines;
+        for (const nlohmann::json& e : Rows(action, ok)) {
+            const std::string phase = e.value("phase", std::string());
+            lines.push_back(phase + " " + e.value("source", std::string()) + " " + e.value("caller", std::string()) +
+                            (phase == "result" && !e.value("success", false) ? " failed" : ""));
+        }
+        return ok ? lines : std::vector<std::string>{"unread"};
+    }
+
+  private:
+    std::vector<nlohmann::json> Rows(const std::string& action, bool& ok) const {
+        std::vector<nlohmann::json> rows;
         const std::string toId = Mark();
         const std::vector<nlohmann::json> events = ReadUntil(toId);
         ok = opened_ && !events.empty();
@@ -34,16 +59,14 @@ class AuditEventWindow {
             if (op == toId) {
                 break;
             }
-            if (inside && e.value("action", std::string()) == action && e.value("phase", std::string()) == "result" &&
-                !e.value("success", true)) {
-                failed.push_back(e);
+            if (inside && e.value("action", std::string()) == action) {
+                rows.push_back(e);
             }
             inside = inside || op == fromId_;
         }
-        return failed;
+        return rows;
     }
 
-  private:
     static std::string Mark() {
         const std::string id = BackendAuditTrail::MakeOperationId("audit-barrier");
         BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", id, true, "", nlohmann::json::object());

@@ -6,6 +6,7 @@
 #include "FileIo.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -381,6 +382,7 @@ void AppendEvent(const AuditEvent& event) {
         j["timestamp_local"] = NowLocalIso();
         j["action"] = event.Action;
         j["source"] = event.Source.empty() ? "app" : event.Source;
+        j["caller"] = FieldEditAuditSource::Current();
         j["issue_key"] = event.IssueKey;
         j["operation_id"] = event.OperationId.empty() ? MakeOperationId(event.Action) : event.OperationId;
         j["phase"] = event.Phase.empty() ? "result" : event.Phase;

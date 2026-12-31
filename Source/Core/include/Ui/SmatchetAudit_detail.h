@@ -46,7 +46,7 @@ int ComputeAuditPageCount(std::size_t filteredCount, int rowsPerPage);
 const std::string& AuditGridTsvHeader();
 
 /** Append one audit event as a TSV line (newline-terminated) under AuditGridTsvHeader: time, phase,
- *  action, OK/FAIL, issue, source, error, then `dataCell` ("-" when empty). Every text cell goes
+ *  action, OK/FAIL, issue, source, caller, error, then `dataCell` ("-" when empty). Every text cell goes
  *  through TsvCopyCell, so tabs and line breaks become spaces and text that starts like a spreadsheet
  *  formula is pasted as text. */
 void AppendAuditGridRowTsv(std::string& out, const nlohmann::json& event, const std::string& dataCell);

@@ -5,6 +5,7 @@
 #include "ParentHierarchyPure.h"
 #include "PlaneIssueMappingPure.h"
 
+#include "AuditedCommentPost.h"
 #include "BackendAuditTrail.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
@@ -858,19 +859,25 @@ Result<std::vector<TrackerIssueComment>, TrackerError> PlaneClient::FetchIssueCo
 
 TrackerError PlaneClient::AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                                const std::string& plainText) {
-    // cfg-carrying mutation — resolve credentials from the live cfg (matches CreateIssue /
-    // UpdateIssueFields). Direct-post: comments are exempt from the offline-queue + audit-trail
-    // wiring (mirrors the existing GitHub / Jira comment post paths).
-    if (cfg.PlaneUrl.empty() || cfg.PlaneApiKey.empty() || cfg.PlaneWorkspaceSlug.empty()) {
-        return TrackerErrorAuth("Missing Plane URL, API key, or workspace slug.");
+    // cfg-carrying mutation: the credentials come from the live cfg. The caller queues a retryable failure
+    // (PendingActionQueueService).
+    const bool configured = !cfg.PlaneUrl.empty() && !cfg.PlaneApiKey.empty() && !cfg.PlaneWorkspaceSlug.empty();
+    const Result<IssueTarget, TrackerError> target =
+        configured ? ResolveIssueTarget(cfg, issueKey)
+                   : Result<IssueTarget, TrackerError>::Err(
+                         TrackerErrorAuth("Missing Plane URL, API key, or workspace slug."));
+    if (!target && target.error().WaitsForSetup) {
+        return target.error(); // as in SendAudited: nothing was sent, and the queue asks again on every pass
     }
+    return smatchet::tracker::PostCommentAudited("plane_client", issueKey, plainText, [&]() {
+        return target ? SendIssueComment(cfg, target.value(), issueKey, plainText) : target.error();
+    });
+}
 
+TrackerError PlaneClient::SendIssueComment(const TrackerConfig& cfg, const IssueTarget& target,
+                                           const std::string& issueKey, const std::string& plainText) {
     const cpr::Header headers = ToHeader(BuildPlaneHeaders(cfg));
-    const Result<IssueTarget, TrackerError> target = ResolveIssueTarget(cfg, issueKey);
-    if (!target) {
-        return target.error();
-    }
-    const std::string commentsUrl = WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId) + "comments/";
+    const std::string commentsUrl = WorkItemUrl(cfg, target.ProjectId, target.IssueId) + "comments/";
 
     nlohmann::json body = nlohmann::json::object();
     // Plane stores comment bodies as HTML; convert the plain/Markdown text the modal produced

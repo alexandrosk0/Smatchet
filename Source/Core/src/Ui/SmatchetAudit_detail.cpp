@@ -115,13 +115,13 @@ int ComputeAuditPageCount(std::size_t filteredCount, int rowsPerPage) {
 }
 
 const std::string& AuditGridTsvHeader() {
-    static const std::string header = "Time\tPhase\tAction\tResult\tIssue\tSource\tError\tDetails\n";
+    static const std::string header = "Time\tPhase\tAction\tResult\tIssue\tSource\tCaller\tError\tDetails\n";
     return header;
 }
 
 void AppendAuditGridRowTsv(std::string& out, const nlohmann::json& event, const std::string& dataCell) {
     static const char* const kLeadingKeys[] = {"timestamp_local", "phase", "action"};
-    static const char* const kTrailingKeys[] = {"issue_key", "source", "error"};
+    static const char* const kTrailingKeys[] = {"issue_key", "source", "caller", "error"};
     for (const char* key : kLeadingKeys) {
         out += TsvCopyCell(JsonStringValue(event, key));
         out += '\t';

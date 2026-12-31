@@ -10,6 +10,7 @@
 // (N12 13a — the `IsTrackerTransportErrorText` text sniff is deleted in slice 3). Both the full
 // test target and the TSan subset link the cpr-free `TrackerHttpPure.cpp` for `RedactHttpBodyForLog`.
 
+#include "../support/AuditEventWindow.h"
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/LinearTestAccounts.h"
@@ -757,8 +758,11 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
+    const smatchet_tests::AuditEventWindow audit;
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
     svc.TickOfflineFieldEdits();
+    CHECK(audit.Attributions("offline_field_edit_conflict") ==
+          std::vector<std::string>{"begin replay replay", "result replay replay"}); // the pass found it, not the user
 
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
     const auto row = svc.GetPendingFieldEdits().front();

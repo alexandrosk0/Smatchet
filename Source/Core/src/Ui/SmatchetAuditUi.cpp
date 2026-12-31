@@ -132,7 +132,20 @@ bool TryCompleteAuditReload(UiDrawSession& d) {
     return true;
 }
 
-// Render the 8-column audit grid for the current page. Keeps the Begin/EndTable and
+struct AuditTableColumn {
+    const char* Name;
+    bool Stretch;
+    float Width; ///< pixels, or the weight of a stretched column
+};
+
+// In the order of AuditGridTsvHeader and of the cells DrawAuditTable writes.
+constexpr AuditTableColumn kAuditTableColumns[] = {
+    {"Time", false, 140.0f},  {"Phase", false, 60.0f},  {"Action", false, 150.0f},
+    {"Result", false, 70.0f}, {"Issue", false, 100.0f}, {"Source", false, 100.0f},
+    {"Caller", false, 60.0f}, {"Error", true, 1.0f},    {"Details", true, 1.0f},
+};
+
+// Render the audit grid for the current page. Keeps the Begin/EndTable and
 // BeginPopup/EndPopup pairs together inside this helper so the orchestrator body stays
 // layout-only. Behaviour-identical to the original inline table block.
 void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
@@ -141,17 +154,14 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX;
-    if (!ImGui::BeginTable("BackendAuditTable", 8, flags, ImVec2(0.0f, 360.0f))) {
+    if (!ImGui::BeginTable("BackendAuditTable", IM_ARRAYSIZE(kAuditTableColumns), flags, ImVec2(0.0f, 360.0f))) {
         return;
     }
-    ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-    ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-    ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 70.0f);
-    ImGui::TableSetupColumn("Issue", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-    ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-    ImGui::TableSetupColumn("Error", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    for (const AuditTableColumn& column : kAuditTableColumns) {
+        ImGui::TableSetupColumn(column.Name,
+                                column.Stretch ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed,
+                                column.Width);
+    }
     ImGui::TableHeadersRow();
     // Empty / zero-results state (P2-L1): bare headers over nothing left "no events" and
     // "filters matched nothing" indistinguishable.
@@ -183,8 +193,10 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
         ImGui::TableSetColumnIndex(5);
         ImGui::TextUnformatted(JsonStringValue(e, "source").c_str());
         ImGui::TableSetColumnIndex(6);
-        ImGui::TextUnformatted(JsonStringValue(e, "error").c_str());
+        ImGui::TextUnformatted(JsonStringValue(e, "caller").c_str());
         ImGui::TableSetColumnIndex(7);
+        ImGui::TextUnformatted(JsonStringValue(e, "error").c_str());
+        ImGui::TableSetColumnIndex(8);
         const std::string& detail = eventDataJson[eventIndex];
         ImGui::TextUnformatted(detail.empty() ? "-" : detail.c_str());
         const std::string popupId = "##audit_row_context_" + std::to_string(eventIndex);

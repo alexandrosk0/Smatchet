@@ -16,6 +16,7 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldSchema.h"
 
@@ -922,4 +923,41 @@ TEST_CASE("GitHub update by key — a draft that names an existing issue changes
         draft.FieldValues["summary"] = "renamed";
         CHECK(IsOfflineQueueableFailure(run()));
     }
+}
+
+TEST_CASE("GitHub audit — a comment and a create each leave a pair of rows that names who asked") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::vector<std::string> sent = {"begin github_client mcp", "result github_client mcp"};
+    const std::vector<std::string> refused = {"begin github_client mcp", "result github_client mcp failed"};
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        fx.ScriptJson("/repos/o/r/issues/7/comments", nlohmann::json{{"id", 1}}, "POST");
+        CHECK(client.AddIssueCommentPlain(cfg, "o/r#7", "text").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == sent);
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        fx.ScriptStatus("/repos/o/r/issues/7/comments", 422, "POST");
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "o/r#7", "text").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit; // refused before a request
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "TICKET-7", "text").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+    }
+    const smatchet_tests::AuditEventWindow audit;
+    fx.ScriptJson("/repos/o/r/issues", nlohmann::json{{"number", 12}}, "POST");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    const auto payload = client.BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    CHECK(client.CreateIssue(payload.value()).has_value());
+    CHECK(audit.Attributions("issue_create") == sent);
 }

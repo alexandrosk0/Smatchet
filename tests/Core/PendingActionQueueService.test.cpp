@@ -135,6 +135,34 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment unde
     CHECK(rows == 1);
 }
 
+TEST_CASE("PendingActionQueueService sends a comment as the one who wrote it, and a queued one as the replay") {
+    class SenderTracker : public smatchet_tests::FakeTrackerClient {
+      public:
+        std::vector<std::string> Senders;
+        TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
+                                          const std::string& plainText) override {
+            Senders.emplace_back(FieldEditAuditSource::Current());
+            return FakeTrackerClient::AddIssueCommentPlain(cfg, issueKey, plainText);
+        }
+    };
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const auto tracker = std::make_shared<SenderTracker>();
+    tracker->EnableCollaboration(true);
+    rig.deps.BackendImpl = tracker;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        CHECK(rig.svc
+                  .SubmitOrQueue(PendingActionKind::CommentAdd,
+                                 rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+                                 CommentPayload("live"))
+                  .K == PendingActionSubmitResult::Kind::Sent);
+        rig.QueueComment("queued", PendingActionState::kPending);
+        rig.ReplayNow();
+    }
+    CHECK(tracker->Senders == std::vector<std::string>{"mcp", "replay"});
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues nothing") {
     OfflineQueueTestEnvGuard env;
     Rig rig;

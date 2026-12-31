@@ -8,6 +8,8 @@
 
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "AuditEventWindow.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
@@ -259,4 +261,16 @@ TEST_CASE("TestEnvGuard: destruction drains queued audit lines and removes the w
     std::error_code ec;
     CHECK_FALSE(ghc::filesystem::exists(dir, ec));
     CHECK(ConfigManager::GetUserDataDirectory().empty());
+}
+
+TEST_CASE("BackendAuditTrail: every row names its caller next to its source") {
+    AuditDirGuard guard;
+    const smatchet_tests::AuditEventWindow audit;
+    AppendBegin("caller_probe", "jira_client", "ABC-1", "op", nlohmann::json::object());
+    {
+        const FieldEditAuditSource::ScopedOverride byScript(FieldEditAuditSource::kLua);
+        AppendResult("caller_probe", "jira_client", "ABC-1", "op", true, std::string());
+    }
+    CHECK(audit.Attributions("caller_probe") ==
+          std::vector<std::string>{"begin jira_client ui", "result jira_client lua"});
 }
