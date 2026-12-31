@@ -665,6 +665,11 @@ void FillOpenWindow(AppController& app, UiDrawSession& d) {
     }
 }
 
+// The window is not shown: closed, which ends its issue, or hidden with its panel, which does not (#3555).
+void ForgetIssueOfClosedWindow(const UiDrawSession& d) {
+    s_quickCreateHoldsIssue = s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
+}
+
 void ResetAndClose(UiDrawSession& d) {
     s_quickCreateHoldsIssue = false;
     smatchet::ui::composer::Reset(s_quickCreateComposer);
@@ -1077,7 +1082,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     PollCreateFuture(app, d);
 
     if (!d.showQuickCreateIssue) {
-        s_quickCreateHoldsIssue = s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
+        ForgetIssueOfClosedWindow(d);
         return;
     }
     d.quickCreateHiddenWithPanel = false;

@@ -511,8 +511,7 @@ AppController::~AppController() {
     // Join UiDrawSession std::async futures that captured this controller (via static `g_ui`) before
     // tearing down members other threads may still touch.
     DrainUiDrawSessionFuturesBeforeAppTeardown(*this);
-    // Only now: a create that ended in the drain has changed its kept draft (#3581). Writes what is pending and joins.
-    smatchet::drafts::Stop();
+    smatchet::drafts::Stop(); // only now: a create that ended in the drain has settled its kept draft (#3581)
 
     FlushQueuesBeforeShutdownFlag_(); // queued snapshot / ticket / left-view writes reach their files
     shuttingDown_.store(true);
