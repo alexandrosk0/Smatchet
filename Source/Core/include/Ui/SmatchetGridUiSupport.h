@@ -9,6 +9,7 @@
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <set>
@@ -234,6 +235,12 @@ class GridFacetPaneSource {
 void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPane& pane,
                         const ViewDefinition* activeViewForGrid);
 
+/// Notes on each long-text save without a rich value what its field shows now, when a refresh changed it while the
+/// editor was open (PendingFieldEdit::ReplacedValue). An undo and the audit log then name the text the save really
+/// replaced; the conflict check keeps comparing with the text the editor opened with. Each edit must name its pane
+/// already.
+void StampReplacedLongText(AppController& app, std::vector<PendingFieldEdit>& edits);
+
 /// Enqueue half of the grid field-edit pipeline — called once per visible PANE per
 /// frame; folds the pane's freshly committed edits into the session queue
 /// (latest-per-cell). No dispatch / chip decay (review MEDIUM-1 split). Each edit should
@@ -256,6 +263,21 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
 /// inverses), and an in-flight one whose commit worker never started, to AppController::StashUnsentFieldEdits, which
 /// queues them offline after the commit workers are joined. Empties `d.queuedFieldEdits`. No SQLite here.
 void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d);
+
+/// The app is about to be suspended and may be killed without a clean exit (Android's APP_CMD_SAVE_STATE). UI thread.
+/// Every grid edit that waits to be sent, the ticks of a dropdown still open among them, is written to the offline
+/// queue on a worker, without being sent, and leaves `d.queuedFieldEdits`. The call waits up to `budget` for that
+/// worker and then applies the results as for any queued edit (local value, badge, undo history), so the saves that
+/// follow hold the new values. An edit the queue refuses goes back to `d.queuedFieldEdits`; one whose request has
+/// started is left to its own worker. True when nothing is left unwritten; false when the worker was still running
+/// (its results are then applied by a later frame, and no edit is sent meanwhile) or could not be started.
+bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget);
+
+/// What a host's suspend callback saves besides the debounced view layout: the attached ImGui layout file (the mobile
+/// shell's own when it is attached), the completions posted since the last frame, then the unsent grid edits through
+/// SaveUnsentGridFieldEditsBeforeSuspend, whose result it returns. UI thread; never throws.
+/// SmatchetUI::SaveBeforeSuspend is the host's entry.
+bool SaveLayoutAndUnsentEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget);
 
 /// Composed enqueue+pump for single-shot callers outside the pane-window loop
 /// (perf.grid_edit_pump command, UI tests); their edits go to the focused pane.

@@ -8,7 +8,7 @@
 //
 // It also takes a dragged link or dragged text (work item 03-windows-link-drag): a data object that offers
 // UniformResourceLocatorW or CF_UNICODETEXT and no file list is a text drop. The text goes to the Text member, which
-// the host connects to the Jira link gesture (ui::PostLinkTextDrop). A text drop outlines no drop zone.
+// the host connects to the link gesture (ui::PostLinkTextDrop). A text drop outlines no drop zone.
 //
 // No platform header here. The implementation is under `#if defined(_WIN32)` with a stub in the `#else`
 // branch, so the TU compiles into SmatchetCore_DX12 and on Linux, macOS and Android. Unreal and the DX12

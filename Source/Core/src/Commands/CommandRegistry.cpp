@@ -5,6 +5,7 @@
 #include "Commands/FuzzyMatch.h"
 #include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "ConfigSaveWorker.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -168,6 +170,15 @@ template <typename Parse> bool CoerceNumberText(const std::string& text, Parse p
     }
 }
 
+// For a ParamSpec::JsonArray argument.
+bool CheckJsonArray(const nlohmann::json& value, bool orString, std::string& outErr) {
+    if (!value.is_array() && !(orString && value.is_string())) {
+        outErr = "expected a JSON array";
+        return false;
+    }
+    return true;
+}
+
 bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& out, std::string& outErr) {
     switch (type) {
     case ParamType::String: {
@@ -175,7 +186,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             out = in;
             return true;
         }
-        if (in.is_number_integer() || in.is_number_float() || in.is_boolean()) {
+        // A NaN (0/0 in Lua) would become the text "null".
+        const bool finite = !in.is_number_float() || std::isfinite(in.get<double>());
+        if ((in.is_number() && finite) || in.is_boolean()) {
             out = in.dump();
             return true;
         }
@@ -273,6 +286,11 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
                             CommandResult& outFailure) {
     argsResolved = (args.is_object() ? args : nlohmann::json::object());
     for (const ParamSpec& p : snapshot.Params) {
+        // An empty Lua table converts to {}. It counts as null, never as []: an empty list can mean "clear it".
+        if (p.JsonArray && argsResolved.contains(p.Name) && argsResolved[p.Name].is_object() &&
+            argsResolved[p.Name].empty()) {
+            argsResolved[p.Name] = nullptr;
+        }
         if (!argsResolved.contains(p.Name) || argsResolved[p.Name].is_null()) {
             if (p.Required) {
                 CommandResult r =
@@ -290,7 +308,8 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
         }
         nlohmann::json coerced;
         std::string err;
-        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err)) {
+        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err) ||
+            (p.JsonArray && !CheckJsonArray(coerced, p.JsonArrayOrString, err))) {
             CommandResult r = CommandResult::Failure(ErrorCode::ValidationError, "Argument '" + p.Name + "' for '" +
                                                                                      snapshot.Name + "': " + err + ".");
             r.Error.Details = std::make_shared<nlohmann::json>(nlohmann::json{{"param", p.Name}, {"reason", err}});
@@ -423,6 +442,10 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
     // (6) invoke (lock released).
     CommandResult r;
     try {
+        // The audit trail must not take what an MCP client writes for the user's own. A script has its own scope
+        // already.
+        const FieldEditAuditSource::ScopedOverride attribution(
+            ctx.Source == CommandSource::Mcp ? FieldEditAuditSource::kMcp : FieldEditAuditSource::Current());
         r = snapshot.Handler(argsResolved, ctx);
     } catch (const std::exception& e) {
         r = CommandResult::Failure(ErrorCode::HandlerError,

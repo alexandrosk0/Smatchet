@@ -1,6 +1,7 @@
 // Bucket A: what the Offline Queue panel does to queued rows, and the clean-up at start, against a replay that is
 // running or a cache that is replaced or refuses the write (#2994, #2995, #2996).
 
+#include "Persistence/FieldEditAuditSource.h"
 #include "Ui/BusyToken.h"
 #include "Ui/ConflictResolveRun.h"
 #include "BackendAuditTrail.h"
@@ -243,6 +244,26 @@ TEST_CASE("Offline queue rows: a create deleted while an earlier one is sent is 
     rig.ReplayCreates();
 
     CHECK(rig.Tracker->CreateIssueCalls().size() == 1u);
+}
+
+TEST_CASE("Offline queue rows: a delete is audited under the one who asked for it") {
+    RowActionsRig rig;
+    const std::int64_t create = rig.QueueCreate("one");
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        REQUIRE(rig.Svc.DeletePendingCreates({create}).Deleted == 1);
+        rig.Svc.DeleteDeadPendingCreates({9003}); // failed: audited too
+    }
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+    int rows = 0;
+    for (const nlohmann::json& event : BackendAuditTrail::ReadRecentEvents(50).value_or({})) {
+        const std::string action = event.value("action", std::string());
+        if (action == "offline_queue_delete" || action == "offline_dead_letter_delete") {
+            ++rows;
+            CHECK(event.value("source", std::string()) == "mcp");
+        }
+    }
+    CHECK(rows == 2);
 }
 
 TEST_CASE("Offline queue rows: a row that is gone counts as failed, never as restored or deleted (#2996)") {

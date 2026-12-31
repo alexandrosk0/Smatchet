@@ -40,6 +40,7 @@ void CollectLostAdfFormattingOfNode(const json& node, std::vector<std::string>& 
     const std::string type = StringField(node, "type");
     const auto marks = node.find("marks");
     bool code = false;
+    bool otherLink = false;
     bool unwritableLink = false;
     if (marks != node.end() && marks->is_array()) {
         for (const auto& mark : *marks) {
@@ -47,12 +48,15 @@ void CollectLostAdfFormattingOfNode(const json& node, std::vector<std::string>& 
             if (!name.empty() && (type != "text" || kWritten.count(name) == 0))
                 AddLostFormatting(lost, name);
             code = code || name == "code";
-            unwritableLink =
-                unwritableLink || (name == "link" && !IsWholeWebAddress(StringField(AttrsOf(mark), "href")));
+            if (name == "link") {
+                const std::string href = StringField(AttrsOf(mark), "href");
+                otherLink = otherLink || !IsWebAddress(href);
+                unwritableLink = unwritableLink || (!href.empty() && MdLinkDestination(href).empty());
+            }
         }
     }
-    if (code && unwritableLink)
-        AddLostFormatting(lost, "link"); // code keeps only a plain web link
+    if (unwritableLink || (code && otherLink))
+        AddLostFormatting(lost, "link"); // code keeps only a web link
     if (type == "table" && HasHeaderCellBelowFirstRow(node))
         AddLostFormatting(lost, "headerCells");
     if (type == "tableCell" || type == "tableHeader") {

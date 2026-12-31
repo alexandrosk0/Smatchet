@@ -278,16 +278,16 @@ bool GiveViewToPendingPane(std::vector<GridPane>& panes, const std::string& focu
     return false;
 }
 
-bool OweRefreshToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId, PaneAddRequest& addRequest,
-                             bool focusReassigned, const std::string& viewId, const std::string& viewsBackendKey,
-                             PaneViewRun run) {
+PendingRefresh OweRefreshToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId,
+                                       PaneAddRequest& addRequest, bool focusReassigned, const std::string& viewId,
+                                       const std::string& viewsBackendKey, PaneViewRun run) {
     if (addRequest.targetViewRun != PaneViewRun::None && ViewIsForRequestedPane(addRequest, viewId)) {
         Owe(addRequest.targetViewRun, run);
-        return true;
+        return PendingRefresh::Owed;
     }
     GridPane* const left = focusReassigned ? PaneBeingLeft(panes, focusedPaneId) : nullptr;
     if (left == nullptr) {
-        return false; // no other pane is involved: a sync reaches the pane that has the focus
+        return PendingRefresh::NoPendingPane; // no other pane is involved: a sync reaches the pane that has the focus
     }
     std::vector<GridPane*> candidates = {FindGridPaneById(panes, focusedPaneId), left};
     for (GridPane& pane : panes) {
@@ -296,10 +296,10 @@ bool OweRefreshToPendingPane(std::vector<GridPane>& panes, const std::string& fo
     for (GridPane* const pane : candidates) {
         if (pane != nullptr && pane->viewId == viewId && PaneViewSelfRepairAllowed(pane->backendKey, viewsBackendKey)) {
             Owe(pane->viewRunOwed, run);
-            break;
+            return PendingRefresh::Owed;
         }
     }
-    return true; // also when no pane shows the view: a sync would run its query in the pane being left
+    return PendingRefresh::NotShown; // a sync would run its query in the pane being left
 }
 
 void CarryPickedView(std::vector<GridPane>& panes, const std::string& focusedPaneId, const PaneAddRequest& pending,

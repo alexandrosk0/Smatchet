@@ -159,17 +159,20 @@ jobs:
       - name: Build SmatchetCommandsTests (Clang ThreadSanitizer)
         run: cmake --build build/posix-tsan --target SmatchetCommandsTests
 
-      - name: Run the field-catalog cases
+      - name: Run the field-catalog and saved-issue cases
         env:
           TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
         run: |
           set -o pipefail
           # A deadlock must fail this step (exit 124): a job cut off by timeout-minutes is
           # cancelled, which failure() does not report.
-          timeout 600 ./build/posix-tsan/tests/SmatchetCommandsTests \
-            --source-file='*AppControllerFieldCatalog.posix.test.cpp' 2>&1 | tee tsan-appcontroller.log
-          # A renamed file would match nothing and pass: require that cases ran.
-          grep -Eq 'test cases: +[1-9]' tsan-appcontroller.log
+          : > tsan-appcontroller.log
+          for files in '*Catalog*.posix.test.cpp' '*AppControllerSavedIssueInPane.posix.test.cpp'; do
+            timeout 600 ./build/posix-tsan/tests/SmatchetCommandsTests --source-file="$files" 2>&1 \
+              | tee tsan-files.log | tee -a tsan-appcontroller.log
+            # A renamed file would match nothing and pass: require that cases ran, for each pattern.
+            grep -Eq 'test cases: +[1-9]' tsan-files.log
+          done
 
       - name: Surface TSan report in job summary
         if: failure()

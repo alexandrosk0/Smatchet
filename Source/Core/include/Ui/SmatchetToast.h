@@ -143,11 +143,18 @@ class SmatchetToastManager {
     // Ctrl+Z: Render notes the press; ImGui's end-of-frame hook decides (ResolveUndoShortcut), once every
     // window of the frame has had its say on whether a text field has the keyboard.
     void HandleUndoShortcut();
+    // Whether the toasts take the mouse this frame. Not while a modal dialog is open: ImGui gives the mouse to nothing
+    // outside the dialog, so a toast over one of its buttons would block that button and could not be clicked away
+    // itself. Not while a button is held that went down off the toasts: the release belongs to what was pressed, also
+    // when a toast arrives over it in between.
+    bool TakesMouse();
     // Index in m_toasts of the unexpired toast of `undoId`; m_toasts.size() when there is none.
     std::size_t FindUndoable(std::uint64_t undoId) const;
 
     std::vector<ToastNotification> m_toasts;
     ToastPress m_press;
+    bool m_mouseHeld = false;      // a mouse button was down at the last Render
+    bool m_pressElsewhere = false; // that press began off the toasts
     std::uint64_t m_lastSerial = 0;
     smatchet::undo::UndoLedger m_undo;
     bool m_undoKeyPressed = false;             // Ctrl+Z was pressed this frame; resolved at frame end

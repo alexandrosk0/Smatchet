@@ -544,3 +544,63 @@ TEST_CASE("Linear named view: the query of the settings decides, not the text th
         CHECK(summary.Warning.empty());
     }
 }
+
+namespace {
+
+// Linear's own rules: an archived issue is listed only on request, one in the trash is archived too, and nothing says
+// that it is in the trash unless the field is asked for.
+nlohmann::json ListWithArchived(const nlohmann::json& request) {
+    const std::string query = request["query"].get<std::string>();
+    nlohmann::json nodes = nlohmann::json::array({Issue("ENG-1")});
+    if (query.find("includeArchived: true") != std::string::npos) {
+        nodes.push_back(Issue("ENG-7"));
+        nodes.push_back(Issue("ENG-9"));
+        if (query.find("trashed") != std::string::npos) {
+            nodes[1]["trashed"] = nullptr;
+            nodes[2]["trashed"] = true;
+        }
+    }
+    return IssueList(nodes);
+}
+
+std::vector<std::string> IdsOf(const Result<std::vector<CachedTicket>, TrackerError>& rows) {
+    std::vector<std::string> ids;
+    REQUIRE(rows.has_value());
+    for (const CachedTicket& row : rows.value()) {
+        ids.push_back(row.id);
+    }
+    return ids;
+}
+
+} // namespace
+
+TEST_CASE("Linear archived issues: a list of issues leaves them out") {
+    MonitoredLinear linear;
+    linear.Answer = ListWithArchived;
+    const std::vector<std::string> active{"ENG-1"};
+    CHECK(IdsOf(linear.Changed()) == active);
+    const auto keys = linear.KeysOfView();
+    REQUIRE(keys.has_value());
+    CHECK(keys.value() == active);
+    bool truncated = true;
+    const auto children = linear.Client.FetchChildrenOfKeysReportingTruncation(
+        linear.Config, {"ENG-5"}, ViewsStore(), []() { return false; }, truncated);
+    CHECK(IdsOf(children) == active);
+    CHECK(linear.Client.FetchIssues(nullptr, &linear.Config, nullptr, nullptr, nullptr, nullptr).size() == 1);
+}
+
+TEST_CASE("Linear archived issues: a read by key") {
+    MonitoredLinear linear;
+    linear.Answer = ListWithArchived;
+    CHECK(IdsOf(linear.Client.FetchIssuesForKeys(linear.Config, {"ENG-1", "ENG-7", "ENG-9"}, ViewsStore())) ==
+          std::vector<std::string>{"ENG-1", "ENG-7"}); // archived; ENG-9 is in the trash
+}
+
+TEST_CASE("Linear archived issues: a view that names its issues (#3518)") {
+    NamedLinear linear;
+    linear.Answer = ListWithArchived;
+    TrackerIssueFetchSummary summary;
+    CHECK(linear.Sync(summary) == std::vector<std::string>{"ENG-7", "ENG-1"});
+    CHECK(summary.UnansweredKeys.empty());
+    CHECK(IdsOf(linear.Changed()) == std::vector<std::string>{"ENG-1", "ENG-7"}); // the pane keeps it
+}

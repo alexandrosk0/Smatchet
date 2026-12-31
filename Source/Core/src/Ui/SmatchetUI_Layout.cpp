@@ -6,6 +6,7 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
 #include "SmatchetDockNodeIds.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetGridUiSupport.h" // StashUnsentGridFieldEditsForShutdown
 #include "SmatchetLayoutUndo.h"
 #include "SmatchetToast.h"
@@ -13,6 +14,7 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "Ui/SmatchetCjkFonts.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <future>
@@ -596,3 +598,40 @@ void SmatchetUI::drawDockDebugOverlay(UiDrawSession& d) {
                   d.cfg.ShowSecondarySideBar);
     }
 }
+
+void SmatchetUI::flushDebouncedLayoutSaves(const char* when) {
+    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
+    if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
+        return;
+    }
+    g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
+    try {
+        saveViewsKeepingConfirmedQuery(g_ui);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("SmatchetUI: layout save at %s failed: %s", when, ex.what());
+    } catch (...) {
+        LOG_ERROR("SmatchetUI: layout save at %s failed (unknown exception)", when);
+    }
+}
+
+bool SmatchetUI::SaveBeforeSuspend(AppController& app, std::chrono::milliseconds budget) {
+    flushDebouncedLayoutSaves("suspend");
+    return SaveLayoutAndUnsentEditsBeforeSuspend(app, g_ui, budget);
+}
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E hook (see Commands/Scenarios/UiTestScenario.h): no test holds the live SmatchetUI, and a second instance
+// would save its own empty view store. UI thread only; compiled out of ship builds.
+namespace {
+int g_uiTestSuspendSave = 0; // 0 idle, 1 requested, 2 ran and returned false, 3 ran and returned true
+} // namespace
+extern "C" void SmatchetUiTestRequestSaveBeforeSuspend() { g_uiTestSuspendSave = 1; }
+extern "C" int SmatchetUiTestSaveBeforeSuspendResult() {
+    return g_uiTestSuspendSave < 2 ? -1 : g_uiTestSuspendSave - 2;
+}
+void SmatchetUI::serviceUiTestSuspendRequest(AppController& app) {
+    if (g_uiTestSuspendSave == 1) {
+        g_uiTestSuspendSave = SaveBeforeSuspend(app, std::chrono::seconds(10)) ? 3 : 2;
+    }
+}
+#endif

@@ -54,6 +54,8 @@
 #include "two_tracker_panes.h"                                             // a GitHub pane beside the Jira one
 
 #include "imgui.h"
+
+#include <ghc/filesystem.hpp>
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
@@ -70,6 +72,7 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1838,6 +1841,398 @@ static void RegisterOpenDropdownTicks(ImGuiTestEngine* engine) {
         BULK_REQUIRE(StepUntil(ctx, 300, [] { return TicksReachedTheQueue(); }));
         IM_CHECK_NO_RET(StepUntil(ctx, 300, [] { return g_ui.gridPanes.size() == 1; }));
         IM_CHECK_NO_RET(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+    };
+}
+
+// BulkFieldEdit/Suspend_*: Android may kill the app in the background without a clean exit, so the host saves on
+// APP_CMD_SAVE_STATE (SaveUnsentGridFieldEditsBeforeSuspend). Every edit that waits is written to the offline queue
+// and shown as queued; the app may also come back, so nothing may then be sent twice or be left behind.
+namespace {
+
+std::vector<PendingFieldEditRecord> QueuedRowsOf(AppController& app, const std::string& issueId, const char* fieldId) {
+    std::vector<PendingFieldEditRecord> rows;
+    for (const PendingFieldEditRecord& rec : app.GetPendingFieldEdits()) {
+        if (rec.IssueKey == issueId && rec.FieldId == fieldId) {
+            rows.push_back(rec);
+        }
+    }
+    return rows;
+}
+
+// Takes the test's rows out of the offline queue, so no later case replays them.
+void DropQueuedRows(AppController& app, const std::vector<std::string>& issueIds) {
+    std::vector<std::int64_t> ids;
+    for (const PendingFieldEditRecord& rec : app.GetPendingFieldEdits()) {
+        if (std::find(issueIds.begin(), issueIds.end(), rec.IssueKey) != issueIds.end()) {
+            ids.push_back(rec.Id);
+        }
+    }
+    if (!ids.empty()) {
+        (void)app.DeletePendingFieldEdits(ids);
+    }
+}
+
+PendingFieldEdit WaitingPriorityEdit(AppController& app, const std::string& issueId, const char* value) {
+    PendingFieldEdit edit;
+    edit.IssueId = issueId;
+    const std::shared_ptr<const TrackerField> priority = app.FindFieldSnapshotById(kPriorityField);
+    if (priority) {
+        edit.Field = *priority;
+    }
+    edit.Values = {value};
+    edit.Target = app.LatchPendingActionTarget();
+    return edit;
+}
+
+bool GridIsIdle() { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty() && !g_ui.suspendSave; }
+
+// Stops the offline replay for the length of a case: the rows it wrote must still be there to be counted.
+struct TrackerDownScope {
+    ImGuiTestContext* Ctx;
+    AppController& App;
+    bool Down = false;
+    TrackerDownScope(ImGuiTestContext* ctx, AppController& app) : Ctx(ctx), App(app) {
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        Down = WaitForConnectivity(Ctx, App, TrackerConnectivityState::TransportDown);
+    }
+    ~TrackerDownScope() {
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        (void)WaitForConnectivity(Ctx, App, TrackerConnectivityState::AuthenticatedReachable);
+    }
+};
+
+} // namespace
+
+static void RegisterSaveBeforeSuspend(ImGuiTestEngine* engine) {
+    ImGuiTest* waiting = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_WaitingEditsReachTheOfflineQueue");
+    waiting->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        TrackerDownScope down(ctx, *env.App);
+        BULK_REQUIRE(down.Down);
+        const std::vector<std::string> ids = {IdAtRow(0), IdAtRow(1), IdAtRow(2)};
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        // Filled without yielding a frame, so the pump sends none of them: the state a press on Home finds.
+        for (const std::string& id : ids) {
+            g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial"));
+        }
+        PlantTicks(*env.App, Pane(), ids[0], ImGui::GetFrameCount()); // a dropdown still open holds its ticks
+
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::seconds(10));
+
+        IM_CHECK_NO_RET(finished);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty()); // an edit written to the queue leaves the grid's own
+        IM_CHECK_NO_RET(!g_ui.suspendSave);
+        IM_CHECK_NO_RET(Pane().gridState.ListEdit.Key.empty());
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+            // Shown at once, and saved with the row, so the reopened app shows it too.
+            IM_CHECK_NO_RET(PriorityIs(*env.App, id, "Trivial", "5"));
+        }
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, ids[0], kLabelsField).size() == 1);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore); // written, not sent
+        IM_CHECK_NO_RET(LastToastTitled("Edits kept") != nullptr);              // one toast for the save
+
+        // The app came back instead of being killed: no frame sends these edits a second time.
+        ctx->Yield(30);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty() && !g_ui.hasInFlightEdit);
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, ids[1], kPriorityField).size() == 1);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        DropQueuedRows(*env.App, ids);
+    };
+
+    ImGuiTest* started = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_StartedEditIsNotQueuedAgain");
+    started->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        const std::string sending = IdAtRow(3);
+        const std::string waitingId = IdAtRow(4);
+        const std::size_t rowsBefore = env.App->GetPendingFieldEdits().size();
+        // An edit whose request is on a worker (its own worker sends or queues it), and one waiting behind it.
+        g_ui.hasInFlightEdit = true;
+        g_ui.inFlightEdit = WaitingPriorityEdit(*env.App, sending, "Trivial");
+        g_ui.inFlightCommitStarted = std::make_shared<std::atomic<bool>>(true);
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, waitingId, "Trivial"));
+        // A newer edit of the cell being sent: that worker's result is applied later and must not land over it.
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, sending, "Blocker"));
+
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::seconds(10));
+
+        IM_CHECK_NO_RET(!finished); // one edit is still only in memory
+        BULK_REQUIRE(g_ui.queuedFieldEdits.size() == 1);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.queuedFieldEdits.front().IssueId.c_str(), sending.c_str());
+        g_ui.queuedFieldEdits.clear();
+        IM_CHECK_NO_RET(g_ui.hasInFlightEdit); // still its worker's to finish
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, sending, kPriorityField).empty());
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, waitingId, kPriorityField).size() == 1);
+        IM_CHECK_NO_RET(env.App->GetPendingFieldEdits().size() == rowsBefore + 1);
+        g_ui.hasInFlightEdit = false;
+        g_ui.inFlightEdit = PendingFieldEdit();
+        g_ui.inFlightCommitStarted.reset();
+        DropQueuedRows(*env.App, {waitingId});
+    };
+
+    ImGuiTest* refused = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_EditTheQueueRefusesStaysToBeSent");
+    refused->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        const std::string refusedId = IdAtRow(5);
+        const std::string takenId = IdAtRow(6);
+        const std::size_t rowsBefore = env.App->GetPendingFieldEdits().size();
+        PendingFieldEdit notQueueable = WaitingPriorityEdit(*env.App, refusedId, "Trivial");
+        TrackerField structured = FieldWithId("customfield_uitest_structured");
+        structured.Family = TrackerFieldFamily::StructuredSingle; // a kind the offline queue cannot hold
+        notQueueable.Field = structured;
+        g_ui.queuedFieldEdits.push_back(notQueueable);
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, takenId, "Trivial"));
+
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::seconds(10));
+
+        IM_CHECK_NO_RET(!finished);                      // the refused edit is still only in memory
+        BULK_REQUIRE(g_ui.queuedFieldEdits.size() == 1); // back where a resumed app sends it from
+        IM_CHECK_STR_EQ_NO_RET(g_ui.queuedFieldEdits.front().IssueId.c_str(), refusedId.c_str());
+        IM_CHECK_NO_RET(env.App->GetPendingFieldEdits().size() == rowsBefore + 1);
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, takenId, kPriorityField).size() == 1);
+        g_ui.queuedFieldEdits.clear();
+        DropQueuedRows(*env.App, {takenId});
+    };
+
+    ImGuiTest* noWorker = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_NoWorkerKeepsTheEditsInOrder");
+    noWorker->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        const std::size_t rowsBefore = env.App->GetPendingFieldEdits().size();
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, IdAtRow(7), "Trivial"));
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, IdAtRow(8), "Trivial"));
+
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::StartWorker);
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::seconds(10));
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::None);
+
+        IM_CHECK_NO_RET(!finished); // nothing was written
+        IM_CHECK_NO_RET(!g_ui.suspendSave);
+        BULK_REQUIRE(g_ui.queuedFieldEdits.size() == 2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.queuedFieldEdits[0].IssueId.c_str(), IdAtRow(7).c_str());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.queuedFieldEdits[1].IssueId.c_str(), IdAtRow(8).c_str());
+        IM_CHECK_NO_RET(env.App->GetPendingFieldEdits().size() == rowsBefore);
+        g_ui.queuedFieldEdits.clear();
+    };
+
+    // The worker was made but the quit came before it ran (AppController skips such a task): the quit's own hand-off
+    // takes the rows, once.
+    ImGuiTest* quit = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_QuitBeforeTheSaveRanHandsTheRowsOff");
+    quit->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        const std::size_t rowsBefore = env.App->GetPendingFieldEdits().size();
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, IdAtRow(9), "Trivial"));
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, IdAtRow(10), "Trivial"));
+
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::RunSuspendSave);
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::milliseconds(200));
+        IM_CHECK_NO_RET(!finished);
+        IM_CHECK_NO_RET(g_ui.suspendSave != nullptr); // the rows are held for the worker
+        // An edit made after the app came back waits behind them: no frame sends it while the save is unfinished.
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, IdAtRow(11), "Trivial"));
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.size() == 1 && !g_ui.hasInFlightEdit);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::None);
+
+        StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
+        const UnsentFieldEdits handedOff = env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+        IM_CHECK_NO_RET(!g_ui.suspendSave);
+        BULK_REQUIRE(handedOff.Waiting.size() == 3);
+        IM_CHECK_STR_EQ_NO_RET(handedOff.Waiting[0].IssueId.c_str(), IdAtRow(9).c_str());
+        IM_CHECK_STR_EQ_NO_RET(handedOff.Waiting[1].IssueId.c_str(), IdAtRow(10).c_str());
+        IM_CHECK_STR_EQ_NO_RET(handedOff.Waiting[2].IssueId.c_str(), IdAtRow(11).c_str()); // the newer one last
+        IM_CHECK_NO_RET(env.App->GetPendingFieldEdits().size() == rowsBefore);
+    };
+
+    // The wait ran out before the worker was done and the app came back: the results are applied by a later frame,
+    // once, and an edit made meanwhile is sent only after that.
+    ImGuiTest* late = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_SaveThatOutlivesItsWaitIsAppliedOnce");
+    late->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        TrackerDownScope down(ctx, *env.App);
+        BULK_REQUIRE(down.Down);
+        const std::vector<std::string> ids = {IdAtRow(7), IdAtRow(8)};
+        const std::string laterId = IdAtRow(9);
+        for (const std::string& id : ids) {
+            g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial"));
+        }
+
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::milliseconds(0));
+
+        // No wait at all: the worker is normally still writing. If it won the race, the rows are there already.
+        IM_CHECK_NO_RET(g_ui.suspendSave != nullptr ||
+                        (finished && QueuedRowsOf(*env.App, ids[1], kPriorityField).size() == 1));
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, laterId, "Trivial"));
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.suspendSave; }));
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+            IM_CHECK_NO_RET(PriorityIs(*env.App, id, "Trivial", "5"));
+        }
+        IM_CHECK_NO_RET(LastToastTitled("Edits kept") != nullptr);
+        // The later edit goes the ordinary way (the tracker is down, so it is queued), and nothing is applied twice.
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        ctx->Yield(30);
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+        }
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, laterId, kPriorityField).size() == 1);
+        DropQueuedRows(*env.App, {ids[0], ids[1], laterId});
+    };
+
+    // A second suspend while the first save's worker still holds its rows starts no second worker: a newer edit of
+    // one of those cells would otherwise be written first.
+    ImGuiTest* second = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_SecondSaveWaitsForTheFirst");
+    second->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        const std::size_t rowsBefore = env.App->GetPendingFieldEdits().size();
+        const std::string id = IdAtRow(9);
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial"));
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::RunSuspendSave);
+        IM_CHECK_NO_RET(!SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::milliseconds(100)));
+        const std::shared_ptr<smatchet::grid::commit::SuspendSave> first = g_ui.suspendSave;
+        BULK_REQUIRE(first != nullptr);
+
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial")); // the same cell, newer
+        const bool finished = SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::milliseconds(100));
+
+        IM_CHECK_NO_RET(!finished);
+        IM_CHECK_NO_RET(g_ui.suspendSave == first);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.size() == 1);
+        IM_CHECK_NO_RET(env.App->GetPendingFieldEdits().size() == rowsBefore);
+        smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::None);
+        StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
+        const UnsentFieldEdits handedOff = env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+        IM_CHECK_NO_RET(handedOff.Waiting.size() == 2); // the held one first, then the newer
+    };
+
+    // The quit came after the worker took the rows: the worker writes them, and the quit's hand-off does not take
+    // them a second time.
+    ImGuiTest* claimed = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_QuitAfterTheWorkerTookTheRowsQueuesOnce");
+    claimed->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        TrackerDownScope down(ctx, *env.App);
+        BULK_REQUIRE(down.Down);
+        const std::string id = IdAtRow(10);
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial"));
+        SaveUnsentGridFieldEditsBeforeSuspend(*env.App, g_ui, std::chrono::milliseconds(0));
+        // No frame is yielded, so the worker's results are not applied yet: only its queue row shows it ran.
+        for (int i = 0; i < 500 && QueuedRowsOf(*env.App, id, kPriorityField).empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        BULK_REQUIRE(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+
+        StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
+        const UnsentFieldEdits handedOff = env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+
+        IM_CHECK_NO_RET(handedOff.Waiting.empty());
+        IM_CHECK_NO_RET(!g_ui.suspendSave);
+        ctx->Yield(30); // the worker's completion still arrives; it changes nothing
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty() && !g_ui.hasInFlightEdit);
+        DropQueuedRows(*env.App, {id});
+    };
+
+    // SmatchetUI::SaveBeforeSuspend, the method the host calls, also writes a view layout change still waiting for
+    // its timer.
+    ImGuiTest* member = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_HostMethodFlushesTheWaitingViewLayout");
+    member->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        g_ui.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::hours(1); // a change, timer running
+        SmatchetUiTestRequestSaveBeforeSuspend();
+        BULK_REQUIRE(StepUntil(ctx, 120, [] { return SmatchetUiTestSaveBeforeSuspendResult() >= 0; }));
+        const bool disarmed = g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max();
+        g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
+        IM_CHECK_NO_RET(SmatchetUiTestSaveBeforeSuspendResult() == 1); // nothing was waiting
+        IM_CHECK_NO_RET(disarmed);
+    };
+
+    // The host's entry: the mobile shell's own layout file is written, completions posted since the last frame run
+    // first, then the edits are saved.
+    ImGuiTest* whole = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Suspend_HostEntryWritesTheMobileLayoutAndTheEdits");
+    whole->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
+        TrackerDownScope down(ctx, *env.App);
+        BULK_REQUIRE(down.Down);
+        const std::string id = IdAtRow(10);
+        const std::string mobileIni = ConfigManager::GetMobileImGuiSettingsPath();
+        // This run's profile may hold a mobile layout another test reads: it is set aside and put back.
+        const std::string keptIni = mobileIni + ".kept-by-test";
+        std::error_code ec;
+        const bool hadFile = ghc::filesystem::exists(mobileIni, ec);
+        if (hadFile) {
+            ghc::filesystem::rename(mobileIni, keptIni, ec);
+            BULK_REQUIRE(!ec);
+        }
+        bool postedRan = false;
+        env.App->mainThreadDispatcher.PostCompletionToMainThread([&postedRan]() { postedRan = true; });
+        g_ui.queuedFieldEdits.push_back(WaitingPriorityEdit(*env.App, id, "Trivial"));
+        const bool seeded = g_ui.mobileDockSeeded;
+        g_ui.mobileDockSeeded = true; // only for the call: no frame is drawn with it
+
+        const bool finished = SaveLayoutAndUnsentEditsBeforeSuspend(*env.App, g_ui, std::chrono::seconds(10));
+
+        g_ui.mobileDockSeeded = seeded;
+        IM_CHECK_NO_RET(finished);
+        IM_CHECK_NO_RET(postedRan);
+        IM_CHECK_NO_RET(ghc::filesystem::exists(mobileIni, ec) && ghc::filesystem::file_size(mobileIni, ec) > 0);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty() && !g_ui.suspendSave);
+        IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
+        ghc::filesystem::remove(mobileIni, ec);
+        if (hadFile) {
+            ghc::filesystem::rename(keptIni, mobileIni, ec);
+        }
+        DropQueuedRows(*env.App, {id});
     };
 }
 
@@ -4209,6 +4604,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterEditNamesItsAccount(engine);
     RegisterHeldEditToast(engine);
     RegisterOpenDropdownTicks(engine);
+    RegisterSaveBeforeSuspend(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
     RegisterLabelsSecondAdd(engine);

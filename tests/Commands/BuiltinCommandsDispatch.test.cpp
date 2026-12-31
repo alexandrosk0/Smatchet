@@ -259,6 +259,45 @@ TEST_CASE("builtins — wrong-typed first param is a ValidationError before any 
     CHECK(exercised >= 30);
 }
 
+TEST_CASE("builtins: a list argument that is no list is a ValidationError, and commands.list marks list arguments") {
+    BuiltinsFixture fx;
+    const CommandResult listed = fx.Reg.Dispatch("commands.list", {{"full", true}, {"limit", 500}}, fx.Ctx);
+    REQUIRE(listed.Ok);
+    int exercised = 0;
+    for (const nlohmann::json& command : (*listed.Data)["items"]) {
+        for (const nlohmann::json& param : command["params"]) {
+            const std::string name = command["name"].get<std::string>();
+            CAPTURE(name);
+            CAPTURE(param.dump());
+            const std::vector<Command> all = fx.Reg.All();
+            const auto cmd = std::find_if(all.begin(), all.end(), [&](const Command& c) { return c.Name == name; });
+            REQUIRE(cmd != all.end());
+            const auto spec = std::find_if(cmd->Params.begin(), cmd->Params.end(),
+                                           [&](const ParamSpec& p) { return p.Name == param["name"]; });
+            REQUIRE(spec != cmd->Params.end());
+            CHECK(param.value("array", false) == spec->JsonArray);
+            if (!spec->JsonArray) {
+                continue;
+            }
+            CHECK(param["type"] == "json"); // readers of the listing know this name
+            nlohmann::json args = nlohmann::json::object();
+            for (const ParamSpec& p : cmd->Params) {
+                if (p.Required) {
+                    args[p.Name] = p.Type == ParamType::Json ? nlohmann::json::array() : nlohmann::json("x");
+                }
+            }
+            args[spec->Name] = {{"key", "x"}};
+            const CommandResult r = fx.Reg.Dispatch(name, args, fx.Ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+            REQUIRE(r.Error.Details != nullptr);
+            CHECK((*r.Error.Details)["param"] == spec->Name);
+            ++exercised;
+        }
+    }
+    CHECK(exercised >= 3);
+}
+
 TEST_CASE("builtins — destructive-confirm gate fires for automation sources") {
     BuiltinsFixture fx;
     int gateChecked = 0;

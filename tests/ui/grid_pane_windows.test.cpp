@@ -2302,6 +2302,45 @@ static void RegisterViewPickedOffline(ImGuiTestEngine* engine) {
     };
 }
 
+// view.refresh_active says that nothing runs when no pane shows the view it would refresh: the focus is on its way to
+// another pane, and the pane being left no longer shows the active view.
+static void RegisterRefreshThatNoPaneShows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "RefreshOfAViewNoPaneShowsIsNotTriggered");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        TwoPanesOnViews panes;
+        IM_CHECK(OpenTwoPanesOnViews(ctx, app, guard, panes));
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        std::atomic<bool> ran{false};
+        nlohmann::json answer;
+        // One posted call: no frame draws, and so no focus moves, between the two commands.
+        app->PostToMainThread([&] {
+            smatchet::cmd::CommandContext cc;
+            cc.Source = smatchet::cmd::CommandSource::Lua;
+            GridPane* const left = FindGridPaneById(g_ui.gridPanes, "main");
+            if (left != nullptr &&
+                app->Commands().Dispatch("pane.focus", nlohmann::json{{"id", panes.Second}}, cc).Ok) {
+                const std::string kept = left->viewId;
+                left->viewId = "no-such-view";
+                const auto result = app->Commands().Dispatch("view.refresh_active", nlohmann::json::object(), cc);
+                left->viewId = kept;
+                if (result.Ok && result.Data) {
+                    answer = *result.Data;
+                }
+            }
+            ran.store(true);
+        });
+        while (!ran.load()) { // the posted call writes to this frame: never leave before it ran
+            ctx->Yield();
+        }
+        IM_CHECK_STR_EQ(answer.dump().c_str(), "{\"full\":false,\"triggered\":false}");
+    };
+}
+
 // view.refresh_active --full right after pane.focus downloads every ticket again, in the pane that shows the view.
 static void RegisterFullRefreshRightAfterPaneFocus(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "FullRefreshRightAfterPaneFocus");
@@ -2476,6 +2515,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterViewPickedThenFocusMovesOn(engine);
     RegisterViewPickedThenRefreshOrSecondRequest(engine);
     RegisterViewPickedOffline(engine);
+    RegisterRefreshThatNoPaneShows(engine);
     RegisterFullRefreshRightAfterPaneFocus(engine);
     RegisterRefreshRightAfterClick(engine);
     RegisterViewPickedInMobileMode(engine);

@@ -11,6 +11,8 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/BuiltinCommands.h"
+#include "Commands/CommandRegistry.h"
 #include "ComponentOptionsPickPure.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -2495,4 +2497,94 @@ TEST_CASE("A query's search page is the focused tracker's; an issue's query is i
     CHECK(AppController::BuildIssueKeyQuery("GitHub", "o/r#7") == "key = \"o/r#7\"");
     CHECK(AppController::BuildIssueKeyQuery("GitHub", "PROJ-1").empty());
     CHECK(AppController::BuildIssueKeyQuery("Plane", "PROJ-1") == R"({"key":"PROJ-1","project_id":"PROJ"})");
+}
+
+TEST_CASE("fields.list_available: no answer given while a catalog lands lacks History and Comments") {
+    // Clients ask from their own threads while fields.refresh_catalog's fetch lands again and again (#3482). A list
+    // published first and completed afterwards would show here as an answer with only the tracker's fields. The order
+    // of the other catalog writers is in FieldsListAvailableCatalogOrder.posix.test.cpp.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::size_t kServed = 200; // enough that completing a published list takes a while
+    const int kLandings = 400;
+    TrackerFieldCatalogResult served;
+    for (std::size_t i = 0; i < kServed; ++i) {
+        served.Fields.push_back(NamedField("cf_" + std::to_string(i), "Field"));
+    }
+    auto backend = std::make_unique<ScopedCatalogBackend>();
+    backend->SetFieldCatalogResult(served);
+
+    AppController app;
+    smatchet::cmd::CommandRegistry registry;
+    smatchet::cmd::RegisterBuiltinCommands(registry, app);
+    smatchet::cmd::CommandContext ctx;
+    ctx.ScenarioHost = &app;
+    ctx.Threading = &app;
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://acme.atlassian.net";
+    GridContextDepsAdapter adapter(app);
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+
+    std::atomic<bool> done{false};
+    std::atomic<int> answers{0};
+    std::atomic<int> incomplete{0};
+    std::atomic<int> failed{0};
+    const auto ask = [&]() {
+        try {
+            const smatchet::cmd::CommandResult result = registry.Dispatch("fields.list_available", {{"limit", 1}}, ctx);
+            if (result.Ok && result.Data != nullptr) {
+                const std::size_t total = result.Data->at("total").get<std::size_t>();
+                incomplete.fetch_add(total != 0 && total != kServed + 2 ? 1 : 0);
+                answers.fetch_add(1);
+                return total;
+            }
+        } catch (const std::exception&) { // counted below: leaving a client thread would end the process
+        }
+        failed.fetch_add(1);
+        return std::size_t{0};
+    };
+    int applied = 0;
+    {
+        // Several clients at once, as the MCP server's connections are: more answers show more of each landing.
+        std::vector<std::thread> clients;
+        struct JoinOnExit { // also when a landing or a thread start throws
+            std::atomic<bool>& Done;
+            std::vector<std::thread>& Threads;
+            ~JoinOnExit() {
+                Done.store(true);
+                for (std::thread& thread : Threads) {
+                    thread.join();
+                }
+            }
+        } joinOnExit{done, clients};
+        for (int i = 0; i < 4; ++i) {
+            clients.emplace_back([&] {
+                while (!done.load()) {
+                    ask();
+                }
+            });
+        }
+        for (int i = 0; i < kLandings; ++i) {
+            applied += app.RefreshFieldCatalog(cfg) ? 1 : 0;
+        }
+    }
+    CHECK(failed.load() == 0);
+    CHECK(incomplete.load() == 0);
+    CHECK(applied == kLandings);
+    CHECK(answers.load() > 0);
+    CHECK(ask() == kServed + 2);
+
+    // The two added fields come last, under the names and types a client is told.
+    const smatchet::cmd::CommandResult listed =
+        registry.Dispatch("fields.list_available", {{"limit", 2}, {"offset", kServed}}, ctx);
+    REQUIRE(listed.Ok);
+    REQUIRE(listed.Data != nullptr);
+    std::vector<std::string> added;
+    for (const nlohmann::json& item : listed.Data->at("items")) {
+        added.push_back(item.at("id").get<std::string>() + ":" + item.at("name").get<std::string>() + ":" +
+                        item.at("type").get<std::string>());
+    }
+    CHECK(added == std::vector<std::string>{"history:History:", "comments:Comments:number"});
+    SettleCatalogRestore(app);
 }

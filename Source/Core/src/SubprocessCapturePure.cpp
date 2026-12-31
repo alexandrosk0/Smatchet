@@ -9,6 +9,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "TextMatchPure.h"
 #endif
 
 namespace SubprocessCapturePure {
@@ -35,15 +37,22 @@ std::wstring Utf8ToWide(const std::string& s) {
     return w;
 }
 #else
-// Non-Windows builds (dual-target test runs on POSIX) still need the
-// function to compile. Widen each UTF-8 byte one-to-one; the helper is
-// never called on POSIX (the env block is only consumed by
-// CreateProcessW) but the unit tests instantiate it on every host.
+// Only the unit tests call it here, so it gives what Windows gives: UTF-16 units, with U+FFFD for a byte that is not
+// UTF-8.
 std::wstring Utf8ToWide(const std::string& s) {
     std::wstring w;
     w.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(s[i])));
+    size_t len = 0;
+    for (size_t i = 0; i < s.size(); i += len) {
+        const char32_t cp = smatchet::textmatch::DecodeUtf8(s.data() + i, s.size() - i, len);
+        if (cp >= smatchet::textmatch::kInvalidByteBase) {
+            w.push_back(static_cast<wchar_t>(0xFFFD));
+        } else if (cp >= 0x10000) {
+            w.push_back(static_cast<wchar_t>(0xD800 + ((cp - 0x10000) >> 10)));
+            w.push_back(static_cast<wchar_t>(0xDC00 + ((cp - 0x10000) & 0x3FF)));
+        } else {
+            w.push_back(static_cast<wchar_t>(cp));
+        }
     }
     return w;
 }

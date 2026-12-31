@@ -1527,6 +1527,10 @@ class AppController : public IAppThreading,
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
     FieldEditCommitOutcome CommitOrQueueFieldEdit(const FieldEditCommitRequest& req);
+    /// Worker-safe: writes `req` to the offline queue without sending it (FieldEditPipelineService::
+    /// QueueWithoutSending), for a save before the app is suspended. Failed, with Error set, when the queue cannot
+    /// hold the field or the Read-only preference is on.
+    FieldEditCommitOutcome QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req);
     std::size_t FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
                                        const std::vector<std::string>& values) const override;
     /// The same for many issues that get one value (FieldEditPipelineService::CommitBatchOrQueue). A quit stops the
@@ -2059,10 +2063,9 @@ class AppController : public IAppThreading,
     /// tracker since `target` was latched: the rows stay cached. A worker only (reads SQLite).
     void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
+    /// A script or command that shows the rows asks TicketsSnapshotForScript, which hides those of a Linear user the
+    /// settings no longer name. The edits do not: a write goes to the account its target was latched with.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
-    /// The same for a script: no rows of a Linear user the settings no longer name (ShowLinearRowsOf). The edits read
-    /// the pane's rows without that check, since a write goes to the account its target was latched with.
-    std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForScript_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued);
     /// SubmitFieldEditOrQueue / QueueFieldEditWithoutSending body: build the request from `target`'s pane, commit or
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.

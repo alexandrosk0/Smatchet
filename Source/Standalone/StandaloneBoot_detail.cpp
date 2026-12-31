@@ -169,7 +169,7 @@ void InstallFileDrop(GLFWwindow* window) {
     };
     sink.Over = [](float x, float y) { smatchet::ui::PostFileDragOver(x, y); };
     sink.Leave = []() { smatchet::ui::PostFileDragLeave(); };
-    // A dragged link or dragged text goes to the Jira link gesture, as a paste does; the cursor refuses it while the
+    // A dragged link or dragged text goes to the link gesture, as a paste does; the cursor refuses it while the
     // gesture cannot take it (a dialog is open, a gesture is running, or the window is mid-frame).
     sink.Text = [](std::string utf8, bool truncatedAtSource) {
         smatchet::ui::PostLinkTextDrop(std::move(utf8), truncatedAtSource);

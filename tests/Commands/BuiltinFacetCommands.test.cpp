@@ -44,6 +44,7 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Tracker/TrackerFieldSchema.h"
 #include "VsyncControl.h"
@@ -56,6 +57,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -454,6 +456,7 @@ struct FakeAutomation : IAppAutomation {
     std::string LastScript;
     std::vector<std::string> LastIds;
     bool LastProcessAll = false;
+    int Calls = 0; ///< of RunAutoScript
     std::string LastFlatScript;
     std::string LastSetupScript;
     void RunAutoScript(const std::string& scriptPath, const std::vector<std::string>& selectedIds,
@@ -461,6 +464,7 @@ struct FakeAutomation : IAppAutomation {
         LastScript = scriptPath;
         LastIds = selectedIds;
         LastProcessAll = processAll;
+        ++Calls;
     }
     void RunFlatScriptAsync(const std::string& scriptPath) override { LastFlatScript = scriptPath; }
     void RunLuaSetupScript(const std::string& scriptPath) override { LastSetupScript = scriptPath; }
@@ -1720,6 +1724,91 @@ TEST_CASE("ticket.set_field_bulk add merges with the labels the ticket has when 
     CHECK(mut.SentValues[1] == std::vector<std::string>{"b", "new", "urgent"});
 }
 
+TEST_CASE("a command from an MCP client runs under the MCP audit source, any other under its caller's") {
+    CommandRegistry reg;
+    std::string seen;
+    smatchet::cmd::Command c;
+    c.Name = "test.audit";
+    c.Handler = [&seen](const nlohmann::json&, const CommandContext&) {
+        seen = FieldEditAuditSource::Current();
+        return CommandResult::Success(nlohmann::json::object());
+    };
+    reg.Register(std::move(c));
+
+    CommandContext ctx;
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    REQUIRE(reg.Dispatch("test.audit", nlohmann::json::object(), ctx).Ok);
+    CHECK(seen == "mcp");
+    CHECK(std::string(FieldEditAuditSource::Current()) == "ui");
+
+    ctx.Source = smatchet::cmd::CommandSource::Palette;
+    REQUIRE(reg.Dispatch("test.audit", nlohmann::json::object(), ctx).Ok);
+    CHECK(seen == "ui");
+
+    // A script that an MCP client sent stays the client's.
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+    ctx.Source = smatchet::cmd::CommandSource::Lua;
+    REQUIRE(reg.Dispatch("test.audit", nlohmann::json::object(), ctx).Ok);
+    CHECK(seen == "mcp");
+}
+
+TEST_CASE("ticket.set_field_bulk takes an empty Lua table for values left out, not for a wish to clear the field") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    mut.Snapshot =
+        std::make_shared<const std::vector<CachedTicket>>(std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a")});
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+
+    nlohmann::json args = {{"ids", nlohmann::json::array({"PROJ-1"})},
+                           {"field", "labels"},
+                           {"values", nlohmann::json::object()}}; // what {} in Lua converts to
+    CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+    CHECK(mut.WrittenTo.empty());
+
+    args["values"] = "{}"; // as text it came from someone who wrote it, not from an empty Lua table
+    r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+
+    args["values"] = nlohmann::json::array({"a", nullptr}); // a hole in a Lua list: no label called "null"
+    r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+
+    args["values"] = nlohmann::json::array({std::numeric_limits<double>::quiet_NaN()}); // 0/0 in Lua
+    CHECK(reg.Dispatch("ticket.set_field_bulk", args, ctx).Error.Code == ErrorCode::ValidationError);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    r = reg.Dispatch("ticket.set_field", {{"id", "PROJ-1"}, {"field", "labels"}, {"value", nan}}, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::ValidationError);
+    for (const bool dryRun : {false, true}) { // the preview refuses what the write would
+        ctx.DryRun = dryRun;
+        r = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", {{"labels", nullptr}}}}, ctx);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+    }
+    ctx.DryRun = false;
+
+    nlohmann::json noIds = args;
+    noIds["values"] = nlohmann::json::array({"a"});
+    noIds["ids"] = nlohmann::json::object();
+    r = reg.Dispatch("ticket.set_field_bulk", noIds, ctx);
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::MissingRequiredArg);
+    CHECK(mut.WrittenTo.empty());
+
+    args["values"] = nlohmann::json::array(); // a JSON list that is empty does clear it
+    r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK(mut.WrittenTo.size() == 1);
+}
+
 TEST_CASE("ticket.set_field_bulk neither merges with nor compares rows that are hidden from its caller") {
     FakeMutations mut;
     UseLabelsField(mut);
@@ -2877,11 +2966,66 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     {
         // The handler's comma/space-separated convenience shape is reachable with JSON-string
         // quoting (the CLI --ids '"B-1, B-2"' form): coercion yields a json string, which
-        // ExtractIdsArray splits.
+        // ExtractIds splits.
         const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", "\"B-1, B-2\""}};
         const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
         REQUIRE(r.Ok);
         CHECK(autom.LastIds == std::vector<std::string>{"B-1", "B-2"});
+    }
+    {
+        // Ids that cannot be read are refused. Taken for "none", they would run the script on every ticket here.
+        autom.LastProcessAll = false;
+        const nlohmann::json unreadable[] = {nlohmann::json::array({18446744073709551615ull}), // not as -1
+                                             nlohmann::json{{"id", "A-1"}},
+                                             nlohmann::json(7),
+                                             nlohmann::json(true),
+                                             nlohmann::json::array({nlohmann::json{{"id", "A-1"}}}),
+                                             nlohmann::json::array({"A-1", nullptr}),
+                                             nlohmann::json("\" , \"")};
+        for (const nlohmann::json& ids : unreadable) {
+            CAPTURE(ids.dump());
+            const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", ids}, {"process_all", true}};
+            const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+        }
+        CHECK_FALSE(autom.LastProcessAll);
+    }
+    {
+        // An empty Lua table arrives as {}: no ids.
+        const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", nlohmann::json::object()}};
+        REQUIRE(reg.Dispatch("automation.run-script", args, ctx).Ok);
+        CHECK(autom.LastIds.empty());
+    }
+    {
+        // Null, {} and "" beside process_all: an id that Lua could not convert looks like that. Not every ticket.
+        const int calls = autom.Calls;
+        for (const nlohmann::json& ids : {nlohmann::json(), nlohmann::json::object(), nlohmann::json("\"\"")}) {
+            CAPTURE(ids.dump());
+            const nlohmann::json args = {{"script", "Auto.lua"}, {"ids", ids}, {"process_all", true}};
+            const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+        }
+        CHECK(autom.Calls == calls);
+        // Left out, or a list that is empty, still means every ticket.
+        nlohmann::json all = {{"script", "Auto.lua"}, {"process_all", true}};
+        REQUIRE(reg.Dispatch("automation.run-script", all, ctx).Ok);
+        CHECK(autom.LastProcessAll);
+        autom.LastProcessAll = false;
+        all["ids"] = nlohmann::json::array();
+        REQUIRE(reg.Dispatch("automation.run-script", all, ctx).Ok);
+        CHECK(autom.LastProcessAll);
+    }
+    {
+        // Named tickets win over process_all. Lua's whole numbers arrive as floats.
+        const nlohmann::json args = {
+            {"script", "Auto.lua"}, {"ids", nlohmann::json::array({"A-1", 7.0})}, {"process_all", true}};
+        const CommandResult r = reg.Dispatch("automation.run-script", args, ctx);
+        REQUIRE(r.Ok);
+        CHECK(autom.LastIds == std::vector<std::string>{"A-1", "7"});
+        CHECK_FALSE(autom.LastProcessAll);
+        CHECK((*r.Data)["processAll"] == false);
     }
     {
         const nlohmann::json args = {{"script", "Auto.lua"}, {"process_all", true}};

@@ -94,6 +94,7 @@
 #include "Sync/PendingActionQueueService.h"
 
 #include "EditMetaCacheService.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "FieldEditPipelineService.h"
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
@@ -253,6 +254,8 @@ template <typename Queue> static void QueueUnsentFieldEditsOnWorker(const Queue&
 // that one only.
 static void QueueUnrunWrites(const std::vector<UnrunWrite>& writes) {
     for (const UnrunWrite& write : writes) {
+        const FieldEditAuditSource::ScopedOverride attribution(
+            write.AuditSource != nullptr ? write.AuditSource : FieldEditAuditSource::kUi);
         bool queued = false;
         try {
             queued = write.QueueOffline && write.QueueOffline();
@@ -338,6 +341,8 @@ std::size_t AppController::QueueUnrunFieldEditJobs_(const std::vector<UnrunField
             lost += job.Rows.size();
             continue;
         }
+        const FieldEditAuditSource::ScopedOverride attribution(job.AuditSource != nullptr ? job.AuditSource
+                                                                                          : FieldEditAuditSource::kUi);
         for (const UnrunFieldEditRow& row : RowsToQueue(job)) {
             // Each row is queued before the next is built, which may edit the same ticket again and needs its base.
             std::string error;
@@ -364,6 +369,7 @@ std::size_t AppController::QueueUnrunFieldEditJobs_(const std::vector<UnrunField
 
 void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
     const std::size_t rows = job.Rows.size();
+    job.AuditSource = FieldEditAuditSource::Current(); // the lane calls this under the submitter's
     bool lost = false;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
@@ -385,6 +391,7 @@ void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
 
 void AppController::StashUnrunWrite(UnrunWrite write) {
     const std::string what = write.What;
+    write.AuditSource = FieldEditAuditSource::Current();
     bool lost = false;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
@@ -571,7 +578,9 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
     // A task this worker skips (shutdown came first) is destroyed here, on the worker, before the thread exits, so
     // JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk job's
     // StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
-    std::thread worker([this, task = std::move(task), done]() mutable {
+    // The worker keeps the audit source of the thread that launched it: an MCP client's write stays that client's.
+    std::thread worker([this, task = std::move(task), done, source = FieldEditAuditSource::Current()]() mutable {
+        const FieldEditAuditSource::ScopedOverride attribution(source);
         if (!shuttingDown_.load()) {
             // An exception escaping a worker thread function calls std::terminate
             // (the UI-thread SEH guard does NOT cover worker threads) — a single

@@ -12,6 +12,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "BackendAuditTrail.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "ConfigManager.h"
@@ -22,6 +23,7 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "JiraClient.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Ui/GuardedFutureGet.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
@@ -31,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <memory>
@@ -225,7 +228,8 @@ TEST_CASE("Jira site switch: offline, the pane shows the saved rows of the site 
             app.TickAllContexts();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             rows = app.GetActiveTicketsSnapshot();
-        } while (rows->empty() && std::chrono::steady_clock::now() < end);
+            // The sync of the site before ends first, and shows that site's row until then.
+        } while ((rows->empty() || (*rows)[0].id != expected) && std::chrono::steady_clock::now() < end);
         REQUIRE(rows->size() == 1u);
         CHECK((*rows)[0].id == expected);
     }
@@ -479,11 +483,27 @@ TEST_CASE("Issue create: a failed create belongs to the Linear account it was su
     CHECK(app->LatchPendingActionTarget().QueuedAccount == mark);
 
     if (queuedByTheCreate) {
-        REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        const IssueCreateResult result = app->CreateOrQueueIssueAsync(DraftForCreate()).get();
+        REQUIRE(result.QueuedOfflineId > 0);
+        CHECK(result.HeldForAccount); // the toast says that it waits for the settings, not for the network
+        CHECK_FALSE(result.HeldForSite);
+        // Queued on the create's own worker, and still the MCP client's.
+        REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+        std::ifstream audit(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
+        int rows = 0;
+        for (std::string line; std::getline(audit, line);) {
+            if (line.find("\"offline_queue_create\"") != std::string::npos) {
+                ++rows;
+                CAPTURE(line);
+                CHECK(line.find("\"source\":\"mcp\"") != std::string::npos);
+            }
+        }
+        CHECK(rows == 1);
         const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();
         REQUIRE(queued.size() == 1u);
         CHECK(queued[0].Payload.find(mark) != std::string::npos);
-    } else { // the caller queues it afterwards, as Quick Create does
+    } else { // the caller may queue it afterwards
         const IssueCreateResult result = app->CreateIssueAsync(DraftForCreate()).get();
         CHECK(result.QueuedAccount == mark);
         CHECK(IsOfflineQueueableFailure(result));

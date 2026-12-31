@@ -776,9 +776,9 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted
     if (!answerTrusted) {
         return;
     }
-    // KeepIds is read without QueueMutex on purpose: the streaming worker has already exited by the
+    // KeepIds is used without QueueMutex on purpose: the streaming worker has already exited by the
     // time TickStreamingApply finalizes a session (same lock-free read as the LOG_INFO above).
-    const std::unordered_set<std::string>& keep = activeStreamingSync_.KeepIds;
+    std::unordered_set<std::string>& keep = activeStreamingSync_.KeepIds;
 
     // The shared backend-keyed cache spans every pane (ADR-0018 decision 4), so a batch apply can
     // have admitted rows belonging to a sibling pane's query. Converge this pane's in-memory roster
@@ -791,6 +791,10 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted
         std::vector<CachedTicket>& rows = deps_.ActiveTickets();
         for (CachedTicket& row : rows) {
             if (keep.find(row.id) == keep.end()) {
+                if (deps_.LocallyAddedDuringSync(row.id)) {
+                    keep.insert(row.id); // the listing can be from before the issue existed: the next sync decides
+                    continue;
+                }
                 // Moved, not copied (the lock is held, and a mass drop can be many rows): the last-known values an
                 // explanation compares against. The moved-from row has an empty id, which the keep set never names.
                 convergedOutRows_.push_back(std::move(row));
@@ -1259,6 +1263,7 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     convergedOutRows_.clear();
     mergeIndex_.Release(); // a new session builds its map once, from the roster as it is then
     sessionEditMark_ = deps_.MarkLocalEdits();
+    deps_.ResetLocallyAddedIds();
     if (mode == smatchet::sync::SyncMode::Full) {
         refusedKeys_.Clear(); // an explicit full sync asks again about every key (the worker is joined above)
     }
