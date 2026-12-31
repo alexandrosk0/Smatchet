@@ -13,10 +13,9 @@
 // `UpdateGithubRepo` (its default is in ConfigManager.h; set to empty, the build's
 // `SMATCHET_GITHUB_RELEASE_REPO` is used); the prerelease choice is a setting; the installer's file
 // name and address come from the listing (the address is checked by the listing step and again by
-// the service before the download, and the download step checks the address it ends on); and the
-// environment variable `SMATCHET_UPDATE_ALLOW_UNSIGNED`, read by the verify step, forgives a failed
-// signature or publisher check (see VerifyAndLaunchInstallerImpl). The listing request follows
-// redirects.
+// the service before the download, and the download step checks the address it ends on). The listing
+// request follows redirects. No environment variable and no setting relaxes the check of the
+// downloaded installer.
 
 #include "AttachmentAppUpdateService.h"
 
@@ -61,6 +60,20 @@ typedef std::function<bool(const std::wstring& localPath)> InstallerLauncher;
 // `launch` is not called.
 VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog,
                                     const std::function<bool()>& cancelled, const InstallerLauncher& launch);
+
+// Decides whether the held installer may run: empty to accept, otherwise the refusal shown to the
+// user. `heldFile` is the Win32 handle the file is held open with.
+typedef std::function<std::string(const std::wstring& localPath, void* heldFile)> InstallerJudge;
+
+#if defined(SMATCHET_UPDATER_TEST_SEAM)
+// The hold, cancel, launch and removal steps of VerifyAndLaunchInstaller with the verdict supplied
+// by `judge`, so a test can reach the launch step with a file it cannot sign. The application judges
+// by signature and publisher, always. Only the test program defines SMATCHET_UPDATER_TEST_SEAM; the
+// application does not contain this function.
+VoidResult LaunchInstallerJudgedBy(const std::wstring& localPath, const std::string& filenameForLog,
+                                   const std::function<bool()>& cancelled, const InstallerLauncher& launch,
+                                   const InstallerJudge& judge);
+#endif
 #endif
 
 } // namespace internal

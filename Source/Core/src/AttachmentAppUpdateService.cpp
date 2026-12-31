@@ -28,7 +28,6 @@
 #include "CacheBackendKeyPure.h"
 #include "CappedBodyAccumulator.h"
 #include "ConfigManager.h"
-#include "EnvUtil.h"
 #include "FileIo.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
@@ -187,8 +186,6 @@ std::string FileNameFromUrl(const std::string& url) {
 }
 
 #if defined(_WIN32)
-bool IsUpdateUnsignedOverrideSet(); // defined below, with the other environment switches
-
 // Closes a Win32 file handle on scope exit.
 class ScopedFileHandle {
   public:
@@ -371,13 +368,39 @@ VoidResult DownloadInstallerFileImpl(const std::string& downloadUrl, const std::
     return VoidOk();
 }
 
+// The production judge of a downloaded installer: empty when it may run, otherwise why not.
+// GitHub HTTPS authenticates the transport, not the file: a replaced release asset would otherwise
+// run with the user's rights. The signature must chain to a trusted root, must not be revoked, and
+// must be the publisher's (the signer of this running application). Nothing in the environment or
+// the settings relaxes any of it.
+std::string JudgeInstallerBySignature(const std::wstring& localPath, void* heldFile) {
+    const AuthenticodeResult verified = VerifyDownloadedInstaller(localPath, static_cast<HANDLE>(heldFile));
+    std::string refusal;
+    if (smatchet::app_update::ShouldLaunchDownloadedInstaller(verified.Status, refusal)) {
+        bool runningSigned = false;
+        const std::string runningSubject = RunningAppSignerSubject(runningSigned);
+        std::string publisherError;
+        if (!smatchet::app_update::InstallerPublisherAccepted(verified.SignerSubject, runningSigned, runningSubject,
+                                                              publisherError)) {
+            refusal = publisherError;
+        }
+    }
+    if (!refusal.empty()) {
+        LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx",
+                  static_cast<unsigned long>(verified.Status));
+    }
+    return refusal;
+}
+
 // Verifies the downloaded installer and starts it. The file is held open, shared for reading only,
 // from before the verification until after the launch, so the bytes that were verified are the bytes
 // that run: nothing can rewrite or replace the file in between. A file that fails is removed.
-// `launch` starts the file and is reached only when every check passed.
+// `judge` decides whether the held file may run; `launch` starts it and is reached only when the
+// judge accepted it.
 VoidResult VerifyAndLaunchInstallerImpl(const std::wstring& localPath, const std::string& filenameForLog,
                                         const std::function<bool()>& cancelled,
-                                        const smatchet::app_update::internal::InstallerLauncher& launch) {
+                                        const smatchet::app_update::internal::InstallerLauncher& launch,
+                                        const smatchet::app_update::internal::InstallerJudge& judge) {
     std::string refusal;
     bool launched = false;
     {
@@ -386,28 +409,8 @@ VoidResult VerifyAndLaunchInstallerImpl(const std::wstring& localPath, const std
         if (!held.Valid()) {
             refusal = "Update was not applied: the downloaded installer could not be opened for verification.";
         } else {
-            // GitHub HTTPS authenticates the transport, not the file: a replaced release asset would
-            // otherwise run with the user's rights. The signature must chain to a trusted root, must
-            // not be revoked, and must be the publisher's (the signer of this running application).
-            // The env override (release-pipeline validation with self-signed certificates) forgives
-            // everything except a signature that does not match the file's bytes.
-            const AuthenticodeResult verified = VerifyDownloadedInstaller(localPath, held.Get());
-            const bool allowUnsignedOverride = IsUpdateUnsignedOverrideSet();
-            if (smatchet::app_update::ShouldLaunchDownloadedInstaller(verified.Status, allowUnsignedOverride,
-                                                                      refusal)) {
-                bool runningSigned = false;
-                const std::string runningSubject = RunningAppSignerSubject(runningSigned);
-                std::string publisherError;
-                const bool publisherOk = smatchet::app_update::InstallerPublisherAccepted(
-                    verified.SignerSubject, runningSigned, runningSubject, publisherError);
-                if (!publisherOk && !allowUnsignedOverride) {
-                    refusal = publisherError;
-                } else if (verified.Status != smatchet::app_update::kInstallerTrustOk || !publisherOk) {
-                    LOG_WARN("VerifyAndLaunchInstaller: SMATCHET_UPDATE_ALLOW_UNSIGNED override active — launching "
-                             "an installer that failed verification (status=0x%08lx publisherOk=%d).",
-                             static_cast<unsigned long>(verified.Status), publisherOk ? 1 : 0);
-                }
-            }
+            refusal = judge ? judge(localPath, held.Get())
+                            : std::string("Update was not applied: the downloaded installer could not be verified.");
             // The checks take a moment: the dialog may have been closed, or the app told to quit, meanwhile.
             const bool stopped = refusal.empty() && cancelled();
             if (stopped) {
@@ -415,8 +418,8 @@ VoidResult VerifyAndLaunchInstallerImpl(const std::wstring& localPath, const std
             } else if (refusal.empty()) {
                 launched = launch && launch(localPath);
             } else {
-                LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx asset=%s",
-                          static_cast<unsigned long>(verified.Status), TruncateForLog(filenameForLog, 200).c_str());
+                LOG_ERROR("VerifyAndLaunchInstaller: refusing installer asset=%s",
+                          TruncateForLog(filenameForLog, 200).c_str());
             }
         }
     } // the handle is released here, after the launch (or before the failed file is removed)
@@ -434,12 +437,6 @@ VoidResult VerifyAndLaunchInstallerImpl(const std::wstring& localPath, const std
 bool LaunchInstallerThroughShell(const std::wstring& localPath) {
     const HINSTANCE openResult = ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<intptr_t>(openResult) > 32;
-}
-
-bool IsUpdateUnsignedOverrideSet() {
-    const std::string value =
-        ToLowerAsciiCopy(TrimCopyAsciiWhitespace(smatchet::env::ReadVar("SMATCHET_UPDATE_ALLOW_UNSIGNED")));
-    return value == "1" || value == "true" || value == "yes";
 }
 
 // Mark-of-the-Web: the `Zone.Identifier` alternate data stream a browser writes beside a download.
@@ -926,8 +923,16 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
 
 VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog,
                                     const std::function<bool()>& cancelled, const InstallerLauncher& launch) {
-    return VerifyAndLaunchInstallerImpl(localPath, filenameForLog, cancelled, launch);
+    return VerifyAndLaunchInstallerImpl(localPath, filenameForLog, cancelled, launch, JudgeInstallerBySignature);
 }
+
+#if defined(SMATCHET_UPDATER_TEST_SEAM)
+VoidResult LaunchInstallerJudgedBy(const std::wstring& localPath, const std::string& filenameForLog,
+                                   const std::function<bool()>& cancelled, const InstallerLauncher& launch,
+                                   const InstallerJudge& judge) {
+    return VerifyAndLaunchInstallerImpl(localPath, filenameForLog, cancelled, launch, judge);
+}
+#endif
 #endif
 
 } // namespace internal
@@ -991,8 +996,8 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     if (!downloaded.has_value()) {
         return downloaded;
     }
-    const VoidResult launched =
-        VerifyAndLaunchInstallerImpl(localPath, filename, cancelled, LaunchInstallerThroughShell);
+    const VoidResult launched = smatchet::app_update::internal::VerifyAndLaunchInstaller(localPath, filename, cancelled,
+                                                                                         LaunchInstallerThroughShell);
     if (!launched.has_value()) {
         return launched;
     }
