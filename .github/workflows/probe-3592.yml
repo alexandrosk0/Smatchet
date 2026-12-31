@@ -1,0 +1,44 @@
+# TEMPORARY measurement for #3592; removed before the pull request.
+name: Probe 3592
+on:
+  push:
+    branches: [claude/fix-3400-sanitizer-rig-no-verdict]
+    paths: [.github/workflows/probe-3592.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - name: Configure
+        run: cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF
+      - name: Build
+        run: cmake --build --preset ninja-msvc-asan --target SmatchetTests
+      - name: Measure
+        shell: bash
+        working-directory: build/ninja-msvc-asan
+        timeout-minutes: 30
+        run: |
+          nproc
+          exe=./tests/SmatchetTests.exe
+          two='--test-case=*after many backslashes*,*quadratic time*'
+          echo "== scaling, alone"
+          "$exe" '--test-case=PROBE*' | grep -a PROBE || true
+          for n in 1 2 4; do
+            echo "== the two cases, $n at a time"
+            for i in $(seq "$n"); do "$exe" "$two" --duration=true > "two-$n-$i.log" 2>&1 & done
+            wait
+            grep -a -h -E ' s: |ERROR|values:' two-$n-*.log
+          done
+          echo "== the two cases beside three busy ranges"
+          for i in 1 2 3; do "$exe" '--test-case=RedactLogLine*' > "busy-$i.log" 2>&1 & done
+          sleep 20
+          "$exe" "$two" --duration=true | grep -a -E ' s: |ERROR|values:' || true
+          "$exe" '--test-case=PROBE*' | grep -a PROBE || true
+          wait

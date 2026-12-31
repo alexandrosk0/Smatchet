@@ -1539,3 +1539,58 @@ TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and conv
         CHECK(saved.find("<a href=\"https://ok/\">" + text + "</a>") != std::string::npos);
     }
 }
+
+// TEMPORARY probe for #3592; removed before the pull request.
+#include <cstdio>
+namespace {
+template <class F> double Seconds(F f) {
+    const auto start = std::chrono::steady_clock::now();
+    f();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+nlohmann::json ProbeText(const std::string& t, bool code) {
+    nlohmann::json n;
+    n["type"] = "text";
+    n["text"] = t;
+    if (code) {
+        nlohmann::json mark;
+        mark["type"] = "code";
+        n["marks"] = nlohmann::json::array({mark});
+    }
+    return n;
+}
+} // namespace
+
+TEST_CASE("PROBE scaling of the two bounded conversions") {
+    for (int n = 15000; n <= 120000; n *= 2) {
+        nlohmann::json para;
+        para["type"] = "paragraph";
+        para["content"] = nlohmann::json::array();
+        for (int i = 0; i < n; ++i) {
+            para["content"].push_back(ProbeText("a", true));
+            para["content"].push_back(ProbeText(" x ", false));
+        }
+        para["content"].push_back(ProbeText("[@x](mention:abc)", true));
+        nlohmann::json doc;
+        doc["type"] = "doc";
+        doc["version"] = 1;
+        doc["content"] = nlohmann::json::array({para});
+        std::size_t size = 0;
+        const double s = Seconds([&] { size = MarkdownConvert::AdfToMarkdown(doc, nullptr).size(); });
+        std::printf("PROBE adf n=%d seconds=%.3f out=%zu\n", n, s, size);
+        std::fflush(stdout);
+    }
+    for (std::size_t n = 25000; n <= 200000; n *= 2) {
+        std::string html = "<table><tr><td>" + std::string(n, '\\');
+        for (std::size_t i = 0; i < n; ++i)
+            html += "</p>";
+        html += "</td></tr></table>";
+        std::size_t size = 0;
+        const double s = Seconds([&] {
+            bool fellBack = false;
+            size = MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack).size();
+        });
+        std::printf("PROBE html n=%zu seconds=%.3f out=%zu\n", n, s, size);
+        std::fflush(stdout);
+    }
+}
