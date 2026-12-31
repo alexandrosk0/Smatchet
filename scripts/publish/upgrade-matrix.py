@@ -18,6 +18,10 @@ again, must list them or report them in the older cache file, and send nothing t
 
 The queued changes are two creates and one edit of a field of an existing issue.
 
+The last row per release runs on Linear (lib/differential_linear.py). A create that 0.6.9 or 0.7.0 queued names no
+account, so the candidate must keep it, say that it is held, and send nothing (#3421). One queued by a later release
+names its account and must be sent once.
+
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
@@ -34,7 +38,8 @@ Everything fails closed. A release that cannot be listed, downloaded or installe
 that cannot create the data, a session that does not exit 0 and a row that did not run are
 failures. No flag skips a row or a check of a candidate that is about to be published
 (--candidate-is-published, for the workflow that tries this script against a published installer, is
-refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). --only-rows, for the tests of this script, does skip
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX and
+RELEASES_WITHOUT_LINEAR_ACCOUNT). --only-rows, for the tests of this script, does skip
 rows, and a run that left one out never exits with 0. A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
 comparisons made item by item read it; any other check is changed itself, in the same way). One difference
@@ -82,6 +87,7 @@ def _load(name, relative):
 # Starting and driving a released build is R4's code (release fixtures); it is reused, not copied.
 capture = _load("capture_release_fixtures", "capture-release-fixtures.py")
 recording_jira = _load("recording_jira", os.path.join("lib", "recording_jira.py"))
+differential_linear = _load("differential_linear", os.path.join("lib", "differential_linear.py"))
 
 APP_ID_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A63A3FA-86B2-4574-B0F6-7C8781B10C0F}_is1"
 SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
@@ -168,6 +174,10 @@ KNOWN_EXIT_DEFECTS = {
 # workflow that tries this script (--candidate-is-published): what they do after a rollback is known, and is not
 # what that run is about. A build that is about to be published is never excused.
 RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
+
+# Published releases that queue a change for Linear without naming the workspace and the user it was written with
+# (#3421, ADR-0028). A newer build cannot know whose it is and holds it. One of them as the candidate holds nothing.
+RELEASES_WITHOUT_LINEAR_ACCOUNT = ("v0.6.9", "v0.7.0")
 
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
@@ -853,8 +863,16 @@ def wait_replayed(current, backend, mark, count, edit=None):
                                        len(backend.refused_since(mark))))
 
 
-def queue_create(current, summary):
-    data = current.call("ticket.create", {"projectKey": PROJECT_KEY, "summary": summary, "offline": True}, confirm=True)
+def wait_linear_creates(current, backend, mark):
+    """Waits until Linear accepted both queued creates and the build lists none any more."""
+    current.poll("offline.list_pending", {"limit": 200},
+                 lambda data: len(backend.creates_since(mark)) >= len(PENDING_SUMMARIES)
+                 and isinstance(data, dict) and not capture.items_of(data.get("creates")),
+                 max(4, int(240 * SETTLE)), "Linear accepts the queued creates and the queue is then empty")
+
+
+def queue_create(current, summary, project=PROJECT_KEY):
+    data = current.call("ticket.create", {"projectKey": project, "summary": summary, "offline": True}, confirm=True)
     current.row.require("%s: the build queues %r" % (current.label, summary),
                         isinstance(data, dict) and data.get("queued") is True, "it answered %s" % _short(data))
 
@@ -1828,6 +1846,131 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+def _linear_requests(backend, mark, root):
+    """The requests since `mark` whose GraphQL document asks for the field or operation `root`, whatever the
+    stand-in answered: the real tracker might accept a write it refused."""
+    found = []
+    for request in backend.requests_since(mark):
+        document = str((request["body"] if isinstance(request["body"], dict) else {}).get("query"))
+        if re.search(r"\b%s\b" % root, document):
+            found.append(request)
+    return found
+
+
+def _wait_linear_account(current, backend):
+    """Waits until a build that has no account in its settings yet has asked whose API key it uses. Before the answer
+    it can neither name an account in what it queues nor compare one, so what it holds then proves nothing."""
+    deadline = time.time() + max(4.0, 60 * SETTLE)
+    while time.time() < deadline and not _linear_requests(backend, current.mark, "viewer"):
+        time.sleep(0.2)
+    current.row.require("%s: the build asks Linear whose API key it uses" % current.label,
+                        bool(_linear_requests(backend, current.mark, "viewer")), "no request asked for the viewer")
+
+
+def linear_row(row, machine, options, old_tag, old_installer):
+    """The old build queues two creates for Linear offline and the candidate is installed over it. A release that
+    names no account in a queued change leaves rows the candidate must keep, hold and report as held, with nothing
+    sent. The creates of a later release must be sent, once and in order. No field edit: 0.6.9 and 0.7.0 look the
+    issue up first, fail with the tracker out of reach, and queue none for Linear."""
+    old_version = old_tag.lstrip("v")
+    names_account = old_tag not in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    team = differential_linear.TEAM
+    backend = row.tracker = differential_linear.DifferentialLinear(
+        os.path.join(row.work, "tracker-requests.jsonl"), recording_jira.free_port(), FIXTURE_TOKEN)
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        # config.set takes no Linear key, so the build starts with a settings file that holds them.
+        os.makedirs(machine.user_data, exist_ok=True)
+        capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), {
+            "read_only_mode": False, "tracker_type": "Linear", "linear_base_url": backend.address,
+            "linear_team_key": team["key"], "linear_team_id": team["id"], "log_min_level": "debug"})
+        with session(row, machine, old_tag + " Linear", options.renderer) as current:
+            _require_version(row, current, old_tag, old_version)
+            wait_synced(current, backend)
+            if names_account:
+                _wait_linear_account(current, backend)
+                time.sleep(4 * SETTLE)  # answered is not yet stored
+            backend.down()
+            for summary in PENDING_SUMMARIES:
+                queue_create(current, summary, team["key"])
+            before = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s lists the creates it queued for Linear" % old_tag,
+                    sorted(_summary_of(payload) for payload in before["pending_creates"].values())
+                    == sorted(PENDING_SUMMARIES), "it lists %s" % _short(before["pending_creates"]))
+        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+        row.require("%s saved the Linear API key with its settings" % old_tag,
+                    any(settings.get(key) for key in ("linear_api_key_enc", "linear_api_key")),
+                    "%s has no API key; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
+        row.token_saved_at = backend.mark()
+        queued = pending_identity(queue_database(snapshot_disk(row, machine, old_tag)))
+
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate, Linear" % old_tag
+        known = known_exit_defect(options, options.candidate_tag, True)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known)
+        row.equal("%s: every ticket is listed with the same summary and status" % label, before["tickets"], after["tickets"])
+
+        def check_listed(when, listed):
+            row.equal("%s: %s every queued create is listed unchanged" % (label, when), before["pending_creates"], listed)
+            row.check("%s: %s no queued create was added to the list" % (label, when),
+                      len(listed) == len(before["pending_creates"]), "it lists %s" % _short(listed))
+
+        def check_kept(when):
+            """No command and no listing shows a row the build set aside, so the cache database is read as well."""
+            database = queue_database(snapshot_disk(row, machine, "the candidate"))
+            row.equal("%s: %s every queued create is in the cache database, unchanged" % (label, when), queued,
+                      only_known_columns(pending_identity(database), queued))
+            row.check("%s: %s no queued row was added to the cache database" % (label, when),
+                      len(pending_identity(database)) == len(queued), "%d before, %d now"
+                      % (len(queued), len(pending_identity(database))))
+            row.check("%s: %s no queued row was given up as dead" % (label, when), dead_count(database) == 0,
+                      "%d dead row(s)" % dead_count(database))
+
+        check_listed("in the offline session", after["pending_creates"])
+        check_kept("after the offline session")
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            if names_account:  # the old build may have saved the account, so the candidate need not ask for it
+                wait_linear_creates(current, backend, mark)
+            else:
+                _wait_linear_account(current, backend)
+                time.sleep(12 * SETTLE)  # a replay, if this build does a wrong one, comes with its first ticks
+                asked = current.call("offline.replay_now", confirm=True) or {}
+                row.check("%s: asked to send the queue, the candidate says the changes are held" % label,
+                          asked.get("triggered") is False and asked.get("reason") == "held-rows" and bool(asked.get("message")),
+                          "it answered %s" % _short(asked))
+                time.sleep(4 * SETTLE)
+                check_listed("with the tracker in reach", read_state(current)["pending_creates"])
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        sent = _linear_requests(backend, mark, "mutation")
+        if names_account:
+            # What Linear accepted, and no more attempts than that: it answers a refusal with status 200 too.
+            titles = [request["body"]["variables"]["input"].get("title") for request in backend.creates_since(mark)]
+            row.check("%s: each queued create is accepted by Linear once, in order, and nothing else is sent" % label,
+                      titles == list(PENDING_SUMMARIES) and len(sent) == len(titles),
+                      "Linear accepted %s of %d write(s)" % (_short(titles), len(sent)))
+            dead = dead_count(queue_database(snapshot_disk(row, machine, "the candidate")))
+            row.check("%s: after the online session no queued row was given up as dead" % label, dead == 0,
+                      "%d dead row(s)" % dead)
+        else:
+            row.check("%s: nothing is sent to Linear" % label, not sent, "%d request(s): %s"
+                      % (len(sent), _short([request["body"] for request in sent])))
+            check_kept("after the online session")
+        row.finished = True
+    finally:
+        backend.close()
+        check_token_kept(row, backend)
+        _keep_evidence(row, machine)
+
+
 def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
     """The user's edit to the candidate's hooks script, after the old installer and two sessions of the old
     build. Returns the hash the candidate's own installer must then leave alone, or None when the file is
@@ -1974,6 +2117,11 @@ def run(options):
         plan.append(("delivered-" + tag, "back to %s after the upgrade delivered its queue" % tag,
                      rollback_delivered_row, tag))
         plan.append(("queued-" + tag, "back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
+    without_account = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    if without_account:
+        print("upgrade-matrix: note: no Linear rows: %s was published before #3421 was fixed" % options.candidate_tag)
+    for tag in () if without_account else tags:
+        plan.append(("linear-" + tag, "Linear: upgrade from %s with a queue" % tag, linear_row, tag))
     whole = len(plan)
     if options.only_rows is not None:
         plan = selected_rows(plan, options.only_rows)

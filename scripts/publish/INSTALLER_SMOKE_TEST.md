@@ -299,7 +299,7 @@ to more than 3 MiB is not printed, and the log says so. After a release is publi
 - `scripts/publish/verify-shipped-binaries.sh` (the two above, plus the command-line probes,
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
-- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade, back to each release and forward again)
+- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade, back to each release and forward again, and an upgrade with a queue for Linear)
 - `scripts/publish/differential-run.py` (the previous release and the candidate driven by one script and compared)
 
 ## Prerequisites

@@ -55,6 +55,9 @@ FAULTS = (
     "old-forgets-setting", "old-drops-newer-setting",
     "token-lost", "token-lost-at-replay-quit", "token-not-saved", "token-of-other-site", "old-loses-token",
     "old-pane-goes-back", "pane-never-follows",
+    "linear-create-sent", "linear-create-sent-when-asked", "linear-not-said", "linear-create-lost-at-quit",
+    "linear-create-lost-at-offline-quit", "linear-create-doubled-at-quit", "linear-create-unlisted-online", "linear-account-not-asked",
+    "linear-known-create-held", "linear-known-create-refused", "linear-known-create-dead", "linear-known-create-sent-twice",
     "token-garbled", "token-site-lost-at-replay-quit", "token-lost-at-last-quit",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
@@ -228,7 +231,9 @@ class App:
         self.config = read_json(self.config_path, {})
         # The environment wins over the saved token, and is saved in its place, as in a real build.
         given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
-        self.tracker_token = given or unsealed(self.config.get("token_enc", ""))
+        self.kind = self.config.get("tracker_type", "Jira")
+        self.secret = "linear_api_key_enc" if self.kind == "Linear" else "token_enc"
+        self.tracker_token = given or unsealed(self.config.get(self.secret, ""))
         self.token_site = None if given else self.config.get("token_site")  # None: the site in use
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
@@ -245,6 +250,8 @@ class App:
         self.key = "Jira"
         if self.current and self.config.get("domain"):
             self.key = "Jira@" + urllib.parse.urlsplit(self.config["domain"]).hostname
+        if self.kind == "Linear":
+            self.key = "Linear@127.0.0.1/" + self.config["linear_team_id"] if self.current else "Linear"
         self.db_path = os.path.join(USER_DATA if self.current else os.getcwd(), DB)
         self.open_cache()
         self.log("Logger file sink: %s" % self.log_path)
@@ -310,12 +317,12 @@ class App:
         if self.current and "queued_account" not in columns:  # as #3409: no older build has the column
             self.db.execute("ALTER TABLE pending_field_edits ADD COLUMN queued_account TEXT NOT NULL DEFAULT ''")
         if self.current and self.key != "Jira":
-            self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
-            self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
+            self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
+            self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
             only_first = " AND id = (SELECT MIN(id) FROM pending_creates)" if FAULT == "split-keys" else ""
-            self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = 'Jira'" + only_first,
-                            (self.key,))
-            self.db.execute("UPDATE pending_field_edits SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
+            self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = ?" + only_first,
+                            (self.key, self.kind))
+            self.db.execute("UPDATE pending_field_edits SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
         if imported:
             if FAULT == "lose-edit":
                 self.db.execute("DELETE FROM pending_field_edits")
@@ -428,12 +435,12 @@ class App:
 
     def with_token(self, config):
         """`config` as it is written: with the token, encrypted anew."""
-        written = dict(config, token_enc=sealed(self.tracker_token))
-        if self.current:  # no build up to 0.7.0 notes the site
+        written = dict(config, **{self.secret: sealed(self.tracker_token)})
+        if self.current and self.kind == "Jira":  # no build up to 0.7.0 notes the site
             written["token_site"] = ("http://other.invalid" if FAULT == "token-of-other-site"
                                      else self.token_site or config.get("domain", ""))
         if FAULT == "token-not-saved":
-            del written["token_enc"]
+            del written[self.secret]
         return written
 
     def save(self):
@@ -463,15 +470,61 @@ class App:
             answer = response.read()  # an accepted edit is answered with nothing (204)
             return json.loads(answer.decode("utf-8")) if answer else None
 
+    def linear(self, document, **variables):
+        """One GraphQL request to the Linear stand-in, with the documents a real build sends cut to what it reads."""
+        if not self.tracker_token:
+            raise OSError("no API key")
+        request = urllib.request.Request(
+            self.config["linear_base_url"], method="POST",
+            data=json.dumps({"query": document, "variables": variables}).encode("utf-8"),
+            headers={"Authorization": self.tracker_token, "Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))["data"]
+
+    def find_linear_issues(self):
+        if self.current and not self.fields_read and FAULT != "linear-account-not-asked":  # once in each session: whose key
+            self.linear("query { viewer { id } organization { id } }")
+            self.fields_read = True
+        nodes = self.linear("query($filter: IssueFilter) { issues(filter: $filter) { nodes { id } } }", filter={})["issues"]["nodes"]
+        return {"issues": [{"key": node["identifier"], "fields": {"summary": node["title"], "status": node["state"]}}
+                           for node in nodes]}
+
+    def send_linear_creates(self, asked=False):
+        """A create that names its account goes out. One that names none (an older build queued it) is held."""
+        if not self.current:
+            return
+        rows = self.db.execute("SELECT id, payload FROM pending_creates ORDER BY id").fetchall()
+        for row_id, payload in rows:
+            draft = json.loads(payload)
+            known = "queuedAccount" in draft
+            if FAULT == "linear-known-create-held" if known else not (
+                    FAULT == "linear-create-sent" or asked and FAULT == "linear-create-sent-when-asked"):
+                continue
+            try:
+                for _ in range(2 if FAULT == "linear-known-create-sent-twice" else 1):
+                    team = {} if FAULT == "linear-known-create-refused" else {"teamId": self.config["linear_team_id"]}
+                    self.linear("mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }",
+                                input=dict(team, title=draft["fields"]["summary"]))
+            except (OSError, ValueError):
+                continue
+            if FAULT in ("linear-known-create-refused", "linear-known-create-dead"):
+                self.db.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                                "SELECT id, payload, backend_key, 'failed' FROM pending_creates WHERE id = ?", (row_id,))
+            self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
+        self.db.commit()
+
     def sync(self):
         try:
-            found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
-            if not self.fields_read:  # once in each session, as a real build
+            if self.kind == "Linear":
+                found = self.find_linear_issues()
+            else:
+                found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
+            if self.kind == "Jira" and not self.fields_read:  # once in each session, as a real build
                 self.http("GET", "/rest/api/3/field")
                 self.fields_read = True
         except (OSError, ValueError):
             if self.started_offline is None:
-                self.started_offline = bool(self.config.get("domain"))
+                self.started_offline = bool(self.config.get("domain") or self.kind == "Linear")
             return False
         if self.started_offline is None:
             self.started_offline = False
@@ -488,6 +541,9 @@ class App:
         return True
 
     def replay(self):
+        if self.kind == "Linear":
+            self.send_linear_creates()
+            return
         rows = self.db.execute("SELECT id, payload FROM pending_creates WHERE backend_key = ? ORDER BY id",
                                (self.key,)).fetchall()
         if self.current and FAULT == "replay-reversed":
@@ -595,6 +651,10 @@ class App:
                                     "ORDER BY id", (self.key,)).fetchall()
             rows = self.db.execute("SELECT id, attempts, payload FROM pending_creates WHERE backend_key = ? "
                                    "ORDER BY id", (self.key,)).fetchall()
+        if FAULT == "linear-create-unlisted-online" and self.current and self.started_offline is False:
+            rows = []  # they stay in the cache database, and the user cannot see them
+        rows = [(r[0], r[1], json.dumps({key: value for key, value in json.loads(r[2]).items() if key != "queuedAccount"},
+                                        ensure_ascii=False)) for r in rows]  # no listing shows the account
         return {"creates": {"items": [{"id": r[0], "attempts": r[1], "payload": r[2]} for r in rows], "total": len(rows)},
                 "fieldEdits": {"items": [{"id": r[0], "attempts": r[1], "ticketId": r[2], "fieldId": r[3]} for r in edits],
                                "total": len(edits)}}
@@ -688,6 +748,8 @@ class App:
                 raise ValueError("Failed to queue offline create.")
             payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
                        "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
+            if self.current and self.kind == "Linear":
+                payload["queuedAccount"] = "a:fixture"
             cursor = self.db.execute(
                 "INSERT INTO pending_creates (payload, backend_key, created_at) VALUES (?, ?, '2026-01-01 00:00:00')",
                 (json.dumps(payload, ensure_ascii=False), self.key))
@@ -709,6 +771,11 @@ class App:
             return {"iterations": args["count"]}
         if name == "offline.list_pending":
             return self.pending()
+        if name == "offline.replay_now" and self.current:
+            self.send_linear_creates(asked=True)
+            if FAULT == "linear-not-said":
+                return {"triggered": False, "reason": "nothing-queued", "message": "Nothing is queued."}
+            return {"triggered": False, "reason": "held-rows", "message": "The queued changes belong to another account."}
         if name == "draft.save" and self.current:
             if self.drafts():
                 raise ValueError("handler-error")
@@ -724,6 +791,13 @@ class App:
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
         if name == "app.quit":
+            if self.kind == "Linear" and self.current:
+                if FAULT == ("linear-create-lost-at-offline-quit" if self.started_offline else "linear-create-lost-at-quit"):
+                    self.db.execute("DELETE FROM pending_creates")
+                if FAULT == "linear-create-doubled-at-quit" and not self.started_offline:
+                    self.db.execute("INSERT INTO pending_creates (payload, backend_key, created_at) "
+                                    "SELECT payload, backend_key, created_at FROM pending_creates")
+                self.db.commit()
             # The session after the replay: the queued creates are tickets by now and this session sent nothing.
             settled = self.current and not getattr(self, "delivered", None) and self.db.execute(
                 "SELECT COUNT(*) FROM ticket_field_values_v2 WHERE field_key = 'summary' AND field_value LIKE "

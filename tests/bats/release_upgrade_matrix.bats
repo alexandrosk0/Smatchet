@@ -80,7 +80,7 @@ _matrix() {
 }
 
 # _fails_with <rows> <fault> <text the matrix must print>. The rows are the ones that must catch the defect; the
-# others are left out to save time (a whole matrix starts the stand-in 48 times). A downgrade row needs the upgrade
+# others are left out to save time (a whole matrix starts the stand-in 54 times). A downgrade row needs the upgrade
 # row of its release. `every` runs the whole matrix, for a case that says something of all rows or of the end of the run.
 _fails_with() {
     local only=(--only-rows "$1")
@@ -91,7 +91,7 @@ _fails_with() {
     [[ "$output" == *"upgrade-matrix: FAILED"* ]]
 }
 
-@test "the matrix passes: two upgrades, one downgrade, two ways back and forward per release, uninstall clean" {
+@test "the matrix passes: two upgrades, one downgrade, two ways back and forward and a Linear row per release, uninstall clean" {
     _matrix
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
@@ -101,11 +101,13 @@ _fails_with() {
     [[ "$output" == *"PASS  back to v0.6.9 after the upgrade delivered its queue"* ]]
     [[ "$output" == *"PASS  back to v0.7.0, queue there, upgrade again"* ]]
     [[ "$output" == *"PASS  back to v0.6.9, queue there, upgrade again"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (7 rows)"* ]]
+    [[ "$output" == *"PASS  Linear: upgrade from v0.7.0 with a queue"* ]]
+    [[ "$output" == *"PASS  Linear: upgrade from v0.6.9 with a queue"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (9 rows)"* ]]
     "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
-assert report["ok"] and not report["partial"] and len(report["rows"]) == 7, report
+assert report["ok"] and not report["partial"] and len(report["rows"]) == 9, report
 for row in report["rows"]:
     least = 15 if row["name"].startswith("back to ") else 30
     assert row["finished"] and len(row["checks"]) >= least, (row["name"], len(row["checks"]))
@@ -145,7 +147,85 @@ PY
     _matrix --candidate-is-published --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"note: no rollback rows: v0.7.0 was published before the fix of #3454 and #3460"* ]]
+    [[ "$output" == *"note: no Linear rows: v0.7.0 was published before #3421 was fixed"* ]]
     [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+}
+
+# ---- a queue for Linear ------------------------------------------------------------------------------
+
+@test "a candidate that sends a Linear create which names no account fails" {
+    _fails_with linear-v0.7.0 linear-create-sent "v0.7.0 -> candidate, Linear: nothing is sent to Linear -- 2 request(s): "
+    [[ "$output" == *"FAIL  Linear: upgrade from v0.7.0 with a queue"* ]]
+}
+
+@test "a candidate that sends the held Linear creates when it is asked to send the queue fails" {
+    _fails_with linear-v0.6.9 linear-create-sent-when-asked "v0.6.9 -> candidate, Linear: nothing is sent to Linear -- 2 request(s): "
+}
+
+@test "a candidate that holds the Linear creates without a word fails" {
+    _fails_with linear-v0.7.0 linear-not-said "asked to send the queue, the candidate says the changes are held -- it answered "
+}
+
+@test "a candidate that loses the held Linear creates fails: at the import, and as it quits with the tracker in reach" {
+    _fails_with linear-v0.7.0 lose-queued "v0.7.0 -> candidate, Linear: in the offline session every queued create is listed unchanged -- "
+    rm -rf "$W/work"
+    _fails_with linear-v0.7.0 linear-create-lost-at-quit "Linear: after the online session every queued create is in the cache database, unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: after the offline session every queued create is in the cache database, unchanged"* ]]
+}
+
+@test "a candidate that loses the held Linear creates as it quits offline fails, though that session listed them" {
+    _fails_with linear-v0.7.0 linear-create-lost-at-offline-quit "Linear: after the offline session every queued create is in the cache database, unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: in the offline session every queued create is listed unchanged"* ]]
+}
+
+@test "a candidate that keeps the held Linear creates and does not list them with the tracker in reach fails" {
+    _fails_with linear-v0.7.0 linear-create-unlisted-online "Linear: with the tracker in reach every queued create is listed unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: after the online session every queued create is in the cache database, unchanged"* ]]
+}
+
+@test "a candidate that queues a held Linear create twice fails: at the import, and as it quits with the tracker in reach" {
+    _fails_with linear-v0.7.0 add-queued "Linear: in the offline session no queued create was added to the list -- it lists "
+    [[ "$output" == *"Linear: after the offline session no queued row was added to the cache database -- 2 before, 3 now"* ]]
+    rm -rf "$W/work"
+    _fails_with linear-v0.7.0 linear-create-doubled-at-quit "Linear: after the online session no queued row was added to the cache database -- 2 before, 4 now"
+}
+
+@test "a candidate that loses a cached Linear ticket fails" {
+    _fails_with linear-v0.7.0 lose-ticket "Linear: every ticket is listed with the same summary and status -- "
+}
+
+@test "a candidate that gives a held Linear create up as dead fails" {
+    _fails_with linear-v0.7.0 dead-on-import "Linear: after the offline session no queued row was given up as dead -- 1 dead row(s)"
+}
+
+@test "a candidate that never asks whose Linear API key it has fails: that it holds the creates proves nothing" {
+    _fails_with linear-v0.7.0 linear-account-not-asked "candidate online: the build asks Linear whose API key it uses -- no request asked for the viewer"
+}
+
+@test "an old build that does not save the Linear API key fails: the row could not show that it is kept" {
+    _fails_with linear-v0.7.0 token-not-saved "v0.7.0 saved the Linear API key with its settings -- smatchet_config.json has no API key"
+}
+
+@test "a candidate that loses the Linear API key fails" {
+    _fails_with linear-v0.7.0 token-lost "[Linear: upgrade from v0.7.0 with a queue] FAIL: candidate online: the build reads the tracker with the token that was saved"
+}
+
+@test "Linear creates of a release that names the account are sent, once" {
+    # 1.1.0 stands for a later release: the stub's current build, which names the account in what it queues.
+    printf 'v1.1.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\n' > "$W/published/releases.txt"
+    _installer "$W/published/Smatchet-v1.1.0-windows-setup.exe" 1.1.0
+    _matrix --only-rows linear-v1.1.0
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"ok: v1.1.0 -> candidate, Linear: each queued create is accepted by Linear once, in order, and nothing else is sent"* ]]
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-sent-twice "each queued create is accepted by Linear once, in order, and nothing else is sent -- Linear accepted "
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-held "Linear accepts the queued creates and the queue is then empty"
+    rm -rf "$W/work"
+    # Linear answers a refusal with status 200; a build then gives the row up, and its queue is empty.
+    _fails_with linear-v1.1.0 linear-known-create-refused "Linear accepts the queued creates and the queue is then empty"
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-dead "Linear: after the online session no queued row was given up as dead -- 2 dead row(s)"
 }
 
 # ---- going back to an older build and forward again ------------------------------------------------
@@ -757,10 +837,10 @@ PY
 }
 
 @test "a candidate installer changed after its last install fails, though every row passed" {
-    # The candidate is installed twelve times (two upgrades, twice in the downgrade row, four times per release in
-    # the rollback rows); it changes itself after the twelfth.
+    # The candidate is installed fourteen times (two upgrades, twice in the downgrade row, four times per release
+    # in the rollback rows, once per release on Linear); it changes itself after the fourteenth.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 12 ] || printf "# touched\\n" >> "$0"\n' \
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 14 ] || printf "# touched\\n" >> "$0"\n' \
         "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
     _matrix
     [ "$status" -eq 1 ] || { echo "$output"; false; }
@@ -812,7 +892,7 @@ PY
 @test "a run that leaves a row out never succeeds, and its report says it is partial" {
     _matrix --only-rows upgrade-v0.7.0,queued-v0.6.9
     [ "$status" -eq 3 ] || { echo "$output"; false; }
-    [[ "$output" == *"upgrade-matrix: PARTIAL (2 of 7 rows)."* ]]
+    [[ "$output" == *"upgrade-matrix: PARTIAL (2 of 9 rows)."* ]]
     [[ "$output" != *"upgrade-matrix: OK"* ]]
     "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
 import json, sys
@@ -842,7 +922,7 @@ PY
     _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (4 rows)"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (5 rows)"* ]]
     [[ "$output" != *"upgrade from v0.7.0"* ]]
     # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
     [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]
