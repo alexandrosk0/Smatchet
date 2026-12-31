@@ -16,6 +16,7 @@
 #   1. clang-format -i   (apply formatting in place)
 #   1b. comment-noise auto-strip   (the second and LAST diff-mutating step)
 #   2. test-lint-rules.sh --diff <base>   (comment-noise + function-size + strict-zone)
+#   2b. check-appcontroller-growth.py   (no new state or public method on AppController)
 #   3. md_lint / test-list consistency / test-docs.sh (doc-validation CI mirror)
 #
 # Steps 0-1b MUTATE the diff; every stage after them is read-only w.r.t. the C++
@@ -56,7 +57,8 @@ pre-ship.sh — format changed C++ then run the CI delta lint gate locally.
 Runs, over first-party C++ changed vs <base-ref>:
   1. clang-format -i + comment-noise auto-strip   (the diff-MUTATING steps; `--format-only`
      stops here so a code review can run CONCURRENTLY with steps 2-3 against a stable diff)
-  2. agent-layer/agents/scripts/project/test-lint-rules.sh --diff <base-ref>
+  2. agent-layer/agents/scripts/project/test-lint-rules.sh --diff <base-ref>, then
+     scripts/dev/check-appcontroller-growth.py --base <base-ref>
   3. markdown lint + test-list consistency + doc-validation suite
   4. code-review gate — a SUBSTANTIVE C++ diff (strict-zone touch or
      >= REVIEW_LINE_THRESHOLD changed lines, default 60) must have a current review
@@ -554,6 +556,15 @@ if [ "$gate_only" != "1" ]; then
 echo "pre-ship: running delta lint gate vs $base_ref"
 if ! bash "$preship_layer_root/agents/scripts/project/test-lint-rules.sh" --diff "$base_ref"; then
     echo "pre-ship: FAIL — fix the delta lint findings above before pushing." >&2
+    exit 1
+fi
+
+echo "pre-ship: checking that AppController did not grow vs $base_ref"
+if [ -z "$PRESHIP_PY" ]; then
+    echo "pre-ship: FAIL — no working python; the AppController growth check could not run." >&2
+    exit 1
+elif ! "$PRESHIP_PY" scripts/dev/check-appcontroller-growth.py --base "$base_ref"; then
+    echo "pre-ship: FAIL — AppController grew, or the check could not run (see above)." >&2
     exit 1
 fi
 

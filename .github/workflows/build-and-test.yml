@@ -253,6 +253,10 @@ jobs:
           # run at the pre-push gate (test-all.sh, where bats is installed), NOT here.
           # CI enforces the gate itself (--diff above); the bats are the gate's unit tests.
 
+      - name: AppController gains no state and no public method
+        # The step above has fetched origin/develop with its history.
+        run: python3 scripts/dev/check-appcontroller-growth.py --base origin/develop
+
   windows-msvc:
     name: Windows + MSVC
     needs: changes
