@@ -61,6 +61,7 @@ std::vector<TrackerIssueComment> MapGitHubIssueComments(const nlohmann::json& co
         comment.Id = CommentIdString(node);
         comment.Author = CommentNestedString(node, "user", "login");
         comment.Body = CommentString(node, "body");
+        comment.BodyHasHtml = true;
         ParseIso8601CreatedUpdated(CommentString(node, "created_at"), CommentString(node, "updated_at"),
                                    comment.CreatedAtSec, comment.UpdatedAtSec);
         return comment;
