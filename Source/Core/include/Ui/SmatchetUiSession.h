@@ -991,6 +991,8 @@ struct UiDrawSession {
     std::string storageSnapshotUserDataDir;
     /// `ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir)` as of the snapshot.
     std::string storageSnapshotMarkerPath;
+    /// The storage mode was changed in this session: Preferences offers a restart until one is started.
+    bool storageModeChanged = false;
 
     /// ImGui text-input BACKING STORE for the Views editor title field — a display mirror
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;

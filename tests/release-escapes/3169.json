@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "issue": 3169,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "After a view's query is changed and the new query has synced, the issues only the previous query returned are deleted from the local cache: they are downloaded again on return and are not there offline. Read from the code of both releases; the loss itself was not reproduced on a release.",
+  "root_cause": "A completed full sync deleted every cached row it did not return; 0.7.0 kept only the rows other panes hold, 0.6.9 kept none. Read in TicketSyncService.cpp at both tags and in #3443, which removes that deletion and ages rows out.",
+  "gate": "none",
+  "gate_existed": false,
+  "fixed_by": [
+    3443
+  ],
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/AppControllerCacheRowRetention.posix.test.cpp",
+      "name": "cached rows (#3169): a query change keeps the old query's rows in the cache and out of the view"
+    },
+    {
+      "kind": "doctest",
+      "path": "tests/Core/TicketSyncService.test.cpp",
+      "name": "TicketSyncService::ApplyIssueFetchPack full-sync keeps the rows outside the fetched set cached (#3169)"
+    }
+  ]
+}
