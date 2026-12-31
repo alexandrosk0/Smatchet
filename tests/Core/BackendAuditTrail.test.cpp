@@ -300,3 +300,8 @@ TEST_CASE("BackendAuditTrail: a server's error text keeps its row, without the s
     CHECK_FALSE(audit.Holds("error_probe", "abc.def-123"));
     CHECK_FALSE(audit.Holds("error_probe", "ghp_"));
 }
+
+TEST_CASE("BackendAuditTrail: a secret that the length cap would split is scrubbed first") {
+    const std::string error = std::string(980, '.') + " " + std::string(50, 'k');
+    CHECK(RedactText("error", error).find("kk") == std::string::npos);
+}
