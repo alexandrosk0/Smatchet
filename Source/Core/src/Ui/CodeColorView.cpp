@@ -557,9 +557,9 @@ void TokenizeWithLd(const char* begin, const char* end, const TextEditor::Langua
     }
 }
 
-// Cache — (content_hash, lang) -> vector<Token>
-// FNV-1a 64-bit hash; collision risk acceptable at this cache size (256 entries
-// FIFO eviction). Slice 3 extends the key with theme_revision.
+// Cache — (content_hash, length, lang, theme_revision) -> vector<Token>
+// Tokens are offsets into the text they were made from. The hash alone does not tell two texts apart, so the length
+// is part of the key: a cached list then never reaches past the end of the text it is used with.
 
 std::uint64_t Fnv1a64(const char* data, std::size_t len) {
     std::uint64_t h = 1469598103934665603ULL;
@@ -570,8 +570,11 @@ std::uint64_t Fnv1a64(const char* data, std::size_t len) {
     return h;
 }
 
+std::uint64_t (*g_contentHash)(const char*, std::size_t) = &Fnv1a64; // replaced by a test only
+
 struct CacheKey {
     std::uint64_t contentHash;
+    std::size_t length;
     CodeLang lang;
     // Slice 3 of code-syntax-coloring-and-tooltips.
     // Snapshot of `SmatchetTheme::GetThemeRevision()` at insert time. Theme
@@ -581,7 +584,7 @@ struct CacheKey {
     // theme palette invalidation in SmatchetThemeSyntaxColors.
     std::uint64_t themeRevision;
     bool operator==(const CacheKey& o) const {
-        return contentHash == o.contentHash && lang == o.lang && themeRevision == o.themeRevision;
+        return contentHash == o.contentHash && length == o.length && lang == o.lang && themeRevision == o.themeRevision;
     }
 };
 
@@ -597,8 +600,8 @@ std::mutex g_cacheMutex;
 std::unordered_map<CacheKey, std::shared_ptr<const std::vector<Token>>, CacheKeyHasher> g_cache;
 std::vector<CacheKey> g_cacheInsertionOrder;
 
-// Cache-rebuild counter — bumped on every first-time tokenize for a (hash, lang)
-// key. Production code never reads this; the slice-3 doctest uses it to assert
+// Cache-rebuild counter — bumped on every first-time tokenize for a
+// (hash, length, lang, theme_revision) key. Production code never reads this; the slice-3 doctest uses it to assert
 // theme-revision invalidation works. Always-present per Smatchet's *ForTest
 // public-API convention.
 std::size_t g_cacheRebuildCount = 0;
@@ -611,7 +614,7 @@ std::size_t g_cacheRebuildCount = 0;
 // by-value version as a per-frame vector<Token> copy against this dir's ≤6.94 ms/144 Hz
 // UI budget) while still giving every caller its own independent, never-mutated owner.
 std::shared_ptr<const std::vector<Token>> TokenizeCached(const char* data, std::size_t len, CodeLang lang) {
-    const CacheKey key{Fnv1a64(data, len), lang, SmatchetTheme::GetThemeRevision()};
+    const CacheKey key{g_contentHash(data, len), len, lang, SmatchetTheme::GetThemeRevision()};
     std::lock_guard<std::mutex> lk(g_cacheMutex);
     auto it = g_cache.find(key);
     if (it != g_cache.end()) {
@@ -839,6 +842,10 @@ void ResetCacheForTest() {
 
 std::shared_ptr<const std::vector<Token>> TokenizeCachedForTest(const char* utf8, std::size_t len, CodeLang lang) {
     return TokenizeCached(utf8, len, lang);
+}
+
+void SetContentHashForTest(std::uint64_t (*hash)(const char* utf8, std::size_t len)) {
+    g_contentHash = hash == nullptr ? &Fnv1a64 : hash;
 }
 
 } // namespace code_color

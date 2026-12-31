@@ -14,6 +14,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <regex>
@@ -543,4 +544,30 @@ TEST_CASE("CodeColorView::Tokenize — a very long string literal is one String 
         CHECK(toks[0].start == 0);
         CHECK(toks[0].length == static_cast<int>(src.size()));
     }
+}
+
+TEST_CASE("CodeColorView::TokenizeCached — texts with the same content hash keep their own tokens" *
+          doctest::test_suite("[high-risk]")) {
+    struct HashRestorer {
+        ~HashRestorer() {
+            SetContentHashForTest(nullptr);
+            ResetCacheForTest();
+        }
+    } restorer; // also when a check below throws
+    ResetCacheForTest();
+    SetContentHashForTest([](const char*, std::size_t) -> std::uint64_t { return 7; });
+    const std::string longer = "x = 1; y = 2; z = 3";
+    const std::string shorter = "x = 1";
+    const auto endOf = [](const std::vector<Token>& tokens) {
+        int end = 0;
+        for (const Token& token : tokens) {
+            end = (std::max)(end, token.start + token.length);
+        }
+        return end;
+    };
+    for (const std::string* text : {&longer, &shorter, &longer}) {
+        CHECK(endOf(*TokenizeCachedForTest(text->data(), text->size(), CodeLang::Python)) ==
+              static_cast<int>(text->size()));
+    }
+    CHECK(GetCacheRebuildCountForTest() >= 2);
 }
