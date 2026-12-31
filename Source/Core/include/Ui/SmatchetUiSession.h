@@ -43,7 +43,7 @@
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
-#include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
+#include "Ui/LinkGestureSession.h"   // Session (the link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -1272,7 +1272,7 @@ struct UiDrawSession {
     PaneAddRequest paneAddRequest;
     /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
     std::string lastPaneAddCreatedId;
-    /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
+    /// The link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
     smatchet::linkgesture::Session linkGesture;
     /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
     /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
