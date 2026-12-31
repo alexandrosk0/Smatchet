@@ -393,6 +393,82 @@ TEST_CASE("BuildMarkdownBody — caps body and emits truncation marker on huge l
     CHECK(body.find("line number 0\n") == std::string::npos);
 }
 
+TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, keeps the rest") {
+    using smatchet::privacy::RedactUserFolders;
+    const char* const rows[][2] = {
+        {R"(C:\Users\ann\AppData\Local\Smatchet\x.log)", R"(C:\Users\[user]\AppData\Local\Smatchet\x.log)"},
+        {R"(open "c:/users/Ann Lee/Documents/a.txt": denied)", R"(open "c:/users/[user]/Documents/a.txt": denied)"},
+        {R"({"dir":"C:\\Users\\ann\\AppData\\Local\\"})", R"({"dir":"C:\\Users\\[user]\\AppData\\Local\\"})"},
+        {R"(\\?\C:\Users\ann)", R"(\\?\C:\Users\[user])"},
+        {R"(D:\Profiles\ann.lee\AppData\Roaming\x)", R"(D:\Profiles\[user]\AppData\Roaming\x)"},
+        {R"(\\files\Users\ann\AppData\Local\x)", R"(\\files\Users\[user]\AppData\Local\x)"},
+        {R"(in C:\Users\ann then /tmp/x)", R"(in C:\Users\[user] then /tmp/x)"},
+        {"/home/ann/.config/Smatchet/", "/home/[user]/.config/Smatchet/"},
+        {"/home/ann: denied, file:///home/bob/x", "/home/[user]: denied, file:///home/[user]/x"},
+        {"/Users/ann/Library/Application Support/Smatchet", "/Users/[user]/Library/Application Support/Smatchet"},
+        {"/srv/people/ann/.config/Smatchet", "/srv/people/[user]/.config/Smatchet"},
+        {"C:\\Users\\\xc3\x85sa\\x", "C:\\Users\\[user]\\x"},
+        {R"(C:\Users\Sean O'Brien\AppData\x)", R"(C:\Users\[user]\AppData\x)"},
+        {"cannot open '/home/ann'", "cannot open '/home/[user]'"},
+        {R"(cannot open "C:\Users\Ann Lee")", R"(cannot open "C:\Users\[user]")"},
+        {R"(D:\Profiles\ann\AppData)", R"(D:\Profiles\[user]\AppData)"},
+        {R"(\\files\Users\ann\Documents)", R"(\\files\Users\[user]\Documents)"},
+        {R"(\\wsl$\Ubuntu\home\ann)", R"(\\wsl$\Ubuntu\home\[user])"},
+        {"/mnt/c/Users/ann/x, /var/home/ann/x", "/mnt/c/Users/[user]/x, /var/home/[user]/x"},
+        {R"({"text":"first\n/home/ann/x"})", R"({"text":"first\n/home/[user]/x"})"},
+        {R"('C:\Users\Ann Lee' missing)", R"('C:\Users\[user]' missing)"},
+        {"vscode://file/C:/Users/ann/x", "vscode://file/C:/Users/[user]/x"},
+        // A path right after a web address.
+        {R"(https://x.test/a,C:\Users\ann\x)", R"(https://x.test/a,C:\Users\[user]\x)"},
+        {R"((https://x.test/a)C:\Users\ann\x)", R"((https://x.test/a)C:\Users\[user]\x)"},
+        {"<https://x.test/a>/home/ann/x", "<https://x.test/a>/home/[user]/x"},
+        {"'https://x.test/a','/home/ann/x'", "'https://x.test/a','/home/[user]/x'"},
+        {R"(https://x.test/a\n/home/ann/x)", R"(https://x.test/a\n/home/[user]/x)"},
+        // Two paths on one line, and one name after another.
+        {R"(C:\Users\a\x C:\Users\b\y)", R"(C:\Users\[user]\x C:\Users\[user]\y)"},
+        // Not a profile path.
+        {"GET https://api.example.com/users/ann/repos", "GET https://api.example.com/users/ann/repos"},
+        {"https://example.com/home/page then /home/ann", "https://example.com/home/page then /home/[user]"},
+        {R"(C:\Users\)", R"(C:\Users\)"},
+        {R"(D:\data\AppDataOld\x)", R"(D:\data\AppDataOld\x)"},
+        {"12 users/hour, home", "12 users/hour, home"},
+        {"", ""},
+    };
+    for (const auto& row : rows) {
+        CAPTURE(row[0]);
+        const std::string once = RedactUserFolders(row[0]);
+        CHECK(once == row[1]);
+        CHECK(RedactUserFolders(once) == once);
+    }
+}
+
+TEST_CASE("RedactUserFolders — linear on long inputs" * doctest::test_suite("[high-risk]")) {
+    using smatchet::privacy::RedactUserFolders;
+    const std::size_t kLen = 256 * 1024;
+    const std::string slashes(kLen, '\\');
+    CHECK(RedactUserFolders(slashes) == slashes);
+    CHECK(RedactUserFolders("/home/" + std::string(kLen, 'a')) == "/home/[user]");
+    std::string nested;
+    while (nested.size() < kLen) {
+        nested += "/home/ ";
+    }
+    CHECK(RedactUserFolders(nested).size() >= nested.size());
+}
+
+TEST_CASE("Bug report — no part of a report names the user's folder" * doctest::test_suite("[high-risk]")) {
+    ContextBundle bundle = MakeBundle();
+    bundle.Env["summary"]["user_data_dir"] = R"(C:\Users\annlee\AppData\Local\Smatchet\)";
+    bundle.LogLines.push_back(R"([WARN] cannot read C:\Users\annlee\AppData\Local\Smatchet\config.json)");
+    bundle.AuditEvents[0]["path"] = "/home/annlee/.config/Smatchet/audit.log";
+    BugReportOptions opts;
+    opts.UserDescription = "Crash in C:\\Users\\annlee\\game\nMinidump: C:/Users/annlee/AppData/Local/crash-1.dmp";
+    const std::string body = BuildMarkdownBody(opts, bundle, "");
+    CHECK(body.find("annlee") == std::string::npos);
+    CHECK(body.find("config.json") != std::string::npos);
+    CHECK(body.find("crash-1.dmp") != std::string::npos);
+    CHECK(BuildIssueTitle(opts.UserDescription) == R"([Bug] Crash in C:\Users\[user]\game)");
+}
+
 // ---- #989 regression: uncapped blocks + UTF-8-unsafe backstop → GitHub 422 ----
 
 TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {

@@ -73,7 +73,8 @@ std::string BuildIssueTitle(const std::string& userDescription) {
     // ellipsis marker.
     const std::size_t kTitleCap = 200;
     const std::size_t nl = userDescription.find('\n');
-    std::string firstLine = (nl == std::string::npos) ? userDescription : userDescription.substr(0, nl);
+    std::string firstLine =
+        privacy::RedactUserFolders((nl == std::string::npos) ? userDescription : userDescription.substr(0, nl));
     if (firstLine.empty()) {
         return "[Bug] Report from Smatchet";
     }
@@ -253,7 +254,10 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     head << "| Active tracker | " << envStr("tracker") << " |\n";
     head << "| Captured (UTC) | " << envStr("utc") << " |\n\n";
     head << "### Description\n\n";
-    std::string desc = opts.UserDescription.empty() ? "_(no description provided)_" : opts.UserDescription;
+    // The repository may be public, so no part of the report names the user's folder. After a crash the description
+    // holds a log tail and the dump's path.
+    std::string desc =
+        opts.UserDescription.empty() ? "_(no description provided)_" : privacy::RedactUserFolders(opts.UserDescription);
     if (desc.size() > kDescriptionCap) {
         TruncateUtf8(desc, kDescriptionCap);
         desc += "\n\n… _(description truncated — full text exceeded the issue-body budget)_";
@@ -266,7 +270,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     // Tail = audit + env blocks, each capped (audit dumps scale with the trail).
     std::ostringstream tail;
     if (bundle.AuditEvents.is_array() && !bundle.AuditEvents.empty()) {
-        std::string auditJson = bundle.AuditEvents.dump(2);
+        std::string auditJson = privacy::RedactUserFolders(bundle.AuditEvents.dump(2));
         const bool auditCut = auditJson.size() > kAuditJsonCap;
         if (auditCut) {
             TruncateUtf8(auditJson, kAuditJsonCap);
@@ -276,7 +280,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     }
     if (env.is_object() && env.contains("summary")) {
         tail << "<details><summary>Environment</summary>\n\n";
-        tail << "```json\n" << env["summary"].dump(2) << "\n```\n\n</details>\n\n";
+        tail << "```json\n" << privacy::RedactUserFolders(env["summary"].dump(2)) << "\n```\n\n</details>\n\n";
     }
 
     const std::string headStr = head.str();
@@ -293,7 +297,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     std::vector<std::string> redacted;
     redacted.reserve(bundle.LogLines.size());
     for (const std::string& line : bundle.LogLines) {
-        redacted.push_back(privacy::RedactLogLine(line));
+        redacted.push_back(privacy::RedactUserFolders(privacy::RedactLogLine(line)));
     }
     std::size_t total = 0;
     std::size_t firstKept = redacted.size();
