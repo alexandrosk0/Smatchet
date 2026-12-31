@@ -1176,6 +1176,13 @@ void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
                 FailRowCreate(row.App(), id);
                 ctx->Yield(2);
                 IM_CHECK_NO_RET(IsLeased(row.App(), id));
+                // The next Create could not even be started: its result has no lease, and the row keeps its own.
+                std::promise<IssueCreateResult> notLaunched;
+                notLaunched.set_value(IssueCreateResult());
+                g_ui.newIssueCreateFuture = notLaunched.get_future();
+                g_ui.newIssueCreateInFlight = true;
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 60));
+                IM_CHECK_NO_RET(IsLeased(row.App(), id));
                 const std::size_t before = row.Fake().CreateIssueCalls().size();
                 ctx->SetRef(kRowHost);
                 g_ui.newIssueSendKey.clear();

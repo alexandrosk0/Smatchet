@@ -126,7 +126,8 @@ class AttachmentStagingStore {
     /// Creates the entry directory for a fresh id; false when the root is unsafe or the id already exists.
     bool CreateEntryDir(const std::string& id, std::string& outDir) const;
     bool ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError);
-    /// The ids no deletion may touch. `noNewLease` keeps any further lease out until the caller has deleted the rest.
+    /// The ids no deletion may touch. `noNewLease` makes StagedCopyLeases::Acquire wait until the caller has
+    /// deleted the rest; a submit that leases without waiting (AcquireWithoutWaiting) is not seen.
     bool CollectInUse(std::unique_lock<std::mutex>& noNewLease, std::set<std::string>& out);
     void ReleaseSpace(const std::string& id, std::uint64_t bytes);
     bool EvictForSpaceSerialized(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,

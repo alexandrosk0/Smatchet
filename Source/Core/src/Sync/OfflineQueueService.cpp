@@ -1893,16 +1893,6 @@ CreateLeftoverOutcome QueueLeftoversNoThrow(IOfflineQueueDeps& deps, const std::
     }
 }
 
-std::vector<std::string> StagedIdsOf(const IssueDraft& draft) {
-    std::vector<std::string> ids;
-    for (const StagedAttachment& file : draft.StagedAttachments) {
-        if (!file.StagedId.empty()) {
-            ids.push_back(file.StagedId);
-        }
-    }
-    return ids;
-}
-
 // A create with files waits while the active Jira site (or the account on it) is not the one it was queued for (the
 // pane has not synced with the new site yet). Asked again before each upload.
 bool IsOffSite(const std::string& backendKey) {
@@ -2057,34 +2047,46 @@ void OfflineQueueService::ArchiveReplacedCreate(const IssueDraft& draft, ISyncCa
     }
 }
 
+std::vector<std::string> OfflineQueueService::StagedIdsOf(const IssueDraft& draft) {
+    std::vector<std::string> ids;
+    for (const StagedAttachment& file : draft.StagedAttachments) {
+        if (!file.StagedId.empty()) {
+            ids.push_back(file.StagedId);
+        }
+    }
+    return ids;
+}
+
 IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache,
                                                      const std::string& backendKey, const IssueDraft& draft,
                                                      const RequiredFieldSet& required,
-                                                     const std::vector<TrackerField>& catalog) {
+                                                     const std::vector<TrackerField>& catalog,
+                                                     smatchet::staging::StagedCopyLeases::Lease submitted) {
+    // Nothing is sent: the draft still owns its files.
+    const auto refuse = [&submitted](std::string why) {
+        IssueCreateResult refused;
+        refused.Error = std::move(why);
+        refused.StagedLease = std::move(submitted);
+        return refused;
+    };
     // The files would be held and queued for `backendKey` while the user already works on another site, so the create
     // is refused before anything is sent.
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
-        IssueCreateResult refused;
-        refused.Error = "The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
-                        "then create it again.";
-        return refused;
+        return refuse("The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
+                      "then create it again.");
     }
     // The cache is withdrawn while it is repaired or recreated. The queued row this draft replaces could not be deleted
     // then, and the replay would file the issue a second time.
     if (draft.ReplacesPending && cache == nullptr) {
-        IssueCreateResult refused;
-        refused.Error =
-            "The local database is being rebuilt, and this draft replaces a queued create in it. Nothing was "
-            "sent. Wait a moment, then create it again.";
-        return refused;
+        return refuse("The local database is being rebuilt, and this draft replaces a queued create in it. Nothing was "
+                      "sent. Wait a moment, then create it again.");
     }
     const std::string blocked = WhyReplacedRowBlocksCreate(draft.ReplacesPending, cache);
     if (!blocked.empty()) {
-        IssueCreateResult refused;
-        refused.Error = blocked;
-        return refused;
+        return refuse(blocked);
     }
     smatchet::staging::StagedCopyLeases::Lease lease = deps_.StagedLeases().Acquire(StagedIdsOf(draft));
+    submitted.reset(); // after its own: the files are leased all the time, and only once when the copies go
     IssueDraft sending = draft;
     std::vector<std::shared_ptr<void>> holds; // each checked copy stays open until the uploads are over
     const bool uploads = mutations.SupportsAttachments();
