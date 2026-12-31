@@ -718,6 +718,8 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
         d.showQuickCreateIssue = d.quickCreateOpenLatch; // an open asked for meanwhile still opens
         return;
     }
+    // Hidden with its panel, not closed: the next issue goes on in it (#3555).
+    const bool hidden = !d.showQuickCreateIssue && s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
     d.quickCreateError.clear();
     d.quickCreateQueueOffered = false;
     d.quickCreateDraft.FieldValues.clear();
@@ -741,7 +743,7 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
                                                 app.FocusedBackendSupportsMentions());
         }
         d.quickCreateDescUserEdited = false;
-        if (d.showQuickCreateIssue && !d.quickCreateOpenLatch) {
+        if ((d.showQuickCreateIssue || hidden) && !d.quickCreateOpenLatch) {
             LaunchContextPrefill(app, d);
         }
     }
@@ -749,11 +751,11 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
         TakeOverQuickCreateDraft(); // typed while the create ran: the user's text, kept from now on
     }
     SyncQuickCreateDraft(d); // here: a closed or collapsed window does not, and a waiting open seeds the fields first
-    if (!d.showQuickCreateIssue) {
+    if (!d.showQuickCreateIssue && !hidden) {
         ResetAndClose(d);
         return;
     }
-    s_focusSummaryForNextIssue = summaryCleared && descriptionCleared;
+    s_focusSummaryForNextIssue = !hidden && summaryCleared && descriptionCleared;
 }
 
 // The create failed: what is in the fields now is kept, also what was typed while it ran. A caller's text edited
