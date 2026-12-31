@@ -286,7 +286,11 @@ class Converter {
                 continue;
             }
             char c = in_[pos_];
-            if (c == '\\' && pos_ + 1 < in_.size() && in_[pos_ + 1] != '\n') {
+            if (inHtmlBlock_ && IsLiteralInHtmlBlock(c)) {
+                out_.push_back('\\');
+                out_.push_back(c);
+                ++pos_;
+            } else if (c == '\\' && pos_ + 1 < in_.size() && in_[pos_ + 1] != '\n') {
                 out_.append(in_, pos_, 2);
                 pos_ += 2;
             } else if (c == '`') {
@@ -311,6 +315,24 @@ class Converter {
     }
 
   private:
+    // Whether `c` at `pos_`, in the text of an HTML block, would be read as Markdown. GitHub shows that text as it is.
+    // Not in a web address: the link that the preview makes of it would end at the backslash.
+    bool IsLiteralInHtmlBlock(char c) {
+        if (pos_ >= addressEnd_ && (in_.compare(pos_, 7, "http://") == 0 || in_.compare(pos_, 8, "https://") == 0)) {
+            addressEnd_ = (std::min)(in_.find_first_of(" \t\n<>\"", pos_), in_.size());
+        }
+        if (pos_ < addressEnd_) {
+            return false;
+        }
+        if (c == '_') { // within a word it marks nothing, and it may be part of a mail address
+            const auto isWord = [this](std::size_t at) {
+                return at < in_.size() && std::isalnum(static_cast<unsigned char>(in_[at])) != 0;
+            };
+            return pos_ == 0 || !isWord(pos_ - 1) || !isWord(pos_ + 1);
+        }
+        return c == '*' || c == '`' || c == '~' || c == '[' || c == ']' || c == '\\';
+    }
+
     // Copies a line of code, or an alert title. False when the line is ordinary text.
     bool TakeWholeLine() {
         const std::size_t end = (std::min)(in_.find('\n', pos_), in_.size());
@@ -993,6 +1015,7 @@ class Converter {
     std::size_t lineEnd_ = 0;      // where the input line NoteLine saw last ends
     std::array<std::size_t, 2> blockEnds_{{0, 0}}; // see BlockEnd
     bool inHtmlBlock_ = false;                     // see ReadTagHere
+    std::size_t addressEnd_ = 0;                   // of the last web address in one
     std::size_t removedEnd_ = 0;                   // where the last one ended in the input
     bool joined_ = false;                          // a tag or comment was removed right before `pos_`
     std::array<std::size_t, kTrackedRuns> noCloserUntil_{};
