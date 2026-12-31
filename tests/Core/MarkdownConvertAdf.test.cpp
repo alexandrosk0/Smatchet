@@ -1755,17 +1755,23 @@ TEST_CASE("HtmlSubsetToMarkdown: a quote keeps all its blocks on save") {
 }
 
 TEST_CASE("HtmlSubsetToMarkdown: quotes in quotes and long quotes convert in linear time") {
-    for (const char* const piece : {"<blockquote>", "<blockquote></blockquote>", "<blockquote>a</blockquote>",
+    const std::size_t size = 25000; // far more open elements than are kept, so their limits hold for both sizes
+    const double limit = 7;         // quadratic versions give over 11
+    for (const std::string piece : {"<blockquote>", "<blockquote></blockquote>", "<blockquote>a</blockquote>",
                                     "<ul><li><blockquote>a", "<blockquote><p>a</p><br/>"}) {
         CAPTURE(piece);
-        std::string html;
-        while (html.size() < 500000)
-            html += piece;
-        bool fellBack = false;
-        const auto start = std::chrono::steady_clock::now();
-        const std::string md = MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack);
-        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
-        CHECK(md.size() < 40 * html.size());
+        std::string small;
+        while (small.size() < size)
+            small += piece;
+        const std::string large = small + small + small + small;
+        const double growth = smatchet_tests::TimeGrowth(
+            [&](std::size_t count) {
+                const std::string& html = count == size ? small : large;
+                bool fellBack = false;
+                CHECK(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack).size() < 40 * html.size());
+            },
+            size, limit);
+        CHECK(growth < limit);
     }
     std::string deep(200000, '\n');
     std::string open;
@@ -1784,7 +1790,6 @@ TEST_CASE("AdfToMarkdown: quotes in list items and quotes in quotes keep their p
     const json item = AdfBlock("listItem", json::array({TextPara("t"), quote, TextPara("u")}));
     const json list = json::array({AdfBlock("bulletList", json::array({item}))});
     CHECK(SavedAdf(list) == list);
-    // Jira has no quote in a quote: the inner one joins the outer.
     // A nested item that starts with a quote or with code leaves the text above it alone.
     for (const json& first : {quote, AdfBlock("codeBlock", json::array({AdfText("c\n")}))}) {
         const json inner = AdfBlock("bulletList", json::array({AdfBlock("listItem", json::array({first}))}));
@@ -1793,6 +1798,7 @@ TEST_CASE("AdfToMarkdown: quotes in list items and quotes in quotes keep their p
         CAPTURE(lists.dump());
         CHECK(SavedAdf(lists) == lists);
     }
+    // Jira has no quote in a quote: the inner one joins the outer.
     const json nested = json::array({AdfBlock("blockquote", json::array({TextPara("x"), quote}))});
     CHECK(SavedAdf(nested) ==
           json::array({AdfBlock("blockquote", json::array({TextPara("x"), TextPara("a"), TextPara("b")}))}));
