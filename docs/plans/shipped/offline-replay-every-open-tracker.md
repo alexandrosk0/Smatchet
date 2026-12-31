@@ -1,8 +1,9 @@
 # Plan — offline replay for every open tracker
+<!-- plan-date: 2026-12-30 -->
 
 > **Slug**: `offline-replay-every-open-tracker`
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -269,8 +270,8 @@ ADR-0018, ADR-0026 and ADR-0028 need no change.
 |---|---|
 | Should an unfocused create wait while its own catalog is empty? | Yes, with no attempt spent |
 | Should the default context replay when its tab is closed? | Yes: it is live and has a client |
-| Should trackers with no open pane replay too? | No: needs clients without panes. File a follow-up Issue |
-| Should the status bar show state per tracker? | Not here. File a follow-up Issue |
+| Should trackers with no open pane replay too? | No: needs clients without panes. Follow-up: #3575 |
+| Should the status bar show state per tracker? | Not here. Follow-up: #3576 |
 | How does a probe result map to "down", for example on an auth failure? | Reuse the monitor's mapping; make it a shared function if it is file-local **[inferred]** |
 
 ## Out of scope (flagged, not designed)
@@ -300,8 +301,8 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 - Slice 0: the four cases pass on unmodified product code (Linux, Clang).
 - Slice 1: `SmatchetCommandsTests` and `SmatchetTests` on Linux, Clang.
 - Slice 2: the same two programs, and the `ReplaySchedule` cases under ThreadSanitizer.
-- Slices 3 to 5: the same two programs; `SmatchetTsanTests`, with two trackers sent at the same time by real threads; the `OfflineFirst` on-screen group, with a comment queued in an unfocused pane.
+- Slices 3 to 5: the same two programs; `SmatchetTsanTests`, with two trackers sent at the same time by real threads; the `OfflineFirst` on-screen group, with a comment queued in an unfocused pane. `SmatchetCommandsTests` under ThreadSanitizer, file by file: no report. Two files crash inside the sanitizer on a host-name lookup thread of the C library and have no result there: `TrackerRequestContractSnapshot` and `McpPluginLifecycle`.
 
 ## Archive
 
-After shipping, move to `docs/plans/shipped/<slug>.md`.
+Moved to `docs/plans/shipped/` in the PR that ships it.
