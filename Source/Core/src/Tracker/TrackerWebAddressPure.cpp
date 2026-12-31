@@ -1,7 +1,7 @@
 #include "TrackerWebAddressPure.h"
 
 #include "GitHubClientHelpers.h"
-#include "JiraLinkGesturePure.h"
+#include "HttpsAuthorityPure.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -34,7 +34,8 @@ bool IsPlainPath(const std::string& path) {
     return true;
 }
 
-/// "host[:port][/path]" of a web address, the host in lower case; empty when the address has another form.
+} // namespace
+
 std::string PlaceBase(const std::string& webBase) {
     const std::string address = TrimCopyAsciiWhitespace(webBase);
     const std::size_t scheme = address.find("://");
@@ -49,7 +50,7 @@ std::string PlaceBase(const std::string& webBase) {
     const std::size_t hostEnd = std::min(address.find('/', hostBegin), address.size());
     std::string authority;
     // The strict grammar of a link's host. It ends a host at '?' and '#' too, which no configured address may have.
-    if (!jira_links::ParseHttpsAuthority("https://" + address.substr(hostBegin, hostEnd - hostBegin), authority) ||
+    if (!ParseHttpsAuthority("https://" + address.substr(hostBegin, hostEnd - hostBegin), authority) ||
         authority.size() != hostEnd - hostBegin) {
         return std::string();
     }
@@ -59,8 +60,6 @@ std::string PlaceBase(const std::string& webBase) {
     }
     return IsPlainPath(path) ? authority + path : std::string();
 }
-
-} // namespace
 
 std::string GitHubWebHost(const std::string& apiBaseUrl) {
     static const std::string kApiSuffix = "/api/v3";

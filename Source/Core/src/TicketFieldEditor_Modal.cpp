@@ -71,7 +71,7 @@ struct ActiveLongTextEditorState {
     /// True when HtmlSubsetToMarkdown tripped the fallback — modal shows a banner and
     /// edits the raw HTML directly.
     bool RawMode = false;
-    /// ADF node types that AdfToMarkdown skipped (panels, mentions, smart links, ...).
+    /// What the Markdown leaves out: ADF node types (panels, ...) and formatting (underline, textColor, ...).
     std::vector<std::string> DroppedAdfNodeTypes;
     /// True once the user ticks the "I understand" acknowledgement for a formatting-loss save.
     /// Reset on every Open. Gates the Save action while AssessLongTextSaveFidelity().RequireAck holds.
@@ -465,8 +465,10 @@ void DrawLongTextBanners() {
                 list += ", ";
             list += s_ActiveLongTextState.DroppedAdfNodeTypes[i];
         }
+        if (s_ActiveLongTextState.DroppedAdfNodeTypes.size() > 5)
+            list += ", ...";
         ImGui::TextWrapped("Note: this document contains constructs not in our Markdown subset (%s) — "
-                           "saving will keep what you edit but those nodes are not shown.",
+                           "they are not shown here, and saving your edit removes them.",
                            list.c_str());
         ImGui::PopStyleColor();
     }
@@ -729,8 +731,11 @@ void RefreshRoundTrip(bool now) {
 #endif
     st.LastRoundTripInput = buf;
     RoundTripPreview rt = ComputeRoundTripPreview(st.RichKind, st.LastRoundTripInput);
+    // Raw mode saves the text as it is, also when a raw draft came back over content shown as Markdown before.
+    static const std::vector<std::string> kNothingLost;
     TicketFieldEditorLongTextPure::LongTextSaveFidelity f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
-        st.RawMode, st.DroppedAdfNodeTypes, rt.Lossy, st.SeedTruncated || st.DraftTruncated, rt.ConversionFailed);
+        st.RawMode, st.RawMode ? kNothingLost : st.DroppedAdfNodeTypes, rt.Lossy, st.SeedTruncated || st.DraftTruncated,
+        rt.ConversionFailed);
     st.LastRoundTripOutput = std::move(rt.Rendered);
     st.LastRoundTripLossy = rt.Lossy;
     st.LastFidelityRequireAck = f.RequireAck;
@@ -1210,6 +1215,7 @@ LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     snap.DraftRestored = s_ActiveLongTextState.DraftRestored;
     snap.DraftBaseChanged = s_ActiveLongTextState.DraftBaseChanged;
     snap.RawMode = s_ActiveLongTextState.RawMode;
+    snap.NeedsLossAck = s_ActiveLongTextState.LastFidelityRequireAck;
     if (!s_ActiveLongTextState.Buffer.empty()) {
         snap.Buffer = s_ActiveLongTextState.Buffer.data();
     }

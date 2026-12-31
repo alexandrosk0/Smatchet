@@ -142,6 +142,8 @@ class OfflineQueueService {
     /// opened as (IssueDraft::ReplacesPending). Null when the row is being sent or was sent, also by another
     /// Smatchet or by one that was cut off. Any thread.
     std::shared_ptr<const smatchet::sync::PendingCreateHold> HoldPendingCreate(const PendingCreate& row);
+    /// True while queued create `id` is open as a draft, so no pass sends it. Any thread.
+    bool IsPendingCreateHeld(std::int64_t id) const { return createHolds_->IsHeld(id); }
 
     /// Persist a tracker field payload for later replay when connectivity returns.
     /// `originalRichValue` is the rich (ADF/HTML) base for the 3-way merge; `originalValue` is
@@ -450,10 +452,10 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
-    /// The issue exists without some of its fields (its status, a sprint): each one that failed for a moment is queued
-    /// as a field edit. A refused one goes to the failed list of `failedList`, or stays with the caller when that is
-    /// null (a live create, whose window says so). Counts both in `result` and marks what has a row now
-    /// (FieldStepFailure::Kept), so a second call stores only the rest. `account` is the create's
+    /// The issue exists without some of its fields (its status, a sprint): each one that can be sent
+    /// again, or was held back, is queued as a field edit. A refused one goes to the failed list of `failedList`, or
+    /// stays with the caller when that is null (a live create, whose window says so). Counts both in `result` and marks
+    /// what has a row now (FieldStepFailure::Kept), so a second call stores only the rest. `account` is the create's
     /// (IssueDraft::QueuedAccount); throws nothing, as the issue exists.
     void KeepFieldFailures(const std::string& backendKey, const std::string& account, ISyncCache* failedList,
                            IssueCreateResult& result);

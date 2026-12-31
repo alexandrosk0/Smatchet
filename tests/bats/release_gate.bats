@@ -33,6 +33,10 @@ setup() {
     export FAKE_GH_STATE="$W/state"
     export RELEASE_GATE_GH="$W/bin/gh"
     export RELEASE_GATE_POLL_SECONDS=0 RELEASE_GATE_API_RETRY_SECONDS=0
+    # R9: a tree whose ledger of release escapes is empty, so that the cases about lanes and
+    # findings do not depend on what the real ledger holds. The escape cases fill it.
+    TREE="$W/tree"
+    mkdir -p "$TREE/tests/release-escapes"
     unset GITHUB_STEP_SUMMARY GITHUB_ACTOR
 }
 
@@ -50,10 +54,10 @@ _with_nightlies() {
                                       | {name: ., status: "completed", conclusion: "success"} ])' "$1"
 }
 
-_eval() { run python3 "$GATE" evaluate --manifest "$MANIFEST" --ref v9.9.9 --snapshot "$1"; }
+_eval() { run python3 "$GATE" evaluate --manifest "$MANIFEST" --tree "$TREE" --ref v9.9.9 --snapshot "$1"; }
 _edit() { jq "$@" "$W/green.json" > "$W/case.json"; }
 _ci_run_id() { jq -r '.runs[] | select(.path | endswith("/build-and-test.yml")) | .id' "$W/green.json"; }
-_gate_run() { run python3 "$GATE" run --manifest "$MANIFEST" --repo o/r --sha "${GATE_SHA:-$SHA}" --ref v9.9.9 "$@"; }
+_gate_run() { run python3 "$GATE" run --manifest "$MANIFEST" --tree "$TREE" --repo o/r --sha "${GATE_SHA:-$SHA}" --ref v9.9.9 "$@"; }
 _posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
 
 # ---------------------------------------------------------------- the decision
@@ -953,4 +957,437 @@ except gate.GateError as error:
 PY
     [ "$status" -eq 0 ]
     [[ "$output" == *"GateError:"*"failed 2 times (no answer within"* ]] || { echo "$output"; false; }
+}
+
+# ---------------------------------------------------------------- pinned before R9 (release escapes)
+
+@test "a snapshot key the gate does not know changes no decision" {
+    jq '.something_new = [{"number": 1}]' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _with_issue "Monkey nightly found a defect" | jq '.something_new = "x"' > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "findings: a title that carries a workflow command is never printed as one" {
+    _with_issue 'Monkey nightly ##[error]stop ##[set-env name=A]b' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#3400"* ]]
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+}
+
+@test "run: an open finding refuses at once: no lane is started and nothing is waited for" {
+    # The nightly lanes are missing too; alone they would be dispatched.
+    jq --arg t "Fuzz smoke nightly crash" '.open_issues += [{number: 3400, title: $t, author: "github-actions[bot]"}]' \
+        "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#3400"* ]]
+    [ -z "$(_posts)" ]
+}
+
+@test "run: report and override modes read the findings waiver and still never refuse" {
+    _with_issue "TSan Linux nightly failed" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --mode report --allow-open-findings 'the finding #3400 is fixed and the issue stays open'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"waived"*"#3400"* ]] || { echo "$output"; false; }
+    _gate_run --mode override --reason 'the release cannot wait for the proof today'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"finding"*"#3400"* ]] || { echo "$output"; false; }
+}
+
+# ---------------------------------------------------------------- R9: release escapes
+
+# The green snapshot with two public releases (and a draft), one open issue and one closed issue.
+# Arguments: jq filters applied on top.
+_escapes() {
+    jq '.releases = [{tag_name: "v1.3.0", draft: false, prerelease: true}, {tag_name: "v1.2.3", draft: false},
+                     {tag_name: "v2.0.0", draft: true}, {tag_name: "nightly", draft: false}]
+        | .open_issues += [{number: 41, title: "Crash on start in 1.2.3", body: "", labels: ["bug"], author: "a-user",
+                            html_url: "https://example.invalid/o/r/issues/41"}]
+        | .closed_issues = [{number: 42, title: "Layout lost", body: "Seen with v1.3.0 on Windows.", labels: [],
+                             author: "a-user", state_reason: "completed", closed_at: "2026-12-01T00:00:00Z",
+                             html_url: "https://example.invalid/o/r/issues/42"}]' "$W/green.json" | jq "${1:-.}"
+}
+# Writes a record into the stand-in tree. <issue> <state> [jq filter]
+_ledger() {
+    jq -n --argjson issue "$1" --arg state "$2" '{schema: 1, issue: $issue, versions: ["1.2.3"], state: $state,
+        what_escaped: "The build crashes on start.", root_cause: "not established", gate: "R2", gate_existed: true}
+        | if $state == "open" then .reason = "The fix is not merged yet."
+          elif $state == "closed" then .tests = [{kind: "bats", path: "tests/bats/pkg.bats", name: "starts"}]
+          else .reason = "It cannot be driven from a test." | .owner = "some-owner" | .decided = "2026-12-30" end' \
+        | jq "${3:-.}" > "$TREE/tests/release-escapes/$1.json"
+}
+# What a closed record's bats test needs in the tree to be proven.
+_tree_test() {
+    mkdir -p "$TREE/tests/bats" "$TREE/scripts/dev" "$TREE/scripts/publish" "$TREE/.github/workflows"
+    cp "$MANIFEST" "$TREE/scripts/publish/release-gate.json"
+    printf "CI_SKIP_RE='(test-docs)'\n" > "$TREE/scripts/dev/test-all.sh"
+    printf 'BATS_FILE="tests/bats/pkg.bats"\n' > "$TREE/scripts/dev/test-pkg-bats.sh"
+    printf '%s "starts" {\n    true\n}\n' '@test' > "$TREE/tests/bats/pkg.bats"
+    printf 'jobs:\n  a:\n    name: Agentic self-tests (bats)\n    steps:\n      - name: all\n        run: bash scripts/dev/run-selftests-parallel.sh\n' \
+        > "$TREE/.github/workflows/agentic-selftests.yml"
+}
+
+@test "escapes: an issue that names a released version and has no record refuses at once, open or closed" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    # The nightly lanes of this snapshot passed; take them away so that something could be dispatched.
+    _escapes | jq '.runs |= map(select(.id < 900000))' > "$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5 --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ -z "$(_posts)" ]
+    [[ "$output" == *"| escape | issue #41 |"*"names the released version 1.2.3, is open, and has no record tests/release-escapes/41.json"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | issue #42 |"*"names the released version 1.3.0, is closed as completed, and has no record tests/release-escapes/42.json"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"allow_owed_escapes"* ]]
+    [[ "$output" == *'- issue #41: `Crash on start in 1.2.3`'* ]] || { echo "$output"; false; }
+    grep -qF 'SIGNING.md, "Release escapes"' "$W/summary.md"
+}
+
+@test "escapes: a record settles the issue, and an open record refuses whatever GitHub says" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _ledger 41 no-test-possible
+    _ledger 42 not-an-escape
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # Both decisions are a person's and are shown each time.
+    [[ "$output" == *"Records without a proven test or an established cause (2)"*"#41 (1.2.3): no-test-possible"*"Decided by some-owner on 2026-12-30"* ]] || { echo "$output"; false; }
+    _ledger 42 open
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | issue #42 |  | the record tests/release-escapes/42.json is open"* ]] || { echo "$output"; false; }
+    [[ "$output" == *'- issue #42: `The fix is not merged yet.`'* ]] || { echo "$output"; false; }
+    # Without the network: the saved snapshot holds no report, the open record still refuses.
+    _eval "$W/green.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"42.json is open"* ]]
+}
+
+@test "escapes: what does not count: a pull request, an excluded label, a draft's version, the tag under release, an old or unplanned close" {
+    _escapes '.open_issues = [{number: 51, title: "Crash in 1.2.3", body: "", labels: [], author: "u", pull_request: true},
+                              {number: 52, title: "Please add export in 1.2.3", body: "", labels: ["enhancement"], author: "u"},
+                              {number: 53, title: "Crash in 2.0.0", body: "", labels: [], author: "u"},
+                              {number: 54, title: "Crash in 9.9.9", body: "v9.9.9", labels: [], author: "u"},
+                              {number: 55, title: "Crash in 11.2.3 and 1.2.30 and 1.2", body: "", labels: [], author: "u"}]
+              | .closed_issues = [{number: 56, title: "Crash in 1.2.3", body: "", labels: [], author: "u", state_reason: "not_planned", closed_at: "2026-12-01T00:00:00Z"},
+                                  {number: 57, title: "Crash in 1.2.3", body: "", labels: [], author: "u", state_reason: "duplicate", closed_at: "2026-12-01T00:00:00Z"},
+                                  {number: 58, title: "Crash in 1.2.3", body: "", labels: [], author: "u", state_reason: "completed", closed_at: "2026-08-01T00:00:00Z"}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"Closed as not planned or as a duplicate, so not counted (2): #56, #57."* ]] || { echo "$output"; false; }
+    # Each of them counts once the one thing is changed. A close without a reason is a close as completed.
+    one() { _escapes "$1" > "$W/p1.json"; _gate_run; [ "$status" -eq 1 ] || { echo "$1"; echo "$output"; false; }; [[ "$output" == *"issue #$2 "* ]] || { echo "$output"; false; }; }
+    one '.open_issues = [{number: 52, title: "Please add export in 1.2.3", body: "", labels: ["bug"], author: "u"}] | .closed_issues = []' 52
+    one '.open_issues = [{number: 54, title: "x", body: "since v1.3.0", labels: [], author: "u"}] | .closed_issues = []' 54
+    one '.open_issues = [] | .closed_issues = [{number: 56, title: "Crash in 1.2.3", body: "", labels: [], author: "u", closed_at: "2026-12-01T00:00:00Z"}]' 56
+    one '.open_issues = [] | .closed_issues = [{number: 58, title: "Crash in 1.2.3", body: "", labels: [], author: "u", state_reason: "completed", closed_at: "2026-08-05T18:34:23Z"}]' 58
+    one '.open_issues = [] | .closed_issues = [{number: 59, title: "Crash in 1.2.3", body: "", labels: [], author: "u", state_reason: "reopened"}]' 59
+}
+
+@test "escapes: a version that left a fixture set still counts when its release is gone from the list" {
+    _escapes '.releases = [] | .closed_issues = []' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    mkdir -p "$TREE/tests/fixtures/releases/v1.2.3" "$TREE/tests/fixtures/releases/_capture-input"
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"issue #41 "* ]]
+}
+
+@test "escapes: allow_owed_escapes waives what it names, writes who and why, and nothing else" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _ledger 43 open
+    _gate_run --actor some-owner --summary-file "$W/summary.md" \
+        --allow-owed-escapes 'The fix release cannot wait: #41 and #42 are fixed, #43 gets its test next week.'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -qF 'Owed release escapes WAIVED by `allow_owed_escapes`' "$W/summary.md"
+    grep -q 'some-owner' "$W/summary.md"
+    grep -qF 'Release escapes that were waived and did not block:' "$W/summary.md"
+    grep -qF -- '- issue #43: the record tests/release-escapes/43.json is open' "$W/summary.md"
+    # A reason that leaves one out covers none: #4 inside #41 is not a name, and #43 is missing.
+    _gate_run --allow-owed-escapes 'The fix release cannot wait for #41 and #42 and #4.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"allow_owed_escapes does not name every owed issue: #43 is missing"* ]] || { echo "$output"; false; }
+    # Nothing was waived, so the run does not say that anything was.
+    if grep -F 'Owed release escapes WAIVED' <<<"$output"; then false; fi
+    [[ "$output" == *"| escape | issue #41 |"* ]]
+    # It waives the escapes only.
+    _escapes '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' > "$W/p1.json"
+    _gate_run --allow-owed-escapes 'The fix release cannot wait: #41, #42 and #43 are known.'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"perf-full.yml"* ]]
+    # Not a sentence: a usage error before anything is read.
+    rm -f "$W/state/calls"
+    for reason in true 'n/a' '#41' "$(printf 'x %.0s' {1..300})"; do
+        _gate_run --allow-owed-escapes "$reason"
+        [ "$status" -eq 2 ] || { echo "$reason"; echo "$output"; false; }
+    done
+    [ ! -e "$W/state/calls" ]
+}
+
+@test "escapes: a closed record is proven in the tree under release, and a test that is gone refuses beyond any waiver" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _tree_test
+    _ledger 41 closed
+    _ledger 42 closed
+    # The issue of a closed record is open again: the test did not hold, or a person must say why.
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | issue #41 |  | is open again and names the released version 1.2.3, while its record tests/release-escapes/41.json is closed"* ]] || { echo "$output"; false; }
+    if grep -F 'issue #42' <<<"$output"; then false; fi
+    _gate_run --allow-owed-escapes 'The reopened #41 is a question about the fix, not the defect.'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _escapes '.closed_issues += [.open_issues[-1] + {state_reason: "completed", closed_at: "2026-12-02T00:00:00Z"}] | .open_issues |= .[:-1]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    printf '%s "starts at all" {\n    true\n}\n' '@test' > "$TREE/tests/bats/pkg.bats"
+    _gate_run --allow-owed-escapes 'The release cannot wait and #41 and #42 are known to me.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *'| escape | release escapes |  | tests/release-escapes/41.json: tests/bats/pkg.bats has no case named "starts"'* ]] || { echo "$output"; false; }
+    [[ "$output" == *"allow_owed_escapes does not cover this"* ]]
+    # What the problem quotes from the record cannot end the table cell or start markup.
+    _tree_test
+    jq '.tests[0].name = "starts | <b>x</b> [a](https://evil.invalid) ##[error]y"' "$TREE/tests/release-escapes/41.json" > "$W/r.json"
+    cp "$W/r.json" "$TREE/tests/release-escapes/41.json"
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *'has no case named "starts / (b)x(/b) [a] (https: //evil.invalid) ## [error]y"'* ]] || { echo "$output"; false; }
+    _ledger 41 closed
+    # A record that cannot be read refuses the same way, and so does a tree without a ledger.
+    _tree_test
+    printf '{"schema": 1}\n' > "$TREE/tests/release-escapes/42.json"
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"42.json:"* ]]
+    rm -r "$TREE/tests/release-escapes"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"the ledger directory tests/release-escapes is missing"* ]]
+}
+
+@test "escapes: a private record is owed while it is open, by its name and reference only" {
+    _escapes '.open_issues |= .[:-1] | .closed_issues = []' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    jq -n '{schema: 1, visibility: "private", reference: "GHSA-abcd-1234-efgh", state: "open"}' > "$TREE/tests/release-escapes/private-1.json"
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | record private-1 |  | the private record tests/release-escapes/private-1.json (GHSA-abcd-1234-efgh) is open: its test is owed"* ]] || { echo "$output"; false; }
+    _gate_run --allow-owed-escapes 'The advisory private-11 is not this one, so this does not name it.'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not name every owed issue: private-1 is missing"* ]] || { echo "$output"; false; }
+    _gate_run --allow-owed-escapes 'The fix of private-1 ships in this release and its test follows.'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    jq '.state = "closed" | .owner = "some-owner" | .decided = "2026-12-30"' "$TREE/tests/release-escapes/private-1.json" > "$W/r.json"
+    mv "$W/r.json" "$TREE/tests/release-escapes/private-1.json"
+    _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"private-1: private (GHSA-abcd-1234-efgh), closed. some-owner vouched for its test on 2026-12-30"* ]] || { echo "$output"; false; }
+}
+
+@test "escapes: the findings waiver and the escapes waiver each cover their own, and neither stands in for the other" {
+    # Two owed escapes (#41, #42) and two open findings of the lanes (#3400, #3401).
+    _escapes '.open_issues += [{number: 3400, title: "Sanitizer nightly failed (ASan)", body: "", labels: [], author: "github-actions[bot]"},
+                               {number: 3401, title: "Sanitizer nightly failed (UBSan)", body: "", labels: [], author: "github-actions[bot]"}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    local findings='Both sanitizer findings #3400 and #3401 are fixed on this commit.'
+    local escapes='The fix release cannot wait: #41 and #42 are fixed in it.'
+    _gate_run --allow-open-findings "$findings" --allow-owed-escapes "$escapes"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # The findings waiver leaves one out, the escapes waiver is whole: refused for that finding only.
+    _gate_run --allow-open-findings 'The sanitizer finding #3400 is fixed on this commit.' --allow-owed-escapes "$escapes"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| finding | issue #3401 |"* ]] || { echo "$output"; false; }
+    if grep -E '^\| (finding \| issue #3400|escape) ' <<<"$output"; then false; fi
+    # The other way round: every finding named, one escape left out.
+    _gate_run --allow-open-findings "$findings" --allow-owed-escapes 'The fix release cannot wait: #41 is fixed in it.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"allow_owed_escapes does not name every owed issue: #42 is missing"* ]] || { echo "$output"; false; }
+    if grep -E '^\| finding ' <<<"$output"; then false; fi
+    # A number named in the other reason does not count.
+    _gate_run --allow-open-findings 'The finding #3400 is fixed here, as are #41 and #42 of the ledger.' \
+        --allow-owed-escapes 'The fix release cannot wait: #41 and #42, and the finding #3401, are fixed in it.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"| finding | issue #3401 |"* ]] || { echo "$output"; false; }
+    _gate_run --allow-open-findings 'The findings #3400 and #3401 are fixed here, as is #42 of the ledger.' \
+        --allow-owed-escapes 'The fix release cannot wait: #41 is fixed in it, and #3400 and #3401 as well.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#42 is missing"* ]] || { echo "$output"; false; }
+}
+
+@test "escapes: a scheduled lane's finding is gate R7's, and more owed than a report holds are counted" {
+    # Filed by the lanes' author under a lane's title: not a report against the version its log names.
+    _escapes '.open_issues = [{number: 71, title: "Sanitizer nightly failed (ASan)", body: "Smatchet 1.2.3 ...", labels: [], author: "github-actions[bot]"}]
+              | .closed_issues = [{number: 72, title: "Sanitizer nightly failed (ASan)", body: "1.2.3", labels: [], author: "github-actions[bot]", state_reason: "completed", closed_at: "2026-12-01T00:00:00Z"},
+                                  {number: 73, title: "Sanitizer nightly in 1.2.3", body: "", labels: [], author: "a-user", state_reason: "completed", closed_at: "2026-12-01T00:00:00Z"},
+                                  {number: 74, title: "Crash in 1.2.3", body: "", labels: [], author: "github-actions[bot]", state_reason: "completed", closed_at: "2026-12-01T00:00:00Z"}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --allow-open-findings 'The sanitizer finding #71 is fixed on this commit.'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    if grep -E 'escape \| issue #7[12] ' <<<"$output"; then false; fi
+    [[ "$output" == *"| escape | issue #73 |"*"| escape | issue #74 |"* ]] || { echo "$output"; false; }
+    # 130 reports: 100 rows, the rest counted, and the summary stays small.
+    _escapes '.open_issues = [range(0; 130) | {number: (. + 1000), title: "Crash in 1.2.3 ::error::x", body: "", labels: [], author: "u"}] | .closed_issues = []' > "$W/p1.json"
+    _gate_run --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^| escape | issue #' "$W/summary.md")" -eq 100 ]
+    grep -qF '| escape | release escapes |  | 30 more are owed and not listed here |' "$W/summary.md"
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --tree "$TREE" --repo o/r
+    [[ "$output" == *"## Release escapes: 130 owed"* ]] || { echo "$output" | sed -n 1,5p; false; }
+}
+
+@test "escapes: a title or a record's reason that carries a workflow command or markup is shown inert" {
+    _escapes '.open_issues = [{number: 61, title: "::error::1.2.3 ##[error]stop [x](https://example.invalid) <b>b</b> `c` | cell @owner", body: "", labels: [], author: "u"},
+                              {number: 62, title: "y ##\u200b[set-env name=A]b in 1.2.3\n::warning::second line", body: "", labels: [], author: "u"}]
+              | .closed_issues = []' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _ledger 63 open '.reason = "Later ##[error]x and ::error::y, see `code`."'
+    _gate_run --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+    if grep -nE '^[[:space:]]*::' <<<"$output"; then false; fi
+    if grep -nF 'second line' <<<"$output" | grep -v 'issue #62'; then false; fi
+    # The title is in a code span whose fence is longer than its backticks, and not in the table.
+    grep -qF -- '- issue #61: `` ::error::1.2.3 ## [error]stop [x](https://example.invalid) <b>b</b> `c` | cell @owner ``' <<<"$output" || { echo "$output"; false; }
+    if grep -F '| escape |' <<<"$output" | grep -F 'cell'; then false; fi
+}
+
+@test "escapes: a list the gate cannot read refuses, and never passes" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _ledger 41 no-test-possible
+    _ledger 42 no-test-possible
+    FAKE_GH_FAIL_ON="/releases" _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    FAKE_GH_FAIL_ON="state=closed" _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    FAKE_GH_GARBAGE_ON="state=closed" _gate_run
+    [ "$status" -eq 3 ]
+    _escapes '.closed_issues += [{number: 44, title: "x", body: "", author: "u", no_labels: true}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"issue #44 has no label list"* ]]
+    _escapes '.closed_issues += [{number: 44, title: "Crash in 1.2.3", body: "", labels: [], author: "u", closed_at: "yesterday"}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    # An entry that does not say what it is.
+    _escapes '.releases += [{tag_name: "v1.1.0"}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"does not say whether it is a draft"* ]]
+    _escapes '.closed_issues[0].state = "open"' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"issue #42 is in the list of closed issues and says it is 'open'"* ]] || { echo "$output"; false; }
+    _escapes '.open_issues = [range(0; 5000) | {number: (. + 100), title: "x", body: "", labels: [], author: "u", pull_request: true}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"more issues and pull requests are open than the gate reads"* ]] || { echo "$output"; false; }
+    _escapes > "$W/p1.json"
+    # An address that is not an issue's is not printed.
+    _escapes '.open_issues[-1].html_url = "https://example.invalid/o/r/issues/41) [click](https://evil.invalid"' > "$W/p1.json"
+    rm "$TREE/tests/release-escapes/41.json"
+    _gate_run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"41.json (no url)"* ]] || { echo "$output"; false; }
+    if grep -F 'evil.invalid' <<<"$output"; then false; fi
+    _escapes > "$W/p1.json"
+    _gate_run
+    [[ "$output" == *"41.json (https://example.invalid/o/r/issues/41)"* ]] || { echo "$output"; false; }
+    _ledger 41 no-test-possible
+    # A closed listing longer than the gate reads refuses and says which date to move.
+    _escapes '.closed_issues = [range(0; 5000) | {number: (. + 100), title: "x", body: "", labels: [], author: "u", pull_request: true}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"did not end within 50 pages"*"Move that date forward in release-gate.json"* ]] || { echo "$output"; false; }
+    _escapes > "$W/p1.json"
+    # The closed listing asks from the manifest's date on.
+    _escapes > "$W/p1.json"
+    FAKE_GH_CALLS_LOG=1 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -qF 'issues?state=closed&since=2026-08-05T18:34:23Z&' "$W/state/calls.log"
+    # Open, closed, open again: an issue closed or reopened between two reads is in one of them.
+    [ "$(grep -n 'issues?state=' "$W/state/calls.log" | grep -v 'creator=' | sed -E 's/.*state=(open|closed).*page=1$/\1/;t;d' | tr '\n' ' ')" = "open closed open " ] \
+        || { grep 'issues?state=' "$W/state/calls.log"; false; }
+}
+
+@test "escapes: the issues are read before the wait and once more after it, not at every look" {
+    _escapes > "$W/done.json"
+    _ledger 41 no-test-possible
+    _ledger 42 no-test-possible
+    jq '(.runs[] | select(.path | endswith("/perf-full.yml"))) |= (.status = "in_progress" | .conclusion = null)' "$W/done.json" > "$W/running.json"
+    export FAKE_GH_PHASES="$W/running.json $W/running.json $W/running.json $W/done.json"
+    FAKE_GH_CALLS_LOG=1 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(grep -c 'state=closed' "$W/state/calls.log")" -eq 2 ] || { grep -c 'state=closed' "$W/state/calls.log"; false; }
+    # An escape reported while the lanes ran refuses the commit that would otherwise have passed.
+    rm -r "$W/state"; mkdir -p "$W/state"
+    jq '.open_issues += [{number: 45, title: "Data loss in 1.2.3", body: "", labels: [], author: "u"}]' "$W/done.json" > "$W/late.json"
+    export FAKE_GH_PHASES="$W/running.json $W/running.json $W/late.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"issue #45 "* ]]
+}
+
+@test "escapes: report and override modes show what is owed and never refuse" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --mode report
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | issue #41 |"* ]] || { echo "$output"; false; }
+    _gate_run --mode override --reason 'the release cannot wait for the proof today'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"| escape | issue #42 |"* ]]
+    _gate_run --mode report --allow-owed-escapes 'Both #41 and #42 are fixed in this release.'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Owed release escapes WAIVED"* ]] || { echo "$output"; false; }
+}
+
+@test "escapes command: lists what is owed without a commit, and changes nothing" {
+    _escapes > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --tree "$TREE" --repo o/r
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"## Release escapes: 2 owed"*"Released versions read: 1.2.3, 1.3.0."*"- issue #41: names the released version 1.2.3"* ]] || { echo "$output"; false; }
+    [ -z "$(_posts)" ]
+    # With the tag about to be released, that version is not judged.
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --tree "$TREE" --repo o/r --tag v1.3.0
+    [[ "$output" == *"## Release escapes: 1 owed"*"Released versions read: 1.2.3."* ]] || { echo "$output"; false; }
+    _ledger 41 no-test-possible
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --tree "$TREE" --repo o/r --tag v1.3.0
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"nothing owed"* ]]
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --repo nope
+    [ "$status" -eq 2 ]
+    run python3 "$GATE" escapes --manifest "$MANIFEST" --repo o/r --tag 1.3.0
+    [ "$status" -eq 2 ]
+}
+
+@test "escapes manifest: no date for closed issues, or a completed close left uncounted, is rejected" {
+    bad() { jq "$1" "$MANIFEST" > "$W/m.json"; run python3 "$GATE" evaluate --manifest "$W/m.json" --tree "$TREE" --snapshot "$W/green.json"; [ "$status" -eq 3 ] || { echo "$1"; echo "$output"; false; }; }
+    bad 'del(.release_escapes)'
+    bad 'del(.release_escapes.closed_since)'
+    bad '.release_escapes.closed_since = "2026-08-05"'
+    bad '.release_escapes.uncounted_close_reasons = ["completed"]'
+    bad '.release_escapes.uncounted_close_reasons = ["not_planned", "anything"]'
+    bad '.release_escapes.uncounted_close_reasons = "not_planned"'
+}
+
+@test "escapes: without --tree the ledger is the one of the tree the script is in" {
+    run python3 "$GATE" evaluate --manifest "$MANIFEST" --ref v9.9.9 --snapshot "$W/green.json" --json
+    [ "$status" -le 1 ] || { echo "$output"; false; }
+    real="$(find "$REPO_ROOT/tests/release-escapes" -name '[0-9]*.json' -exec jq -r 'select(.state == "open") | .issue' {} + | sort -n)"
+    seen="$(jq -r '.blockers[] | select(.kind == "escape") | .workflow | ltrimstr("issue #")' <<<"$output" | sort -n)"
+    [ "$real" = "$seen" ] || { echo "real: $real"; echo "seen: $seen"; false; }
 }

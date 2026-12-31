@@ -24,6 +24,8 @@ TEST_CASE("BulkImportStatusPure: waiting rows are not terminal; every outcome is
 
 TEST_CASE("BulkImportStatusPure: a re-run resends only failed, stopped and never-run rows") {
     CHECK(QueuedOfflineStatus(12) == "queued offline #12");
+    CHECK(QueuedOfflineStatus(12, "It waits.") == "queued offline #12. It waits.");
+    CHECK(IsStatusHandedOff(QueuedOfflineStatus(12, "It waits.")));
     CHECK(IsStatusHandedOff("ok PROJ-1"));
     CHECK(IsStatusHandedOff("ok PROJ-1 (1 attachment(s) not uploaded: a.png: HTTP 413)"));
     CHECK(IsStatusHandedOff("skipped (no changes)"));

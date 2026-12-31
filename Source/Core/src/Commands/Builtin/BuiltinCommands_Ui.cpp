@@ -26,7 +26,9 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::LiveConfig;
 using builtin_detail::MakeCommand;
+using builtin_detail::WriteLiveConfigKey;
 
 namespace {
 
@@ -36,21 +38,28 @@ namespace {
 // nudges the current value. Clamped to the legible range via the single
 // SmatchetDefaults::kFontSize*Pt source of truth (shared with config load +
 // the menu enable-gates).
-CommandResult AdjustFontSize(IMainThreadPoster& poster, int delta, bool reset) {
-    return RunOnUiThreadAsCommandResult(poster, [delta, reset]() {
-        int pt = reset ? SmatchetDefaults::kFontSizeDefaultPt : g_ui.cfg.FontSizePt + delta;
+// Before the first frame `live.Config` still holds the defaults: saving it whole would reset the user's settings file,
+// the tracker address and tokens included (#3091). The size then comes from the file and only its key is written.
+CommandResult AdjustFontSize(const LiveConfig& live, int delta, bool reset) {
+    return RunOnUiThreadAsCommandResult(live.Poster, [live, delta, reset]() {
+        const int current = live.Loaded ? live.Config.FontSizePt : ConfigManager::Load().FontSizePt;
+        int pt = reset ? SmatchetDefaults::kFontSizeDefaultPt : current + delta;
         if (pt < SmatchetDefaults::kFontSizeMinPt) {
             pt = SmatchetDefaults::kFontSizeMinPt;
         }
         if (pt > SmatchetDefaults::kFontSizeMaxPt) {
             pt = SmatchetDefaults::kFontSizeMaxPt;
         }
-        g_ui.cfg.FontSizePt = pt;
-        // Off the UI thread and coalesced: a zoom gesture can step several times a second, and a
-        // synchronous save (config re-read, secret encryption, file write) per step hitches frames.
-        smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
+        if (live.Loaded) {
+            live.Config.FontSizePt = pt;
+            // Off the UI thread and coalesced: a zoom gesture can step several times a second, and a
+            // synchronous save (config re-read, secret encryption, file write) per step hitches frames.
+            smatchet::config_save::EnqueueTrackerConfig(live.Config);
+        } else if (!WriteLiveConfigKey(live, "font_size_pt", pt)) {
+            return CommandResult::Failure(ErrorCode::HandlerError, "The font size could not be saved.");
+        }
         nlohmann::json out;
-        out["fontSizePt"] = g_ui.cfg.FontSizePt;
+        out["fontSizePt"] = pt;
         return CommandResult::Success(std::move(out));
     });
 }
@@ -95,15 +104,16 @@ void RegisterPreferencesCommands(CommandRegistry& reg, IMainThreadPoster& poster
 
 } // namespace
 
-void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& poster) {
+void RegisterUiInteractionCommands(CommandRegistry& reg, const LiveConfig& live) {
+    IMainThreadPoster& poster = live.Poster;
     if (reg.HasExact("ui.zoom.in")) {
         return;
     }
 
     {
         Command c = MakeCommand("ui.zoom.in", "Increase the UI font size by one point (max 32).",
-                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
-                                    return AdjustFontSize(poster, +1, /*reset=*/false);
+                                [live](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return AdjustFontSize(live, +1, /*reset=*/false);
                                 });
         c.Destructive = false;
         c.Idempotent = false; // clamps at 32, but each call nudges until then
@@ -112,8 +122,8 @@ void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& post
     }
     {
         Command c = MakeCommand("ui.zoom.out", "Decrease the UI font size by one point (min 8).",
-                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
-                                    return AdjustFontSize(poster, -1, /*reset=*/false);
+                                [live](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return AdjustFontSize(live, -1, /*reset=*/false);
                                 });
         c.Destructive = false;
         c.Idempotent = false;
@@ -122,8 +132,8 @@ void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& post
     }
     {
         Command c = MakeCommand("ui.zoom.reset", "Reset the UI font size to the default (16).",
-                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
-                                    return AdjustFontSize(poster, 0, /*reset=*/true);
+                                [live](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return AdjustFontSize(live, 0, /*reset=*/true);
                                 });
         c.Destructive = false;
         c.Idempotent = true; // always lands on the default

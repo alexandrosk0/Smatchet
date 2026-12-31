@@ -181,6 +181,7 @@ probe() {
 }
 
 probe "MCP default-auth spawn" bash scripts/dev/test-spawn-mcp-default-auth.sh
+probe "who receives the saved MCP token" bash scripts/dev/test-cmd-operator-token.sh
 probe "Lua error logging" bash scripts/dev/test-lua-error-log.sh
 probe "first run on a fresh profile" bash scripts/dev/test-first-run-fresh-profile.sh
 probe "window launch with a user-data override" bash scripts/dev/test-gui-user-data-override.sh

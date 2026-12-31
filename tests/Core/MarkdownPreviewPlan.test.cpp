@@ -136,6 +136,21 @@ TEST_CASE("BuildPlan — a break in a table cell shows as a new line, not as its
     CHECK(textOf(planPtr->blocks[1].runs) == "out<br>side");
 }
 
+TEST_CASE("BuildPlan — an escaped | in a table cell shows without its backslash, in code too") {
+    PreviewPlanPtr planPtr = MakePlan();
+    BuildPlan("| `a\\|b` | c\\|d |\n| --- | --- |\n\n`a\\|b`", *planPtr);
+    REQUIRE(planPtr->blocks.size() == 2);
+    REQUIRE(planPtr->blocks[0].tableRows.size() == 1);
+    const auto& cells = planPtr->blocks[0].tableRows[0].cells;
+    REQUIRE(cells.size() == 2);
+    REQUIRE(cells[0].runs.size() == 1);
+    CHECK(cells[0].runs[0].text == "a|b");
+    REQUIRE_FALSE(cells[1].runs.empty());
+    CHECK(cells[1].runs[0].text.find('\\') == std::string::npos);
+    REQUIRE(planPtr->blocks[1].runs.size() == 1);
+    CHECK(planPtr->blocks[1].runs[0].text == "a\\|b"); // outside a table it is part of the code
+}
+
 TEST_CASE("BuildPlan — idempotent on repeat calls (cache-rebuild contract)") {
     const std::string md = "# Heading\n\nBody.\n";
     PreviewPlanPtr p1 = MakePlan();

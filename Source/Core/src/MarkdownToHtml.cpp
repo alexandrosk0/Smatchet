@@ -293,6 +293,12 @@ int HtmlTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* 
             [&b](bool) { b.out << "<br/>"; });
         return 0;
     }
+    if (b.inTableCell && type == MD_TEXT_CODE) {
+        std::string code;
+        MarkdownTableCell::AppendUnescapingPipes(code, text, size);
+        HtmlEscape(b.out, code);
+        return 0;
+    }
     const std::string txt(text, size);
     if (type == MD_TEXT_ENTITY) {
         // md4c verified the entity reference; passthrough.

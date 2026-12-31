@@ -235,6 +235,53 @@ TEST_CASE("ParseLinkText: the key must sit on a Jira route, not merely beside on
     CHECK(Parse("https://acme.atlassian.net/jira/x?a=1&selectedIssue=abc-7&b=2").Links.size() == 1);
 }
 
+TEST_CASE("ParseLinkText: which addresses of other trackers read as Jira links (#3518)") {
+    // The route decides, not the host: these carry a Jira route, so the text alone makes them Jira links.
+    const struct {
+        const char* Url;
+        const char* Key;
+    } kReadAsJira[] = {
+        {"https://app.plane.so/acme/browse/WEB-7/", "WEB-7"},
+        {"https://plane.corp.example:8443/plane/acme/browse/web-7", "WEB-7"},
+        {"https://linear.app/acme/issue/ENG-7?selectedIssue=ENG-7", "ENG-7"},
+        {"https://linear.app/acme/issue/ENG-7/servicedesk", "ENG-7"}, // the title of the issue
+        {"https://git.corp.example/acme/app/issues/7?selectedIssue=ABC-7", "ABC-7"},
+    };
+    for (const auto& row : kReadAsJira) {
+        CAPTURE(row.Url);
+        const ParsedLinks p = Parse(row.Url);
+        REQUIRE(p.Links.size() == 1);
+        CHECK(p.Links[0].Key == row.Key);
+        CHECK(p.NotJira == 0);
+    }
+    for (const char* url :
+         {"https://github.com/acme/app/issues/7", "https://github.com/acme/app/pull/7",
+          "https://github.com/acme/app/issues/7#issuecomment-1", "https://git.corp.example/acme/app/pull/7/files",
+          "https://linear.app/acme/issue/ENG-7", "https://linear.app/acme/issue/ENG-7/fix-the-login",
+          "https://linear.app/acme/issue/ENG-7#comment-1", "https://app.plane.so/acme/projects/1234/issues/5678"}) {
+        CAPTURE(url);
+        const ParsedLinks p = Parse(url);
+        CHECK(p.Links.empty());
+        CHECK(p.NotJira == 1);
+    }
+}
+
+TEST_CASE("PlanGesture: a Plane link is an unknown Jira site, or changes which site is opened (#3518)") {
+    const SiteTable sites = Sites("acme.atlassian.net", {Row("other.atlassian.net", false)});
+    const GesturePlan alone = Plan("https://app.plane.so/acme/browse/WEB-7/", sites);
+    CHECK(alone.Action == SiteAction::PreferencesOnly);
+    CHECK(alone.Reason == PreferencesReason::NotCloud);
+    CHECK(alone.Authority == "app.plane.so");
+    const GesturePlan without = Plan("https://other.atlassian.net/browse/A-1", sites);
+    CHECK(without.Action == SiteAction::SwitchToKnown);
+    CHECK(without.Authority == "other.atlassian.net");
+    // The first link decides when none is on the active site.
+    const GesturePlan first =
+        Plan("https://app.plane.so/acme/browse/WEB-7/ https://other.atlassian.net/browse/A-1", sites);
+    CHECK(first.Authority == "app.plane.so");
+    CHECK(first.OtherSiteLinks == 1);
+}
+
 TEST_CASE("ParseLinkText: text with no URL, and URL-like text that is not at a word start") {
     CHECK(Parse("").Links.empty());
     CHECK(Parse("ABC-12 and ABC-13, no links here").Links.empty());

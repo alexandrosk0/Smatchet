@@ -83,6 +83,7 @@ void RegisterConfigGetCommand(CommandRegistry& reg) {
                                     return CommandResult::Success(std::move(all));
                                 });
         c.Params = {PString("key", "Config key name (omit for all safe keys).")};
+        c.ResultIsAnswer = true;
         reg.Register(std::move(c));
     }
 }

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "issue": 3482,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "open",
+  "what_escaped": "On a Jira profile, fields.list_available sometimes lists 5 fields and not 7: the synthetic History and Comments fields are missing, depending on timing. The differential run found it in both releases.",
+  "root_cause": "not established",
+  "gate": "R5",
+  "gate_existed": false,
+  "fixed_by": [
+    2452,
+    2476
+  ],
+  "reason": "The Issue was closed by hand and credits #2452 and #2476. Their doctest (AppControllerFieldCatalog.posix.test.cpp, \"Pane catalog: a pane fetch gets the Jira catalog corrections the focused catalog gets\") covers the correction on a pane fetch, and not the answer of fields.list_available for the default pane nor the timing; no run has shown that develop is free of it. Owed: a test on the command's answer."
+}

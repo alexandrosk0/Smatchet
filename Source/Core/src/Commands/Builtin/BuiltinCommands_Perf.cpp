@@ -121,6 +121,7 @@ void RegisterPerfFrameCountCommand(CommandRegistry& reg) {
                                 return CommandResult::Success(std::move(out));
                             });
     c.DeveloperOnly = true;
+    c.ResultIsAnswer = true;
     reg.Register(std::move(c));
 }
 
@@ -194,42 +195,42 @@ void RegisterPerfResetCommand(CommandRegistry& reg) {
 }
 
 void RegisterPerfTogglePanelCommand(CommandRegistry& reg, AppController& app) {
-    Command c = MakeCommand("perf.toggle_panel", "Show or hide the Performance Monitor panel (persists to config).",
-                            [&app](const nlohmann::json& args, const CommandContext& ctx) -> CommandResult {
-                                const bool hasOpen = args.contains("open");
-                                const bool wantOpen = args.value("open", false);
-                                if (ctx.DryRun) {
-                                    const bool current = ConfigManager::Load().ShowPerformanceWindow;
-                                    const bool newOpen = hasOpen ? wantOpen : !current;
-                                    return CommandResult::Success({{"wouldDo", {{"showPerformance", newOpen}}}});
-                                }
-                                // DR27: writing only the config left the RUNNING panel untouched
-                                // (g_ui.showPerformance is read once at startup). Flip the live flag
-                                // on the UI thread — g_ui is UI-thread-owned and this handler may run
-                                // on an MCP / Lua worker thread — then persist OFF the UI thread.
-                                // WriteConfigJson does blocking file I/O; running it inside the UI
-                                // callback would stall the render-thread Drain() (Pillar 2), so only
-                                // the flag flip is marshalled and the write happens on this handler's
-                                // (worker / CLI) thread.
-                                try {
-                                    const bool newOpen = RunOnUiThread<bool>(app, [hasOpen, wantOpen]() -> bool {
-                                        const bool v = hasOpen ? wantOpen : !g_ui.showPerformance;
-                                        g_ui.showPerformance = v;
-                                        return v;
-                                    });
-                                    if (!ConfigManager::UpdateConfigJson([newOpen](nlohmann::json& cfgJson) {
-                                            cfgJson["show_performance_window"] = newOpen;
-                                        })) {
-                                        return CommandResult::Failure(ErrorCode::HandlerError,
-                                                                      "perf.toggle_panel: the panel was toggled but "
-                                                                      "the settings file could not be written");
-                                    }
-                                    return CommandResult::Success({{"showPerformance", newOpen}});
-                                } catch (const std::exception& e) {
-                                    return CommandResult::Failure(ErrorCode::HandlerError,
-                                                                  std::string("perf.toggle_panel failed: ") + e.what());
-                                }
+    Command c =
+        MakeCommand("perf.toggle_panel", "Show or hide the Performance Monitor panel (persists to config).",
+                    [&app](const nlohmann::json& args, const CommandContext& ctx) -> CommandResult {
+                        const bool hasOpen = args.contains("open");
+                        const bool wantOpen = args.value("open", false);
+                        // On the UI thread the frame that follows saves the changed flag through the
+                        // settings worker, as for every other window (#3096). Not before the first frame: it
+                        // reads the flag from the file, so the file must hold the change.
+                        const bool frameSavesIt = builtin_detail::LeavesUiThread(ctx) && g_ui.cfgInitialized;
+                        if (ctx.DryRun) {
+                            const bool current =
+                                frameSavesIt ? g_ui.showPerformance : ConfigManager::Load().ShowPerformanceWindow;
+                            const bool newOpen = hasOpen ? wantOpen : !current;
+                            return CommandResult::Success({{"wouldDo", {{"showPerformance", newOpen}}}});
+                        }
+                        // Flip the live flag on the UI thread, which owns it. Anywhere else the file is then
+                        // written here, on the handler's own thread.
+                        try {
+                            const bool newOpen = RunOnUiThread<bool>(app, [hasOpen, wantOpen]() -> bool {
+                                const bool v = hasOpen ? wantOpen : !g_ui.showPerformance;
+                                g_ui.showPerformance = v;
+                                return v;
                             });
+                            if (!frameSavesIt && !ConfigManager::UpdateConfigJson([newOpen](nlohmann::json& cfgJson) {
+                                    cfgJson["show_performance_window"] = newOpen;
+                                })) {
+                                return CommandResult::Failure(ErrorCode::HandlerError,
+                                                              "perf.toggle_panel: the panel was toggled but "
+                                                              "the settings file could not be written");
+                            }
+                            return CommandResult::Success({{"showPerformance", newOpen}});
+                        } catch (const std::exception& e) {
+                            return CommandResult::Failure(ErrorCode::HandlerError,
+                                                          std::string("perf.toggle_panel failed: ") + e.what());
+                        }
+                    });
     c.DryRunSupported = true;
     c.Params = {
         {[] {
@@ -245,20 +246,9 @@ void RegisterPerfTogglePanelCommand(CommandRegistry& reg, AppController& app) {
 
 CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::string& fieldId,
                                    const std::string& issueIdArg, const std::string& newValue) {
-    // Resolve issueId: explicit arg wins; otherwise pick the first cached
-    // ticket. Works in --spawn mode with a seeded cache; for an empty
-    // cache we synthesize a sentinel ID — the commit fails fast at the
-    // worker (no backend) and the UI-thread cost we want to measure is
-    // unchanged.
-    std::string issueId = issueIdArg;
-    if (issueId.empty()) {
-        const auto tickets = app.GetActiveTicketsSnapshot();
-        if (tickets && !tickets->empty()) {
-            issueId = tickets->front().id;
-        } else {
-            issueId = "SMATCHET-PERF-1";
-        }
-    }
+    // Never a real ticket by default: the failed commits leave "burst-edit" as the rejected text of its cell, and the
+    // editor would offer that text again.
+    const std::string issueId = issueIdArg.empty() ? std::string("SMATCHET-PERF-1") : issueIdArg;
 
     TrackerField field;
     if (const std::shared_ptr<const TrackerField> meta = app.FindFieldSnapshotById(fieldId)) {
@@ -276,6 +266,14 @@ CommandResult RunGridEditBurstOnUi(AppController& app, int count, const std::str
     oneEdit.IssueId = issueId;
     oneEdit.Field = field;
     oneEdit.Values = std::vector<std::string>{newValue};
+    // The commit runs its real UI-thread and worker path in the focused pane, but with no tracker and no queue to go
+    // to: a measurement never changes a ticket (#3095). An empty pane id would bind the edit to the focused tracker.
+    oneEdit.Target = app.LatchPendingActionTarget();
+    oneEdit.Target.Backend.reset();
+    oneEdit.Target.BackendKey.clear();
+    if (oneEdit.Target.PaneId.empty()) {
+        oneEdit.Target.PaneId = "edit-burst";
+    }
 
     std::vector<double> samplesMs;
     samplesMs.reserve(static_cast<size_t>(count));
@@ -336,10 +334,9 @@ void RegisterDebugGridEditBurstCommand(CommandRegistry& reg, AppController& app)
     // because ProcessGridFieldEdits mutates the singleton UiDrawSession
     // (g_ui) which is UI-thread owned. Per-iteration timing is therefore a
     // true measure of UI-thread cost — the same code path the user pays.
-    // With `Backend == nullptr` (typical `--spawn` mode) the worker
-    // short-circuits at "no tracker backend"; the regression check is
-    // about UI-thread cost, not the HTTP transport. Live-tracker E2E is
-    // manual.
+    // The edits carry no tracker and no queue, so each worker stops at
+    // "no tracker backend" in every session, a connected one included; the
+    // check is about UI-thread cost, not the HTTP transport.
     Command c =
         MakeCommand("debug.grid.edit-burst",
                     "Drive N synthetic cell commits through ProcessGridFieldEdits and report wall-clock stats.",
@@ -356,11 +353,10 @@ void RegisterDebugGridEditBurstCommand(CommandRegistry& reg, AppController& app)
     std::vector<ParamSpec> params;
     params.push_back(PInt("count", "Number of synthetic edits to drive. Clamped to [1, 100000].", 200));
     params.push_back(PString("field", "Tracker field id (default 'summary').", false));
-    params.push_back(
-        PString("issue", "Issue id (default: first cached ticket; or sentinel if cache is empty).", false));
+    params.push_back(PString("issue", "Issue id (default: SMATCHET-PERF-1, which no tracker holds).", false));
     params.push_back(PString("value", "New value to write (default 'burst-edit').", false));
     c.Params = std::move(params);
-    c.Destructive = false; // No persistent side-effects when --spawn + no backend.
+    c.Destructive = false; // Nothing is sent to a tracker or saved in the offline queue.
     c.Idempotent = false;
     c.DeveloperOnly = true;
     reg.Register(std::move(c));

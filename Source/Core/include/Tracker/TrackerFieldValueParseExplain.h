@@ -61,6 +61,7 @@ enum class ParseMessageId : unsigned char {
     QueryUnknownField,      ///< Arg: the field name
     QueryRejectedByTracker, ///< Arg: the tracker's own error text
     QueryClausesDropped,    ///< Arg: what the tracker will ignore (query_facets::IgnoredClauseNote)
+    QueryFixedListDamaged,  ///< a view of fixed issues (Tracker/NamedIssueView.h) that no longer has its form
 
     // Conflict resolver (field-specific hints for a value the replay refused)
     ConflictValueRejectedSprint,   ///< the sprint name or id was not found, or several sprints share the name

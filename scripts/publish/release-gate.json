@@ -26,6 +26,11 @@
       "excluded_labels": ["enhancement", "question", "documentation", "invalid"]
     }
   },
+  "release_escapes": {
+    "_doc": "Release gate R9. An issue that counts against a published version by the staged_exposure.regression_issues rule owes a record under tests/release-escapes/ (scripts/publish/release-escapes.py; SIGNING.md, \"Release escapes\"). Open issues are read, and issues closed since closed_since, because a report is usually closed by the pull request that fixes it. closed_since is the publication of v0.6.9, the oldest release; move it forward only in a reviewed change, and only to a time before which every closed report has its record. An issue closed with one of uncounted_close_reasons is settled as not a defect: it is not counted, and the gate prints its number. prove-commit refuses while a record is owed (override: the allow_owed_escapes input, whose reason must name each issue as #N).",
+    "closed_since": "2026-08-05T18:34:23Z",
+    "uncounted_close_reasons": ["not_planned", "duplicate"]
+  },
   "workflows": {
     "required": {
       "build-and-test.yml": {

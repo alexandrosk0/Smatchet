@@ -384,7 +384,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
         const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(edit);
         CHECK(refused.Kind == FieldEditCommitKind::Failed);
         CHECK_FALSE(refused.HeldForSite);
-        CHECK(refused.Error.find("another server") != std::string::npos);
+        CHECK(refused.Error.find("another site") != std::string::npos);
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
         CHECK(rig.fieldDeps.Enqueued.empty());
     }
@@ -496,6 +496,51 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
     }
     REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
     CHECK(rig.fieldDeps.Enqueued.front().QueuedAccount == account);
+}
+
+TEST_CASE("FieldEditPipelineService: a GitHub host that changes between a refused send and its retry stops the retry" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+    rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
+        if (rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1) { // the read after the refusal
+            cfg.GitHubBaseUrl = "https://github.example.com/api/v3";
+            ConfigManager::Save(cfg);
+        }
+    });
+    const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
+    CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(held.HeldForSite);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+    REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+    CHECK(rig.fieldDeps.Enqueued.front().BackendKey == rig.fieldDeps.BackendKeyImpl);
+}
+
+TEST_CASE("FieldEditPipelineService: a GitHub Projects field waits when the owner changed, other fields are sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    CHECK(rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline)).Kind ==
+          FieldEditCommitKind::SavedOnline);
+    const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("pv2.sprint"), {"x"}, kOnline));
+    CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(held.HeldForSite);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
 }
 
 TEST_CASE("FieldEditPipelineService::CommitOrQueue when the assignees cannot be re-read" *

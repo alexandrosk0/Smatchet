@@ -16,6 +16,7 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetMatchHighlight.h"
+#include "Ui/SmatchetToast.h"
 #include "ViewPickerPure.h"
 
 #include "imgui_internal.h" // SetKeyOwner: PageUp/PageDown stay with the list, not ImGui's page navigation
@@ -433,6 +434,12 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
     const nlohmann::json args = pendingDispatchArgs_ ? *pendingDispatchArgs_ : nlohmann::json::object();
     CommandResult r = app.Commands().Dispatch(pendingDispatchName_, args, ctx);
     pendingDispatchArgs_.reset();
+    // Some commands answer Success and say in the result that the work failed (#3109).
+    std::string resultError;
+    if (ReportsFailure(r, resultError)) {
+        r.Ok = false;
+        r.Error.Message = std::move(resultError);
+    }
     if (!r.Ok) {
         LOG_WARN("Palette: dispatch '%s' failed: %s", pendingDispatchName_.c_str(), r.Error.Message.c_str());
         // Stay open with whatever was typed: closing here would discard the argument
@@ -458,6 +465,12 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
     // that would ask for a raw id.
     if (pendingDispatchViewRow_) {
         app.Commands().RecordRecent("view.switcher");
+    }
+    const Command* const answered = app.Commands().FindLocked(pendingDispatchName_);
+    if (answered != nullptr && answered->ResultIsAnswer && r.Data) {
+        SmatchetToastManager::Instance().Push(answered->Title.empty() ? TitleCasedSlugFromCommandId(answered->Name)
+                                                                      : answered->Title,
+                                              AnswerAsText(*r.Data, 240), ToastType::Info, 8000);
     }
     // Persist recents so they survive restarts.
     app.Commands().SaveRecents();
@@ -899,8 +912,11 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
         const std::string rowLabel =
             "###row_" + (viewRow ? "view:" + filteredViewIds_[static_cast<std::size_t>(i)] : c.Name);
         const ImVec2 textPos = ImGui::GetCursorScreenPos(); // a Selectable draws its label at the cursor
-        if (ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_None,
-                              ImVec2(0, ImGui::GetTextLineHeight()))) {
+        const bool activated = ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_None,
+                                                 ImVec2(0, ImGui::GetTextLineHeight()));
+        // Only a click runs a row here. Enter belongs to the highlighted row (handleListNavigation): ImGui's own
+        // keyboard cursor can stand on another one, and one key press must never start two commands (#3111).
+        if (activated && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             if (selected_ != i) {
                 dispatchError_.clear();
             }
@@ -909,6 +925,7 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
                 dispatchSelected();
             } else {
                 dispatchError_ = DestructiveBlockedMessage();
+                focusFilterPending_ = true; // the keys go back to the search box and the highlight it moves
             }
         }
         // A view row has no shortcut of its own to set, and its id is not something to learn here.

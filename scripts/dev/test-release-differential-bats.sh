@@ -12,6 +12,9 @@
 #   0 — every bats test passed
 #   1 — at least one bats test failed
 #   2 — bats binary missing (BUILD.md § Dev-script CLI tools)
+
+# Long, and it runs its own parts side by side: a run-selftests-parallel.sh that knows this line starts it first.
+# selftests: first
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 

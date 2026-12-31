@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "issue": 3024,
+  "versions": [
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "An installed or unzipped 0.7.0 has no fa-solid-900.ttf beside the exe: it logs that the icon font was not found, and the AI chat hover row shows text labels instead of icons.",
+  "root_cause": "The staging step of the release script copied the Lua scripts, the locales and the default settings, and never the font that the build puts beside the exe. Read in the release script at tag v0.7.0 and in the diff of #3350, which adds the copy.",
+  "gate": "R2",
+  "gate_existed": false,
+  "fixed_by": [
+    3350
+  ],
+  "tests": [
+    {
+      "kind": "bats",
+      "path": "tests/bats/release_package_contents.bats",
+      "name": "a package holds the icon font, and none is made without it (#3024)"
+    }
+  ]
+}
