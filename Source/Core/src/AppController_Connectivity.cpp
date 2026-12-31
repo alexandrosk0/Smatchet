@@ -127,12 +127,6 @@ void AppController::requestDeferredLiveTrackerBackendSuccessNotify_() const {
     }
 }
 
-void AppController::PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now) {
-    if (connectivity_) {
-        connectivity_->PushOfflineReplayTimersDuringTransportOutage(now);
-    }
-}
-
 TrackerConnectivityState AppController::GetLastTrackerConnectivityState() const {
     return connectivity_ ? connectivity_->GetLastState() : TrackerConnectivityState::Unknown;
 }

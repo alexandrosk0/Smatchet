@@ -97,7 +97,6 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,
                            const std::string& fieldId) override;
     void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
-    void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
                               const std::string& expectedSha256, StagedUploadFile& out) override;
     bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
@@ -107,9 +106,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override;
     void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
-    // Declared in BOTH interfaces (same signature) — this single override satisfies both,
-    // like RequestDeferredLiveTrackerBackendSuccessNotify above. Forwards to the context's
-    // mutex-guarded key (multi-grid Slice 1b).
+    // Declared in BOTH interfaces (same signature) — this single override satisfies both.
+    // Forwards to the context's mutex-guarded key (multi-grid Slice 1b).
     std::string CacheBackendKey() const override;
     /// The cache-recreate gate (IOfflineQueueDeps): a queued edit that finds no cache words its failure for it.
     bool IsCacheRecreating() const override;
@@ -158,7 +156,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // UI thread (TickStreamingApply) — same single-thread
     // discipline as the latch itself.
     void OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) override;
-    // RequestDeferredLiveTrackerBackendSuccessNotify shared with IOfflineQueueDeps.
+    void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     std::mutex& ActiveTicketsMutex() override;
     std::vector<CachedTicket>& ActiveTickets() override;
     void SetActiveTicketsPublished(std::shared_ptr<const std::vector<CachedTicket>> snap) override;
@@ -183,8 +181,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::vector<std::shared_ptr<const std::vector<CachedTicket>>> GetActiveTicketsSnapshotsAllPanes() const override;
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override;
     // CONST overload — distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify()
-    // above (shared by IOfflineQueueDeps + ITicketSyncDeps). Both are needed; they forward to the
-    // same AppController method.
+    // above (ITicketSyncDeps). This one does not credit a
+    // tracker as answering (see its definition).
     void RequestDeferredLiveTrackerBackendSuccessNotify() const override;
     TrackerConnectivityState TrackerConnectivity() const override;
 
@@ -217,7 +215,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::string FocusedFieldCatalogWarning() const override;
     void ClearFocusedFieldCatalogWarning() override;
     void BumpFocusedFieldCatalogRevision() override;
-    void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override;
+    void PushReplayTimers(const std::string& siteKey, std::chrono::steady_clock::time_point pushTo) override;
     void RestartReplayTimers(std::chrono::steady_clock::time_point now) override;
     std::string FocusedSiteKey() const override;
     void NoteProbedTracker(const std::string& siteKey, bool down) override;

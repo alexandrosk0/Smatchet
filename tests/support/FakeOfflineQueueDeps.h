@@ -192,7 +192,12 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         ShownCreatedIssues.insert(ShownCreatedIssues.end(), issueKeys.begin(), issueKeys.end());
         RefreshLocalData(latched.Generation);
     }
-    void RequestDeferredLiveTrackerBackendSuccessNotify() override { ++DeferredLiveNotifyCalls; }
+    /// The cache keys NoteTrackerAnswered was called for, in order.
+    std::vector<std::string> AnsweredTrackers;
+    void NoteTrackerAnswered(const std::string& backendKey) override {
+        AnsweredTrackers.push_back(backendKey);
+        ++DeferredLiveNotifyCalls;
+    }
 
     /// An in-memory staging store: staged id -> the copy's path, size and hash.
     struct StagedFile {

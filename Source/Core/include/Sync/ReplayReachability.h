@@ -18,7 +18,7 @@ namespace sync {
 enum class ReplayGate {
     Send,
     CheckFirst, ///< it was down, or its last send failed: ask it before sending
-    Wait,       ///< it is down and its next check is not due, or one is running
+    Wait,       ///< it is down and its next check is not due, one is running, or the settings name another site
 };
 
 /// Any thread. A key that nothing is known of may be sent to.

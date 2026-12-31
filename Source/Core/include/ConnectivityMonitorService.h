@@ -122,9 +122,6 @@ class ConnectivityMonitorService {
     }
     std::chrono::steady_clock::time_point GetNextProbeAt() const { return nextProbeAt_; }
 
-    /// Push replay timers forward while the transport is down (also called internally by
-    /// ApplyProbeResult). Routed through the deps adapter so the null-queue guard lives there.
-    void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
     /// How long a tracker found down gets no replay pass.
     static constexpr std::chrono::seconds ReplayDelayWhileDown() { return std::chrono::seconds(25); }
 

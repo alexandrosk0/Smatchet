@@ -163,6 +163,29 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues
     CHECK(rig.deps.DeferredLiveNotifyCalls == 1);
 }
 
+TEST_CASE("PendingActionQueueService: a live send credits the tracker it went to, not the focused one (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    rig.deps.CacheBackendKeyImpl = "Jira@focused-now"; // the focus moved after the click
+    REQUIRE(rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ABC-1", CommentPayload("hello")).K ==
+            PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.deps.AnsweredTrackers == std::vector<std::string>{target.BackendKey});
+}
+
+TEST_CASE("PendingActionQueueService: a quit ends a pass after the row being sent (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    REQUIRE(rig.QueueComment("first", "pending") > 0);
+    REQUIRE(rig.QueueComment("second", "pending") > 0);
+    rig.Tracker().OnAddComment = [&rig]() { rig.deps.ShuttingDownImpl = true; };
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
+    const std::vector<PendingActionRecord> left = rig.Cache().LoadPendingActions();
+    REQUIRE(left.size() == 1u);
+    CHECK(left[0].Attempts == 0);
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue queues a send that may have landed as ambiguous") {
     OfflineQueueTestEnvGuard env;
     Rig rig;

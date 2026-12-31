@@ -61,19 +61,18 @@ class IConnectivityDeps {
     virtual void ClearFocusedFieldCatalogWarning() = 0;
     virtual void BumpFocusedFieldCatalogRevision() = 0;
 
-    /// Forward to OfflineQueueService::PushReplayTimersForward — push replay timers forward while
-    /// the transport is down (no point retrying replay against an unreachable server). AppController
-    /// routes this so the two services need no direct knowledge of each other. The null-queue guard
-    /// lives in the adapter.
-    virtual void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) = 0;
+    /// The tracker keyed `siteKey` is down: its queues get no pass before `pushTo`, and no other tracker's queue is
+    /// delayed (#3303). `siteKey` names the tracker that was asked; the focus may have moved since. The null-queue
+    /// guard lives in the adapter.
+    virtual void PushReplayTimers(const std::string& siteKey, std::chrono::steady_clock::time_point pushTo) = 0;
 
     /// Forward to OfflineQueueService::RestartReplayTimersNow — reset replay timers to now when
     /// transport reachability is regained (connectivity recovery). The null-queue guard lives in
     /// the adapter.
     virtual void RestartReplayTimers(std::chrono::steady_clock::time_point now) = 0;
 
-    /// The cache key of the LIVE-focus pane. Defaulted, like the next one, for the test fakes.
-    virtual std::string FocusedSiteKey() const { return std::string(); }
+    /// The cache key of the LIVE-focus pane.
+    virtual std::string FocusedSiteKey() const = 0;
     /// A probe found the tracker keyed `siteKey` down or up. The replay keeps this per tracker.
-    virtual void NoteProbedTracker(const std::string& /*siteKey*/, bool /*down*/) {}
+    virtual void NoteProbedTracker(const std::string& siteKey, bool down) = 0;
 };

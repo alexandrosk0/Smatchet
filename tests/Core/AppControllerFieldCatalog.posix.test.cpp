@@ -957,7 +957,7 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     // move-assigned a new vector over it, so a caller iterating the reference could read freed or half-written
     // memory. It now returns an immutable snapshot the caller keeps alive. Here the test thread plays the UI
     // thread, iterating snapshots with no lock while a worker refreshes the catalog between two generations; the
-    // same holds for the offline queue's read (GridContextDepsAdapter::AvailableFields). This TU builds only in the
+    // same holds for the offline queue's read (GridContextDepsAdapter::LatchReplayTargets). This TU builds only in the
     // Linux posix-core-check lane (SmatchetCommandsTests); TSan covers the same contract at the GridContextFieldCatalog
     // seam in AppControllerFieldCatalogLock.test.cpp.
     smatchet_tests::OfflineQueueTestEnvGuard env;

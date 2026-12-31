@@ -85,12 +85,6 @@ bool ConnectivityMonitorService::IsConnectivityDegradedForProbeInterval(TrackerC
     return false;
 }
 
-void ConnectivityMonitorService::PushOfflineReplayTimersDuringTransportOutage(
-    std::chrono::steady_clock::time_point now) {
-    const auto pushTo = now + ReplayDelayWhileDown();
-    deps_.PushReplayTimers(pushTo);
-}
-
 void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::chrono::steady_clock::time_point now,
                                                                      const TrackerReachabilityProbeResult& r) {
     const TrackerConnectivityState prev = lastState_;
@@ -138,10 +132,6 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
         LOG_WARN("ConnectivityMonitor: Tracker probe reports connectivity loss: %s", diag.c_str());
     }
 
-    if (next == TrackerConnectivityState::TransportDown || next == TrackerConnectivityState::ServiceUnavailable) {
-        PushOfflineReplayTimersDuringTransportOutage(now);
-    }
-
     // A down-probe streak backs off (20 s doubling to a 120 s cap) instead of probing a down tracker
     // every 20 s for the whole outage. The streak counts the probe's own result only: the
     // sync/catalog warning flags still pick the aggressive interval, but they are cleared later in
@@ -181,7 +171,11 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
             }
             probeInFlight_ = false;
             if (!probedSiteKey_.empty()) {
-                deps_.NoteProbedTracker(probedSiteKey_, IsTrackerDown(r.Kind));
+                const bool down = IsTrackerDown(r.Kind);
+                deps_.NoteProbedTracker(probedSiteKey_, down);
+                if (down) {
+                    deps_.PushReplayTimers(probedSiteKey_, now + ReplayDelayWhileDown());
+                }
             }
             ApplyTrackerConnectivityProbeResult(now, r);
         }

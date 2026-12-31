@@ -568,7 +568,7 @@ void GridContextDepsAdapter::SetNextTrackerConnectivityProbeAt(std::chrono::stea
 
 void GridContextDepsAdapter::PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now) {
     // This pane's tracker only. Through the connectivity monitor it would be the focused one's (#3303).
-    PushReplayTimers(now + ConnectivityMonitorService::ReplayDelayWhileDown());
+    PushReplayTimers(CacheBackendKey(), now + ConnectivityMonitorService::ReplayDelayWhileDown());
 }
 
 // UI-glue: map the UI-free SyncNotifyLevel onto a ToastType and push a toast. This adapter is
@@ -701,15 +701,19 @@ GridContextDepsAdapter::GetActiveTicketsSnapshotsAllPanes() const {
     return app_.CollectActiveTicketSnapshotsAcrossContexts();
 }
 
-// Per-context, like AvailableFields above: a pane-frozen adapter answers from its own pane's catalog, so an
+// Per-context: a pane-frozen adapter answers from its own pane's catalog, so an
 // edit-meta check for an unfocused pane is never judged against the focused pane's field ids.
 std::shared_ptr<const TrackerField> GridContextDepsAdapter::FindFieldSnapshotById(const std::string& fieldId) const {
     return ctx().fieldCatalog.FindFieldSnapshot(fieldId);
 }
 
-// CONST overload, distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify above —
-// both forward to the same AppController method (which is itself const).
+// CONST overload, distinct from the non-const one above: its callers (field edits, editmeta) do not say which tracker
+// answered, and the focus may have moved since. So nothing is noted for the replay; when the focused tracker counts as
+// down, the monitor asks it now instead of at the end of its backoff.
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() const {
+    if (app_.impl_->replayReachability_.IsDown(CacheBackendKey())) {
+        app_.RequestTrackerProbeNow();
+    }
     app_.requestDeferredLiveTrackerBackendSuccessNotify_();
 }
 
@@ -801,13 +805,13 @@ void GridContextDepsAdapter::BumpFocusedFieldCatalogRevision() {
 
 // Null-queue guard lives here (moved off the service per the plan) so the service stays unaware of
 // offlineQueue_ lifetime. Forwards to OfflineQueueService's replay-timer controls.
-void GridContextDepsAdapter::PushReplayTimers(std::chrono::steady_clock::time_point pushTo) {
-    const std::string key = CacheBackendKey();
+void GridContextDepsAdapter::PushReplayTimers(const std::string& siteKey,
+                                              std::chrono::steady_clock::time_point pushTo) {
     if (app_.offlineQueue_) {
-        app_.offlineQueue_->PushReplayTimersForward(key, pushTo);
+        app_.offlineQueue_->PushReplayTimersForward(siteKey, pushTo);
     }
     if (app_.pendingActions_) {
-        app_.pendingActions_->PushReplayTimersForward(key, pushTo);
+        app_.pendingActions_->PushReplayTimersForward(siteKey, pushTo);
     }
 }
 

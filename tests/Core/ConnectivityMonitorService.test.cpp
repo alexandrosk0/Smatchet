@@ -222,18 +222,21 @@ TEST_CASE("ConnectivityMonitorService: a probe's answer is kept for the tracker 
         REQUIRE(deps.ProbedTrackers.size() == 1u);
         CHECK(deps.ProbedTrackers[0].SiteKey == asked);
         CHECK(deps.ProbedTrackers[0].Down);
+        CHECK(deps.PushedSites == std::vector<std::string>{asked}); // the queue of the tracker looked at now goes on
     }
     SUBCASE("the focus moves while the probe is being started: nobody knows whom it asks") {
         int reads = 0;
         deps.OnSiteKeyRead = [&]() { deps.SiteKeyImpl = ++reads % 2 == 0 ? "Plane@other.example/team" : asked; };
         REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::ServiceUnavailable));
         CHECK(deps.ProbedTrackers.empty());
+        CHECK(deps.PushedSites.empty());
     }
     SUBCASE("the settings name another Jira site than the pane's") {
         deps.SiteKeyImpl = "Jira@old.example";
         cfg.Domain = "new.example";
         REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::ServiceUnavailable));
         CHECK(deps.ProbedTrackers.empty());
+        CHECK(deps.PushedSites.empty());
     }
 }
 

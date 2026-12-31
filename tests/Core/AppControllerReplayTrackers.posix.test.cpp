@@ -10,6 +10,7 @@
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
+#include "GridPaneEvictionPolicy.h" // SetHiddenPaneGraceForTest
 #include "ISyncCache.h"
 #include "IssueDraft.h"
 #include "PendingActionPolicyPure.h"
@@ -428,6 +429,91 @@ TEST_CASE("Replay trackers: the rows of a tracker that was down go as soon as it
     REQUIRE(rig.Drains(kGitHubKey));
     CHECK(std::chrono::steady_clock::now() - from < std::chrono::seconds(15));
     CHECK(rig.GitHub->Edits == 1);
+}
+
+TEST_CASE("Replay trackers: a live write in an outage makes the monitor ask the focused tracker at once (#3303)") {
+    Rig rig;
+    const TrackerConfig cfg = ConfigManager::Load();
+    GridContextDepsAdapter github(rig.App, *rig.GitHubPane);
+    const auto probes = [&]() {
+        rig.App.TickTrackerConnectivityMonitor(cfg);
+        return rig.GitHub->ProbeReachabilityCallCount();
+    };
+    REQUIRE(WaitUntil([&]() { return probes() == 1u; })); // the first scheduled probe; the next one is far away
+    REQUIRE(WaitUntil([&]() {
+        (void)probes();
+        return rig.App.GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable;
+    }));
+    const GridContextDepsAdapter& liveWrites = github;
+    liveWrites.RequestDeferredLiveTrackerBackendSuccessNotify(); // nothing is in doubt: no extra probe
+    for (int frame = 0; frame < 50; ++frame) {
+        CHECK(probes() == 1u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    github.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    REQUIRE(github.AskReplayGate(kGitHubKey) == smatchet::sync::ReplayGate::Wait);
+    liveWrites.RequestDeferredLiveTrackerBackendSuccessNotify();
+    CHECK(WaitUntil([&]() {
+        (void)probes();
+        return github.AskReplayGate(kGitHubKey) == smatchet::sync::ReplayGate::Send;
+    }));
+}
+
+TEST_CASE("Replay trackers: a pane that goes away during its tracker's pass loses and doubles nothing (#3303)") {
+    Rig rig;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    rig.Jira->SetOnUpdateIssueFields([&rig, released]() {
+        ++rig.Jira->Edits;
+        released.wait();
+    });
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kJiraKey, "PROJ-1", "summary", R"({"summary":"mine"})") > 0);
+    rig.App.RetryOfflineQueuesNow();
+    const bool sending = WaitUntil([&rig]() {
+        rig.Tick();
+        return rig.Jira->Edits == 1;
+    });
+    bool gone = true;
+    SUBCASE("it is closed, and retired") {
+        smatchet::SetHiddenPaneGraceForTest(std::chrono::milliseconds(1));
+        gone = WaitUntil([&rig]() {
+            rig.App.TickAllContexts();
+            const std::vector<LatchedReplayBackend> open = GridContextDepsAdapter(rig.App).LatchReplayTargets();
+            return std::none_of(open.begin(), open.end(),
+                                [](const LatchedReplayBackend& target) { return target.CacheKey == kJiraKey; });
+        });
+        smatchet::SetHiddenPaneGraceForTest(std::chrono::milliseconds(0)); // the usual one again
+    }
+    SUBCASE("a new pane takes its id") { rig.App.ErasePaneOwnedTicketIds("jira"); }
+    rig.App.RetryOfflineQueuesNow();
+    release.set_value(); // before any REQUIRE: the pass must end
+    REQUIRE(sending);
+    REQUIRE(gone);
+    REQUIRE(rig.Drains(kJiraKey));
+    rig.RunFrames(std::chrono::milliseconds(100));
+    CHECK(rig.Jira->Edits == 1);
+}
+
+TEST_CASE("Replay trackers: a quit during a pass waits for the row being sent and sends no other (#3303)") {
+    std::unique_ptr<Rig> rig = std::make_unique<Rig>();
+    const std::shared_ptr<SentCounter> client = rig->Jira;
+    const GridContextDepsAdapter app(rig->App);
+    std::atomic<bool> sawQuit{false};
+    client->SetOnUpdateIssueFields([&client, &app, &sawQuit]() {
+        ++client->Edits;
+        sawQuit = WaitUntil([&app]() { return app.IsShuttingDown(); });
+    });
+    for (const char* issue : {"PROJ-1", "PROJ-2"}) {
+        REQUIRE(rig->Cache->EnqueuePendingFieldEdit(kJiraKey, issue, "summary", R"({"summary":"mine"})") > 0);
+    }
+    rig->App.RetryOfflineQueuesNow();
+    REQUIRE(WaitUntil([&]() {
+        rig->Tick();
+        return client->Edits == 1;
+    }));
+    rig.reset();
+    CHECK(sawQuit);
+    CHECK(client->Edits == 1);
 }
 
 TEST_CASE("Replay trackers: a tracker in doubt that the settings do not name now is not asked (#3303)") {

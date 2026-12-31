@@ -64,7 +64,12 @@ class FakeConnectivityDeps : public IConnectivityDeps {
     }
     void BumpFocusedFieldCatalogRevision() override { ++BumpRevisionCalls; }
 
-    void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override { PushReplayCalls.push_back(pushTo); }
+    /// The trackers PushReplayTimers was called for, in order.
+    std::vector<std::string> PushedSites;
+    void PushReplayTimers(const std::string& siteKey, std::chrono::steady_clock::time_point pushTo) override {
+        PushedSites.push_back(siteKey);
+        PushReplayCalls.push_back(pushTo);
+    }
     void RestartReplayTimers(std::chrono::steady_clock::time_point now) override { RestartReplayCalls.push_back(now); }
 
     /// The focused pane's cache key. A read calls OnSiteKeyRead first, so a test can move the focus between two reads.

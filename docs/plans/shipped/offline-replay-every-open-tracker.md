@@ -294,6 +294,7 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 - Slice 2: the key parameter of `PushReplayTimersForward` came here, with the schedule it writes to, not in slice 3.
 - Slice 3: `ReplayReachability` is header-only. The adapter names the monitor's calls `FocusedSiteKey()` and `NoteProbedTracker()`, because `CacheBackendKey()` exists on the other deps interfaces with other rules. After the monitor found its tracker down, a pass waits 15 seconds longer than the monitor's own next probe before it asks, so that one of the two asks, not both.
 - Slice 4: a second pane on the same tracker lends its field catalog when the first pane's is empty. `offline.replay_now` counts the rows that go now; when none can go, it counts those that wait for the reason it gives. A created issue of an unfocused tracker is not read back while the focused tracker is offline; the pane's next sync fills it.
+- After the `architect` review of the interfaces as built: `PushReplayTimers` takes the key of the tracker that was asked, so a probe that ends after the focus moved delays no other tracker's queue. The new members of both interfaces are pure, so an implementer cannot forget one. A live comment or worklog credits the tracker it was sent to. After any other live write in an outage the monitor asks the focused tracker at once. The action pass stops at a quit too.
 - Slices 3 to 5 are one commit: they were reviewed together, and slice 3 alone changes little that a user sees.
 
 ## Verification (actual)
@@ -302,6 +303,7 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 - Slice 1: `SmatchetCommandsTests` and `SmatchetTests` on Linux, Clang.
 - Slice 2: the same two programs, and the `ReplaySchedule` cases under ThreadSanitizer.
 - Slices 3 to 5: the same two programs; `SmatchetTsanTests`, with two trackers sent at the same time by real threads; the `OfflineFirst` on-screen group, with a comment queued in an unfocused pane. `SmatchetCommandsTests` under ThreadSanitizer, file by file: no report. Two files crash inside the sanitizer on a host-name lookup thread of the C library and have no result there: `TrackerRequestContractSnapshot` and `McpPluginLifecycle`.
+- Not built locally: `SmatchetCore_DX12`, MSVC and Unreal. CI builds them.
 
 ## Archive
 

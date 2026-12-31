@@ -212,9 +212,8 @@ class OfflineQueueService {
     void TickOfflineFieldEdits();
 
     /// Push both replay timers (creates + field-edits) of the tracker `key` forward to at least `pushTo`. Called
-    /// from `AppController::PushOfflineReplayTimersDuringTransportOutage` when a tracker
-    /// connectivity probe reports the transport is down — there's no point retrying replay
-    /// against an unreachable server. Existing schedule is preserved via `max(current, pushTo)`.
+    /// when a probe or a sync finds that tracker down (`GridContextDepsAdapter::PushReplayTimers`): there's no point
+    /// retrying replay against an unreachable server. Existing schedule is preserved via `max(current, pushTo)`.
     void PushReplayTimersForward(const std::string& key, std::chrono::steady_clock::time_point pushTo);
 
     /// Reset both replay timers of every tracker to `now`, scheduling immediate replay on the next tick.

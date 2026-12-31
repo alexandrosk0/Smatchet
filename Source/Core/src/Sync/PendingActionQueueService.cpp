@@ -344,7 +344,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     if (err.IsOk()) {
         RemoveUploadedCopy(kind, payloadJson);
         out.K = SubmitOutcome::Kind::Sent;
-        deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
+        deps_.NoteTrackerAnswered(target.BackendKey);
         return out;
     }
     // The tracker is reachable and the user can act on `WaitsForSetup` now; only a replayed action waits for it.
@@ -656,6 +656,9 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
               backendKey.c_str(), static_cast<long long>(leases.ActionSec),
               static_cast<long long>(leases.AttachmentSec));
     for (const PendingActionRecord& row : rows) {
+        if (deps_.IsShuttingDown()) {
+            break; // the rest goes after the next start
+        }
         if (!IsReplayable(row, backendKey, nowSec, leases) ||
             !smatchet::sync::IsStillQueued(cache, deps_.QueuedDiscards(), SyncQueue::Actions, row.Id)) {
             continue;
