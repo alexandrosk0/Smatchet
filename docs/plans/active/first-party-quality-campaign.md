@@ -417,6 +417,7 @@ Open, with who answers:
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
 - 0-A · `COR-04`, `PLT-24` · printf-like functions are format-checked by Clang and GCC (`CompilerAttributes.h`), the four `%d`-for-`long` log calls are fixed, `tests/compile_fail/` proves the flags at configure time.
+- 1-G, part 1 of 3 · `DAT-04`, `DAT-05` · values from the environment and the command line are recorded beside the loaded config (`ConfigManager_Overrides.cpp`) and stay out of the file; one table and one read / write pair (`ReadStoredSecret`, `WriteStoredSecret`) replace the three platform arms of the secret code, and a stored key that cannot be decrypted stays in the file.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -424,11 +425,19 @@ Open, with who answers:
 - 0-A: MSVC does not check our own functions. `/we4473 /we4477` are on, but they cover calls to the C runtime only, so the clang-cl lanes check the Windows code.
 - 0-A: two additions. `SMATCHET_FORMAT_ARG` keeps the check through `TranslateSourceAsFormat`; `AppendInfoLine` (`McpServerInfoTextPure.h`), a printf-like function the register did not list, is marked too.
 - 0-A: `-Werror=format-nonliteral` found one more defect. The text-limit toast (`SmatchetInput.cpp`) formatted a translated string without the specifier guard; it now goes through `SmatchetLocalization::Format`.
+- 1-G ships as three pull requests: `DAT-04` + `DAT-05`; then the locks and the views (`COR-09`, `DAT-07`, `UIB-14`); then `UIB-19` + `CMD-23`.
+- 1-G: `LoadedSecret` is the result of one read. The live config keeps only the list of unreadable keys with their ciphertext, so an unreadable key is dropped once a new one was entered, and not kept over another writer's.
+- 1-G: a GitHub, Linear or bug-report key has no recorded site. When the user changes its address while the key is unreadable, or while the environment supplies another key, the stored one is removed instead of kept. A recorded site for them would be a new key in the file.
+- 1-G: a new GitHub or Linear key entered while the environment gives its address is stored together with that address; beside the stored one it would later go to the wrong server. This is the one case in which an environment value is stored.
+- 1-G: an unreadable AI key stays when its address changes, as a readable one does: two of them share one address field, which changes with the provider. An unreadable key can be replaced but not cleared in Preferences, whose field is already empty.
+- 1-G: a value equal to its override counts as the override's until a save sees it changed. A choice that equals the override from the start is not stored.
+- 1-G: an extra Jira site whose own token cannot be decrypted goes without one; it no longer falls back to the first site's.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
 - 0-A: on the unmodified files Clang reports exactly the four mismatches `COR-04` lists. With the change, the whole core compiles under `posix-core-check`; the Lua, MCP, AI, Whisper and standalone sources, and 96 files with Windows code (Clang, MinGW target), have no format diagnostic. The review checked the 113 UI-test sources, which join `SmatchetStandalone`: one helper passed its format through a parameter and is now a direct call. The negative-compile test passes on Clang 18 to 21, GCC 13 and MinGW GCC, and fails without the flags. Not run here: MSVC, `SmatchetCore_DX12`, the Android NDK and an Unreal editor build.
+- 1-G, part 1: seven of the nine new cases failed on the unmodified code. With the change the Linux suite (`SmatchetTsanTests`) passes; the core and `SmatchetCommandsTests` build under `posix-core-check`; the config sources were syntax-checked with `__ANDROID__` defined. The Windows and Android storage rules run on Linux through a stand-in for the encryption. Not run here: MSVC, real DPAPI and Android Keystore, and an Unreal editor build.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

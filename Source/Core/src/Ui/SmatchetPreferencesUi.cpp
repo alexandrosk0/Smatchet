@@ -1111,6 +1111,9 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
 // Jira sites. Cheap enough to run each frame the Tracker page draws (the #76 Connect gate and the
 // "Credentials changed since last test" cue), which the full copy is not.
 void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
+    using namespace SmatchetPreferencesUiDetail;
+    const bool hasOverrides = d.cfg.Overrides != nullptr;
+    const TrackerAddresses loaded = hasOverrides ? LoadedAddresses(d.cfg) : TrackerAddresses(); // `cfg` may be `d.cfg`
     cfg.Domain = d.domainBuf;
     cfg.Email = d.emailBuf;
     cfg.ApiToken = d.tokenBuf;
@@ -1129,9 +1132,13 @@ void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.LinearTeamKey = d.linearTeamKeyBuf;
     cfg.LinearTeamId = d.linearTeamIdBuf;
     cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
-    SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
-    SmatchetPreferencesUiDetail::NormaliseTrackerSiteFields(cfg);
-    SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced(cfg);
+    TrimTrackerCredentialFields(cfg);
+    if (hasOverrides) {
+        NormaliseTouchedSiteFields(loaded, {d.domainBuf, d.planeUrlBuf, d.githubBaseUrlBuf, d.linearBaseUrlBuf}, cfg);
+    } else {
+        NormaliseTrackerSiteFields(cfg);
+    }
+    ForgetWithheldTokensReplaced(cfg);
     if (cfg.GitHubBaseUrl.empty()) {
         cfg.GitHubBaseUrl = "https://api.github.com";
     }

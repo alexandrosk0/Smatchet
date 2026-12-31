@@ -230,6 +230,45 @@ inline void NormaliseTrackerSiteFields(TrackerConfig& cfg) {
     }
 }
 
+/// The four tracker addresses, each of which SMATCHET_TRACKER_BASE_URL can replace for one run.
+struct TrackerAddresses {
+    std::string Domain;
+    std::string PlaneUrl;
+    std::string GitHubBaseUrl;
+    std::string LinearBaseUrl;
+};
+// Of Jira, the first site's: the one the Domain field shows.
+inline TrackerAddresses LoadedAddresses(const TrackerConfig& cfg) {
+    return {cfg.JiraBackends.empty() ? cfg.Domain : cfg.JiraBackends[0].Domain, cfg.PlaneUrl, cfg.GitHubBaseUrl,
+            cfg.LinearBaseUrl};
+}
+
+/// NormaliseTrackerSiteFields, except for an address the user did not touch: `typed` still equals `loaded`. For a run
+/// with an address from the environment. Rewritten, or split into workspace, owner and repo, it would read as the
+/// user's own and be saved (#3073). Pure.
+inline void NormaliseTouchedSiteFields(const TrackerAddresses& loaded, const TrackerAddresses& typed,
+                                       TrackerConfig& cfg) {
+    struct Field {
+        std::string TrackerAddresses::*Text;
+        std::string TrackerConfig::*Value;
+    };
+    static const Field kFields[] = {{&TrackerAddresses::Domain, &TrackerConfig::Domain},
+                                    {&TrackerAddresses::PlaneUrl, &TrackerConfig::PlaneUrl},
+                                    {&TrackerAddresses::GitHubBaseUrl, &TrackerConfig::GitHubBaseUrl},
+                                    {&TrackerAddresses::LinearBaseUrl, &TrackerConfig::LinearBaseUrl}};
+    for (const Field& f : kFields) {
+        if (typed.*f.Text == loaded.*f.Text) {
+            (cfg.*f.Value).clear();
+        }
+    }
+    NormaliseTrackerSiteFields(cfg);
+    for (const Field& f : kFields) {
+        if (typed.*f.Text == loaded.*f.Text) {
+            cfg.*f.Value = loaded.*f.Text;
+        }
+    }
+}
+
 /// True when the Jira Domain text means something else than the saved value (#2848). SiteInputText rewrites the text
 /// to the bare host once the caret leaves, so a site saved as "https://acme.atlassian.net/" must not read as edited
 /// when an edit is typed back. Only the spellings the client itself accepts in a saved value count as the same (an

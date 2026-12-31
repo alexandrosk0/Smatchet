@@ -5,10 +5,12 @@
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
+#include "ConfigManager_Internal.h"
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -147,6 +149,17 @@ const char* const kSecrets[][2] = {
 const char* const kForeignCiphertext = "bm90IGEga2V5";
 
 } // namespace
+
+TEST_CASE("every environment variable that overrides a setting is tried below") {
+    std::vector<std::string> tried;
+    for (const Override& o : kOverrides) {
+        tried.emplace_back(o.Name);
+    }
+    std::vector<std::string> read = smatchet::config_detail::EnvOverrideNames();
+    std::sort(tried.begin(), tried.end());
+    std::sort(read.begin(), read.end());
+    CHECK(tried == read);
+}
 
 TEST_CASE("settings given through the environment for one run are not saved (#3073)") {
     for (const char* tracker : {"Jira", "Plane", "GitHub", "Linear"}) {
@@ -299,3 +312,40 @@ TEST_CASE("a key of the wrong type does not cost the other stored keys (#2953)")
     CHECK(ConfigManager::Load().WindowX == 123); // the save landed
     CHECK(ConfigManager::Load().GitHubPat == "stored-github");
 }
+
+TEST_CASE("config.set wins over the environment's value after the user changed the setting (#3073)") {
+    CleanRun run;
+    StoreUserSettings("Jira");
+    const EnvScope level("SMATCHET_LOG_LEVEL", "trace");
+    TrackerConfig live = ConfigManager::Load();
+    REQUIRE(live.LogMinLevel == "trace");
+    live.LogMinLevel = "debug";
+    ConfigManager::Save(live);
+    REQUIRE(ReadSettingsFile().value("log_min_level", std::string()) == "debug");
+
+    ConfigManager::KeyWrite write;
+    REQUIRE(ConfigManager::SetConfigKey("log_min_level", "error", ConfigManager::KeyEffect::Live, &write));
+    REQUIRE(ConfigManager::ApplyKeyWrite(write, &live) == ConfigManager::KeyApply::Applied);
+    CHECK(live.LogMinLevel == "trace"); // the variable still decides for this run
+    ConfigManager::Save(live);
+    CHECK(ReadSettingsFile().value("log_min_level", std::string()) == "error");
+}
+
+#if !defined(_WIN32) // there the key leaves the file, so the default one applies again, as it always did
+TEST_CASE("a cleared key does not come back from the default settings") {
+    smatchet_tests::TestEnvGuard assets; // first, so that its folder is not the one the settings go to
+    const std::string assetsFolder = ConfigManager::GetUserDataDirectory();
+    CleanRun run;
+    struct RuntimeFolder {
+        explicit RuntimeFolder(const std::string& folder) { ConfigManager::SetRuntimeAssetDirectory(folder); }
+        ~RuntimeFolder() { ConfigManager::SetRuntimeAssetDirectory(""); }
+    } const runtime(assetsFolder);
+    std::ofstream(assetsFolder + "/default_settings.json") << R"({"github_pat": "from-defaults"})";
+    ConfigManager::InvalidateCache();
+    TrackerConfig live = ConfigManager::Load();
+    REQUIRE(live.GitHubPat == "from-defaults");
+    live.GitHubPat.clear();
+    ConfigManager::Save(live);
+    CHECK(ConfigManager::Load().GitHubPat.empty());
+}
+#endif

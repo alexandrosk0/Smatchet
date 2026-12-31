@@ -198,3 +198,22 @@ TEST_CASE("ForgetWithheldTokensReplaced — only an entered token ends the withh
     CHECK_FALSE(cfg.ApiTokenWithheld);
     CHECK_FALSE(cfg.PlaneApiKeyWithheld);
 }
+
+TEST_CASE("an address from the environment that the user did not touch keeps its spelling (#3073)") {
+    using namespace SmatchetPreferencesUiDetail;
+    TrackerConfig cfg;
+    cfg.PlaneUrl = "https://app.plane.so/acme/projects";
+    cfg.GitHubBaseUrl = "https://github.example.com/api/v3/";
+    const TrackerAddresses loaded = LoadedAddresses(cfg);
+    TrackerAddresses typed = loaded;
+    typed.GitHubBaseUrl = "https://other.example.com/api/v3/";
+    cfg.GitHubBaseUrl = typed.GitHubBaseUrl;
+    TrackerConfig plain = cfg;
+    NormaliseTrackerSiteFields(plain);
+    REQUIRE(plain.PlaneUrl != loaded.PlaneUrl);
+    REQUIRE(plain.PlaneWorkspaceSlug == "acme");
+    NormaliseTouchedSiteFields(loaded, typed, cfg);
+    CHECK(cfg.PlaneUrl == loaded.PlaneUrl);
+    CHECK(cfg.PlaneWorkspaceSlug.empty());
+    CHECK(cfg.GitHubBaseUrl == plain.GitHubBaseUrl); // the user's own text is still tidied
+}

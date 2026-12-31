@@ -582,7 +582,8 @@ void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann
 
     // Table-driven plain scalar fields (string / bool / int / float). One source-of-truth row
     // per field in kStringFields / kBoolFields / kIntFields / kFloatFields — see LoadScalarFields.
-    SaveScalarFields(j, config);
+    smatchet::config_detail::SettleSitesOfKeptSecrets(j, config); // reads the sites that are in the file
+    smatchet::config_detail::SaveScalarFieldsKeepingOverridden(j, config);
 
     // The legacy global project scope is no longer persisted. Erase explicitly so any legacy keys
     // carried in from disk via LoadMergedConfigJson() are dropped.
@@ -896,7 +897,8 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
         return false; // the disk refuses writes; the worker retries the snapshot
     }
     // A key set twice keeps its first stale value: the live config still holds that one. Otherwise take it from a
-    // loaded image, not the raw file, which may lack the key or be overridden by the environment.
+    // loaded image, not the raw file, which may lack the key. A live config that holds an environment override instead
+    // is saved with the file's value, so the file's old value is what counts here too.
     std::map<std::string, PendingKey>& keys = PendingKeysLocked();
     const auto known = keys.find(jsonKey);
     const bool isKnown = known != keys.end();
@@ -961,7 +963,7 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
         if (KeyWrittenHookRef()) {
             KeyWrittenHookRef()();
         }
-        outWrite->Image = smatchet::config_detail::LoadTrackerConfigForUpdate();
+        outWrite->Image = smatchet::config_detail::LoadTrackerConfigOfNextStart();
         // An image of defaults must not reach the live config. Without its key and number, ApplyKeyWrite changes
         // nothing and the entry above keeps the written value in the file.
         if (!outWrite->Image.FromUnreadableFile) {
@@ -1006,7 +1008,7 @@ TrackerConfig ConfigManager::LoadSaved() {
             return cache.Config;
         }
     }
-    TrackerConfig saved = smatchet::config_detail::LoadTrackerConfigForUpdate();
+    TrackerConfig saved = smatchet::config_detail::LoadTrackerConfigOfNextStart();
     std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
     // Kept only when no write came since the read began. Defaults for an unreadable file are kept too, so this never
     // reads a file that does not answer again and again; a `Load` that reads it after all moves the generation on.
@@ -1059,8 +1061,15 @@ ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, Trac
     keys.erase(it);
     if (live != nullptr) {
         CopyConfigKey(write.JsonKey, write.Image, *live);
-        smatchet::config_save_queue::PatchPending(
-            [&write](TrackerConfig& queued) { CopyConfigKey(write.JsonKey, write.Image, queued); });
+        if (live->Overrides) { // the value copied may be the environment's again; the file has the one just written
+            live->Overrides->ForgetChanged(write.JsonKey);
+        }
+        smatchet::config_save_queue::PatchPending([&write](TrackerConfig& queued) {
+            CopyConfigKey(write.JsonKey, write.Image, queued);
+            if (!queued.Overrides) { // an image of `Update`: the value copied may be the environment's
+                queued.Overrides = write.Image.Overrides;
+            }
+        });
     }
     return KeyApply::Applied;
 }
