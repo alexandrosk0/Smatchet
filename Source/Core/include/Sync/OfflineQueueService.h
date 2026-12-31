@@ -38,6 +38,7 @@
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
 #include "Sync/PendingCreateHold.h"
 #include "Sync/SourcedSnapshot.h"
+#include "StagedCopyLeases.h"
 
 namespace OfflineFieldEditMergeDetail {
 /// True when `rich` (after leading whitespace) begins with '{' — i.e. an ADF JSON document
@@ -115,9 +116,15 @@ class OfflineQueueService {
     /// user picked for this create and is uploaded as it is. Once the issue exists, the files it did not get are
     /// queued (QueueCreateLeftovers) and the copies it uploaded are deleted unless a queued row still names them.
     /// `draft` is not changed, so a caller that queues it after a network failure queues the staged ids.
+    /// `submitted` is the lease the caller took on those files at the submit; this ends it once it has its own,
+    /// and a refusal hands it back in the result.
     IssueCreateResult RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache, const std::string& backendKey,
                                     const IssueDraft& draft, const RequiredFieldSet& required,
-                                    const std::vector<TrackerField>& catalog);
+                                    const std::vector<TrackerField>& catalog,
+                                    smatchet::staging::StagedCopyLeases::Lease submitted = nullptr);
+
+    /// The ids of the staged copies `draft` names.
+    static std::vector<std::string> StagedIdsOf(const IssueDraft& draft);
 
     /// Move selected dead-letter rows back to the active offline queue (attempts reset to 0).
     /// Each row keeps its ORIGINAL `backend_key` (multi-grid Slice 1c) — never the focused

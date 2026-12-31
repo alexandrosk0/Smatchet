@@ -799,6 +799,10 @@ TEST_CASE("JiraClient page fetch — the log says why Jira refused the query") {
         return entry.message.find("Nobody") != std::string::npos;
     });
     CHECK(reasonLogged);
+    const bool statusLogged = std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
+        return entry.message.find("failed to fetch issues page 1. HTTP 400, error code 0.") != std::string::npos;
+    });
+    CHECK(statusLogged);
 }
 
 TEST_CASE("JiraClient::FetchIssuesStreamed — a cancel during the first page ends the sync with no further request") {

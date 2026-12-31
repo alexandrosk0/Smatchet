@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CompilerAttributes.h"
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
 #include "imgui.h"
@@ -240,6 +241,7 @@ inline void TextUnformatted(const char* text, const char* text_end = nullptr) {
     ::ImGui::TextUnformatted(SmatchetLocalization::TranslateSource(text));
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void Text(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -247,6 +249,7 @@ inline void Text(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(2, 3)
 inline void TextColored(const ImVec4& col, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -254,6 +257,7 @@ inline void TextColored(const ImVec4& col, const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void TextDisabled(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -261,6 +265,7 @@ inline void TextDisabled(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void TextWrapped(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -268,6 +273,7 @@ inline void TextWrapped(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void BulletText(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -275,6 +281,7 @@ inline void BulletText(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void SetTooltip(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -282,6 +289,7 @@ inline void SetTooltip(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void SetItemTooltip(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);

@@ -2379,9 +2379,9 @@ class AppController : public IAppThreading,
     /// After a sync's backend swap took the previous site's rows out of `ctx`'s roster: reads the rows saved for the
     /// pane under its new key on a worker and puts them there while the pane still has that backend. The swap's own
     /// sync runs at the same time: its rows win, and a read it overtook by ending starts again. Does nothing for an
-    /// empty roster while a pane sync kick is applying, which seeds it itself. UI thread.
+    /// empty roster while a pane sync kick that brings cached rows is applying: it seeds the roster itself. UI thread.
     void seedRosterAfterBackendSwap_(GridLiveContext& ctx);
-    /// The pane whose sync kick is being applied and brings its own cache seed; empty outside that call. UI thread.
+    /// The pane whose sync kick is being applied and brings cached rows; empty outside that call. UI thread.
     std::string paneKickSeeding_;
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend
     /// (per-pane-catalog-value-read-routing). Cross-backend panes start with an empty catalog

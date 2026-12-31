@@ -28,9 +28,12 @@ using builtin_detail::RunOffUiThread;
 
 namespace {
 
+/// Checks the channel the user chose, as the Preferences button does. Reads the settings file: not on the UI thread.
 nlohmann::json CheckUpdates(IAppMeta& app) {
-    const AppUpdateInfo info = app.CheckForAppUpdate(false);
+    const bool includePrereleases = ConfigManager::Load().UpdateIncludePrerelease;
+    const AppUpdateInfo info = app.CheckForAppUpdate(includePrereleases);
     nlohmann::json out;
+    out["includesPrereleases"] = includePrereleases;
     out["ok"] = info.Ok;
     out["updateAvailable"] = info.UpdateAvailable;
     out["currentVersion"] = info.CurrentVersion;
