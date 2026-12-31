@@ -320,6 +320,8 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
 
+The audit trail names who made a write: `ui`, `lua` or `mcp`. A command line that is attached to an open window works over MCP, so its writes are listed as `mcp`.
+
 | Command | Params | Notes |
 |---|---|---|
 | `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits until the settings hold its API key or name its tracker site again, not for the tracker. |
