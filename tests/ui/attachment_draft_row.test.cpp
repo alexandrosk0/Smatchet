@@ -10,10 +10,13 @@
 #include "AppController.h"
 #include "AttachmentStagingPure.h"
 #include "ClipboardAttachmentSource.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "DraftStore.h"
 #include "DataFreshnessCue.h"
 #include "FakeTrackerClient.h"
+#include "FileInUse.h"
 #include "GridContextDepsAdapter.h"
 #include "IssueDraft.h"
 #include "LabelListCacheService.h"
@@ -1128,7 +1131,7 @@ void RegisterQueueOfflineKeepsTheAccount(ImGuiTestEngine* engine) {
             ctx->Yield(2);
             ctx->SetRef(kRowHost);
             ctx->ItemClick("**/Queue offline");
-            ctx->Yield(2);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
             const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
             std::vector<std::int64_t> kept;
             for (const PendingCreate& create : cache->LoadPendingCreates()) {
@@ -1141,6 +1144,137 @@ void RegisterQueueOfflineKeepsTheAccount(ImGuiTestEngine* engine) {
             for (const std::int64_t id : kept) {
                 cache->DeletePendingCreate(id);
             }
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// "Queue offline" while the local database is busy: the frames go on, and the row keeps its text until the save has
+// succeeded.
+void RegisterQueueOfflineDoesNotWaitForTheDatabase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_DrawsOnWhileTheDatabaseIsBusy");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row queued while the database is busy")) {
+            const std::string site = "Linear@api.linear.app/uitest#0123456789ac"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            BucketE::FileInUse held(row.App().GetResolvedLocalCacheDbPath(), "BEGIN IMMEDIATE");
+            IM_CHECK_NO_RET(held.Held);
+            const auto clicked = std::chrono::steady_clock::now();
+            ctx->ItemClick("**/Queue offline");
+            ctx->Yield(2);
+            // The database lets a writer wait for 5 s.
+            IM_CHECK_NO_RET(std::chrono::steady_clock::now() - clicked < std::chrono::seconds(4));
+            IM_CHECK_NO_RET(g_ui.newIssueCreateInFlight);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_NO_RET(ItemDisabled(ctx, "**/Create"));
+            // An app that ends now brings the text back with the warning that the issue may be there already.
+            const std::string scope = NewIssueRowDraftScope(row.App());
+            smatchet::drafts::DraftEntry kept;
+            IM_CHECK_NO_RET(smatchet::drafts::Get("newissue.row.maybe_created", scope, kept));
+            held.Release();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditSuccess.c_str(), "Queued offline after create failure.");
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "");
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("newissue.row.maybe_created", scope, kept));
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("newissue.row", scope, kept));
+            const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
+            int saved = 0;
+            for (const PendingCreate& create : cache->LoadPendingCreates()) {
+                if (create.BackendKey == site) {
+                    ++saved;
+                    cache->DeletePendingCreate(create.Id);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(saved, 1);
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// The queue refuses the draft: the row says why, keeps its text and its files, and offers the button again.
+void RegisterQueueOfflineSaysWhyItFailed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_SaysWhyItFailedAndKeepsTheRow");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        TrackerConfig cfg = ConfigManager::Load();
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row the queue refuses")) {
+            const std::string stagedId(32, 'd');
+            FailRowCreate(row.App(), stagedId, "uitest-account");
+            ctx->Yield(2);
+            cfg.ReadOnlyMode = true;
+            ConfigManager::Save(cfg);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/Queue offline");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_NO_RET(ToLowerAsciiCopy(g_ui.gridEditError).find("read-only") != std::string::npos);
+            IM_CHECK_NO_RET(ctx->ItemExists("**/Queue offline"));
+            IM_CHECK_NO_RET(IsLeased(row.App(), stagedId));
+            IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueQueueFallbackAccount.c_str(), "uitest-account");
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// The save fails after the focus has moved to another pane: the error names the tracker site of the row.
+void RegisterQueueOfflineFailureNamesTheSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_FailureOverAnotherPaneNamesTheSite");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row whose save fails over another pane")) {
+            const std::string site = "Linear@api.linear.app/uitest-other#0123456789ac"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            BucketE::FileInUse held(row.App().GetResolvedLocalCacheDbPath(), "BEGIN IMMEDIATE");
+            IM_CHECK_NO_RET(held.Held);
+            ctx->ItemClick("**/Queue offline");
+            IM_CHECK_NO_RET(g_ui.newIssueCreateInFlight);
+            // The real save is set aside, and a failed one ends while another pane has the focus.
+            std::future<IssueCreateResult> saved = std::move(g_ui.newIssueCreateFuture);
+            IssueCreateResult failed;
+            failed.Error = "disk full";
+            failed.ErrorTransient = true;
+            std::promise<IssueCreateResult> ended;
+            ended.set_value(failed);
+            g_ui.newIssueCreateFuture = ended.get_future();
+            const std::string home = g_ui.focusedPaneId;
+            g_ui.focusedPaneId = "uitest-another-pane";
+            PollNewIssueCreateResult(g_ui);
+            g_ui.focusedPaneId = home;
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(),
+                                   (smatchet::cache_keys::DescribeCacheBackendKey(row.App().FocusedCacheBackendKey()) +
+                                    ": The issue could not be saved to the offline queue: disk full")
+                                       .c_str());
+            held.Release();
+            const std::int64_t id = saved.get().QueuedOfflineId;
+            IM_CHECK_NO_RET(id > 0);
+            GridContextDepsAdapter(row.App()).CacheShared()->DeletePendingCreate(id);
         }
         CloseRow(ctx, row.App());
     };
@@ -2733,6 +2867,9 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterDiscardAsksWhilePreparing(engine);
     RegisterRemoveAndDiscardDeleteTheCopy(engine);
     RegisterQueueOfflineKeepsTheAccount(engine);
+    RegisterQueueOfflineDoesNotWaitForTheDatabase(engine);
+    RegisterQueueOfflineSaysWhyItFailed(engine);
+    RegisterQueueOfflineFailureNamesTheSite(engine);
     RegisterSendAgainDeletesTheCopy(engine);
     RegisterClearAllWhilePreparing(engine);
     RegisterPickerAddsChip(engine);
