@@ -11,6 +11,7 @@
 #include "TextRedaction.h"
 #include "TrackerHttpPure.h"
 #include "UrlAuthorityPure.h"
+#include "Utf8RepairPure.h"
 
 #include <algorithm>
 #include <sstream>
@@ -30,6 +31,11 @@ const std::size_t kBodyHardCap = 60000;
 // mid-UTF-8 → GitHub 422 "Validation Failed" → relay 502).
 const std::size_t kDescriptionCap = 24000;
 const std::size_t kAuditJsonCap = 12000;
+
+// Paths and log text can hold bytes that are not UTF-8, on which a plain dump throws.
+std::string DumpForReport(const nlohmann::json& value) {
+    return value.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+}
 
 // Split "owner/repo" -> {owner, repo}. Returns false on malformed input.
 bool SplitOwnerRepo(const std::string& s, std::string& owner, std::string& repo) {
@@ -73,8 +79,8 @@ std::string BuildIssueTitle(const std::string& userDescription) {
     // ellipsis marker.
     const std::size_t kTitleCap = 200;
     const std::size_t nl = userDescription.find('\n');
-    std::string firstLine =
-        privacy::RedactUserFolders((nl == std::string::npos) ? userDescription : userDescription.substr(0, nl));
+    std::string firstLine = utf8::ReplaceInvalid(
+        privacy::RedactUserFolders((nl == std::string::npos) ? userDescription : userDescription.substr(0, nl)));
     if (firstLine.empty()) {
         return "[Bug] Report from Smatchet";
     }
@@ -256,8 +262,9 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     head << "### Description\n\n";
     // The repository may be public, so no part of the report names the user's folder. After a crash the description
     // holds a log tail and the dump's path.
-    std::string desc =
-        opts.UserDescription.empty() ? "_(no description provided)_" : privacy::RedactUserFolders(opts.UserDescription);
+    std::string desc = opts.UserDescription.empty()
+                           ? "_(no description provided)_"
+                           : utf8::ReplaceInvalid(privacy::RedactUserFolders(opts.UserDescription));
     if (desc.size() > kDescriptionCap) {
         TruncateUtf8(desc, kDescriptionCap);
         desc += "\n\n… _(description truncated — full text exceeded the issue-body budget)_";
@@ -270,7 +277,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     // Tail = audit + env blocks, each capped (audit dumps scale with the trail).
     std::ostringstream tail;
     if (bundle.AuditEvents.is_array() && !bundle.AuditEvents.empty()) {
-        std::string auditJson = privacy::RedactUserFolders(bundle.AuditEvents.dump(2));
+        std::string auditJson = privacy::RedactUserFolders(DumpForReport(bundle.AuditEvents));
         const bool auditCut = auditJson.size() > kAuditJsonCap;
         if (auditCut) {
             TruncateUtf8(auditJson, kAuditJsonCap);
@@ -280,7 +287,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     }
     if (env.is_object() && env.contains("summary")) {
         tail << "<details><summary>Environment</summary>\n\n";
-        tail << "```json\n" << privacy::RedactUserFolders(env["summary"].dump(2)) << "\n```\n\n</details>\n\n";
+        tail << "```json\n" << privacy::RedactUserFolders(DumpForReport(env["summary"])) << "\n```\n\n</details>\n\n";
     }
 
     const std::string headStr = head.str();
@@ -297,7 +304,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     std::vector<std::string> redacted;
     redacted.reserve(bundle.LogLines.size());
     for (const std::string& line : bundle.LogLines) {
-        redacted.push_back(privacy::RedactUserFolders(privacy::RedactLogLine(line)));
+        redacted.push_back(utf8::ReplaceInvalid(privacy::RedactLogLine(line)));
     }
     std::size_t total = 0;
     std::size_t firstKept = redacted.size();
@@ -324,7 +331,8 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     out << "```\n\n</details>\n\n";
     out << tailStr;
 
-    std::string result = out.str();
+    // The request is JSON, whose writer throws on a byte that is not UTF-8.
+    std::string result = utf8::ReplaceInvalid(out.str());
     // Absolute backstop — UTF-8-safe so a trip can never produce an invalid
     // body (GitHub 422s on broken UTF-8, issue #989).
     TruncateUtf8(result, 65536);
