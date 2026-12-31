@@ -428,7 +428,7 @@ Open, with who answers:
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-- 0-A: on the unmodified files Clang reports exactly the four mismatches `COR-04` lists. With the change, the whole core compiles under `posix-core-check`; the Lua, MCP, AI, Whisper and standalone sources, and 96 files with Windows code (Clang, MinGW target), have no format diagnostic. The review checked the 113 UI-test sources, which join `SmatchetStandalone`: one helper passed its format through a parameter and is now a direct call. The negative-compile test passes on Clang and GCC and fails without the flags. Not run here: MSVC, `SmatchetCore_DX12`, the Android NDK and an Unreal editor build.
+- 0-A: on the unmodified files Clang reports exactly the four mismatches `COR-04` lists. With the change, the whole core compiles under `posix-core-check`; the Lua, MCP, AI, Whisper and standalone sources, and 96 files with Windows code (Clang, MinGW target), have no format diagnostic. The review checked the 113 UI-test sources, which join `SmatchetStandalone`: one helper passed its format through a parameter and is now a direct call. The negative-compile test passes on Clang 18 to 21, GCC 13 and MinGW GCC, and fails without the flags. Not run here: MSVC, `SmatchetCore_DX12`, the Android NDK and an Unreal editor build.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

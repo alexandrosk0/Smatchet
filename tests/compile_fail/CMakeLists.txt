@@ -10,7 +10,8 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
 # <case>=<diagnostic>. _diagnostic_prefix keeps the match off the command line, which the output repeats.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    list(APPEND _definitions -Werror=unused-result)
+    # Clang 20 moved a discarded SMATCHET_NODISCARD class from -Wunused-result to -Wunused-value.
+    list(APPEND _definitions -Werror=unused-result -Werror=unused-value)
     set(_diagnostic_prefix "\\[-W[^\n]*")
     set(_cases
         LOG_WRONG_TYPE=format
@@ -66,7 +67,7 @@ foreach(_entry IN LISTS _cases)
     list(GET _entry 1 _diagnostic)
     _smatchet_try_format_case("${_case}" _compiled _output)
     if(_compiled)
-        message(FATAL_ERROR "The compiler accepted SMATCHET_CASE_${_case}: format strings are not checked.")
+        message(FATAL_ERROR "The compiler accepted SMATCHET_CASE_${_case}: this mistake no longer fails a build (expected ${_diagnostic}).")
     elseif(NOT _output MATCHES "${_diagnostic_prefix}${_diagnostic}")
         message(FATAL_ERROR "SMATCHET_CASE_${_case} failed without ${_diagnostic}:\n${_output}")
     endif()
