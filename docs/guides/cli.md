@@ -320,7 +320,7 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
 
-The audit trail names who made a field edit or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create, comment, worklog, attachment or transition that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and the replay of a queued write under the replay (for example `offline_replay`).
+The audit trail names who made a field edit (a transition is one) or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and so are a Jira comment, worklog and attachment. A comment that goes straight to GitHub, Linear or Plane is not listed. The replay of a queued write is listed under the replay (for example `offline_replay`).
 
 | Command | Params | Notes |
 |---|---|---|
