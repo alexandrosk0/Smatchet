@@ -417,6 +417,31 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Why it failed");
 
+        // "Create another": the create ends while the window is hidden. The next issue goes on, with what was chosen.
+        ctx->Yield(2);
+        pick();
+        g_ui.quickCreateError.clear();
+        const bool createAnotherBefore = g_ui.cfg.CreateAnotherIssue;
+        g_ui.cfg.CreateAnotherIssue = true;
+        const std::string next = "typed for the next issue";
+        IM_CHECK(g_ui.quickCreateSummaryBuf.size() > next.size());
+        std::copy(next.c_str(), next.c_str() + next.size() + 1, g_ui.quickCreateSummaryBuf.begin());
+        std::promise<IssueCreateResult> running;
+        g_ui.quickCreateFuture = running.get_future();
+        g_ui.quickCreateInFlight = true;
+        hide();
+        IssueCreateResult created;
+        created.Ok = true;
+        created.IssueKey = "OFF-78";
+        running.set_value(created);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 30));
+        g_ui.cfg.CreateAnotherIssue = createAnotherBefore;
+        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), next.c_str());
+
         // Shown with its panel and then closed: the next open starts over.
         ctx->Yield(2);
         pick();

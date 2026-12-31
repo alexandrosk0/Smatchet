@@ -238,6 +238,13 @@ TEST_CASE("~AppController settles the kept Quick Create draft with the result of
     CHECK(unknown.find("typed by hand") != std::string::npos);
     CHECK(unknown.find("maybe_created") != std::string::npos);
 
+    // Refused: the text is kept, and the mark this send put on it goes.
+    IssueCreateResult refused;
+    refused.Error = "summary is too long";
+    const std::string notCreated = quitWith(refused);
+    CHECK(notCreated.find("typed by hand") != std::string::npos);
+    CHECK(notCreated.find("maybe_created") == std::string::npos);
+
     // "Create another": other text than was sent is the next issue, typed while the create ran. It was not created.
     g_ui.cfg.CreateAnotherIssue = true;
     const std::string next = quitWith(created);
