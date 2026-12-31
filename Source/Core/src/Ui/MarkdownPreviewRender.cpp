@@ -632,6 +632,7 @@ static void DecomposeAndMeasure(const std::vector<StyledRun>& runs, const Render
                                 std::vector<PlanWord>& outWords) {
     outWords.clear();
     outWords.reserve(runs.size() * 4);
+    bool spaceBefore = false; // since the last word, also across runs: "**foo**," is one word in two styles
     for (const StyledRun& run : runs) {
         size_t i = 0;
         const std::string& t = run.text;
@@ -641,8 +642,10 @@ static void DecomposeAndMeasure(const std::vector<StyledRun>& runs, const Render
                 PlanWord w;
                 w.forceBreak = true;
                 outWords.push_back(std::move(w));
+                spaceBefore = false;
                 ++i;
             } else if (c == ' ' || c == '\t' || c == '\r') {
+                spaceBefore = true;
                 ++i;
             } else {
                 size_t j = i;
@@ -656,6 +659,8 @@ static void DecomposeAndMeasure(const std::vector<StyledRun>& runs, const Render
                 w.text.assign(t.data() + i, j - i);
                 w.marks = run.marks;
                 w.href = run.href;
+                w.spaceBefore = spaceBefore;
+                spaceBefore = false;
                 ImFont* f = PickFontRS(r, w.marks);
                 ImGui::PushFont(f);
                 w.widthPx = ImGui::CalcTextSize(w.text.data(), w.text.data() + w.text.size()).x;
@@ -683,10 +688,8 @@ struct EmitCtx {
 
 // Draw the inline-code rounded background rect behind a code word. Extracted
 // from the EmitWordsRS per-word loop verbatim. ImGui-emitting.
-static void EmitCodeBackground(const EmitCtx& ctx, const std::vector<PlanWord>& words, size_t wi, const ImVec2& wordPos,
-                               float wordW, bool prevWasCode) {
-    const bool nextIsCode =
-        (wi + 1 < words.size()) && !words[wi + 1].forceBreak && (words[wi + 1].marks & MARK_CODE) != 0;
+static void EmitCodeBackground(const EmitCtx& ctx, const ImVec2& wordPos, float wordW, bool prevWasCode,
+                               bool nextIsCode) {
     const float rl = prevWasCode ? 0.0f : ctx.codeBgRound;
     const float rr = nextIsCode ? 0.0f : ctx.codeBgRound;
     const ImVec2 r0(wordPos.x - (prevWasCode ? 0.0f : ctx.codeBgPadX), wordPos.y);
@@ -696,21 +699,21 @@ static void EmitCodeBackground(const EmitCtx& ctx, const std::vector<PlanWord>& 
     ctx.dl->AddRectFilled(r0, r1, ctx.codeBgCol, std::max(rl, rr), flags);
 }
 
-// Emit one word's glyphs + link underline / hover-click + strike line. Extracted
-// from the EmitWordsRS per-word loop verbatim. ImGui-emitting.
-static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& wordPos, float wordW, ImFont* font,
-                          bool isLink) {
+// Emit the glyphs of one word, or of the piece [begin, end) of a word that is broken over several lines, + link
+// underline / hover-click + strike line. ImGui-emitting.
+static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const char* begin, const char* end,
+                          const ImVec2& wordPos, float wordW, ImFont* font, bool isLink) {
     // Single ImDrawList::AddText — no ImGui::PushFont/TextUnformatted/PopFont/SameLine.
     const ImU32 glyphCol = isLink ? ctx.linkCol : ctx.textCol;
-    ctx.dl->AddText(font, ctx.fontSize, wordPos, glyphCol, w.text.data(), w.text.data() + w.text.size());
+    ctx.dl->AddText(font, ctx.fontSize, wordPos, glyphCol, begin, end);
     // A mention token draws as a mention: link colour, no underline, never opened (its href is not a URL).
     const bool isMention = isLink && MarkdownPreviewRender::IsNonOpeningHref(w.href);
 
     if (ctx.r->selCtx) {
-        SelectableText::RegisterSegment(
-            *ctx.r->selCtx, w.text.data(), w.text.data() + w.text.size(), wordPos, ctx.lineH, font, wordW,
-            isLink && !isMention && !w.href.empty() ? const_cast<void*>(static_cast<const void*>(w.href.c_str()))
-                                                    : nullptr);
+        SelectableText::RegisterSegment(*ctx.r->selCtx, begin, end, wordPos, ctx.lineH, font, wordW,
+                                        isLink && !isMention && !w.href.empty()
+                                            ? const_cast<void*>(static_cast<const void*>(w.href.c_str()))
+                                            : nullptr);
     }
 
     if (isLink && !isMention) {
@@ -735,6 +738,30 @@ static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& w
         const float midY = wordPos.y + ctx.lineH * 0.5f;
         ctx.dl->AddLine(ImVec2(wordPos.x, midY), ImVec2(wordPos.x + wordW, midY), ctx.textCol);
     }
+}
+
+// The end of the longest part of [begin, end) that fits in `maxW`, and at least one character, so that a caller always
+// gets on. Never splits a UTF-8 sequence. `outW` is the width of the part.
+static const char* FitWordPiece(ImFont* font, float fontSize, const char* begin, const char* end, float maxW,
+                                float& outW) {
+    const char* pieceEnd = end;
+    outW = font->CalcTextSizeA(fontSize, maxW, 0.0f, begin, end, &pieceEnd).x;
+    if (pieceEnd == begin) {
+        unsigned int codepoint = 0;
+        pieceEnd = begin + ImTextCharFromUtf8(&codepoint, begin, end);
+        outW = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, begin, pieceEnd).x;
+    }
+    return pieceEnd;
+}
+
+// The width of words[wi] and of what goes on after it without a space, which should stay on one line with it.
+static float GluedWidth(const std::vector<PlanWord>& words, size_t wi, float codePadX) {
+    float width = words[wi].widthPx;
+    for (size_t i = wi + 1; i < words.size() && !words[i].forceBreak && !words[i].spaceBefore; ++i) {
+        const bool codeEdge = ((words[i].marks ^ words[i - 1].marks) & MARK_CODE) != 0;
+        width += words[i].widthPx + (codeEdge ? codePadX : 0.0f);
+    }
+    return width;
 }
 
 // Direct-AddText emit. Bypasses per-word ImGui::PushFont / TextUnformatted /
@@ -777,9 +804,18 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
     ctx.codeBgRound = 3.0f;
     ctx.codeBgPadX = 2.0f;
 
+    // What stands between the words of two lines is not drawn, but a copy needs it.
+    const auto registerLineEnd = [&](const char* text) {
+        if (r.selCtx) {
+            SelectableText::RegisterSegment(*r.selCtx, text, text + 1, ImVec2(curX, curY), lineH, spaceFont, 0.0f,
+                                            nullptr);
+        }
+    };
+
     for (size_t wi = 0; wi < words.size(); ++wi) {
         const PlanWord& w = words[wi];
         if (w.forceBreak) {
+            registerLineEnd("\n");
             curY += lineH;
             curX = startScreen.x;
             firstOnLine = true;
@@ -787,39 +823,71 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
             continue;
         }
         const float wordW = w.widthPx;
-        const float leadingW = firstOnLine ? 0.0f : spaceW;
-        if (!firstOnLine && (curX - startScreen.x) + leadingW + wordW > effectiveWrap) {
+        const bool isCode = (w.marks & MARK_CODE) != 0;
+        const bool isLink = (w.marks & MARK_LINK) != 0;
+        // A word wider than a whole line (a long URL, a path, text without spaces) is broken, or its end could not be
+        // reached: nothing here scrolls sideways. A window still finding its size can be narrower than a character.
+        const bool breakWord = wordW > effectiveWrap && effectiveWrap >= lineH;
+        const bool glued = !firstOnLine && !w.spaceBefore;
+        // Next to the background of inline code there is a little room even without a space.
+        const float gluedGapW = isCode != prevWasCode ? ctx.codeBgPadX : 0.0f;
+        const float leadingW = firstOnLine ? 0.0f : (glued ? gluedGapW : spaceW);
+        float neededW = wordW;
+        if (!glued) {
+            neededW = GluedWidth(words, wi, ctx.codeBgPadX);
+        } else if (breakWord) {
+            neededW = lineH; // its first part goes on in this line
+        }
+        if (!firstOnLine && (curX - startScreen.x) + leadingW + neededW > effectiveWrap) {
+            if (!glued) {
+                registerLineEnd(" ");
+            }
             curY += lineH;
             curX = startScreen.x;
             firstOnLine = true;
             prevWasCode = false;
         }
-        const bool isCode = (w.marks & MARK_CODE) != 0;
-        const bool isLink = (w.marks & MARK_LINK) != 0;
 
         if (!firstOnLine) {
-            const ImVec2 spacePos(curX, curY);
-            if (prevWasCode && isCode) {
-                ctx.dl->AddRectFilled(spacePos, ImVec2(curX + spaceW, curY + lineH), ctx.codeBgCol, 0.0f);
+            if (!glued) {
+                const ImVec2 spacePos(curX, curY);
+                if (prevWasCode && isCode) {
+                    ctx.dl->AddRectFilled(spacePos, ImVec2(curX + spaceW, curY + lineH), ctx.codeBgCol, 0.0f);
+                }
+                if (r.selCtx) {
+                    const char* spaceLit = " ";
+                    SelectableText::RegisterSegment(*r.selCtx, spaceLit, spaceLit + 1, spacePos, lineH, spaceFont,
+                                                    spaceW, nullptr);
+                }
             }
-            if (r.selCtx) {
-                const char* spaceLit = " ";
-                SelectableText::RegisterSegment(*r.selCtx, spaceLit, spaceLit + 1, spacePos, lineH, spaceFont, spaceW,
-                                                nullptr);
-            }
-            curX += spaceW;
+            curX += leadingW;
         }
 
-        const ImVec2 wordPos(curX, curY);
         ImFont* font = PickFontRS(r, w.marks);
-
-        if (isCode) {
-            EmitCodeBackground(ctx, words, wi, wordPos, wordW, prevWasCode);
+        const bool nextIsCode =
+            (wi + 1 < words.size()) && !words[wi + 1].forceBreak && (words[wi + 1].marks & MARK_CODE) != 0;
+        const char* piece = w.text.data();
+        const char* const wordEnd = piece + w.text.size();
+        float pieceW = wordW;
+        for (;;) {
+            const float restW = effectiveWrap - (curX - startScreen.x);
+            const char* const pieceEnd =
+                breakWord ? FitWordPiece(font, fontSize, piece, wordEnd, restW, pieceW) : wordEnd;
+            const ImVec2 piecePos(curX, curY);
+            if (isCode) {
+                EmitCodeBackground(ctx, piecePos, pieceW, prevWasCode, nextIsCode || pieceEnd != wordEnd);
+            }
+            EmitWordGlyph(ctx, w, piece, pieceEnd, piecePos, pieceW, font, isLink);
+            if (pieceEnd == wordEnd) {
+                break;
+            }
+            piece = pieceEnd;
+            curY += lineH;
+            curX = startScreen.x;
+            prevWasCode = isCode;
         }
 
-        EmitWordGlyph(ctx, w, wordPos, wordW, font, isLink);
-
-        curX += wordW;
+        curX += pieceW;
         firstOnLine = false;
         prevWasCode = isCode;
     }
@@ -833,9 +901,13 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
 
 // Cached path for kPara / kHeading — decompose once, emit many.
 static void RenderBlockRuns(const PreviewPlan::Block& b, const RenderState& r) {
-    if (!b.wordsBuilt) {
+    const float fontSize = ImGui::GetFontSize();
+    const unsigned int fontId = (r.fontRegular != nullptr ? r.fontRegular : ImGui::GetFont())->FontId;
+    if (!b.wordsBuilt || b.wordsFontSize != fontSize || b.wordsFontId != fontId) {
         DecomposeAndMeasure(b.runs, r, b.words);
         b.wordsBuilt = true;
+        b.wordsFontSize = fontSize;
+        b.wordsFontId = fontId;
     }
     EmitWordsRS(b.words, r);
 }
@@ -1179,11 +1251,6 @@ static void SyncPlanLayout(const PreviewPlan& plan, MarkdownPreviewRender::PlanL
     const float fontSize = ImGui::GetFontSize();
     const int fontId = static_cast<int>(ImGui::GetFont()->FontId);
     const bool fontChanged = layout.fontId != fontId || layout.fontSize != fontSize;
-    if (fontChanged) {
-        for (const PreviewPlan::Block& b : plan.blocks) {
-            b.wordsBuilt = false; // word widths were measured with the old font
-        }
-    }
     if (fontChanged || layout.wrapWidth != wrapWidth) {
         for (MarkdownPreviewRender::PlanLayout::BlockSize& size : layout.blocks) {
             size.measured = false;
