@@ -31,6 +31,14 @@ template <typename Interface> class OnStack : public Interface {
     }
     STDMETHODIMP_(ULONG) AddRef() override { return 2; }
     STDMETHODIMP_(ULONG) Release() override { return 1; }
+
+  protected:
+    OnStack() = default;
+    OnStack(const OnStack&) = default;
+    OnStack(OnStack&&) = default;
+    OnStack& operator=(const OnStack&) = default;
+    OnStack& operator=(OnStack&&) = default;
+    ~OnStack() = default; // a COM interface has no virtual destructor, so nothing is deleted through this class
 };
 
 class FakeItem final : public OnStack<IShellItem> {
