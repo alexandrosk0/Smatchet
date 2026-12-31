@@ -972,6 +972,13 @@ static void RenderHeadingBlock(const PreviewPlan::Block& b, RenderState& r) {
     }
 }
 
+// The height of a row of code, under the font that is pushed. A block without a known language is drawn as one text,
+// whose rows have no space between them, and which has no row behind its last line break.
+static float CodeRowHeight(smatchet::code_color::CodeLang lang) {
+    return lang == smatchet::code_color::CodeLang::Plain ? ImGui::GetTextLineHeight()
+                                                         : ImGui::GetTextLineHeightWithSpacing();
+}
+
 // Record-only selection segments for an inline code block, one per source line,
 // with hit-rects aligned to where DrawColoredCodeBlock painted each row. Kept at
 // one segment per line rather than per glyph so the hot AI-history path stays
@@ -981,17 +988,13 @@ static void RenderHeadingBlock(const PreviewPlan::Block& b, RenderState& r) {
 // preserves line breaks instead of collapsing the block.
 // `codeStart` is where the lines start, also left of the block when it is scrolled; only `clip` (x: from, y: to) is
 // seen of them.
-static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& r, const ImVec2& codeStart,
+static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& r, const ImVec2& codeStart, float rowH,
                                       const ImVec2& clip, ImFont* monoFont) {
     const std::size_t firstSegment = r.selCtx->segments.size();
     const char* const bufBegin = b.codeBuffer.c_str();
     const char* const bufEnd = bufBegin + b.codeBuffer.size();
     const char* lineBegin = bufBegin;
     int lineIdx = 0;
-    // lineH is measured under the mono font (PushFont by the caller) so the hit-rect height
-    // matches the glyphs' actual line advance, avoiding vertical drift when the mono
-    // font's line height differs from the default.
-    const float monoLineH = ImGui::GetTextLineHeightWithSpacing();
     while (lineBegin <= bufEnd) {
         const char* lineTextEnd = lineBegin;
         while (lineTextEnd < bufEnd && *lineTextEnd != '\n') {
@@ -999,9 +1002,9 @@ static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& 
         }
         // Segment byte range spans through the newline (if any) so copy keeps '\n'.
         const char* const segEnd = (lineTextEnd < bufEnd) ? lineTextEnd + 1 : lineTextEnd;
-        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * monoLineH);
+        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * rowH);
         const float lineWidth = ImGui::CalcTextSize(lineBegin, lineTextEnd).x;
-        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, monoLineH, monoFont, lineWidth,
+        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, rowH, monoFont, lineWidth,
                                         nullptr);
         if (lineTextEnd == bufEnd) {
             break;
@@ -1078,8 +1081,11 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
     // handling. A block with a line wider than the window shifts its
     // lines and draws a scroll bar below them.
     ImFont* const monoFont = fonts.Mono ? fonts.Mono : ImGui::GetFont();
-    const float lineH = ImGui::GetTextLineHeightWithSpacing();
-    const int lineCount = 1 + static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
+    const float lineH = CodeRowHeight(lang);
+    const bool plain = lang == smatchet::code_color::CodeLang::Plain;
+    const bool lastRowDrawn = !plain || b.codeBuffer.empty() || b.codeBuffer.back() != '\n';
+    const int lineCount =
+        (lastRowDrawn ? 1 : 0) + static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
     const ImVec2 codeStart = ImGui::GetCursorScreenPos();
     const float codeBgPad = 6.0f;
     const float codeBlockH = static_cast<float>(lineCount) * lineH;
@@ -1107,7 +1113,7 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
         }
         smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
         if (r.selCtx) {
-            RegisterCodeBlockSegments(b, r, codeStart, ImVec2(-FLT_MAX, FLT_MAX), monoFont);
+            RegisterCodeBlockSegments(b, r, codeStart, CodeRowHeight(lang), ImVec2(-FLT_MAX, FLT_MAX), monoFont);
         }
     } else {
         float scroll = window->StateStorage.GetFloat(scrollKey);
@@ -1121,10 +1127,10 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
         window->DC.Indent.x += scroll;
         ImGui::PopClipRect();
         if (r.selCtx) {
-            RegisterCodeBlockSegments(b, r, ImVec2(codeStart.x - scroll, codeStart.y), ImVec2(codeStart.x, right),
-                                      monoFont);
+            RegisterCodeBlockSegments(b, r, ImVec2(codeStart.x - scroll, codeStart.y), CodeRowHeight(lang),
+                                      ImVec2(codeStart.x, right), monoFont);
         }
-        const float linesEnd = codeStart.y + static_cast<float>(lineCount) * ImGui::GetTextLineHeightWithSpacing();
+        const float linesEnd = codeStart.y + static_cast<float>(lineCount) * CodeRowHeight(lang);
         ImGui::SetCursorScreenPos(ImVec2(codeStart.x, (std::max)(ImGui::GetCursorScreenPos().y, linesEnd)));
         CodeBlockScrollBar(codeStart.y, codeAvailW, codeW, scroll);
         window->StateStorage.SetFloat(scrollKey, scroll);
