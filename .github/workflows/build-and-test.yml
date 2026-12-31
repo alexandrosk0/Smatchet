@@ -260,7 +260,8 @@ jobs:
     runs-on: windows-2022
     # With about 400 cache misses the test build takes 22 minutes, ctest 8 and the app build,
     # most of which cannot be cached, 15: 45 cancelled three runs in the app build.
-    timeout-minutes: 60
+    # A change of compiler flags or of a central header empties most of the cache: 60 cancelled a run with 990 misses.
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
