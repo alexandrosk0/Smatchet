@@ -13,14 +13,18 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h" // the edit-burst pass-budget seam
+
 #include "AppController.h"
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/SmatchetScenarioRegistry.h"
 #include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
 #include "Diagnostics/SelfDump.h" // dump_self path test installs a stub provider
 #include "Logger.h"               // debug.log_tail round-trip drives the Logger ring directly
+#include "SmatchetUiSession.h"    // g_ui.queuedFieldEdits
 #include "ToolbarConfig.h"        // toolbar-defaults-resolve test
 #include "Ui/ScreenshotRequest.h"
 #include "../support/TestEnvGuard.h"
@@ -32,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <set>
 #include <string>
@@ -625,6 +630,164 @@ TEST_CASE("builtins — debug.grid.edit-burst times every edit it was asked for,
     checkAnswer(DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 40}}, fx.Ctx), 40);
     checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 7}}, fx.Ctx), 7);
     checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 0}}, fx.Ctx), 1);
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst is for the person at this computer only") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const std::vector<Command> all = fx.Reg.All();
+    const auto it =
+        std::find_if(all.begin(), all.end(), [](const Command& c) { return c.Name == "debug.grid.edit-burst"; });
+    REQUIRE(it != all.end());
+    CHECK(it->LocalUserOnly);
+    CHECK(it->DeveloperOnly);
+    const auto dispatch = [&](CommandSource source, bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        return DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 3}}, ctx);
+    };
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        const CommandResult refused = dispatch(remote, false);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+    }
+    CHECK(dispatch(CommandSource::Mcp, true).Ok); // the instance the user's own command line started
+    CHECK(dispatch(CommandSource::Cli, false).Ok);
+    CHECK(dispatch(CommandSource::Internal, false).Ok); // the cell-edit-burst scenario
+
+    // The scenario runs the command as Internal, so it carries the same rule itself.
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = remote;
+        ctx.ConfirmedDestructive = true;
+        const CommandResult refused =
+            DispatchFromWorker(fx, "scenario.run", nlohmann::json{{"name", "cell-edit-burst"}, {"count", 3}}, ctx);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst on the UI thread stops at its time limit") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const auto start = std::chrono::steady_clock::now();
+    const CommandResult r = fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 100000}}, fx.Ctx);
+    const auto took = std::chrono::steady_clock::now() - start;
+    REQUIRE(r.Ok);
+    REQUIRE(r.Data);
+    CHECK(r.Data->value("truncated", false));
+    CHECK(r.Data->value("requested", -1) == 100000);
+    CHECK(r.Data->value("iterations", -1) >= 1);
+    CHECK(r.Data->value("iterations", -1) < 100000);
+    CHECK(r.Data->value("wall_clock_ms", 0.0) < 1000.0); // the limit is 50 ms; this leaves a loaded machine room
+    CHECK(took < std::chrono::seconds(5));
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst leaves an edit that is waiting in the grid alone") {
+    struct QueueGuard {
+        ~QueueGuard() { g_ui.queuedFieldEdits.clear(); }
+    };
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const QueueGuard guard;
+    PendingFieldEdit waiting;
+    waiting.IssueId = "PROJ-7";
+    TrackerField summary;
+    summary.Id = "summary";
+    waiting.Field = summary;
+    waiting.Values = std::vector<std::string>{"typed by the user"};
+    g_ui.queuedFieldEdits.push_back(waiting);
+
+    const CommandResult onUi = fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 5}}, fx.Ctx);
+    CHECK_FALSE(onUi.Ok);
+    const CommandResult fromWorker =
+        DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 5}}, fx.Ctx);
+    CHECK_FALSE(fromWorker.Ok);
+    REQUIRE(g_ui.queuedFieldEdits.size() == 1U);
+    CHECK(g_ui.queuedFieldEdits.front().IssueId == "PROJ-7");
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst gives the frame back between passes") {
+    struct BudgetGuard {
+        explicit BudgetGuard(std::int64_t us) { smatchet::cmd::SetGridEditBurstPassBudgetForTests(us); }
+        ~BudgetGuard() { smatchet::cmd::SetGridEditBurstPassBudgetForTests(-1); }
+    };
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const BudgetGuard oneEditAPass(0);
+    const nlohmann::json args{{"count", 12}};
+
+    SUBCASE("a caller on the UI thread gets one bounded pass, and the answer says how far it got") {
+        const CommandResult r = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+        REQUIRE(r.Ok);
+        REQUIRE(r.Data);
+        CHECK(r.Data->value("iterations", -1) == 1);
+        CHECK(r.Data->value("truncated", false));
+        CHECK(r.Data->value("requested", -1) == 12);
+    }
+
+    SUBCASE("a worker's burst waits for the next frame after each pass, and still times every edit") {
+        fx.App.mainThreadDispatcher.Drain();
+        std::atomic<bool> done{false};
+        CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
+        std::thread worker([&] {
+            result = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+            done.store(true);
+        });
+        bool firstPassRan = false;
+        for (int i = 0; i < 5000 && !firstPassRan; ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            firstPassRan = fx.App.mainThreadDispatcher.LastDrainTaskCount() > 0U;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(firstPassRan);
+        // No frame is drawn here: a burst that ran in one piece would be over by now.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK_FALSE(done.load());
+        for (int i = 0; i < 5000 && !done.load(); ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!done.load()) { // break the promise the worker waits on, so the join cannot hang
+            fx.App.mainThreadDispatcher.BeginShutdown();
+            fx.App.mainThreadDispatcher.Drain();
+        }
+        worker.join();
+        REQUIRE(result.Ok);
+        REQUIRE(result.Data);
+        CHECK(result.Data->value("iterations", -1) == 12);
+        CHECK_FALSE(result.Data->contains("truncated"));
+    }
+
+    SUBCASE("a burst cut off by shutdown answers with the failure") {
+        std::atomic<bool> done{false};
+        CommandResult result = CommandResult::Success(nlohmann::json::object());
+        std::thread worker([&] {
+            result = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+            done.store(true);
+        });
+        for (int i = 0; i < 5000 && fx.App.mainThreadDispatcher.LastDrainTaskCount() == 0U; ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        fx.App.mainThreadDispatcher.BeginShutdown();
+        for (int i = 0; i < 5000 && !done.load(); ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        worker.join();
+        CHECK_FALSE(result.Ok);
+    }
     for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
         fx.App.mainThreadDispatcher.Drain();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
