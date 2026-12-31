@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -225,6 +226,37 @@ TEST_CASE("an MCP server of a spawned instance tries its port once") {
     other.stop();
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     CHECK_FALSE(server.GetStatus().ServerRunning);
+    server.OnStop();
+}
+
+TEST_CASE("a spawned instance's MCP server takes its spawn token and nothing else") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    const std::string spawnToken = "00112233445566778899aabbccddeeff";
+    ::setenv("SMATCHET_MCP_SPAWN_TOKEN", spawnToken.c_str(), 1);
+    McpPlugin server(port);
+    server.StartWith(ServerConfig(port));
+    server.AcceptSpawnToken();
+    server.OnStart(app);
+    ::unsetenv("SMATCHET_MCP_SPAWN_TOKEN"); // the server scrubs it too
+    REQUIRE(WaitFor([&]() { return server.GetStatus().ServerRunning; }));
+
+    httplib::Client plain("127.0.0.1", port); // no token
+    const auto refused = plain.Get("/mcp/tools/list");
+    REQUIRE(refused);
+    CHECK(refused->status == 401);
+
+    httplib::Client profile = MakeClient(port); // the profile's own token: not accepted by a spawned instance
+    const auto alsoRefused = profile.Get("/mcp/tools/list");
+    REQUIRE(alsoRefused);
+    CHECK(alsoRefused->status == 401);
+
+    httplib::Client parent("127.0.0.1", port);
+    parent.set_default_headers({{"X-Smatchet-Token", spawnToken}});
+    const auto served = parent.Get("/mcp/tools/list");
+    REQUIRE(served);
+    CHECK(served->status == 200);
     server.OnStop();
 }
 
