@@ -49,7 +49,6 @@ using SmatchetAudit::detail::ClampRowsPerPage;
 using SmatchetAudit::detail::CollectFilteredAuditIndices;
 using SmatchetAudit::detail::ComputeAuditPageCount;
 using SmatchetAudit::detail::ContainsNoCasePreLower;
-using SmatchetAudit::detail::JsonStringValue;
 using SmatchetAudit::detail::ResultMatchesFilter;
 constexpr auto kAuditFilePollInterval = std::chrono::milliseconds(750);
 

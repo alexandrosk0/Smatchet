@@ -128,6 +128,13 @@ std::string TruncateAuditString(const std::string& s) {
     return cut + "... [truncated]";
 }
 
+/// A string of an audit row whose key is not sensitive. A tracker's own words are in an error, so it is also scrubbed
+/// by shape; before the cut, which could split a secret.
+std::string AuditStringOf(const std::string& key, const std::string& value) {
+    const bool trackerText = key == "error" || key == "attachment_failure_summary";
+    return TruncateAuditString(trackerText ? smatchet::privacy::RedactLogLine(value) : value);
+}
+
 void TrimCache(AuditReadCache& cache, std::size_t maxEvents) {
     const std::size_t cap = (std::max)(maxEvents, static_cast<std::size_t>(1000));
     while (cache.Events.size() > cap) {
@@ -156,7 +163,7 @@ nlohmann::json RedactJsonWithKey(const std::string& key, const nlohmann::json& v
         return out;
     }
     if (value.is_string()) {
-        return TruncateAuditString(value.get<std::string>());
+        return AuditStringOf(key, value.get<std::string>());
     }
     return value;
 }
@@ -335,7 +342,7 @@ std::string RedactText(const std::string& key, const std::string& value) {
     if (LooksSensitiveKey(key)) {
         return "[redacted]";
     }
-    return TruncateAuditString(value);
+    return AuditStringOf(key, value);
 }
 
 nlohmann::json MakeFieldDiffUnknownBefore(const nlohmann::json& fields) {
@@ -392,8 +399,7 @@ void AppendEvent(const AuditEvent& event) {
         j["phase"] = event.Phase.empty() ? "result" : event.Phase;
         j["success"] = event.Success;
         if (!event.Error.empty()) {
-            // The tracker's own words can be in it.
-            j["error"] = RedactText("error", smatchet::privacy::RedactLogLine(event.Error));
+            j["error"] = RedactText("error", event.Error);
         }
         j["data"] = RedactJson(event.Data);
         // Post serialised line to the async writer; returns immediately without touching disk.
