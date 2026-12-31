@@ -1067,6 +1067,7 @@ static void DrawCodeLines(const PreviewPlan::Block& b, RenderState& r, smatchet:
     window->DC.CursorPos.x -= scroll;
     smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
     window->DC.Indent.x += scroll;
+    window->DC.CursorPos.x = start.x; // what follows is not shifted
     if (wide) {
         ImGui::PopClipRect();
     }
