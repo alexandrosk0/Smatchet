@@ -1,4 +1,5 @@
-// The p4 output parsers checked against the std::regex patterns that define their formats.
+// The p4 output scans checked against the std::regex patterns they replaced, plus the very long
+// lines those patterns could not take.
 //
 // The oracles below are the patterns verbatim. The generated samples are short, so the oracle's
 // matcher stays well inside its depth. Each generator starts from a line p4 would print and then
@@ -99,6 +100,37 @@ std::vector<P4ChangeSummary> ParseChangesForUser(const std::string& text) {
     return changes;
 }
 
+struct DescribeHeader {
+    bool Matched = false;
+    std::string Author;
+    std::string Date;
+};
+
+DescribeHeader ParseDescribeHeader(const std::string& out) {
+    DescribeHeader r;
+    std::smatch m;
+    static const std::regex headByOn(R"(Change\s+\d+\s+by\s+(\S+)\s+on\s+([^\r\n]+))");
+    static const std::regex headOnBy(R"(Change\s+\d+\s+on\s+(\S+)\s+by\s+(\S+))");
+    if (std::regex_search(out, m, headByOn)) {
+        r.Matched = true;
+        r.Author = m[1].str();
+        P4AnnotateParse::StripP4UserDomain(r.Author);
+        r.Date = m[2].str();
+        while (!r.Date.empty() && (r.Date.back() == ' ' || r.Date.back() == '\t')) {
+            r.Date.pop_back();
+        }
+        while (!r.Date.empty() && (r.Date.front() == ' ' || r.Date.front() == '\t')) {
+            r.Date.erase(0, 1);
+        }
+    } else if (std::regex_search(out, m, headOnBy)) {
+        r.Matched = true;
+        r.Date = m[1].str();
+        r.Author = m[2].str();
+        P4AnnotateParse::StripP4UserDomain(r.Author);
+    }
+    return r;
+}
+
 } // namespace oracle
 
 const std::string& Pick(std::mt19937& rng, const std::vector<std::string>& pieces) {
@@ -177,6 +209,28 @@ std::string ChangesSample(std::mt19937& rng) {
         text += (rng() % 5 == 0 ? std::string("info: no such thing") : ChangesLine(rng)) + Pick(rng, kEndings);
     }
     return text;
+}
+
+std::string DescribeSample(std::mt19937& rng) {
+    static const std::vector<std::string> kNumbers = {"1", "987654", ""};
+    static const std::vector<std::string> kUsers = {"alice@ws", "bob", "c@d@e"};
+    static const std::vector<std::string> kDates = {"2026/03/14", "2026/03/14 10:11:12", "2026/03/14 *pending*", ""};
+    static const std::vector<std::string> kTails = {"\n\n\tFix it\n", "\r\n\tFix it\r\n", "", " ", "\n", " \t",
+                                                    " \r\n"};
+    std::string text = rng() % 4 == 0 ? std::string("info line\n") : std::string();
+    text += "Change" + Pick(rng, Gaps()) + Pick(rng, kNumbers) + Pick(rng, Gaps());
+    if (rng() % 2 == 0) {
+        text += "by" + Pick(rng, Gaps()) + Pick(rng, kUsers) + Pick(rng, Gaps()) + "on" + Pick(rng, Gaps()) +
+                Pick(rng, kDates);
+    } else {
+        text += "on" + Pick(rng, Gaps()) + Pick(rng, kDates) + Pick(rng, Gaps()) + "by" + Pick(rng, Gaps()) +
+                Pick(rng, kUsers);
+    }
+    text += Pick(rng, kTails);
+    if (rng() % 4 == 0) {
+        text += "Change 5 by zed@ws on 2020/01/01\n";
+    }
+    return Damage(rng, std::move(text), Noise());
 }
 
 bool SameChanges(const std::vector<P4ChangeSummary>& a, const std::vector<P4ChangeSummary>& b) {
@@ -289,4 +343,103 @@ TEST_CASE("ParseChangesForUserOutput: where the description starts and ends") {
     CHECK(description(" Change 12 on 2026/03/14 by alice@ws 'indented line is trimmed first'") ==
           "indented line is trimmed first");
     CHECK(description("change 12 on 2026/03/14 by alice@ws 'lower case'") == "<no match>");
+}
+
+TEST_CASE("ParseDescribeHeader: generated output parses as the two header formats say") {
+    std::mt19937 rng(0x5A4D0004u);
+    int matched = 0;
+    int mismatches = 0;
+    for (int i = 0; i < kSamples; ++i) {
+        const std::string text = DescribeSample(rng);
+        const oracle::DescribeHeader want = oracle::ParseDescribeHeader(text);
+        std::string author = "kept";
+        std::string date = "kept";
+        const bool got = P4AnnotateParse::ParseDescribeHeader(text, author, date);
+        matched += want.Matched ? 1 : 0;
+        const std::string wantAuthor = want.Matched ? want.Author : std::string("kept");
+        const std::string wantDate = want.Matched ? want.Date : std::string("kept");
+        if (got != want.Matched || author != wantAuthor || date != wantDate) {
+            ++mismatches;
+            CAPTURE(text);
+            CHECK(got == want.Matched);
+            CHECK(author == wantAuthor);
+            CHECK(date == wantDate);
+        }
+    }
+    CHECK(mismatches == 0);
+    CHECK(matched > kSamples / 10);
+    CHECK(matched < kSamples - kSamples / 20);
+}
+
+TEST_CASE("p4 output scans: a line of any length parses, in time linear in its length") {
+    const std::size_t kLong = 4u * 1024u * 1024u;
+    const std::string filler(kLong, 'x');
+
+    SUBCASE("changes: a long description") {
+        const std::vector<P4ChangeSummary> changes = P4AnnotateParse::ParseChangesForUserOutput(
+            "Change 12 on 2026/03/14 by alice@ws '" + filler + "'\nChange 11 on 2026/03/13 by bob@ws 'short'\n");
+        REQUIRE(changes.size() == 2);
+        CHECK(changes[0].Changelist == "12");
+        CHECK(changes[0].Description == std::string(2000, 'x') + "...");
+        CHECK(changes[1].Description == "short");
+    }
+    SUBCASE("changes: long fields and long runs of blanks") {
+        const std::string blanks(kLong, ' ');
+        const std::vector<P4ChangeSummary> changes = P4AnnotateParse::ParseChangesForUserOutput(
+            "Change" + blanks + "12 on " + filler + " by " + filler + "@ws" + blanks + "'d'" + blanks + "\v");
+        // A date or user that long is not one, so the line is no summary line.
+        CHECK(changes.empty());
+        const std::vector<P4ChangeSummary> spaced = P4AnnotateParse::ParseChangesForUserOutput(
+            "Change" + blanks + "12 on" + blanks + "2026/03/14 by alice@ws" + blanks + "'d'" + blanks + "\v");
+        REQUIRE(spaced.size() == 1);
+        CHECK(spaced[0].Changelist == "12");
+        CHECK(spaced[0].Description == "d");
+    }
+    SUBCASE("latest change: a header after a long line, and none in a long text") {
+        const P4LineAnnotate found = P4AnnotateParse::ParseLatestChangeFromChangesOutput(
+            filler + "\nChange 77 on 2026/03/14 by carol@ws '" + filler + "'\n", "");
+        CHECK(found.Changelist == "77");
+        CHECK(found.User == "carol");
+        // Every "Change" is a place a header could start; none of them is one.
+        std::string many;
+        many.reserve(kLong);
+        while (many.size() < kLong) {
+            many += "Change 1 on x Change ";
+        }
+        CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput(many, "").Changelist.empty());
+    }
+    SUBCASE("describe: a long first line and a long description") {
+        std::string author;
+        std::string date;
+        REQUIRE(P4AnnotateParse::ParseDescribeHeader("Change 9 by dave@ws on 2026/01/01 " + filler + "\n\n\t" + filler,
+                                                     author, date));
+        CHECK(author == "dave");
+        CHECK(date == "2026/01/01 " + std::string(245, 'x') + "...");
+        REQUIRE(P4AnnotateParse::ParseDescribeHeader(filler + " Change 9 on 2026/01/01 by erin@ws", author, date));
+        CHECK(author == "erin");
+        CHECK(date == "2026/01/01");
+    }
+}
+
+TEST_CASE("p4 output scans: a number, user or date has a longest length") {
+    const std::string fits(256, 'u');
+    const std::string tooLong(257, 'u');
+    std::string author;
+    std::string date;
+    CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput("Change 1 on d by " + fits, "").User == fits);
+    CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput("Change 1 on d by " + tooLong, "").User.empty());
+    CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput("Change 1 on " + tooLong + " by u", "").User.empty());
+    CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput("Change " + std::string(257, '7') + " on d by u", "")
+              .Changelist.empty());
+    CHECK(P4AnnotateParse::ParseDescribeHeader("Change 1 by " + fits + " on d", author, date));
+    CHECK(author == fits);
+    CHECK_FALSE(P4AnnotateParse::ParseDescribeHeader("Change 1 by " + tooLong + " on d", author, date));
+    // A later header in the same text is still found.
+    CHECK(P4AnnotateParse::ParseLatestChangeFromChangesOutput("Change 1 on d by " + tooLong + "\nChange 2 on d by bob",
+                                                              "")
+              .Changelist == "2");
+    // Free text is cut on a character boundary.
+    REQUIRE(P4AnnotateParse::ParseDescribeHeader("Change 1 by u on " + std::string(255, 'x') + "\xC3\xA9tail", author,
+                                                 date));
+    CHECK(date == std::string(255, 'x') + "...");
 }

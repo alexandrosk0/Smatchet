@@ -9,11 +9,14 @@
 
 /**
  * Pure-logic parsers lifted from P4Annotate.cpp's anonymous namespace so they can be unit-tested
- * without spawning `p4`. No process spawn, no I/O, no network, no SQLite. Implementations are
- * byte-identical to the originals (regex literals + control flow preserved); the only change
- * is namespace + linkage.
+ * without spawning `p4`. No process spawn, no I/O, no network, no SQLite. Each parser is a single
+ * forward scan: its time is linear in the input and its stack use does not depend on it, however
+ * long a line the server sends. In a `changes` or `describe` header, a changelist number, a
+ * `user@client` or a date of more than 256 bytes is not taken as one (the header does not match), and
+ * free text is cut to a bounded length. The fields of an annotate line come from its first 4096 bytes.
  *
- * Owner: `p4-annotate` subsystem. Test surface: tests/Core/P4AnnotateParse.test.cpp.
+ * Owner: `p4-annotate` subsystem. Test surface: tests/Core/P4AnnotateParse.test.cpp and
+ * tests/Core/P4AnnotateParseScan.test.cpp.
  */
 namespace P4AnnotateParse {
 
@@ -67,9 +70,20 @@ P4LineAnnotate ParseLatestChangeFromChangesOutput(const std::string& stdoutText,
  * `Change <N> on <YYYY/MM/DD> by <user@client> '<truncated desc>'`. Lines that do not match are
  * skipped (p4 may interleave info lines). User has the `@client` suffix stripped; the description
  * is the content between the outermost single quotes (may be empty; trailing quote optional on
- * truncated output). Order preserved (p4 emits newest first).
+ * truncated output), cut to 2000 bytes with "..." when longer. Order preserved (p4 emits newest first).
  */
 std::vector<P4ChangeSummary> ParseChangesForUserOutput(const std::string& stdoutText);
+
+/**
+ * Read author and date from `p4 describe -s` stdout. Two header shapes, looked for in this order, each
+ * anywhere in the text (the first place it occurs wins):
+ * - `Change <N> by <user@client> on <rest of line>`: the date is that rest, trimmed, and cut to 256 bytes
+ *   with "..." when longer
+ * - `Change <N> on <date> by <user@client>`
+ * The author has its `@client` suffix stripped. Returns false, leaving both outputs untouched, when
+ * neither shape occurs.
+ */
+bool ParseDescribeHeader(const std::string& describeStdout, std::string& outAuthor, std::string& outDate);
 
 /**
  * Resolve a Perforce login from `p4 users` stdout by matching the `<email>` column
