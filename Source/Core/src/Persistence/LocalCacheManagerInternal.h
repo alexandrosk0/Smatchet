@@ -1,12 +1,14 @@
 #pragma once
 
 // LocalCacheManagerInternal — private to the LocalCacheManager*.cpp translation units: the one write-transaction
-// runner (`RunTxn_`) and the schema helpers that take the connection witness. Not installed, not for callers.
+// runner (`RunTxn_`, and `RunDurableTxn_` for the offline queue) and the schema helpers that take the connection
+// witness. Not installed, not for callers.
 
 #include "Logger.h"
 #include "Persistence/LocalCacheManager.h"
 #include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
+#include "UiThreadAffinity.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <sqlite3.h>
@@ -16,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread> // sleep_for: bounded backoff between transaction attempts
@@ -167,7 +170,7 @@ class ReadSnapshot {
 /// replay-safe: it returns its outputs (never writes through a captured reference) and does no non-SQLite side
 /// effect; log and publish after the call returns.
 template <typename Body>
-auto LocalCacheManager::RunTxn_(const char* op, Body&& body)
+auto LocalCacheManager::RunTxnWith_(bool durable, const char* op, Body&& body)
     -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>())) {
     using Result = decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
     constexpr int kMaxWriteAttempts = 5;
@@ -177,6 +180,11 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body)
         try {
             const ConnGuard guard(*this, op); // released on unwind BEFORE the backoff sleep below
             SQLite::Database& db = conn(guard);
+            // Before BEGIN, because SQLite refuses the change inside a transaction; undone after COMMIT or ROLLBACK.
+            std::unique_ptr<smatchet::persistence::DurableCommits> flushed;
+            if (durable) {
+                flushed = std::make_unique<smatchet::persistence::DurableCommits>(db);
+            }
             SQLite::Transaction transaction(db);
             slot.Run([&]() -> Result { return body(guard, db); });
             transaction.commit();
@@ -206,6 +214,19 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body)
             throw;
         }
     }
+}
+
+template <typename Body>
+auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(std::declval<const ConnGuard&>(),
+                                                                              std::declval<SQLite::Database&>())) {
+    return RunTxnWith_(false, op, std::forward<Body>(body));
+}
+
+template <typename Body>
+auto LocalCacheManager::RunDurableTxn_(const char* op, Body&& body)
+    -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>())) {
+    UiThreadAffinity::WarnIfOnUiThread(op); // the flush can take longer than a frame
+    return RunTxnWith_(true, op, std::forward<Body>(body));
 }
 
 template <typename Fn>

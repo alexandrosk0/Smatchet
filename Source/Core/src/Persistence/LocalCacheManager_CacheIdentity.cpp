@@ -121,8 +121,8 @@ LocalCacheManager::RunOneTimeCacheIdentityRekey(const std::vector<std::pair<std:
     try {
         // One transaction under the connection guard; the body returns the count and the log waits for the commit
         // (a BUSY retry re-runs the body).
-        const std::size_t moved =
-            RunTxn_("RunOneTimeCacheIdentityRekey", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
+        const std::size_t moved = RunDurableTxn_(
+            "RunOneTimeCacheIdentityRekey", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
                 const bool again = hasCacheMetaFlag_(guard, kCacheIdentityRekeyFlag);
                 std::set<std::string> left;
                 const bool noted = ReadKeysLeft(guard, db, left);
@@ -172,7 +172,7 @@ std::size_t LocalCacheManager::MoveQueuedRows(const std::string& from, const std
         return 0;
     }
     return LoggedQueueOp_("MoveQueuedRows", 0, [&]() {
-        return RunTxn_("MoveQueuedRows", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
+        return RunDurableTxn_("MoveQueuedRows", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
             std::size_t rows = 0;
             for (const char* table : kQueueTables) {
                 rows += RekeyRows(guard, db, MoveSql(table), to, from);
@@ -195,7 +195,7 @@ std::size_t LocalCacheManager::AdoptProvenFieldEdits(const std::string& from, co
         marks += (i == 0 ? "?" : ", ?") + std::to_string(kFirstMark + i);
     }
     return LoggedQueueOp_("AdoptProvenFieldEdits", 0, [&]() {
-        return RunTxn_("AdoptProvenFieldEdits", [&](const ConnGuard&, SQLite::Database& db) -> std::size_t {
+        return RunDurableTxn_("AdoptProvenFieldEdits", [&](const ConnGuard&, SQLite::Database& db) -> std::size_t {
             std::size_t rows = 0;
             for (const char* table : {"pending_field_edits", "pending_field_edits_dead"}) {
                 SQLite::Statement move(

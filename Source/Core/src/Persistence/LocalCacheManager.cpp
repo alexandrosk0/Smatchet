@@ -662,17 +662,17 @@ void LocalCacheManager::SetCacheMetaFlag(const std::string& key) {
 size_t LocalCacheManager::RunOneTimeLegacyDropPendingAtMaxAttempts() {
     try {
         constexpr const char* kKey = "legacy_drop_pending_ge_max_attempts_v1";
-        const int deleted = RunTxn_("RunOneTimeLegacyDropPendingAtMaxAttempts",
-                                    [&](const ConnGuard& guard, SQLite::Database& db) -> int {
-                                        if (hasCacheMetaFlag_(guard, kKey)) {
-                                            return 0;
-                                        }
-                                        SQLite::Statement del(db, "DELETE FROM pending_creates WHERE attempts >= ?");
-                                        del.bind(1, OfflineCreateQueue::kMaxReplayAttempts);
-                                        const int removed = del.exec();
-                                        setCacheMetaFlag_(guard, kKey);
-                                        return removed;
-                                    });
+        const int deleted = RunDurableTxn_(
+            "RunOneTimeLegacyDropPendingAtMaxAttempts", [&](const ConnGuard& guard, SQLite::Database& db) -> int {
+                if (hasCacheMetaFlag_(guard, kKey)) {
+                    return 0;
+                }
+                SQLite::Statement del(db, "DELETE FROM pending_creates WHERE attempts >= ?");
+                del.bind(1, OfflineCreateQueue::kMaxReplayAttempts);
+                const int removed = del.exec();
+                setCacheMetaFlag_(guard, kKey);
+                return removed;
+            });
         if (deleted > 0) {
             LOG_INFO("LocalCacheManager::RunOneTimeLegacyDropPendingAtMaxAttempts dropped rows=%d", deleted);
         }
@@ -692,7 +692,7 @@ size_t LocalCacheManager::RunOneTimePendingQueueBackendKeyStamp(const std::strin
     }
     try {
         constexpr const char* kKey = "pending_queue_backend_key_stamp_v1";
-        const size_t stamped = RunTxn_(
+        const size_t stamped = RunDurableTxn_(
             "RunOneTimePendingQueueBackendKeyStamp", [&](const ConnGuard& guard, SQLite::Database& db) -> size_t {
                 if (hasCacheMetaFlag_(guard, kKey)) {
                     return 0;
