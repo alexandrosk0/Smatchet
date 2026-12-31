@@ -424,6 +424,11 @@ TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, kee
         {"<https://x.test/a>/home/ann/x", "<https://x.test/a>/home/[user]/x"},
         {"'https://x.test/a','/home/ann/x'", "'https://x.test/a','/home/[user]/x'"},
         {R"(https://x.test/a\n/home/ann/x)", R"(https://x.test/a\n/home/[user]/x)"},
+        // Text with spaces that is too long for a name.
+        {"/home/ann failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme",
+         "/home/[user] failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme"},
         // Two paths on one line, and one name after another.
         {R"(C:\Users\a\x C:\Users\b\y)", R"(C:\Users\[user]\x C:\Users\[user]\y)"},
         // Not a profile path.
@@ -467,6 +472,54 @@ TEST_CASE("Bug report — no part of a report names the user's folder" * doctest
     CHECK(body.find("config.json") != std::string::npos);
     CHECK(body.find("crash-1.dmp") != std::string::npos);
     CHECK(BuildIssueTitle(opts.UserDescription) == R"([Bug] Crash in C:\Users\[user]\game)");
+}
+
+TEST_CASE("Bug report — a logged path does not name the user's folder" * doctest::test_suite("[high-risk]")) {
+    // The log holds what RedactLogLine returned; its other passes must not hide the path's shape from the folder rule.
+    for (const char* name :
+         {"annlee", "ann.lee", "Ann Lee", "Ann Marie Lee", "Ann M. Lee", "Ann O'Lee", u8"J\u00fcrgen Lee"}) {
+        for (const char* root : {"C:/Users/", "D:/Profiles/"}) {
+            CAPTURE(name);
+            CAPTURE(root);
+            ContextBundle bundle = MakeBundle();
+            bundle.LogLines.push_back(
+                smatchet::privacy::RedactLogLine("[INFO] saved " + std::string(root) + name +
+                                                 "/AppData/Roaming/Smatchet/bug_reports/_pending_123456789.png"));
+            const std::string body = BuildMarkdownBody(BugReportOptions(), bundle, "");
+            CHECK(body.find(std::string(root) + "[user]") != std::string::npos);
+            for (const char* part : {"ann.", "Ann", "annlee", "Marie", "Lee", "M.", u8"J\u00fc", "rgen"}) {
+                CAPTURE(part);
+                CHECK(body.find(part) == std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_CASE("Bug report — a folder name that is not UTF-8 does not stop the report") {
+    ContextBundle bundle = MakeBundle();
+    const std::string folder = "C:\\Users\\J\xFCrgen\\AppData\\x";
+    bundle.Env["summary"]["user_data_dir"] = folder;
+    bundle.Env["version"] = "1\xFC";
+    bundle.LogLines.push_back("[WARN] cannot read " + folder);
+    BugReportOptions opts;
+    opts.UserDescription = "Crash in " + folder;
+    std::string body;
+    REQUIRE_NOTHROW(body = BuildMarkdownBody(opts, bundle, ""));
+    CHECK(body.find("rgen") == std::string::npos);
+    // The clients write both into a JSON request.
+    CHECK_NOTHROW(nlohmann::json(body).dump());
+    CHECK_NOTHROW(nlohmann::json(BuildIssueTitle(opts.UserDescription)).dump());
+}
+
+TEST_CASE("RedactLogLine — a secret after a profile folder is still removed whole" *
+          doctest::test_suite("[high-risk]")) {
+    for (const char* line : {"cwd /home/ann token=abZ9/cdSECRETq", "cwd /home/ann password=abZ9/cdSECRETq",
+                             "in C:/Users/ann client_secret=abZ9/cdSECRETq", R"(D:\a token=abSECRETq\AppData\x)"}) {
+        CAPTURE(std::string(line));
+        const std::string redacted = smatchet::privacy::RedactLogLine(line);
+        CHECK(redacted.find("SECRET") == std::string::npos);
+        CHECK(redacted.find("ann") == std::string::npos);
+    }
 }
 
 // ---- #989 regression: uncapped blocks + UTF-8-unsafe backstop → GitHub 422 ----
