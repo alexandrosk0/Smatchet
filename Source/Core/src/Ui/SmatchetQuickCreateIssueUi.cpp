@@ -1046,6 +1046,33 @@ void DrawQuickCreateDescription(AppController& app, UiDrawSession& d) {
 
 } // namespace
 
+void SmatchetQuickCreateIssueUi_SettleCreateAtShutdown(UiDrawSession& d) {
+    if (!d.quickCreateInFlight || !d.quickCreateFuture.valid()) {
+        return;
+    }
+    const IssueCreateResult r = smatchet::ui::GetFutureOr(d.quickCreateFuture, smatchet::ui::CreateResultForFailedTask);
+    d.quickCreateInFlight = false;
+    if (!r.Ok && r.QueuedOfflineId <= 0) {
+        KeepTextAfterFailedCreate(d, IsAmbiguousCreateFailure(r));
+        return;
+    }
+    EraseQuickCreateDraft();
+    if (!d.cfg.CreateAnotherIssue) {
+        return;
+    }
+    // Text for the next issue, typed while the create ran, stays: FinishSentQuickCreate without the window.
+    if (BufText(d.quickCreateSummaryBuf) == s_sentSummary) {
+        d.quickCreateSummaryBuf.clear();
+    }
+    if (!d.quickCreateDescUserEdited || BufText(d.quickCreateDescBuf) == s_sentDescription) {
+        d.quickCreateDescBuf.clear();
+    }
+    if (!BufText(d.quickCreateSummaryBuf).empty() || !BufText(d.quickCreateDescBuf).empty()) {
+        TakeOverQuickCreateDraft();
+        SyncQuickCreateDraft(d);
+    }
+}
+
 void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     PollCreateFuture(app, d);
 
