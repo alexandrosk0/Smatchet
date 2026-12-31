@@ -48,8 +48,12 @@ Exit: 0 no unapproved difference, no stale entry · 1 otherwise, or a build coul
 """
 
 import argparse
+import base64
+import binascii
+import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -61,6 +65,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
@@ -1260,6 +1265,8 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         if unapproved or changes:
             say("differential-run: DRAFT. The differences above are not approved; proposed-entries.json holds an entry for "
                 "each, to be completed (kind, why, ref) and reviewed before the release.")
+            if report["proposed_entries"]:
+                print_proposed(report["proposed_entries"])
         else:
             say("differential-run: DRAFT. Nothing to approve; the candidate differs from itself, see above.")
         return 0
@@ -1272,6 +1279,98 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
 
 
 # --------------------------------------------------------------------------- the commands
+
+
+PROPOSED_LINE = 3600  # characters of one printed piece: a log line stays well under what a log viewer cuts
+PROPOSED_LIMIT = 3 * 1024 * 1024  # of the packed entries; a larger list is not printed
+PROPOSED_HEAD = re.compile(r"differential-run: PROPOSED ENTRIES (\d+) entr(?:y|ies), (\d+) piece\(s\), sha256 ([0-9a-f]{64})")
+PROPOSED_PIECE = re.compile(r"  PE (\d+)/(\d+) ([A-Za-z0-9+/=]+)\s*$")
+PROPOSED_END = "differential-run: PROPOSED END"
+PROPOSED_READ_LIMIT = 64 * 1024 * 1024  # of the unpacked entries: what a log may make this script hold
+MAX_LOG_BYTES = 64 * 1024 * 1024
+
+
+def print_proposed(entries, limit=PROPOSED_LIMIT):
+    """Prints the entries to complete into the log, packed (gzip, base64): the log cuts a printed value at 200
+    characters and an entry needs the whole one, and the log is all a reviewer has where the report's files
+    cannot be fetched. `proposed --log` reads them back."""
+    # ASCII with escapes, as the report's own file has it: a lone surrogate in a build's answer must not stop a draft.
+    plain = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("ascii")
+    packed = base64.b64encode(gzip.compress(plain, mtime=0)).decode("ascii")
+    if len(packed) > limit:
+        say("differential-run: PROPOSED ENTRIES not printed: %d entr%s pack to %d characters, over the %d a log is given; "
+            "proposed-entries.json in the report holds them" % (len(entries), "y" if len(entries) == 1 else "ies", len(packed), limit))
+        return
+    pieces = [packed[start:start + PROPOSED_LINE] for start in range(0, len(packed), PROPOSED_LINE)]
+    say("differential-run: PROPOSED ENTRIES %d entr%s, %d piece(s), sha256 %s (read back with: differential-run.py "
+        "proposed --log <this log> --out <file>)" % (len(entries), "y" if len(entries) == 1 else "ies", len(pieces),
+                                                     hashlib.sha256(plain).hexdigest()))
+    for number, piece in enumerate(pieces, 1):
+        say("  PE %d/%d %s" % (number, len(pieces), piece))
+    say(PROPOSED_END)
+
+
+def read_proposed(lines):
+    """The entries one printed block holds. Raises ValueError unless the log holds exactly one block, whole and
+    unchanged: every piece once and in order, the end line, the stated checksum and number of entries."""
+    head, pieces, ended = None, [], False
+    for line in lines:
+        found = PROPOSED_HEAD.search(line)
+        if found:
+            if head is not None:
+                raise ValueError("the log holds more than one block of proposed entries")
+            head = (int(found.group(1)), int(found.group(2)), found.group(3))
+            continue
+        if head is None or ended:
+            continue
+        found = PROPOSED_PIECE.search(line)
+        if found:
+            if (int(found.group(1)), int(found.group(2))) != (len(pieces) + 1, head[1]):
+                raise ValueError("piece %s/%s of the proposed entries stands where piece %d/%d belongs"
+                                 % (found.group(1), found.group(2), len(pieces) + 1, head[1]))
+            pieces.append(found.group(3))
+        elif PROPOSED_END in line:
+            ended = True
+    if head is None:
+        raise ValueError("the log holds no block of proposed entries (a draft run prints one when a difference is not approved)")
+    if not ended or len(pieces) != head[1]:
+        raise ValueError("the block of proposed entries is cut off: %d of %d piece(s)%s"
+                         % (len(pieces), head[1], "" if ended else ", no end line"))
+    try:
+        packed = base64.b64decode("".join(pieces), validate=True)
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+            plain = stream.read(PROPOSED_READ_LIMIT + 1)
+    except (binascii.Error, OSError, EOFError, zlib.error) as error:
+        raise ValueError("the block of proposed entries does not unpack: %s" % error)
+    if len(plain) > PROPOSED_READ_LIMIT:
+        raise ValueError("the proposed entries unpack to more than %d bytes" % PROPOSED_READ_LIMIT)
+    if hashlib.sha256(plain).hexdigest() != head[2]:
+        raise ValueError("the proposed entries do not have the checksum their first line states")
+    try:
+        entries = json.loads(plain.decode("utf-8"))
+    except (ValueError, RecursionError) as error:
+        raise ValueError("the proposed entries are not JSON: %s" % error)
+    if not isinstance(entries, list) or len(entries) != head[0]:
+        raise ValueError("the block states %d entries and holds another number" % head[0])
+    return entries
+
+
+def proposed(options):
+    """Reads the proposed entries a draft run printed out of a saved log. Writes the file only when the block is whole."""
+    try:
+        text = differential.read_bounded(options.log, MAX_LOG_BYTES).decode("utf-8", errors="replace")
+        entries = read_proposed(text.splitlines())
+    except (differential.RecordError, ValueError) as error:
+        print("differential-run: %s" % error, file=sys.stderr)
+        return 1
+    try:
+        capture.write_json(options.out, entries)
+    except OSError as error:
+        print("differential-run: cannot write %s: %s" % (options.out, error), file=sys.stderr)
+        return 1
+    say("differential-run: %d proposed entr%s written to %s; each needs kind, why and ref, and a review"
+        % (len(entries), "y" if len(entries) == 1 else "ies", options.out))
+    return 0
 
 
 def distinct_ports(free_port, tries=20):
@@ -1535,6 +1634,10 @@ def main(argv):
     cover.add_argument("--commands-snap", required=True)
     cover.add_argument("--lua-snap", required=True)
     cover.set_defaults(handler=coverage)
+    reader = commands.add_parser("proposed", help="read the proposed entries a draft run printed out of a saved log")
+    reader.add_argument("--log", required=True, help="the saved log of the job that ran the draft")
+    reader.add_argument("--out", required=True, help="file to write the entries to")
+    reader.set_defaults(handler=proposed)
     try:
         options = parser.parse_args(argv)
     except SystemExit as error:
