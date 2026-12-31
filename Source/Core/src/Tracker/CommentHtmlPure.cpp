@@ -189,6 +189,8 @@ struct LineLead {
     std::size_t marker = 0; // where the first list marker is, when there is one
     bool quoted = false;
     bool listItem = false;
+    std::size_t quoteDepth = 0; // how many quote markers
+    std::size_t inQuote = 0;    // where the first list marker or the text is
 };
 
 LineLead ReadLineLead(const std::string& line) {
@@ -202,9 +204,11 @@ LineLead ReadLineLead(const std::string& line) {
         }
         if (line[pos] == '>') {
             lead.quoted = true;
+            ++lead.quoteDepth;
             ++pos;
             continue;
         }
+        lead.inQuote = lead.listItem ? lead.inQuote : pos;
         const std::size_t marker = ListMarkerLength(line, pos);
         if (marker == 0) {
             break;
@@ -285,6 +289,7 @@ class Converter {
             if ((pos_ == 0 || in_[pos_ - 1] == '\n') && TakeWholeLine()) {
                 continue;
             }
+            const std::size_t from = pos_;
             char c = in_[pos_];
             if (inHtmlBlock_ && IsLiteralInHtmlBlock(c)) {
                 out_.push_back('\\');
@@ -297,6 +302,7 @@ class Converter {
                 TakeCodeSpan();
             } else if (c == '<' && (TakeComment() || TakePre() || TakeTag())) {
                 joined_ = true;
+                inHtmlBlock_ = inHtmlBlock_ && !HasBlankLine(from, pos_); // behind a tag, or in a comment
                 continue;
             } else {
                 KeepApart(c);
@@ -316,21 +322,41 @@ class Converter {
 
   private:
     // Whether `c` at `pos_`, in the text of an HTML block, would be read as Markdown. GitHub shows that text as it is.
-    // Not in a web address: the link that the preview makes of it would end at the backslash.
+    // Not where the backslash would break a web or mail address.
     bool IsLiteralInHtmlBlock(char c) {
         if (pos_ >= addressEnd_ && (in_.compare(pos_, 7, "http://") == 0 || in_.compare(pos_, 8, "https://") == 0)) {
-            addressEnd_ = (std::min)(in_.find_first_of(" \t\n<>\"", pos_), in_.size());
+            addressEnd_ = (std::min)(in_.find_first_of(" \t\n<>", pos_), in_.size());
+            addressInBrackets_ =
+                pos_ > 0 && in_[pos_ - 1] == '<' && addressEnd_ < in_.size() && in_[addressEnd_] == '>';
         }
-        if (pos_ < addressEnd_) {
+        const bool inAddress = pos_ < addressEnd_;
+        if (inAddress && addressInBrackets_) {
             return false;
         }
-        if (c == '_') { // within a word it marks nothing, and it may be part of a mail address
+        if (c == '_') { // within a word it marks nothing
             const auto isWord = [this](std::size_t at) {
                 return at < in_.size() && std::isalnum(static_cast<unsigned char>(in_[at])) != 0;
             };
             return pos_ == 0 || !isWord(pos_ - 1) || !isWord(pos_ + 1);
         }
-        return c == '*' || c == '`' || c == '~' || c == '[' || c == ']' || c == '\\';
+        // Every '[' is escaped, so a ']' behind an address closes nothing.
+        return c == '*' || c == '`' || c == '~' || c == '[' || c == '\\' || (c == ']' && !inAddress);
+    }
+
+    // Whether a line without text, apart from quote markers, ends between `from` and `to`.
+    bool HasBlankLine(std::size_t from, std::size_t to) const {
+        bool blank = false; // the line `from` is in has text
+        for (; from < to; ++from) {
+            if (in_[from] == '\n') {
+                if (blank) {
+                    return true;
+                }
+                blank = true;
+            } else if (!IsBlank(in_[from]) && in_[from] != '>') {
+                blank = false;
+            }
+        }
+        return false;
     }
 
     // Copies a line of code, or an alert title. False when the line is ordinary text.
@@ -399,13 +425,13 @@ class Converter {
     void NoteLine(const std::string& line, const LineLead& lead, bool blank, std::size_t end) {
         lineEnd_ = end;
         inHeading_ = IsHeadingAt(line, lead.text);
-        if (lead.quoted != htmlBlockQuoted_ || ColumnOf(line, 0, lead.indent) < htmlBlockColumn_) {
-            inHtmlBlock_ = false; // the quote or the list item it was in has ended
+        const bool noText = lead.text == line.size() && !lead.listItem; // also in a quote
+        if (noText || lead.quoteDepth != htmlBlockQuotes_ || ColumnOf(line, 0, lead.inQuote) < htmlBlockColumn_) {
+            inHtmlBlock_ = false; // or the quote or the list item it was in has ended
         }
         if (blank) {
             inTable_ = false;
             removedInParagraph_ = false;
-            inHtmlBlock_ = false;
             definitions_.clear();
         } else {
             // Right after text, only a list that starts at 1 is one.
@@ -522,8 +548,9 @@ class Converter {
         if (!inHtmlBlock_ && blockTag && AtInputLineStart()) {
             inHtmlBlock_ = true;
             const std::size_t newline = pos_ == 0 ? std::string::npos : in_.rfind('\n', pos_ - 1);
-            htmlBlockColumn_ = inList_ ? ColumnOf(in_, newline == std::string::npos ? 0 : newline + 1, pos_) : 0;
-            htmlBlockQuoted_ = !QuotePrefix().empty();
+            const std::size_t lineStart = newline == std::string::npos ? 0 : newline + 1;
+            htmlBlockColumn_ = inList_ ? ColumnOf(in_, lineStart, pos_) : 0;
+            htmlBlockQuotes_ = ReadLineLead(in_.substr(lineStart, pos_ - lineStart)).quoteDepth;
         }
         // In a quote the '>' at the start of a line is the marker of the quote, not the end of the tag.
         return StaysInBlock(tag.end) && (QuotePrefix().empty() || !StartsLine(tag.end - 1));
@@ -1006,7 +1033,7 @@ class Converter {
     std::vector<std::size_t> definitions_;       // the ':' of each "[x]:" in this paragraph: maybe link definitions
     bool removedInParagraph_ = false;            // a tag or comment
     std::size_t htmlBlockColumn_ = 0;            // a line further left has left the list item the HTML block is in
-    bool htmlBlockQuoted_ = false;
+    std::size_t htmlBlockQuotes_ = 0;            // how many quotes it is in
     bool openText_ = false;        // the line before is text outside a list, which the next line may go on with
     bool quotedText_ = false;      // and it is in a quote
     bool startsNoItem_ = false;    // the input line starts like a list item, but goes on with the text before it
@@ -1016,6 +1043,7 @@ class Converter {
     std::array<std::size_t, 2> blockEnds_{{0, 0}}; // see BlockEnd
     bool inHtmlBlock_ = false;                     // see ReadTagHere
     std::size_t addressEnd_ = 0;                   // of the last web address in one
+    bool addressInBrackets_ = false;               // it is written as <https://...>
     std::size_t removedEnd_ = 0;                   // where the last one ended in the input
     bool joined_ = false;                          // a tag or comment was removed right before `pos_`
     std::array<std::size_t, kTrackedRuns> noCloserUntil_{};
