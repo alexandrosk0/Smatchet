@@ -1420,8 +1420,8 @@ OfflineQueueService::RecordUnverifiedFieldEditConflict(const PendingFieldEditRec
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                    auditOp, auditData);
     RunFieldEditCacheMutation(
-        "mark_field_edit_conflict_unverified", row.Id, [&]() { cache->MarkFieldEditConflict(row.Id, ctx.dump()); },
-        tally);
+        "mark_field_edit_conflict_unverified", row.Id,
+        [&]() { cache->MarkFieldEditConflict(row.Id, smatchet::json_safe::DumpLossy(ctx)); }, tally);
     BackendAuditTrail::AppendResult("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                     auditOp, true, std::string(), auditData);
     return FieldEditConflictOutcome::Suspend;
@@ -1489,7 +1489,8 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                    auditOp, auditData);
     RunFieldEditCacheMutation(
-        "mark_field_edit_conflict_scalar", row.Id, [&]() { cache->MarkFieldEditConflict(row.Id, ctx.dump()); }, tally);
+        "mark_field_edit_conflict_scalar", row.Id,
+        [&]() { cache->MarkFieldEditConflict(row.Id, smatchet::json_safe::DumpLossy(ctx)); }, tally);
     BackendAuditTrail::AppendResult("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                     auditOp, true, std::string(), auditData);
     return FieldEditConflictOutcome::Suspend;
@@ -1556,7 +1557,8 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                    auditOp, auditData);
     RunFieldEditCacheMutation(
-        "mark_field_edit_conflict", row.Id, [&]() { cache->MarkFieldEditConflict(row.Id, ctx.dump()); }, tally);
+        "mark_field_edit_conflict", row.Id,
+        [&]() { cache->MarkFieldEditConflict(row.Id, smatchet::json_safe::DumpLossy(ctx)); }, tally);
     BackendAuditTrail::AppendResult("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                     auditOp, true, std::string(), auditData);
     return true;

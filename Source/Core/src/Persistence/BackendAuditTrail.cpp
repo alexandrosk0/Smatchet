@@ -6,6 +6,7 @@
 #include "FileIo.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Persistence/AuditLineQueuePure.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -120,7 +121,7 @@ std::string TruncateAuditString(const std::string& s) {
     if (s.size() <= kMaxAuditString) {
         return s;
     }
-    return s.substr(0, kMaxAuditString) + "... [truncated]";
+    return s.substr(0, Utf8PrefixLength(s, kMaxAuditString)) + "... [truncated]"; // never inside a character
 }
 
 void TrimCache(AuditReadCache& cache, std::size_t maxEvents) {
@@ -165,7 +166,8 @@ std::string GetAuditFilePath() { return ConfigManager::GetUserDataDirectory() + 
 static constexpr std::size_t kWriterQueueMax = 512;
 
 // Appends one serialised line to the audit file (or its fallback). Runs on the writer thread only.
-static void WriteAuditLine(const std::string& line) {
+// False when the line reached neither file.
+static bool WriteAuditLine(const std::string& line) {
     try {
         // Re-resolved per event (a string concat, no syscall) so a SetUserDataDirectory change at runtime
         // routes later lines to the new directory. Both paths come from ONE read of the base: the fallback
@@ -196,6 +198,7 @@ static void WriteAuditLine(const std::string& line) {
         smatchet::fileio::ScopedFileLock fileLock(path);
         std::ofstream file(path, std::ios::app | std::ios::binary);
         bool wroteToFallback = false;
+        bool wroteOk = true;
         if (!file.is_open()) {
             // First-failure log on the primary goes via the Logger ring (NOT the audit
             // trail, to avoid log-on-log loops). Rate-limited to once-per-process.
@@ -214,8 +217,10 @@ static void WriteAuditLine(const std::string& line) {
             std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
             if (fb.is_open()) {
                 fb << line << '\n';
+                fb.flush(); // a short line sits in the buffer until then, and a full disk shows only here
                 wroteToFallback = true;
                 if (!fb.good()) {
+                    wroteOk = false;
                     static std::atomic<bool> warnedFallbackWrite{false};
                     if (!warnedFallbackWrite.exchange(true)) {
                         LOG_ERROR("BackendAuditTrail: write failed for audit fallback "
@@ -234,48 +239,85 @@ static void WriteAuditLine(const std::string& line) {
                               "primary ('%s') nor fallback ('%s') could be opened",
                               static_cast<unsigned long long>(n), path.c_str(), fallbackPath.c_str());
                 }
-                return;
+                return false;
             }
         }
         if (!wroteToFallback) {
             file << line << '\n';
+            file.flush(); // as for the fallback: the result below must be the write's, not the buffer's
             if (!file.good()) {
+                wroteOk = false;
                 static std::atomic<bool> warnedAuditFileWrite{false};
                 if (!warnedAuditFileWrite.exchange(true)) {
                     LOG_ERROR("BackendAuditTrail: write failed for audit line (path '%s')", path.c_str());
                 }
             }
         }
+        return wroteOk;
     } catch (...) {
         LOG_DEBUG("BackendAuditTrail: worker iteration failed: unknown exception");
+        return false;
     }
 }
+
+// Writes the record for `count` events that left the queue unwritten. False when it did not reach a file; the
+// caller then keeps the count for a later try, so the gap is not lost with it.
+static bool WriteDroppedEventsRecord(std::size_t count) {
+    try {
+        nlohmann::json j = nlohmann::json::object();
+        j["timestamp_ms"] = TimeNowPure::NowUnixMs();
+        j["timestamp_local"] = NowLocalIso();
+        j["action"] = "audit_events_dropped";
+        j["source"] = "app";
+        j["issue_key"] = "";
+        j["operation_id"] = MakeOperationId("audit-dropped");
+        j["phase"] = "result";
+        j["success"] = false;
+        j["error"] = "The audit queue was full; older events were not written.";
+        j["data"] = nlohmann::json{{"count", count}};
+        return WriteAuditLine(smatchet::json_safe::DumpLossy(j));
+    } catch (...) {
+        // catch-all-ok: the writer thread must keep running; the count stays with the caller.
+        LOG_DEBUG("BackendAuditTrail: could not build the dropped-events record");
+        return false;
+    }
+}
+
+// The most lines the writer puts between two dropped-event records while drops keep coming (AuditDropLedger).
+static constexpr std::size_t kMaxLinesBetweenDropRecords = 256;
 
 struct AuditWriter {
     std::mutex mutex;
     std::condition_variable cv;
     std::condition_variable idleCv; // signalled when a line has been written
-    std::deque<std::string> queue;
+    AuditLineQueue queue{kWriterQueueMax};
     bool busy = false; // a popped line is being written; guarded by `mutex`
     std::atomic<bool> running{true};
     std::thread thread;
 
     AuditWriter() {
         thread = std::thread([this] {
+            AuditDropLedger drops(kMaxLinesBetweenDropRecords);
             while (true) {
                 std::string line;
+                std::size_t dropped = 0;
+                bool queueEmptied = false;
                 {
                     std::unique_lock<std::mutex> lk(mutex);
-                    cv.wait(lk, [this] { return !queue.empty() || !running.load(); });
-                    if (queue.empty() && !running.load())
+                    cv.wait(lk, [this] { return !queue.Empty() || !running.load(); });
+                    if (queue.Empty() && !running.load())
                         break;
-                    if (queue.empty())
+                    if (queue.Empty())
                         continue;
-                    line = std::move(queue.front());
-                    queue.pop_front();
+                    line = queue.Pop(dropped);
+                    queueEmptied = queue.Empty();
                     busy = true;
                 }
                 WriteAuditLine(line);
+                const std::size_t toRecord = drops.AfterLine(dropped, queueEmptied);
+                if (toRecord > 0 && WriteDroppedEventsRecord(toRecord)) {
+                    drops.Recorded(toRecord); // a failed write keeps the count for the next try
+                }
                 {
                     std::lock_guard<std::mutex> lk(mutex);
                     busy = false;
@@ -297,16 +339,13 @@ struct AuditWriter {
 
     void Post(std::string line) {
         std::lock_guard<std::mutex> lk(mutex);
-        if (queue.size() >= kWriterQueueMax) {
-            queue.pop_front(); // drop oldest; audit must never block callers
-        }
-        queue.push_back(std::move(line));
+        queue.Push(std::move(line)); // at capacity the oldest goes, counted; audit must never block callers
         cv.notify_one();
     }
 
     bool WaitIdle(std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lk(mutex);
-        return idleCv.wait_for(lk, timeout, [this] { return queue.empty() && !busy; });
+        return idleCv.wait_for(lk, timeout, [this] { return queue.Empty() && !busy; });
     }
 };
 
@@ -390,7 +429,8 @@ void AppendEvent(const AuditEvent& event) {
         }
         j["data"] = RedactJson(event.Data);
         // Post serialised line to the async writer; returns immediately without touching disk.
-        Writer().Post(j.dump());
+        // Lossy: text a tracker or a file sent need not be valid UTF-8, and the event must not be lost for it.
+        Writer().Post(smatchet::json_safe::DumpLossy(j));
     } catch (...) {
         // catch-all-ok: audit must never block or fail backend mutations.
         LOG_DEBUG("BackendAuditTrail::Record: failed to serialize/post audit event");
