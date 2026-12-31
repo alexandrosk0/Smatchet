@@ -804,7 +804,10 @@ TEST_CASE("MCP fuzz: mutated HTTP requests") {
         Post("/mcp/tools/call", ToolCalls()[0].dump()),
         Post("/mcp/messages", json{{"id", 1}, {"method", "tools/call"}, {"params", ToolCalls()[2]}}.dump()),
         Get("/mcp/tools/list")};
-    const std::vector<std::string> targets = {"/mcp/tools/list", "/mcp/list_tickets", "/mcp/search?q=abc%20def",
+    const std::vector<std::string> targets = {"/mcp/tools/list",
+                                              "/mcp/list_tickets",
+                                              "/mcp/search?q=abc%20def",
+                                              "/mcp/spawn-ready?nonce=0123456789abcdef0123456789abcdef",
                                               "/mcp/attachment_proxy?url=https%3A%2F%2Fapi.media.atlassian.com%2Ffile",
                                               "/mcp/attachment_proxy?url=https://user@tracker.example:443/a%00b"};
     unsigned long reached = 0;

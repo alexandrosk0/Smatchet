@@ -28,6 +28,8 @@
 #endif
 
 #include <httplib.h>
+
+#include "CliSpawnProof.h"
 #endif // SMATCHET_WITH_MCP
 
 #include <ghc/filesystem.hpp>
@@ -283,12 +285,16 @@ bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild*
     return true; // without outChild, `child` releases the process handle here
 }
 
-std::string PostAppQuitBestEffort(httplib::Client& cli) {
+std::string PostAppQuitBestEffort(SpawnedChildClient& cli) {
     try {
         nlohmann::json quitBody;
         quitBody["name"] = "app.quit";
         quitBody["arguments"] = {{"__confirm", true}}; // app.quit is Destructive
-        const auto res = cli.Post("/mcp/tools/call", quitBody.dump(), "application/json");
+        SpawnProof proof = SpawnProof::NoAnswer;
+        const auto res = cli.PostToolCall(quitBody.dump(), &proof);
+        const std::string unasked = SpawnQuitRefusalFor(proof);
+        if (!unasked.empty())
+            return unasked;
         if (!res)
             return std::string();
         nlohmann::json body;
@@ -307,7 +313,7 @@ static bool HasExited(SpawnedChild& child) {
 }
 
 /// Asks the child to quit, twice at most. Returns why it refused when it has to be stopped, and is empty otherwise.
-static std::string AskSpawnedChildToQuit(httplib::Client& cli, SpawnedChild& child) {
+static std::string AskSpawnedChildToQuit(SpawnedChildClient& cli, SpawnedChild& child) {
     std::string refusal = PostAppQuitBestEffort(cli);
     SpawnQuitStep step = NextSpawnQuitStep(refusal, false, HasExited(child));
     if (step == SpawnQuitStep::AskAgain) {
@@ -324,7 +330,7 @@ static void StopRefusingChild(SpawnedChild& child, const std::string& refusal) {
     StopSpawnedChild(child);
 }
 
-bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
+bool QuitSpawnedChild(SpawnedChildClient& cli, SpawnedChild& child) {
     const std::string refusal = AskSpawnedChildToQuit(cli, child);
     if (refusal.empty())
         return false;
@@ -332,7 +338,7 @@ bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
     return true;
 }
 
-void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child) {
+void QuitTimedOutChild(SpawnedChildClient& cli, SpawnedChild& child) {
     const std::string refusal = AskSpawnedChildToQuit(cli, child);
     if (refusal.empty())
         return;
@@ -355,11 +361,9 @@ bool QuitSpawnedChild(const std::string& host, int port, const std::string& auth
     if (host.empty() || port <= 0)
         return false;
     try {
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(1, 0);
-        cli.set_read_timeout(1, 0);
-        if (!authToken.empty())
-            cli.set_default_headers({{"X-Smatchet-Token", authToken}});
+        SpawnedChildClient cli(host, port, authToken);
+        cli.Http().set_connection_timeout(1, 0);
+        cli.Http().set_read_timeout(1, 0);
         return QuitSpawnedChild(cli, child);
     } catch (...) { // catch-all-ok: exception cleanup is best-effort after a spawn failure.
         return false;

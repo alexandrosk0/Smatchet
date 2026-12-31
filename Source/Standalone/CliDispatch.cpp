@@ -29,6 +29,8 @@
 
 #include <httplib.h>
 
+#include "CliSpawnProof.h"
+
 #include "CliMcpCallFailure.h"
 #endif // SMATCHET_WITH_MCP
 
@@ -69,38 +71,6 @@ using namespace detail;
 #if defined(SMATCHET_WITH_MCP)
 
 namespace {
-
-/// Outcome of the MCP-ready probe: distinguishes a genuine startup timeout from a
-/// server that is up but rejected our auth token (a real handshake misconfig that
-/// must surface immediately, not be masked as a slow startup).
-enum class McpReadyStatus { Ready, Timeout, AuthRejected };
-
-/// Poll until the MCP endpoint at host:port becomes reachable or timeoutMs elapses.
-/// Sends the per-spawn auth token so the secure-default child (which now requires a
-/// token) accepts the probe. A received HTTP 401 means the server is up but rejected
-/// the token — fast-fail rather than poll to the full timeout and mask the cause.
-McpReadyStatus WaitForMcpReady(const std::string& host, int port, int timeoutMs, const std::string& authToken) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    while (std::chrono::steady_clock::now() < deadline) {
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(0, 200000); // 200 ms
-        cli.set_read_timeout(1, 0);
-        if (!authToken.empty())
-            cli.set_default_headers({{"X-Smatchet-Token", authToken}});
-        nlohmann::json body;
-        body["name"] = "app.version";
-        body["arguments"] = nlohmann::json::object();
-        auto res = cli.Post("/mcp/tools/call", body.dump(), "application/json");
-        if (res && res->status >= 200 && res->status < 300)
-            return McpReadyStatus::Ready;
-        // The server answered but rejected the token (auth gate). This is a real
-        // handshake failure, not a slow boot — surface it now.
-        if (res && res->status == 401)
-            return McpReadyStatus::AuthRejected;
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-    return McpReadyStatus::Timeout;
-}
 
 /// Phase 1 of SpawnAndRun: discover exe path, bind a free port, launch ephemeral instance,
 /// and wait until its MCP endpoint is reachable. Returns kExitOk on success; an error exit
@@ -184,6 +154,18 @@ int SpawnAndRunSetup(const std::string& commandName, std::string& outHost, int& 
         EmitErrorToStderr(env);
         return kExitNotConnected;
     }
+    if (ready == McpReadyStatus::NotOurChild) {
+        nlohmann::json env;
+        env["ok"] = false;
+        env["command"] = commandName;
+        nlohmann::json err;
+        err["code"] = "not-connected";
+        err["message"] = "--spawn: the port chosen for the ephemeral instance is not answered by it; "
+                         "nothing was sent to it. Run the command again.";
+        env["error"] = err;
+        EmitErrorToStderr(env);
+        return kExitNotConnected;
+    }
     if (ready != McpReadyStatus::Ready) {
         nlohmann::json env;
         env["ok"] = false;
@@ -206,18 +188,17 @@ constexpr int kSpawnFollowUpReadTimeoutSec = 30;
 /// Returns kExitOk with envelope filled on success; otherwise emits an error to stderr,
 /// sends a best-effort app.quit, and returns the appropriate exit code. `timeoutMs` is the
 /// `--timeout` budget (0 = none); only this call waits that long, the client's later ones do not.
-int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, const nlohmann::json& argsToSend,
+int SpawnAndRunDispatch(SpawnedChildClient& cli, const std::string& commandName, const nlohmann::json& argsToSend,
                         int timeoutMs, SpawnedChild& child, nlohmann::json& outEnvelope) {
     nlohmann::json body;
     body["name"] = commandName;
     body["arguments"] = argsToSend;
 
     const int readTimeoutSec = McpCallReadTimeoutSec(timeoutMs);
-    cli.set_read_timeout(readTimeoutSec, 0);
+    cli.Http().set_read_timeout(readTimeoutSec, 0);
     std::chrono::milliseconds elapsed{0};
-    const auto res =
-        TimedMcpCall([&]() { return cli.Post("/mcp/tools/call", body.dump(), "application/json"); }, elapsed);
-    cli.set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
+    const auto res = TimedMcpCall([&]() { return cli.PostToolCall(body.dump()); }, elapsed);
+    cli.Http().set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
     if (!res && ClassifyMcpCallFailure(res.error(), elapsed, std::chrono::seconds(readTimeoutSec)) ==
                     McpCallFailure::TimedOut) {
         EmitErrorToStderr(MakeErrorEnvelope(commandName, "timeout",
@@ -298,7 +279,7 @@ static std::string ReadChildLogTailSanitized(const std::string& logPath, size_t 
 /// ui-test-engine-teardown-assert). Returns kExitOk once the result file is ready;
 /// otherwise emits the child-died / timeout error envelope, quits the spawned app, and
 /// returns the failing exit code.
-static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& commandName, const std::string& outPath,
+static int AwaitSpawnResultFile(SpawnedChildClient& cli, const std::string& commandName, const std::string& outPath,
                                 int scenarioWaitMs, SpawnedChild& child) {
     bool fileReady = false;
     bool childDied = false;
@@ -358,8 +339,8 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
 /// basename instead (the child rejects absolute / '..' paths). After the child reports its
 /// confined capture path, copy it back to the user's requested location and rewrite the
 /// emitted screenshotPath so the envelope still names the path the caller asked for.
-int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName, const std::string& outPath, int frames,
-                           int scenarioWaitMs, const std::string& requestedOutLog,
+int SpawnAndRunHandleAsync(SpawnedChildClient& cli, const std::string& commandName, const std::string& outPath,
+                           int frames, int scenarioWaitMs, const std::string& requestedOutLog,
                            const std::string& userScreenshotPath, SpawnedChild& child, nlohmann::json& outEnvelope) {
     std::fprintf(stderr, "[spawn] scenario running (%d frames / ~%d s) ...\n", frames,
                  frames / 60); // CLI stdout — product output, not logging
@@ -463,7 +444,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
 /// Phase 4 of SpawnAndRun: handle a synchronous (non-async) command result.
 /// A failure is printed here and app.quit sent; a success is left for the caller to print once
 /// the child has shut down cleanly.
-int SpawnAndRunHandleSync(const ParsedArgs& pa, httplib::Client& cli, const nlohmann::json& envelope,
+int SpawnAndRunHandleSync(const ParsedArgs& pa, SpawnedChildClient& cli, const nlohmann::json& envelope,
                           SpawnedChild& child) {
     if (!SafeBool(envelope, "ok", false)) {
         EmitEnvelope(envelope, pa.pretty, pa.quiet);
@@ -519,7 +500,7 @@ nlohmann::json ExtractEnvelopeFromMcpResult(const nlohmann::json& body) {
 /// non-zero code crashed after producing the result (or while shutting down), so the run is reported as `child-died`
 /// instead. One that is still shutting down when the wait ends is named on stderr and is not a failure. One that
 /// refuses app.quit is stopped.
-static int SpawnAndRunFinish(const ParsedArgs& pa, httplib::Client& cli, const std::string& commandName,
+static int SpawnAndRunFinish(const ParsedArgs& pa, SpawnedChildClient& cli, const std::string& commandName,
                              const nlohmann::json& envelope, SpawnedChild& child) {
     const int kQuitWaitMs = 10000;
     std::fprintf(stderr, "[spawn] sending app.quit ...\n"); // CLI stdout — product output, not logging
@@ -596,12 +577,10 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         const int scenarioWaitMs = ScenarioWaitMs(pa.timeoutMs, frames);
 
         // Phase 2: dispatch the command and extract the response envelope.
-        httplib::Client cli(host, port);
-        cli.set_connection_timeout(2, 0);
-        cli.set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
-        // The default header rides every cli.Post below — dispatch, the async/sync
-        // result handlers, and the app.quit teardown — so each carries the token.
-        cli.set_default_headers({{"X-Smatchet-Token", requestToken}});
+        // Every request through `cli` first has the listener prove that it is the child, then carries the token.
+        SpawnedChildClient cli(host, port, requestToken);
+        cli.Http().set_connection_timeout(2, 0);
+        cli.Http().set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
         nlohmann::json envelope;
         const int dispatchResult = SpawnAndRunDispatch(cli, commandName, argsToSend, pa.timeoutMs, child, envelope);
         if (dispatchResult != kExitOk)

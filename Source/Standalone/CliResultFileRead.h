@@ -27,8 +27,7 @@ enum class ResultFileReadStatus {
 /// Read `path` (binary) into `out` under a hard byte cap. Returns TooLarge (leaving a truncated
 /// prefix in `out`) the moment the accumulated size exceeds `maxBytes`, so a multi-GB file cannot
 /// OOM the process before the caller's ParseBounded sees it. `out` is cleared on entry.
-inline ResultFileReadStatus ReadResultFileBounded(const std::string& path, std::size_t maxBytes,
-                                                  std::string& out) {
+inline ResultFileReadStatus ReadResultFileBounded(const std::string& path, std::size_t maxBytes, std::string& out) {
     out.clear();
 #ifdef _MSC_VER
 #pragma warning(push)

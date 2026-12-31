@@ -1135,6 +1135,8 @@ add_executable(SmatchetTests
     Core/McpSpawnTokenRetention.test.cpp
     # Which `cmd` calls carry the saved MCP token (CliMcpTokenPolicy.h, header-only).
     Core/CliMcpTokenPolicy.test.cpp
+    # How a --spawn parent tells its child from another program on the port (SpawnReadyProofPure.h, header-only).
+    Core/SpawnReadyProofPure.test.cpp
     Core/ViewsSaveMergeAndDelete.test.cpp
     Core/FieldEditorInlineTruncateGuard.test.cpp
     Core/LocalCacheManager.test.cpp
@@ -3132,6 +3134,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
+        "${CMAKE_SOURCE_DIR}/Source/Standalone"  # CliSpawnProof.h (header-only)
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Sync"

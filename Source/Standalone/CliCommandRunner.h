@@ -51,7 +51,7 @@ bool IsEphemeralMode(int argc, char** argv);
 /// Returns the process exit code. All stdout/stderr is written by this function.
 int RunCmdAttach(int argc, char** argv);
 
-}  // namespace cli
-}  // namespace smatchet
+} // namespace cli
+} // namespace smatchet
 
-#endif  // SMATCHET_TARGET_STANDALONE_CLI_COMMAND_RUNNER_H
+#endif // SMATCHET_TARGET_STANDALONE_CLI_COMMAND_RUNNER_H
