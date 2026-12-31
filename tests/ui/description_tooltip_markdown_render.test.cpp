@@ -313,6 +313,68 @@ void RegisterWholeCharactersVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// A code line keeps its form: when it is wider than the window, the block scrolls sideways, and only the block (#3557).
+void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WideCodeScrollsSideways");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        for (const char* language : {"", "cpp", "python"}) {
+            const std::string fence = std::string("```") + language + "\n";
+            ShowText(ctx, "");
+            *g_textWindow.drawn = SelectableText::Context(); // no selection of an earlier text
+            ShowText(ctx, fence + "short\nlast\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 3);
+            const float narrowStep = s.drawn->segments[2].pos.y - s.drawn->segments[0].pos.y;
+
+            ShowText(ctx, fence + "short\n" + std::string(150, 'x') + "_end\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 3);
+            const float right = s.left + s.width;
+            const SelectableText::Segment atStart = s.drawn->segments[1];
+            const SelectableText::Segment after = s.drawn->segments[2];
+            IM_CHECK_EQ_NO_RET(atStart.pos.x, s.left);
+            IM_CHECK_GT_NO_RET(atStart.pos.x + atStart.totalWidth, right);
+            const float barH = ImGui::GetStyle().ScrollbarSize;
+            IM_CHECK_NO_RET(after.pos.y - s.drawn->segments[0].pos.y >= narrowStep + barH);
+
+            // The bar is right below the lines: two, and the empty one behind the last line break.
+            const float barY = s.drawn->segments[0].pos.y + 3.0f * s.drawn->segments[0].lineH + barH * 0.5f;
+            ctx->MouseMoveToPos(ImVec2(s.left + 8.0f, barY));
+            ctx->MouseDown(0);
+            ctx->MouseMoveToPos(ImVec2(right + 40.0f, barY));
+            ctx->MouseUp(0);
+            ctx->Yield(2);
+            const SelectableText::Segment atEnd = s.drawn->segments[1];
+            IM_CHECK_LE_NO_RET(atEnd.pos.x + atEnd.totalWidth, right + 1.0f);
+            IM_CHECK_GT_NO_RET(atEnd.pos.x + atEnd.totalWidth, right - 40.0f);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.x, after.pos.x);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.y, after.pos.y);
+            IM_CHECK_NO_RET(!SelectableText::HasSelection(*s.drawn)); // the drag was the bar's
+
+            // What is under the mouse is what is selected.
+            const float lineY = atEnd.pos.y + atEnd.lineH * 0.5f;
+            const float endX = atEnd.pos.x + atEnd.totalWidth;
+            const float charW = atEnd.font->CalcTextSizeA(atEnd.fontSize, FLT_MAX, 0.0f, "_end").x;
+            ctx->MouseMoveToPos(ImVec2(endX - charW + 1.0f, lineY));
+            ctx->MouseDown(0);
+            ctx->MouseMoveToPos(ImVec2(endX - 1.0f, lineY));
+            ctx->MouseUp(0);
+            IM_CHECK_STR_EQ_NO_RET(SelectableText::GetSelectedText(*s.drawn).c_str(), "_end");
+
+            // The wheel scrolls it too, and a shorter text is not left scrolled away.
+            ctx->MouseWheelX(100.0f);
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
+            ctx->MouseWheelX(-100.0f);
+            ctx->Yield(2);
+            IM_CHECK_LE_NO_RET(s.drawn->segments[1].pos.x + atEnd.totalWidth, right + 1.0f);
+            ShowText(ctx, fence + "short\nlast\n```\n\nafter");
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, s.left);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.y - s.drawn->segments[0].pos.y, narrowStep);
+        }
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestEngine* engine) {
@@ -321,6 +383,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterCopiedTextVariant(engine);
     RegisterZoomVariant(engine);
     RegisterWholeCharactersVariant(engine);
+    RegisterWideCodeVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
