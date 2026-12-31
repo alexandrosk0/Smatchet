@@ -1921,7 +1921,8 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
                   : impl_->unappliedFieldEdits_.Add(applyTarget.BackendKey, issueId, outcome.Apply.UpdatedDisplayValues,
                                                     outcome.Apply.UpdatedRichValues);
     // Ends the entry when an overflow of the dispatcher drops the task unrun: it would go into every later edit of the
-    // ticket. A quit drops the task too, but the edits it left unsent are queued afterwards and build on the entry.
+    // ticket. The grid then shows the old value until the next sync, and an edit made before it builds on that value.
+    // A quit drops the task too, but the edits it left unsent are queued afterwards and build on the entry.
     const std::shared_ptr<void> endIfDropped(nullptr, [this, unapplied](void*) {
         if (unapplied != 0U && !mainThreadDispatcher.HasBegunShutdown()) {
             impl_->unappliedFieldEdits_.Remove(unapplied);

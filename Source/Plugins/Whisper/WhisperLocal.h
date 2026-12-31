@@ -23,6 +23,8 @@
 // into every Smatchet build until Phase H decides whether to ship it as a
 // monolithic static link or refactor to a runtime-loaded DLL.
 
+#include "WhisperStopCheck.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -61,18 +63,16 @@ class WhisperLocal {
     /// frames map to exact 0.0f without rounding noise.
     bool Transcribe(const std::vector<std::int16_t>& pcmInt16, std::string& outText, std::string& outError);
 
-    /// Phase F language-aware overloads. `language` is the ISO code forwarded
+    /// Language-aware overloads. `language` is the ISO code forwarded
     /// to whisper.cpp's `whisper_full_params.language` (e.g. "en", "fr").
     /// "auto" / empty asks whisper.cpp to autodetect. Same threading
-    /// contract as the no-language overloads.
-    bool Transcribe(const std::vector<float>& pcm,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError);
-    bool Transcribe(const std::vector<std::int16_t>& pcmInt16,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError);
+    /// contract as the no-language overloads. Once `stop` returns true the
+    /// call fails with `kStoppedError`; whisper.cpp asks only between two
+    /// passes of the model, so a pass that has begun is finished first.
+    bool Transcribe(const std::vector<float>& pcm, const std::string& language, const StopCheck& stop,
+                    std::string& outText, std::string& outError);
+    bool Transcribe(const std::vector<std::int16_t>& pcmInt16, const std::string& language, const StopCheck& stop,
+                    std::string& outText, std::string& outError);
 
     bool IsModelLoaded() const noexcept;
 

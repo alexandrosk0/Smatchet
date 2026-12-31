@@ -259,7 +259,9 @@ struct FakeMeta : IAppMeta {
     std::string GetGitHubReleaseRepo() const override { return "owner/smatchet"; }
     void RequestAppQuit() const override { ++QuitRequests; }
     void OpenUrl(const std::string& url) const override { OpenedUrl = url; }
-    AppUpdateInfo CheckForAppUpdate(bool) const override {
+    mutable bool CheckedPrereleases = false;
+    AppUpdateInfo CheckForAppUpdate(bool includePrerelease) const override {
+        CheckedPrereleases = includePrerelease;
         AppUpdateInfo info;
         info.Ok = true;
         info.UpdateAvailable = true;
@@ -1150,6 +1152,17 @@ TEST_CASE("app.* — version, gated quit, update check, read-only persist round-
         REQUIRE(r.Ok);
         CHECK((*r.Data)["updateAvailable"] == true);
         CHECK((*r.Data)["latestVersion"] == "10.0.0");
+        CHECK((*r.Data)["includesPrereleases"] == false);
+        CHECK_FALSE(meta.CheckedPrereleases);
+    }
+    { // the channel is the one the Preferences button checks (#3501)
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.UpdateIncludePrerelease = true;
+        ConfigManager::Save(cfg);
+        const CommandResult r = reg.Dispatch("app.check_updates", {}, AutomationCtx());
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["includesPrereleases"] == true);
+        CHECK(meta.CheckedPrereleases);
     }
     {
         const CommandResult dry =
