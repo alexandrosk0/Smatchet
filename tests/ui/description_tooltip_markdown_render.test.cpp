@@ -445,6 +445,7 @@ void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
 
         // A line that is too wide only by that widens nothing around it, in its first frame either.
         const int fitting = static_cast<int>(s.width / (measured / 80.0f));
+        IM_CHECK_GT(static_cast<float>(fitting) * std::ceil(measured / 80.0f), s.width);
         code = std::string(static_cast<std::size_t>(fitting), '+'); // another text: nothing is known of its width yet
         g_textWindow.plan = MarkdownPreviewRender::PreviewPlan();
         MarkdownPreviewRender::BuildPlan("```cpp\n" + code + "\n```", g_textWindow.plan);
@@ -453,6 +454,34 @@ void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
             ctx->Yield();
             IM_CHECK_LE_NO_RET(window->ScrollMax.x, 0.0f);
         }
+    };
+}
+
+// A scrolled block that fits again, because the font has changed, leaves the text below it in its place.
+void RegisterCodeFitsAgainVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_TextBelowCodeThatFitsAgainStays");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        ShowText(ctx, "```cpp\n-\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        ImFont* const codeFont = s.drawn->segments[0].font;
+        const int fitting = static_cast<int>(s.width / s.drawn->segments[0].totalWidth);
+        {
+            const font_change_test::ScopedOtherFont wider(codeFont);
+            ShowText(ctx, "```cpp\n" + std::string(static_cast<std::size_t>(fitting), '-') + "\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 2);
+            const SelectableText::Segment& line = s.drawn->segments[0];
+            ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, line.pos.y + line.lineH * 0.5f));
+            ctx->MouseWheelX(-100.0f);
+            ctx->Yield(3);
+            IM_CHECK_LT(s.drawn->segments[0].pos.x, s.left);
+        }
+        for (int frame = 0; frame < 4; ++frame) {
+            ctx->Yield();
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
+        }
+        IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, s.left);
     };
 }
 
@@ -491,6 +520,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterWideCodeVariant(engine);
     RegisterCodeWheelVariant(engine);
     RegisterManyPiecesVariant(engine);
+    RegisterCodeFitsAgainVariant(engine);
     RegisterCodeRowsVariant(engine);
 }
 
