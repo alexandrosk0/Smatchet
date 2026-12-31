@@ -335,8 +335,9 @@ std::string AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol
             app_.scriptingWindowOpenRequested_.store(true);
             if (smatchet::lua::LuaLimitReached(state.lua_state())) {
                 return "not started: the setup script " + path + " was stopped by its limit of " +
-                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions or " +
-                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) + " MiB of memory";
+                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions, " +
+                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) +
+                       " MiB of memory, or library work";
             }
         }
     }
@@ -401,6 +402,10 @@ void AppController::Impl::AutomationWorkerLoop() {
 namespace {
 constexpr int kHookCountInterval = 50000;
 constexpr unsigned long long kAutomationInstructionBudget = 500000000ULL;
+// Library work inside single instructions (Lua/LuaWorkBudget.h), which the count hook cannot see. A job may
+// spend more than an interactive run, and still ends within a few seconds of such work, so the worker can
+// be joined at shutdown.
+constexpr long long kAutomationWorkBudget = 16 * smatchet::lua::kLuaWorkBudget;
 
 // Per-job accumulated instruction count. The worker is single-threaded and runs one job at a
 // time on a fresh sol::state; reset in RunAutomationJob before each job. thread_local (not a
@@ -413,6 +418,7 @@ void AppController::Impl::RunAutomationJob(sol::state& state, sol::environment& 
     FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
 
     g_automationInstructionsElapsed = 0ULL;
+    const smatchet::lua::LuaWorkScope workLimit(state.lua_state(), kAutomationWorkBudget);
     lua_sethook(
         state.lua_state(),
         [](lua_State* L, lua_Debug* /*ar*/) {

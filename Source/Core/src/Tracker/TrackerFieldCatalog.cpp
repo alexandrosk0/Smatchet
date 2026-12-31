@@ -556,7 +556,7 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
                                 "&maxResults=" + std::to_string(kPageSize) + "&orderBy=name";
         auto response = TrackerGetLogged("JiraClient", url, headers);
         if (response.status_code != 200) {
-            LOG_WARN("JiraClient: per-project components fetch failed for %s. HTTP %d", projectKey.c_str(),
+            LOG_WARN("JiraClient: per-project components fetch failed for %s. HTTP %ld", projectKey.c_str(),
                      response.status_code);
             std::string detail =
                 "Per-project components fetch failed (HTTP " + std::to_string(response.status_code) + ").";

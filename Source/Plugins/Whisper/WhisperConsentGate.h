@@ -82,7 +82,7 @@ enum class DictationFailure : int {
     ServiceError,          // any other HTTP status, or a reply that could not be read
     LocalModelUnavailable, // the local model is missing or could not be loaded
     Other,
-    ClipLimit, // a clip kept recording by a tap reached the longest clip length; its text still comes
+    ClipLimit, // a clip reached the longest clip length; its text still comes
     Count
 };
 

@@ -315,7 +315,7 @@ bool SessionAnsweredSince(const GridLiveContext& ctx, std::uint64_t sessionBefor
     return last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionBefore;
 }
 
-/// Names the pane whose kick is applying for the length of a scope.
+/// Names the pane whose kick is applying, with cached rows of its own, for the length of a scope; "" names none.
 struct ScopedPaneKickSeeding {
     std::string& Slot;
     ScopedPaneKickSeeding(std::string& slot, const std::string& paneId) : Slot(slot) { Slot = paneId; }
@@ -645,7 +645,9 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // SwapBackendIfTrackerChanged creates the backend (backendSwapped) and CLEARS
     // ActiveTickets. Seeding before this would be wiped — so seed AFTER the swap.
     {
-        const ScopedPaneKickSeeding seeding(paneKickSeeding_, paneId); // the swap's own seed would read the same rows
+        // The swap's own seed would read the same rows. A kick that brings none may have read the cache before it was
+        // open (a start): the swap then reads it, as it also voids the read the opening itself asked for.
+        const ScopedPaneKickSeeding seeding(paneKickSeeding_, seedTickets.empty() ? std::string() : paneId);
         SyncPaneWithBackend(paneId, &cfgCopy, &views);
     }
     // Seed the just-cleared ActiveTickets with the durable cache rows so the grid shows

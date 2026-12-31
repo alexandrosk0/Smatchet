@@ -49,8 +49,9 @@ each a function with its own tests, including a case it must not hide:
                      source's lines, and every line, stay; a change in order between two sources is
                      not seen, for any tracker
   prefetch-row       the saved-permissions rows of GitHub (lookup_cache, no project in the key:
-                     `|task`) are not compared, contents included: the build makes one if it draws
-                     an issue it has just created before the next sync; every other tracker's stay
+                     `|task`) and the one of Plane for a created issue (`<project>|task`; the issues it
+                     lists have no type) are not compared, contents included: the build makes one if it
+                     draws an issue it has just created before the next sync; every other one stays
   catalog-read       the GitHub sessions after the first: whether the assignees, labels and milestones of
                      the repository are read again is not compared (a build that finds them stored reads
                      them at start or not), unless one build sends it more than READ_COUNT_MIN_EXTRA
@@ -69,7 +70,7 @@ each a function with its own tests, including a case it must not hide:
 Four limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
 beyond READ_COUNT_RATIO), `shape` steps compare keys and JSON types only, a step may name the
-members of its answer that are measured durations (compared by type; the rest stays exact), and
+members of its answer that are measured durations, or say whether one met its target (compared by type; the rest stays exact), and
 a `listing` step is not compared as an answer because the surface stream compares the same list
 entry by entry.
 
@@ -737,7 +738,7 @@ def _answer(step, context):
     # Shape first: after the rules a number inside the run's window reads as text.
     if step.get("class") == "shape" or step.get("shape") is True:
         return shape_of(answer)
-    return normalise(_timings_by_type(answer, step.get("timings") or ()), context)
+    return normalise(_timings_by_type(answer, step.get("timings") or (), step.get("timed_flags") or ()), context)
 
 
 _LAYOUT_LINE = re.compile(r'''^(\s*)("(?:[^"\\]|\\.)*": )?(?:("(?:[^"\\]|\\.)*")|(true|false)|(null)|(-?\d[0-9.eE+-]*))(,?)$''')
@@ -786,15 +787,17 @@ def layout_problems(record):
     return problems
 
 
-def _timings_by_type(value, names):
-    """The members a step declares as measured durations, by type only; every other member stays exact."""
-    if not names:
+def _timings_by_type(value, names, flags=()):
+    """The members a step declares as measured durations (`names`, numbers) or as whether one met its target (`flags`,
+    booleans), by type only; every other member stays exact."""
+    if not names and not flags:
         return value
     if isinstance(value, dict):
-        return {key: (shape_of(item) if key in names and isinstance(item, (int, float)) and not isinstance(item, bool)
-                      else _timings_by_type(item, names)) for key, item in value.items()}
+        return {key: (shape_of(item) if (key in flags if isinstance(item, bool)
+                                         else key in names and isinstance(item, (int, float)))
+                      else _timings_by_type(item, names, flags)) for key, item in value.items()}
     if isinstance(value, list):
-        return [_timings_by_type(item, names) for item in value]
+        return [_timings_by_type(item, names, flags) for item in value]
     return value
 
 
@@ -871,7 +874,7 @@ def old_build_problems(record):
 
 def floor_problems(record, scenarios, captures):
     """What a record must hold before two of them are worth comparing. Two builds that both drew nothing,
-    stored nothing or sent nothing would otherwise compare equal."""
+    stored nothing or sent nothing would otherwise compare equal. `scenarios`: None for a run without pictures."""
     tag, problems = record["meta"]["tag"], []
     surface = record["surface"]
     for state in ("lua_main", "lua_core"):
@@ -879,8 +882,8 @@ def floor_problems(record, scenarios, captures):
         if not isinstance(names, dict) or not names or any(name.startswith("<") for name in names):
             problems.append("%s: the Lua state %s could not be walked, so its bindings were not compared" % (tag, state))
     listed = surface.get("scenarios") if isinstance(surface.get("scenarios"), dict) else {}
-    drawn = [name for name in scenarios if name in listed]
-    if not drawn:
+    drawn = [name for name in scenarios or () if name in listed]
+    if scenarios is not None and not drawn:
         problems.append("%s lists none of the screenshot scenarios (%s): no image was compared" % (tag, ", ".join(scenarios)))
     for name in drawn:
         if len((record.get("images") or {}).get(name) or []) != captures:
@@ -928,7 +931,7 @@ def _compare_answers(old, new, contexts, out, notes):
             continue
         if new_step.get("class") == "shape" or new_step.get("shape") is True:
             notes["shape_only_steps"].append(new_step["id"])
-        elif new_step.get("timings") or old_step.get("timings"):
+        elif any(side.get(name) for side in (new_step, old_step) for name in ("timings", "timed_flags")):
             notes["timing_steps"].append(new_step["id"])
         if new_step.get("layout"):
             notes["layout_steps"].append(new_step["id"])
@@ -1000,8 +1003,9 @@ def _cell(value):
 
 
 def _is_prefetch_row(table, row):
+    backend, key = str(row.get("backend_key")), str(row.get("cache_key"))
     return (table == "lookup_cache" and row.get("kind") == "editmeta_project_type"
-            and str(row.get("backend_key")).startswith("GitHub") and str(row.get("cache_key")).startswith("|"))
+            and ((backend.startswith("GitHub") and key.startswith("|")) or (backend.startswith("Plane") and key.endswith("|task"))))
 
 
 def _rows(table, description, context):

@@ -66,6 +66,12 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def moved_on(fixed, writes):
+    """The fixed time `fixed` (at midnight), one second later for each of `writes`: a changed issue has a new
+    `updated` time, and two builds that send the same writes get the same one."""
+    return fixed.replace("T00:00:00", "T%02d:%02d:%02d" % (writes // 3600, writes // 60 % 60, writes % 60))
+
+
 class RecordingTracker:
     """The server every stand-in shares: the switch, the request log, the credential check. A subclass holds the
     issues and answers: _seed(), _answer(), issue_keys(), and create_path, the route of an issue create."""
@@ -81,6 +87,8 @@ class RecordingTracker:
         self._lock = threading.Lock()
         self._log_path = log_path
         self._expected_auth = authorization
+        self._held = 0
+        self._holding = False
         self._requests = []
         self._issues = []
         self._seed()
@@ -97,6 +105,33 @@ class RecordingTracker:
     def address(self):
         """What a build is given as the tracker's address."""
         return self.url
+
+    @staticmethod
+    def _is_search(method, path, body):
+        """Whether a request asks for the list of issues."""
+        raise NotImplementedError
+
+    def hold_next_search(self, seconds):
+        """The next request for the list of issues is answered that much later: what a build does in the meantime
+        must not depend on how fast its tracker is."""
+        with self._lock:
+            self._held = seconds
+
+    def _hold(self, method, path, body):
+        with self._lock:
+            seconds = self._held
+            if not seconds or not self._is_search(method, path, body):
+                return
+            self._held = 0
+            self._holding = True
+        time.sleep(seconds)
+        with self._lock:
+            self._holding = False
+
+    def holding(self):
+        """Whether a search is being held back now: the build waits for its answer, and is not quiet."""
+        with self._lock:
+            return self._holding
 
     # ----------------------------------------------------------------- switch
 
@@ -222,6 +257,7 @@ class RecordingTracker:
                     status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
                 else:
                     try:
+                        owner._hold(method, parsed.path.rstrip("/") or "/", body)
                         status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
                     except Exception as error:  # noqa: BLE001 - a fault of the stand-in: the request must still be recorded
                         fault = type(error).__name__
@@ -308,6 +344,10 @@ class RecordingJira(RecordingTracker):
         }
         self._issues.append(issue)
         return issue
+
+    @staticmethod
+    def _is_search(method, path, body):
+        return path == SEARCH_PATH
 
     def _search(self, jql):
         with self._lock:

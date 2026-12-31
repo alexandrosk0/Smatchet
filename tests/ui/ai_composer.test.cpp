@@ -1157,6 +1157,17 @@ void RegisterDictationAfterAFieldVanished(ImGuiTestEngine* engine) {
             IM_CHECK(landed);
             IM_CHECK(!g_ui.assistantPanelOpen);
         }
+        // The field keeps the focus while the user holds something that is no text field, as a title bar or a button.
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+        ImGui::SetActiveID(ImHashStr("SmatchetTest::Held"), ImGui::GetCurrentContext()->NavWindow);
+        SmatchetLocalizedImGui::InsertDictatedText(" held");
+        ImGui::ClearActiveID();
+        ctx->Yield(4);
+        IM_CHECK(std::string(g_vanishing.text).find(" held") != std::string::npos);
+        IM_CHECK(!g_ui.assistantPanelOpen);
+        ctx->ItemInput("//SmatchetTest::VanishingField/##Field");
+        ctx->Yield();
         g_vanishing.draw = false; // with the caret in it
         ctx->Yield(2);
         const std::string left = g_vanishing.text;
@@ -1199,6 +1210,34 @@ void RegisterAutoSendWaits(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "");
         smatchet::drafts::DraftEntry draft;
         IM_CHECK(!smatchet::drafts::Get("assistant", std::string(), draft) || draft.Text.empty());
+    };
+}
+
+// While the user holds something that is no text field, dictated text still goes into the message box, but is not sent:
+// the box can be out of sight.
+void RegisterHeldItemStopsAutoSend(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictatedSentenceWhileAnItemIsHeld_IsNotSent");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        for (const bool held : {true, false}) {
+            ctx->ItemInput(kAiInputRef);
+            ctx->Yield(2);
+            ImGui::ClearActiveID();
+            ctx->Yield(2);
+            if (held) {
+                ImGui::SetActiveID(ImHashStr("SmatchetTest::Held"), ImGui::GetCurrentContext()->NavWindow);
+            }
+            SmatchetLocalizedImGui::InsertDictatedText("Hello.");
+            ImGui::ClearActiveID();
+            const bool sends = g_dictationRouter.SendIfDictationEndedTheMessage("Hello.", true);
+            IM_CHECK_EQ(sends, !held); // with nothing held it is sent, so the box was the target
+            ctx->Yield(2);
+            IM_CHECK(g_ui.assistantInputBuf.find("Hello.") != std::string::npos);
+        }
     };
 }
 
@@ -1561,6 +1600,7 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterDictationWithPanelClosed(engine);
     RegisterDictationAfterAFieldVanished(engine);
     RegisterAutoSendWaits(engine);
+    RegisterHeldItemStopsAutoSend(engine);
     RegisterAutoSendEsc(engine);
     RegisterAutoSendWaitsForTheWindow(engine);
     RegisterAutoSendAfterAHang(engine);

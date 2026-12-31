@@ -62,9 +62,10 @@ OWN_PROFILE_SESSIONS = GITHUB_SESSIONS + PLANE_SESSIONS + LINEAR_SESSIONS
 
 
 def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
-         timings=(), refusal="", uncovered=""):
+         timings=(), timed_flags=(), refusal="", uncovered=""):
     """`shape`: the answer is compared by its keys and types (it holds a process id or a path of the run).
     `timings`: the members of the answer that are measured durations, compared by type; the rest stays exact.
+    `timed_flags`: its members that say whether such a duration met a target, compared by type too.
     `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command.
     `refusal`: text the refusal's message must hold, for a step that can only be driven to a refusal; any other
     refusal fails the step. `uncovered`: what of the command no step reaches, printed with every report."""
@@ -75,7 +76,8 @@ def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle
     assert not refusal or (expect != "ok" and uncovered), command
     return {"command": command, "arguments": dict(arguments or {}), "class": cls, "expect": expect,
             "confirm": bool(confirm), "settle": bool(settle), "note": note, "shape": bool(shape or cls == "shape"),
-            "lead": list(lead), "timings": list(timings), "refusal": refusal, "uncovered": uncovered}
+            "lead": list(lead), "timings": list(timings), "timed_flags": list(timed_flags),
+            "refusal": refusal, "uncovered": uncovered}
 
 
 def lua(code, expect="ok", note=""):
@@ -329,6 +331,7 @@ SEQUENCES = {
         step("debug.grid.edit-burst", {"count": 1, "issue": "UPG-3", "field": "summary", "value": "Differential grid edit"},
              timings=("per_event_max_ms", "per_event_mean_ms", "per_event_p50_ms", "per_event_p95_ms",
                       "per_event_p99_ms", "wall_clock_ms"),
+             timed_flags=("ok_mean", "ok_p99"),
              settle=True),
         step("sync.incremental", settle=True),
         step("tickets.get", {"id": FIRST}),
