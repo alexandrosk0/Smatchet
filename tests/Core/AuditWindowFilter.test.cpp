@@ -14,6 +14,9 @@
 
 using SmatchetAudit::detail::ActionMatchesFilter;
 using SmatchetAudit::detail::AppendAuditGridRowTsv;
+using SmatchetAudit::detail::AuditGridCellText;
+using SmatchetAudit::detail::AuditGridColumn;
+using SmatchetAudit::detail::AuditGridColumns;
 using SmatchetAudit::detail::AuditGridTsvHeader;
 using SmatchetAudit::detail::ClampRowsPerPage;
 using SmatchetAudit::detail::CollectFilteredAuditIndices;
@@ -146,6 +149,23 @@ TEST_CASE("CollectFilteredAuditIndices applies filters, search, and ordering") {
         REQUIRE(got.size() == 1);
         CHECK(got[0] == 0);
     }
+}
+
+TEST_CASE("Audit grid: each column shows its own member, in the window and in the copy") {
+    nlohmann::json e = MakeEvent("issue_add_comment", false);
+    e["timestamp_local"] = "2026-12-31 12:00:00";
+    e["phase"] = "result";
+    e["issue_key"] = "PROJ-1";
+    e["source"] = "github_client";
+    e["caller"] = "mcp";
+    e["error"] = "refused";
+    std::string shown;
+    for (const AuditGridColumn& column : AuditGridColumns()) {
+        shown += std::string(column.Name) + "=" + AuditGridCellText(column, e) + ";";
+    }
+    CHECK(shown == "Time=2026-12-31 12:00:00;Phase=result;Action=issue_add_comment;Result=FAIL;Issue=PROJ-1;"
+                   "Source=github_client;Caller=mcp;Error=refused;Details=;"); // the caller fills in the details
+    CHECK(AuditGridTsvHeader() == "Time\tPhase\tAction\tResult\tIssue\tSource\tCaller\tError\tDetails\n");
 }
 
 TEST_CASE("Audit TSV copy: each row has one cell per header column") {

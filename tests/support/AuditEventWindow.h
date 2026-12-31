@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -45,6 +46,16 @@ class AuditEventWindow {
                             (phase == "result" && !e.value("success", false) ? " failed" : ""));
         }
         return ok ? lines : std::vector<std::string>{"unread"};
+    }
+
+    /// Whether a row of `action` recorded since construction holds `text` anywhere; true when a sentinel never read
+    /// back.
+    bool Holds(const std::string& action, const std::string& text) const {
+        bool ok = false;
+        const std::vector<nlohmann::json> rows = Rows(action, ok);
+        return !ok || std::any_of(rows.begin(), rows.end(), [&text](const nlohmann::json& row) {
+            return row.dump().find(text) != std::string::npos;
+        });
     }
 
   private:

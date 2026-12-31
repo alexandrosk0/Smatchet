@@ -1211,14 +1211,16 @@ TEST_CASE("Linear audit — a comment and a create each leave a pair of rows tha
     {
         const smatchet_tests::AuditEventWindow audit;
         script.MutationResponse = MutationOk("commentCreate");
-        CHECK(client.AddIssueCommentPlain(cfg, "ENG-123", "text").IsOk());
+        CHECK(client.AddIssueCommentPlain(cfg, "ENG-123", "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == sent);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit;
         script.MutationResponse = nlohmann::json{{"errors", {{{"message", "comment: forbidden"}}}}};
-        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "ENG-123", "text").IsOk());
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "ENG-123", "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == refused);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit; // refused before a request

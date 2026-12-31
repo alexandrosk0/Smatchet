@@ -41,6 +41,9 @@ void DrainAuditReloadFuture(UiDrawSession& d) {
 namespace {
 using SmatchetAudit::detail::ActionMatchesFilter;
 using SmatchetAudit::detail::AppendAuditGridRowTsv;
+using SmatchetAudit::detail::AuditGridCellText;
+using SmatchetAudit::detail::AuditGridColumn;
+using SmatchetAudit::detail::AuditGridColumns;
 using SmatchetAudit::detail::AuditGridTsvHeader;
 using SmatchetAudit::detail::ClampRowsPerPage;
 using SmatchetAudit::detail::CollectFilteredAuditIndices;
@@ -132,19 +135,6 @@ bool TryCompleteAuditReload(UiDrawSession& d) {
     return true;
 }
 
-struct AuditTableColumn {
-    const char* Name;
-    bool Stretch;
-    float Width; ///< pixels, or the weight of a stretched column
-};
-
-// In the order of AuditGridTsvHeader and of the cells DrawAuditTable writes.
-constexpr AuditTableColumn kAuditTableColumns[] = {
-    {"Time", false, 140.0f},  {"Phase", false, 60.0f},  {"Action", false, 150.0f},
-    {"Result", false, 70.0f}, {"Issue", false, 100.0f}, {"Source", false, 100.0f},
-    {"Caller", false, 60.0f}, {"Error", true, 1.0f},    {"Details", true, 1.0f},
-};
-
 // Render the audit grid for the current page. Keeps the Begin/EndTable and
 // BeginPopup/EndPopup pairs together inside this helper so the orchestrator body stays
 // layout-only. Behaviour-identical to the original inline table block.
@@ -154,10 +144,11 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX;
-    if (!ImGui::BeginTable("BackendAuditTable", IM_ARRAYSIZE(kAuditTableColumns), flags, ImVec2(0.0f, 360.0f))) {
+    if (!ImGui::BeginTable("BackendAuditTable", static_cast<int>(AuditGridColumns().size()), flags,
+                           ImVec2(0.0f, 360.0f))) {
         return;
     }
-    for (const AuditTableColumn& column : kAuditTableColumns) {
+    for (const AuditGridColumn& column : AuditGridColumns()) {
         ImGui::TableSetupColumn(column.Name,
                                 column.Stretch ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed,
                                 column.Width);
@@ -176,29 +167,17 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     for (std::size_t rowIndex = begin; rowIndex < end; ++rowIndex) {
         const std::size_t eventIndex = filteredIndices[rowIndex];
         const nlohmann::json& e = events[eventIndex];
-        const std::string action = JsonStringValue(e, "action");
-        const bool success = e.value("success", false);
         const std::string& serialized = eventFullJson[eventIndex];
         ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted(JsonStringValue(e, "timestamp_local").c_str());
-        ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(JsonStringValue(e, "phase").c_str());
-        ImGui::TableSetColumnIndex(2);
-        ImGui::TextUnformatted(action.c_str());
-        ImGui::TableSetColumnIndex(3);
-        ImGui::TextUnformatted(success ? "OK" : "FAIL");
-        ImGui::TableSetColumnIndex(4);
-        ImGui::TextUnformatted(JsonStringValue(e, "issue_key").c_str());
-        ImGui::TableSetColumnIndex(5);
-        ImGui::TextUnformatted(JsonStringValue(e, "source").c_str());
-        ImGui::TableSetColumnIndex(6);
-        ImGui::TextUnformatted(JsonStringValue(e, "caller").c_str());
-        ImGui::TableSetColumnIndex(7);
-        ImGui::TextUnformatted(JsonStringValue(e, "error").c_str());
-        ImGui::TableSetColumnIndex(8);
         const std::string& detail = eventDataJson[eventIndex];
-        ImGui::TextUnformatted(detail.empty() ? "-" : detail.c_str());
+        for (const AuditGridColumn& column : AuditGridColumns()) {
+            ImGui::TableNextColumn();
+            if (column.Kind == AuditGridColumn::Cell::Details) {
+                ImGui::TextUnformatted(detail.empty() ? "-" : detail.c_str()); // can be long: not copied per frame
+            } else {
+                ImGui::TextUnformatted(AuditGridCellText(column, e).c_str());
+            }
+        }
         const std::string popupId = "##audit_row_context_" + std::to_string(eventIndex);
         if (ImGui::BeginPopupContextItem(popupId.c_str())) {
             if (ImGui::MenuItem("Copy audit row JSON")) {

@@ -432,6 +432,7 @@ bool OfflineQueueService::RunLegacyProjectSweepOn(ISyncCache& cache, const std::
         return false;
     }
 
+    const FieldEditAuditSource::ScopedOverride attribution(FieldEditAuditSource::kApp); // nobody asked for it
     LegacyProjectSweepTally tally;
     for (const PendingCreate& pc : rows) {
         SweepOneLegacyPendingCreate(cache, pc, legacyForBackend, tally);

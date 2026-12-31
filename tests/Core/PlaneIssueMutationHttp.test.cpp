@@ -1033,14 +1033,16 @@ TEST_CASE("Plane audit — a comment and a create each leave a pair of rows that
     {
         const smatchet_tests::AuditEventWindow audit;
         fx.ScriptJson(kCommentsPath, nlohmann::json{{"id", "c1"}}, "POST");
-        CHECK(client.AddIssueCommentPlain(cfg, kIssueUuid, "text").IsOk());
+        CHECK(client.AddIssueCommentPlain(cfg, kIssueUuid, "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == sent);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit;
         fx.ScriptStatus(kCommentsPath, 403, "POST");
-        CHECK_FALSE(client.AddIssueCommentPlain(cfg, kIssueUuid, "text").IsOk());
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, kIssueUuid, "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == refused);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit; // refused before a request

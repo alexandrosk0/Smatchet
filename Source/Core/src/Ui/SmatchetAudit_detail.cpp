@@ -7,6 +7,7 @@
 #include "StringUtil.h"
 #include "TextMatchPure.h"
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -114,25 +115,54 @@ int ComputeAuditPageCount(std::size_t filteredCount, int rowsPerPage) {
     return static_cast<int>((filteredCount + per - 1) / per);
 }
 
+const std::array<AuditGridColumn, 9>& AuditGridColumns() {
+    using Cell = AuditGridColumn::Cell;
+    static const std::array<AuditGridColumn, 9> columns = {{
+        {"Time", Cell::Member, "timestamp_local", false, 140.0f},
+        {"Phase", Cell::Member, "phase", false, 60.0f},
+        {"Action", Cell::Member, "action", false, 150.0f},
+        {"Result", Cell::Result, nullptr, false, 70.0f},
+        {"Issue", Cell::Member, "issue_key", false, 100.0f},
+        {"Source", Cell::Member, "source", false, 100.0f},
+        {"Caller", Cell::Member, "caller", false, 60.0f},
+        {"Error", Cell::Member, "error", true, 1.0f},
+        {"Details", Cell::Details, nullptr, true, 1.0f},
+    }};
+    return columns;
+}
+
+std::string AuditGridCellText(const AuditGridColumn& column, const nlohmann::json& event) {
+    switch (column.Kind) {
+    case AuditGridColumn::Cell::Member:
+        return JsonStringValue(event, column.Member);
+    case AuditGridColumn::Cell::Result:
+        return event.value("success", false) ? "OK" : "FAIL";
+    case AuditGridColumn::Cell::Details:
+        break;
+    }
+    return std::string();
+}
+
 const std::string& AuditGridTsvHeader() {
-    static const std::string header = "Time\tPhase\tAction\tResult\tIssue\tSource\tCaller\tError\tDetails\n";
+    static const std::string header = [] {
+        std::string line;
+        for (const AuditGridColumn& column : AuditGridColumns()) {
+            line += line.empty() ? "" : "\t";
+            line += column.Name;
+        }
+        return line + '\n';
+    }();
     return header;
 }
 
 void AppendAuditGridRowTsv(std::string& out, const nlohmann::json& event, const std::string& dataCell) {
-    static const char* const kLeadingKeys[] = {"timestamp_local", "phase", "action"};
-    static const char* const kTrailingKeys[] = {"issue_key", "source", "caller", "error"};
-    for (const char* key : kLeadingKeys) {
-        out += TsvCopyCell(JsonStringValue(event, key));
-        out += '\t';
+    const char* separator = "";
+    for (const AuditGridColumn& column : AuditGridColumns()) {
+        out += separator;
+        out += column.Kind == AuditGridColumn::Cell::Details ? TsvCopyCellOrDash(dataCell)
+                                                             : TsvCopyCell(AuditGridCellText(column, event));
+        separator = "\t";
     }
-    out += event.value("success", false) ? "OK" : "FAIL";
-    for (const char* key : kTrailingKeys) {
-        out += '\t';
-        out += TsvCopyCell(JsonStringValue(event, key));
-    }
-    out += '\t';
-    out += TsvCopyCellOrDash(dataCell);
     out += '\n';
 }
 

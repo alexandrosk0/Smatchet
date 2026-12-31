@@ -274,3 +274,22 @@ TEST_CASE("BackendAuditTrail: every row names its caller next to its source") {
     CHECK(audit.Attributions("caller_probe") ==
           std::vector<std::string>{"begin jira_client ui", "result jira_client lua"});
 }
+
+TEST_CASE("BackendAuditTrail: a server's error text keeps its row, without the secrets in it") {
+    AuditDirGuard guard;
+    const smatchet_tests::AuditEventWindow audit;
+    std::string error = "rejected: Authorization: Bearer abc.def-123 ghp_0123456789abcdefghijABCDEFGHIJ012345 ";
+    SUBCASE("cut in the middle of a character") {
+        for (int i = 0; i < 700; ++i) {
+            error += "\xC3\xA9"; // two bytes; the text before it has an even or odd length, so try both
+        }
+        SUBCASE("even") {}
+        SUBCASE("odd") { error.insert(0, "x"); }
+    }
+    SUBCASE("invalid UTF-8") { error += "\xFF\xC3"; }
+    AppendResult("error_probe", "github_client", "ABC-1", "op", false, error);
+    CHECK(audit.Attributions("error_probe") == std::vector<std::string>{"result github_client ui failed"});
+    CHECK(audit.Holds("error_probe", "rejected: "));
+    CHECK_FALSE(audit.Holds("error_probe", "abc.def-123"));
+    CHECK_FALSE(audit.Holds("error_probe", "ghp_"));
+}

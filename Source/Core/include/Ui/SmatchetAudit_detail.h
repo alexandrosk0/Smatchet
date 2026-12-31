@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -41,14 +42,27 @@ std::vector<std::size_t> CollectFilteredAuditIndices(const std::vector<nlohmann:
 /** Ceil-divide the filtered count by rows-per-page, clamped to at least one page. */
 int ComputeAuditPageCount(std::size_t filteredCount, int rowsPerPage);
 
-/** Header line of "Copy filtered table (TSV)", newline-terminated; one name per column
- *  AppendAuditGridRowTsv writes, in the same order. */
+/** One column of the audit grid. The window and its TSV copy both go through AuditGridColumns(). */
+struct AuditGridColumn {
+    enum class Cell { Member, Result, Details };
+    const char* Name;
+    Cell Kind;
+    const char* Member; ///< the event's member a Cell::Member column shows; null for the others
+    bool Stretch;
+    float Width; ///< pixels, or the weight of a stretched column
+};
+
+const std::array<AuditGridColumn, 9>& AuditGridColumns();
+
+/** What `column` shows for `event`; empty for the Details column, whose text the caller has serialized already. */
+std::string AuditGridCellText(const AuditGridColumn& column, const nlohmann::json& event);
+
+/** Header line of "Copy filtered table (TSV)", newline-terminated: the names of AuditGridColumns(). */
 const std::string& AuditGridTsvHeader();
 
-/** Append one audit event as a TSV line (newline-terminated) under AuditGridTsvHeader: time, phase,
- *  action, OK/FAIL, issue, source, caller, error, then `dataCell` ("-" when empty). Every text cell goes
- *  through TsvCopyCell, so tabs and line breaks become spaces and text that starts like a spreadsheet
- *  formula is pasted as text. */
+/** Append one audit event as a TSV line (newline-terminated) under AuditGridTsvHeader, with `dataCell` ("-" when empty)
+ *  as the details. Every text cell goes through TsvCopyCell, so tabs and line breaks become spaces and text that starts
+ *  like a spreadsheet formula is pasted as text. */
 void AppendAuditGridRowTsv(std::string& out, const nlohmann::json& event, const std::string& dataCell);
 
 } // namespace detail

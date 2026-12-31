@@ -10,6 +10,8 @@ constexpr const char kMcp[] = "mcp";
 constexpr const char kLua[] = "lua";
 /** A pass that sends queued writes: it runs on its own schedule, so the row that queued a write names who made it. */
 constexpr const char kReplay[] = "replay";
+/** Smatchet itself: a change that nobody asked for, such as a migration at startup. */
+constexpr const char kApp[] = "app";
 
 /** Thread-local initiator (default `kUi`): the `caller` of every audit row this thread appends. */
 const char* Current();

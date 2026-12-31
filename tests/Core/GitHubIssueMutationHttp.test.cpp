@@ -937,14 +937,16 @@ TEST_CASE("GitHub audit — a comment and a create each leave a pair of rows tha
     {
         const smatchet_tests::AuditEventWindow audit;
         fx.ScriptJson("/repos/o/r/issues/7/comments", nlohmann::json{{"id", 1}}, "POST");
-        CHECK(client.AddIssueCommentPlain(cfg, "o/r#7", "text").IsOk());
+        CHECK(client.AddIssueCommentPlain(cfg, "o/r#7", "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == sent);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit;
         fx.ScriptStatus("/repos/o/r/issues/7/comments", 422, "POST");
-        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "o/r#7", "text").IsOk());
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "o/r#7", "a private remark").IsOk());
         CHECK(audit.Attributions("issue_add_comment") == refused);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
     }
     {
         const smatchet_tests::AuditEventWindow audit; // refused before a request

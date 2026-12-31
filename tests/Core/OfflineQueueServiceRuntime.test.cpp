@@ -2369,7 +2369,10 @@ TEST_CASE("RunLegacyProjectSweepOn recovers a queued create's project from its p
     const std::int64_t id = deps.CacheImpl->EnqueuePendingCreate("Jira@test#1", IssueDraftHelpers::ToJson(draft));
     REQUIRE(id > 0);
 
+    const smatchet_tests::AuditEventWindow audit;
     CHECK(svc.RunLegacyProjectSweepOn(*deps.CacheImpl, "Jira")); // it changed a row
+    CHECK(audit.Attributions("offline_legacy_project_sweep") ==
+          std::vector<std::string>{"result startup_migration app"}); // nobody asked for it
     const std::vector<PendingCreate> after = deps.CacheImpl->LoadPendingCreates();
     REQUIRE(after.size() == 1u);
     IssueDraft recovered;
