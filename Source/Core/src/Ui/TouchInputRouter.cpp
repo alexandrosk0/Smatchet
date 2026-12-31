@@ -1,5 +1,5 @@
-// Desktop touchscreen gesture router — the ImGui glue around SmatchetTouchGesturePure::GestureMachine.
-// See Ui/TouchInputRouter.h for the contract and docs/plans/touchscreen-support.md for the design.
+// Touchscreen gesture router — the ImGui glue around SmatchetTouchGesturePure::GestureMachine.
+// See Ui/TouchInputRouter.h for the contract and docs/plans/shipped/touchscreen-support.md for the design.
 
 #include "Ui/TouchInputRouter.h"
 
@@ -121,6 +121,14 @@ void TouchInputRouter::OnRawMove(float x, float y) {
     machine_.OnMove(SmatchetTouchGesturePure::MakeVec2(x, y));
 }
 
+void TouchInputRouter::CancelGesture() {
+    if (!rawDown_) {
+        return;
+    }
+    rawDown_ = false;
+    machine_.Cancel(actions_);
+}
+
 void TouchInputRouter::OnRawButton(int button, bool down) {
     // Only the first finger's primary contact drives gestures. Windows' own press-and-hold right
     // click (touch-sourced button 1) is dropped: the router produces the context menu itself.
@@ -185,6 +193,7 @@ void TouchInputRouter::SetGesturesEnabledChangedCallback(std::function<void(bool
 
 void TouchInputRouter::ResetTouchSizingForTesting() {
     detector_.Reset();
+    touchFromStart_ = false;
     if (machine_.IsIdle()) {
         sizingApplied_ = false;
     }
@@ -197,7 +206,7 @@ bool TouchInputRouter::WantsTouchSizing() const {
     case TouchInputMode::Off:
         return false;
     case TouchInputMode::Auto:
-        return sizingApplied_;
+        return sizingApplied_ || touchFromStart_;
     }
     return false;
 }

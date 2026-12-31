@@ -275,6 +275,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`linear-account-identity`](shipped/linear-account-identity.md) | 2026-12-27 | Plan — Linear writes and rows belong to their account |
 | [`release-gate-r5-differential`](shipped/release-gate-r5-differential.md) | 2026-12-28 | Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. |
 | [`release-gate-r7-soak`](shipped/release-gate-r7-soak.md) | 2026-12-28 | Plan — Release gate R7: soak the candidate |
+| [`android-touch-first-run`](shipped/android-touch-first-run.md) | 2026-12-30 | Plan — Android: no lost edits, links that open, touch and first run like Windows |
 | [`release-gate-r9-escape-ledger`](shipped/release-gate-r9-escape-ledger.md) | 2026-12-30 | Plan — Release gate R9: every release escape becomes a permanent test |
 <!-- END auto-plan-index -->
 
