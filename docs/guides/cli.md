@@ -74,6 +74,8 @@ Smatchet.exe cmd config.set --key=mcpEnabled --value=true --spawn
 
 If no instance is reachable, the CLI exits with code **6** (`not-connected`) and prints a structured error to stderr.
 
+With `--spawn`, the CLI starts an instance of its own when nothing listens on the endpoint, and also when a program there gives no HTTP answer within 5 seconds; it names that endpoint in a `[spawn]` line on stderr. It does not check this when `instance.json` names the endpoint: a running app of the profile may only be busy, and is used.
+
 ---
 
 ## Flags

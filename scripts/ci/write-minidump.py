@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """write-minidump.py: write a minidump of a running process from outside it (Windows only).
 
-Used by scripts/ci/ui-monkey-soak.sh for an app that did not exit after it was asked to quit,
-or whose walk timed out. The app's own `debug.dump_self` is not reachable then: a --spawn
+Used by scripts/ci/lib/hang-dump.sh for an app that did not exit after it was asked to quit,
+or whose monkey walk or UI-test run timed out. The app's own `debug.dump_self` is not reachable then: a --spawn
 instance accepts only the one-time token its parent CLI held, and shutdown stops the command
 server first.
 
