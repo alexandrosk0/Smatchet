@@ -16,6 +16,7 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
+#include "StagedCopyLeases.h"
 #include "Sync/TicketSyncService.h"
 
 #include <algorithm>
@@ -25,6 +26,8 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -135,6 +138,47 @@ struct Rig {
 };
 
 } // namespace
+
+TEST_CASE("Create: the draft's staged files are leased from the submit on, not only once the worker runs") {
+    Rig rig;
+    const std::string id(32, 'a');
+    IssueDraft draft = Draft();
+    StagedAttachment file;
+    file.StagedId = id;
+    file.FileName = "a.png";
+    draft.StagedAttachments.push_back(file);
+    smatchet::staging::StagedCopyLeases& leases = GridContextDepsAdapter(rig.App).StagedLeases();
+    const auto leased = [&leases] {
+        std::set<std::string> out;
+        leases.AddLeased(out);
+        return out;
+    };
+    const std::set<std::string> theFile{id};
+
+    SUBCASE("a sent create") {
+        // A create with files is sent only from a pane on the site the settings name.
+        (void)rig.Pane->InstallBackend(rig.Client, smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
+        rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+        // A deletion is running: the submit returns all the same, and the worker waits before it opens the files.
+        std::unique_lock<std::mutex> deletion = leases.LockForDeletion();
+        std::future<IssueCreateResult> create = rig.App.CreateIssueAsync(draft);
+        CHECK(leased() == theFile);
+        deletion.unlock();
+        CHECK(create.get().Ok);
+        CHECK(leased().empty()); // nothing may keep the copies of a created issue
+    }
+    SUBCASE("a refused create keeps them until its result is dropped") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.ReadOnlyMode = true;
+        ConfigManager::Save(cfg);
+        {
+            const IssueCreateResult refused = rig.App.CreateIssueAsync(draft).get();
+            CHECK_FALSE(refused.Ok);
+            CHECK(leased() == theFile);
+        }
+        CHECK(leased().empty());
+    }
+}
 
 TEST_CASE("Saved issue: a created issue shows at once in the pane it was created from (#2982)") {
     Rig rig;

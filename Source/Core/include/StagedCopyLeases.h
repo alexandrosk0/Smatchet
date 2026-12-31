@@ -92,6 +92,17 @@ class StagedCopyLeases {
         return held;
     }
 
+    /// Any thread, the UI thread included: never waits for a deletion. A deletion that is already running may still
+    /// take one of the copies, so the worker calls Acquire before it opens them. Null when `ids` is empty.
+    Lease AcquireWithoutWaiting(std::vector<std::string> ids) {
+        if (ids.empty()) {
+            return Lease();
+        }
+        const auto held = std::make_shared<Held>(state_, std::move(ids));
+        held->Take();
+        return held;
+    }
+
     /// Hold the result over the whole of "collect the ids in use, then delete the others". Collect the leased ids
     /// before reading the queues: a holder releases its lease only after its own row is written.
     std::unique_lock<std::mutex> LockForDeletion() { return std::unique_lock<std::mutex>(state_->DeletionMutex); }
@@ -106,17 +117,18 @@ class StagedCopyLeases {
 
     /// Worker only: deletes each of `ids` that is neither leased nor in the set `collect` fills. `collect(named)` reads
     /// the queues and returns false when it cannot; then nothing is deleted and this returns false. `remove(id)`
-    /// deletes one copy. No lease can be taken while this runs.
+    /// deletes one copy. Acquire waits while this runs; a copy AcquireWithoutWaiting leases meanwhile is kept, unless
+    /// its deletion has begun.
     template <typename Collect, typename Remove>
     bool DeleteUnused(const std::vector<std::string>& ids, Collect collect, Remove remove) {
-        const std::unique_lock<std::mutex> noNewLease = LockForDeletion();
+        const std::unique_lock<std::mutex> acquireWaits = LockForDeletion();
         std::set<std::string> named;
         AddLeased(named);
         if (!collect(named)) {
             return false;
         }
         for (const std::string& id : ids) {
-            if (named.count(id) == 0) {
+            if (named.count(id) == 0 && !IsLeased(id)) {
                 remove(id);
             }
         }
@@ -124,6 +136,11 @@ class StagedCopyLeases {
     }
 
   private:
+    bool IsLeased(const std::string& id) const {
+        const std::lock_guard<std::mutex> lock(state_->CountsMutex);
+        return state_->Counts.count(id) != 0;
+    }
+
     const std::shared_ptr<State> state_;
 };
 
