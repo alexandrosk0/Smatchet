@@ -111,7 +111,7 @@ android {
                     '-DSMATCHET_WITH_WHISPER=OFF',
                     '-DSMATCHET_WHISPER_LOCAL_BACKEND=OFF',
                     '-DCPR_FORCE_USE_SYSTEM_CURL=OFF',
-                    '-DSMATCHET_WARNINGS_AS_ERRORS=OFF',
+                    '-DSMATCHET_WARNINGS_AS_ERRORS=ON',
                 ]
 
                 // Per-ABI OpenSSL static libs: smatchet_prepare_cpr() derives

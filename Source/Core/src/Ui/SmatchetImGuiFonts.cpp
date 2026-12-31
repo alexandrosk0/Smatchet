@@ -93,6 +93,7 @@ bool FileExistsUtf8(const char* path) { return path && GetFileAttributesA(path) 
 
 namespace {
 
+#if defined(_WIN32)
 // The font's file in the system font folder; null for the built-in font or an unknown name.
 const char* GetFontFileName(const std::string& fontName) {
     if (fontName == "Segoe UI")
@@ -158,7 +159,6 @@ FontVariantFiles GetFontVariantFiles(const std::string& fontName) {
 // Resolution order: exe-dir first (POST_BUILD-copied by CMake at install) then
 // SMATCHET_ASSETS_SOURCE_DIR/fonts (dev-tree fallback for runs out of the build
 // directory / tests / scenarios). Missing in both → caller LOG_WARN + g_FaIconsLoaded=false.
-#if defined(_WIN32)
 std::string ResolveAssetTtfPath(const char* fileName) {
     if (!fileName || !*fileName) {
         return std::string();
@@ -200,6 +200,12 @@ std::string ResolveAssetTtfPath(const char* fileName) {
 #endif
     return std::string();
 }
+
+// FA6 glyph range — covers ICON_MIN_FA (0xe005, includes THUMBTACK_SLASH) through
+// ICON_MAX_FA (0xf8ff, includes COPY/THUMBTACK/TRASH/XMARK). Matches the upstream
+// IconFontCppHeaders FA6 metadata. ImWchar element type required by ImGui's
+// AddRanges() / atlas builder; final 0 sentinel mandated by the API.
+static const ImWchar kFontAwesomeRange[] = {0xe005, 0xf8ff, 0};
 #endif // _WIN32
 
 // Set by SmatchetApplyImGuiFont after the atlas rebuild. UI consumers read via
@@ -207,12 +213,6 @@ std::string ResolveAssetTtfPath(const char* fileName) {
 // the font-reload path may run on a worker (theme change picker) while the UI
 // thread reads it during render.
 std::atomic<bool> g_FaIconsLoaded{false};
-
-// FA6 glyph range — covers ICON_MIN_FA (0xe005, includes THUMBTACK_SLASH) through
-// ICON_MAX_FA (0xf8ff, includes COPY/THUMBTACK/TRASH/XMARK). Matches the upstream
-// IconFontCppHeaders FA6 metadata. ImWchar element type required by ImGui's
-// AddRanges() / atlas builder; final 0 sentinel mandated by the API.
-static const ImWchar kFontAwesomeRange[] = {0xe005, 0xf8ff, 0};
 
 // Thread-safe state for font hot-reloading
 std::mutex g_FontReloadMutex;
@@ -525,6 +525,8 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
         io.FontDefault = newFont;
         return;
     }
+#else
+    (void)fontName; // no system fonts here
 #endif
 
     newFont = io.Fonts->AddFontDefault(&main_cfg);

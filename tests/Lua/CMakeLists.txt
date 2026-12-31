@@ -160,6 +160,7 @@ if(WIN32)
 endif()
 
 target_compile_features(SmatchetLuaTests PRIVATE cxx_std_14)
+smatchet_apply_test_warnings(SmatchetLuaTests)
 
 # B8 (/EHsc on SmatchetLuaTests) — same flag-clobbering guard as SmatchetTests
 # (tests/CMakeLists.txt). The Lua rig links sol2 (heavy templates + pcall/luaL_error
