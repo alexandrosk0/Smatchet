@@ -251,6 +251,32 @@ void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterCaughtJobWorkLimitCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "AutomationScriptCatchesItsWorkLimit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+
+        // One library call that would not come back: a pattern that retries without end. It runs no Lua
+        // instructions, so only the job's work limit can stop it.
+        const std::string kName = UniqueScriptName("smatchet_ui_test_caught_work_limit");
+        const ScopedApprovedScript script(
+            *app, kName,
+            "local _, err = pcall(string.find, ('a'):rep(100000), ('a*'):rep(20) .. 'b')\n"
+            "log_info('work probe: ' .. tostring(err))\n"
+            "log_info('work probe outlasted its limit')\n");
+        IM_CHECK(script.Approved());
+        app->RunFlatScriptAsync(kName);
+        IM_CHECK(log.WaitFor(ctx, "Script execution timeout exceeded.", 60));
+        // Reported by the host as the job's error, not by the script, which never gets to go on.
+        IM_CHECK_EQ(log.Count("[LUA run]"), 1);
+        IM_CHECK_EQ(log.Count("work probe"), 0);
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
 void RegisterTicketsAfterLimitCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "TicketsAfterTheJobLimit");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -506,6 +532,7 @@ extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine)
     RegisterPrecompiledFileCase(engine);
     RegisterPrecompiledJobCase(engine);
     RegisterCaughtJobLimitCase(engine);
+    RegisterCaughtJobWorkLimitCase(engine);
     RegisterTicketsAfterLimitCase(engine);
     RegisterConsoleLimitCase(engine);
     RegisterSourceFileCase(engine);

@@ -1396,6 +1396,30 @@ TEST_CASE("PendingActionQueueService attachments: a lease asked for during a del
     CHECK(rig.deps.StagedLeases().Acquire({}) == nullptr);
 }
 
+TEST_CASE("StagedCopyLeases: a lease taken without waiting during a deletion still keeps its copy") {
+    smatchet::staging::StagedCopyLeases leases;
+    smatchet::staging::StagedCopyLeases::Lease lease;
+    std::vector<std::string> removed;
+    const auto deleteBoth = [&](bool leaseMeanwhile) {
+        removed.clear();
+        return leases.DeleteUnused(
+            {kIdA, kIdB},
+            [&](std::set<std::string>&) { // the leases were read before this
+                if (leaseMeanwhile) {
+                    lease = leases.AcquireWithoutWaiting({kIdA});
+                }
+                return true;
+            },
+            [&removed](const std::string& id) { removed.push_back(id); });
+    };
+    REQUIRE(deleteBoth(true));
+    CHECK(removed == std::vector<std::string>{kIdB});
+    lease.reset();
+    REQUIRE(deleteBoth(false));
+    CHECK(removed == std::vector<std::string>{kIdA, kIdB});
+    CHECK(leases.AcquireWithoutWaiting({}) == nullptr);
+}
+
 TEST_CASE("StagedCopyLeases: a holder lets one copy go and keeps the others") {
     smatchet::staging::StagedCopyLeases leases;
     const auto leased = [&leases] {

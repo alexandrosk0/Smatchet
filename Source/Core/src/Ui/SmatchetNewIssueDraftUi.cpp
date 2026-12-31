@@ -635,13 +635,16 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
             IssueDraftHelpers::MapFieldIdsToNames(d.newIssueMissingFieldIds, *app.GetAvailableFields());
         d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
     } else {
-        // The worker takes its own lease. Two would keep the copies of a create that then succeeds.
-        s_rowChips.Hold.reset();
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
         MarkRowDraftSending(d);
         d.newIssueSendKey = app.FocusedCacheBackendKey();
-        d.newIssueCreateFuture =
-            smatchet::newissue::LaunchCreateOrFail([&app, &toSend] { return app.CreateOrQueueIssueAsync(toSend); });
+        d.newIssueCreateFuture = smatchet::newissue::LaunchCreateOrFail([&app, &toSend] {
+            std::future<IssueCreateResult> create = app.CreateOrQueueIssueAsync(toSend);
+            // The create has its own lease by now; two would keep the copies of a create that then succeeds. A
+            // launch that throws has none, so the row keeps this one.
+            s_rowChips.Hold.reset();
+            return create;
+        });
         d.newIssueCreateInFlight = true;
     }
 }
@@ -1357,7 +1360,9 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
                                                       waits, ToastType::Warning);
             }
         } else {
-            s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
+            if (r.StagedLease) {                            // none after a launch that threw: the row still has its own
+                s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
+            }
             d.newIssueMissingFieldIds = r.MissingFieldIds;
             if (IsOfflineQueueableFailure(r)) {
                 // The tracker was unreachable and the automatic queue write failed: offer it again.
