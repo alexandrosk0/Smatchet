@@ -17,6 +17,9 @@
 //   TicketPanes_DockWhenTheSavedLayoutHasNone — a saved layout with no ticket list still gets the docked split.
 //   OpenPreferences_GoesToTheSettingsPage — the request the grid's welcome and error states make (the desktop
 //     Preferences window, which the shell never draws) lands on the Settings page and is consumed.
+//   SettingsPage_LabelsAreAboveTheFields — the Tracker sign-in rows of the Settings page use the phone layout.
+//   BottomNav_LabelsFitTheirButtons — every letter of the longest tab label is drawn on a narrow screen.
+//   WelcomeBlock_TakesTheWholeWidth — the grid's welcome text is as wide as the page, not a desktop-width column.
 //
 // No backend and no network: nothing here starts a probe.
 
@@ -34,6 +37,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -50,6 +54,12 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int m
     return false;
 }
 
+void RequestWindowSize(float width, float height) {
+    g_ui.requestWindowWidth = static_cast<int>(width);
+    g_ui.requestWindowHeight = static_cast<int>(height);
+    g_ui.requestWindowResize = true;
+}
+
 // Puts back every g_ui field these tests change. The Preferences buffers are dropped, not restored: the page
 // loaded them, and a tracker choice left in them would read as an unsaved edit to the tests that follow.
 struct FirstRunStateGuard {
@@ -58,6 +68,9 @@ struct FirstRunStateGuard {
     bool skipped = g_ui.trackerSetupSkipped;
     bool showPreferences = g_ui.showPreferences;
     MobilePage page = g_ui.mobilePage;
+    PreferencesCategory category = g_ui.preferencesCategory;
+    ImVec2 windowSize = ImGui::GetIO().DisplaySize;
+    float fontScale = ImGui::GetStyle().FontScaleMain;
     ~FirstRunStateGuard() {
         g_ui.cfg.UiMode = uiMode;
         g_ui.cfg.BackendHasBeenReachable = reachable;
@@ -65,6 +78,11 @@ struct FirstRunStateGuard {
         g_ui.showPreferences = showPreferences;
         g_ui.requestPreferencesFocus = false;
         g_ui.mobilePage = page;
+        g_ui.preferencesCategory = category;
+        ImGui::GetStyle().FontScaleMain = fontScale;
+        if (ImGui::GetIO().DisplaySize.x != windowSize.x) {
+            RequestWindowSize(windowSize.x, windowSize.y);
+        }
         g_ui.mobileDrawerOpen = false;
         g_ui.preferencesBuffersLoaded = false;
     }
@@ -219,6 +237,89 @@ void RegisterOpenPreferencesGoesToSettings(ImGuiTestEngine* engine) {
     };
 }
 
+// On a phone a label beside its field leaves the field no room: the Settings page puts it above, so a field's id is
+// "##label".
+void RegisterSettingsLabelsAboveFields(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "SettingsPage_LabelsAreAboveTheFields");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        FirstRunStateGuard guard;
+        IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/false));
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.mobilePage = MobilePage::Settings;
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.preferencesBuffersLoaded; }));
+        std::snprintf(g_ui.trackerTypeBuf, sizeof(g_ui.trackerTypeBuf), "%s", "Jira");
+        IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##Domain"); }));
+        IM_CHECK(!ctx->ItemExists("**/Domain"));
+    };
+}
+
+// The letters drawn inside `rect`: every glyph is four vertices with a texture coordinate of its own, while the
+// button's fill uses the atlas' white pixel.
+int GlyphsDrawnIn(const ImGuiWindow& window, const ImRect& rect) {
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    int vertices = 0;
+    for (const ImDrawVert& v : window.DrawList->VtxBuffer) {
+        const bool inside =
+            v.pos.x >= rect.Min.x && v.pos.x <= rect.Max.x && v.pos.y >= rect.Min.y && v.pos.y <= rect.Max.y;
+        vertices += (inside && (v.uv.x != white.x || v.uv.y != white.y)) ? 1 : 0;
+    }
+    return vertices / 4;
+}
+
+void RegisterBottomNavLabelsFit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "BottomNav_LabelsFitTheirButtons");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        FirstRunStateGuard guard;
+        IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/false));
+        RequestWindowSize(360.0f, 700.0f);
+        ImGui::GetStyle().FontScaleMain = 1.5f;
+        IM_CHECK(YieldUntil(ctx, [&] { return ImGui::GetIO().DisplaySize.x < 500.0f; }));
+        ctx->Yield(6);
+        const ImGuiTestItemInfo tab = ctx->ItemInfo("**/Settings");
+        IM_CHECK(tab.ID != 0 && tab.Window != nullptr);
+        // At the base size the word is wider than its button, so the row has to use smaller letters.
+        IM_CHECK_GT(ImGui::CalcTextSize("Settings").x, tab.RectFull.GetWidth());
+        IM_CHECK_EQ(GlyphsDrawnIn(*tab.Window, tab.RectFull), 8);
+    };
+}
+
+// The block is given a width in desktop pixels; the phone's larger text needs all the width there is. The window is
+// wider than that desktop width, or both layouts would look the same.
+void RegisterWelcomeBlockWidth(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "WelcomeBlock_TakesTheWholeWidth");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        FirstRunStateGuard guard;
+        IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
+        g_ui.trackerSetupSkipped = true;
+        RequestWindowSize(900.0f, 800.0f);
+        const ImGuiWindow* block = nullptr;
+        const bool shown = YieldUntil(ctx, [&] {
+            for (const ImGuiWindow* w : GImGui->Windows) {
+                if (w->WasActive && std::strstr(w->Name, "/##GridWelcomeState_") != nullptr) {
+                    block = w;
+                }
+            }
+            return block != nullptr;
+        });
+        IM_CHECK(shown);
+        ctx->Yield(6);
+        IM_CHECK_GT(block->ParentWindow->WorkRect.GetWidth(), 600.0f);
+        IM_CHECK_GE(block->Size.x, block->ParentWindow->WorkRect.GetWidth() - 1.0f);
+    };
+}
+
 } // namespace
 
 // The app was opened once before the tracker was connected: the saved mobile layout exists, and it has no
@@ -265,6 +366,9 @@ extern "C" void SmatchetRegisterMobileFirstRunTests(ImGuiTestEngine* engine) {
     RegisterPageReplacesTheShell(engine);
     RegisterConnectDisabledUntilFilled(engine);
     RegisterOpenPreferencesGoesToSettings(engine);
+    RegisterSettingsLabelsAboveFields(engine);
+    RegisterBottomNavLabelsFit(engine);
+    RegisterWelcomeBlockWidth(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
