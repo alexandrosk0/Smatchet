@@ -14,6 +14,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "Platform/ExecutablePath.h"
+#include "Platform/Win32Text.h"
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -117,34 +120,10 @@ void FlushLinesEof(std::string& pending, const std::function<void(const std::str
 
 #ifdef _WIN32
 
-using SubprocessCapturePure::Utf8ToWide;
-
-std::string WideToUtf8(const std::wstring& w) {
-    const int size = static_cast<int>(w.size());
-    const int n = w.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, w.data(), size, nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<std::size_t>((std::max)(n, 0)), '\0');
-    if (n > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, w.data(), size, &s[0], n, nullptr, nullptr);
-    }
-    return s;
-}
-
-// The value of a Windows call that fills a caller's buffer and returns the length, or the size it needs.
-template <typename Fill> std::wstring ReadWindowsString(Fill fill) {
-    std::wstring value(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD got = fill(&value[0], static_cast<DWORD>(value.size()));
-        if (got < value.size()) { // 0 on failure
-            value.resize(got);
-            return value;
-        }
-        // GetModuleFileNameW returns the buffer size itself when it cut the path short; the others the size needed.
-        value.resize(got > value.size() ? got : value.size() * 2);
-    }
-}
+namespace win32 = smatchet::win32;
 
 std::wstring OwnFolder() {
-    std::wstring path = ReadWindowsString([](wchar_t* buf, DWORD n) { return GetModuleFileNameW(nullptr, buf, n); });
+    std::wstring path = smatchet::platform::ExecutablePathWide();
     const std::size_t slash = path.find_last_of(L"\\/");
     path.resize(slash == std::wstring::npos ? 0 : slash);
     return path;
@@ -159,12 +138,12 @@ bool IsExistingFile(const std::wstring& path) {
 // through ResolveTrustedExecutable ("" when it is in none of the trusted folders). Never the bare name itself, which
 // CreateProcessW would look up in the current directory first.
 std::wstring ResolveApplicationName(const std::string& argv0) {
-    const std::wstring name = Utf8ToWide(argv0);
+    const std::wstring name = win32::Utf8ToWide(argv0);
     return smatchet::executable_search::IsBareName(name) ? ResolveTrustedExecutable(name, {L".exe"}) : name;
 }
 
 std::wstring SystemFolder() {
-    return ReadWindowsString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); });
+    return win32::ReadString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); });
 }
 
 // True when Windows marked the file as coming from the internet.
@@ -191,13 +170,13 @@ PreparedLaunch PrepareBatchLaunch(const std::string& batch, const std::string& a
     const std::wstring systemFolder = SystemFolder();
     if (path.empty()) {
         out.status = Status::BatchPath;
-    } else if (!IsExistingFile(Utf8ToWide(path))) { // cmd.exe would try other extensions
+    } else if (!IsExistingFile(win32::Utf8ToWide(path))) { // cmd.exe would try other extensions
         out.status = Status::NotFound;
     } else if (systemFolder.empty()) {
         out.status = Status::NoCmd;
     } else {
         out.program = systemFolder + L"\\cmd.exe";
-        out.parameters = Utf8ToWide(SubprocessCapturePure::BuildBatchParametersWindows(path, arguments));
+        out.parameters = win32::Utf8ToWideLossy(SubprocessCapturePure::BuildBatchParametersWindows(path, arguments));
         const std::size_t length = out.program.size() + out.parameters.size() + 3; // two quotes and a space
         out.status = length < kCmdLineLimit ? Status::Ok : Status::TooLong;
     }
@@ -236,9 +215,9 @@ bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::s
         outError = opts.argv0.empty() ? "empty argv0" : "could not find \"" + opts.argv0 + "\" on PATH";
         return false;
     }
-    const std::string app = WideToUtf8(out.appName);
+    const std::string app = win32::WideToUtf8Lossy(out.appName); // never "": that would pass for no batch file
     if (!search::MayRunThroughCmd(app)) {
-        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
+        out.cmdLine = win32::Utf8ToWideLossy(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
         return true;
     }
     if (std::any_of(opts.args.begin(), opts.args.end(), search::HasCmdMetaCharacter)) {
@@ -249,7 +228,7 @@ bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::s
         return false;
     }
     if (!search::IsBatchFile(app)) {
-        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(app, opts.args, true));
+        out.cmdLine = win32::Utf8ToWideLossy(SubprocessCapturePure::BuildCommandLineWindows(app, opts.args, true));
         return true;
     }
     PreparedLaunch batch = PrepareBatchLaunch(app, SubprocessCapturePure::BuildArgumentsWindows(opts.args, true));
@@ -290,7 +269,7 @@ MergeParentEnvWindows(const std::vector<std::pair<std::string, std::string>>& ov
         for (LPWCH p = parentBlock; *p != L'\0';) {
             const size_t entryLen = wcslen(p);
             // Convert each NAME=VAL to UTF-8, split on first '='.
-            const std::string entry = WideToUtf8(std::wstring(p, entryLen));
+            const std::string entry = win32::WideToUtf8Lossy(std::wstring(p, entryLen));
             if (!entry.empty()) {
                 const size_t eq = entry.find('=');
                 if (eq != std::string::npos && eq > 0) {
@@ -507,7 +486,7 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const WindowsLaunch& launch, 
     LPVOID envPtr = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
 
     // Working directory. Empty = inherit.
-    std::wstring cwdW = Utf8ToWide(opts.cwd);
+    std::wstring cwdW = win32::Utf8ToWide(opts.cwd);
     LPCWSTR cwdPtr = opts.cwd.empty() ? nullptr : cwdW.c_str();
 
     std::vector<wchar_t> mutableCmd(launch.cmdLine.begin(), launch.cmdLine.end());
@@ -525,7 +504,12 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const WindowsLaunch& launch, 
 
 bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& outError) {
     KeepCmdOutOfCurrentDirectory();
-    if (smatchet::executable_search::DependsOnCurrentDirectory(Utf8ToWide(opts.argv0))) {
+    const std::wstring program = win32::Utf8ToWide(opts.argv0);
+    if (program.empty() || (win32::Utf8ToWide(opts.cwd).empty() && !opts.cwd.empty())) {
+        outError = "the path of the program or of its working folder is not valid UTF-8";
+        return false;
+    }
+    if (smatchet::executable_search::DependsOnCurrentDirectory(program)) {
         outError = "\"" + opts.argv0 + "\" is not a full path; write the whole path or only the program name";
         return false;
     }
@@ -883,6 +867,9 @@ std::wstring BuildInheritedEnvBlock(const std::vector<std::pair<std::string, std
 PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstring& parameters) {
     namespace search = smatchet::executable_search;
     PreparedLaunch out;
+    if (program.find(L'\0') != std::wstring::npos) {
+        return out; // Windows would start what stands before it: "t.bat" for "t.bat\0.exe"
+    }
     out.program = program;
     const std::size_t file = program.find_last_of(L"\\/") + 1; // npos + 1 is 0
     if (program.find(L'.', file) == std::wstring::npos) {
@@ -892,15 +879,15 @@ PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstrin
             return out;
         }
     }
-    const std::string path = WideToUtf8(out.program);
+    const std::string path = win32::WideToUtf8Lossy(out.program);
     if (!search::IsBatchFile(path)) {
         // Windows would try extensions on a name that is no file.
         out.status = IsExistingFile(out.program) ? PreparedLaunch::Status::Ok : PreparedLaunch::Status::NotFound;
         out.parameters = parameters;
         return out;
     }
-    out = PrepareBatchLaunch(path, WideToUtf8(parameters));
-    if (out.status == PreparedLaunch::Status::Ok && IsFromInternet(Utf8ToWide(search::BatchPathForCmd(path)))) {
+    out = PrepareBatchLaunch(path, win32::WideToUtf8Lossy(parameters));
+    if (out.status == PreparedLaunch::Status::Ok && IsFromInternet(win32::Utf8ToWide(search::BatchPathForCmd(path)))) {
         LOG_WARN("SubprocessCapture: batch file not started: it was downloaded from the internet");
         out.status = PreparedLaunch::Status::Downloaded;
     }
@@ -910,8 +897,8 @@ PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstrin
 std::wstring ResolveTrustedExecutable(const std::wstring& name, std::initializer_list<const wchar_t*> extensions) {
     const std::vector<std::wstring> folders = smatchet::executable_search::TrustedFolders(
         OwnFolder(), SystemFolder(),
-        ReadWindowsString([](wchar_t* buf, DWORD n) { return GetWindowsDirectoryW(buf, n); }),
-        ReadWindowsString([](wchar_t* buf, DWORD n) { return GetEnvironmentVariableW(L"PATH", buf, n); }));
+        win32::ReadString([](wchar_t* buf, DWORD n) { return GetWindowsDirectoryW(buf, n); }),
+        win32::ReadString([](wchar_t* buf, DWORD n) { return GetEnvironmentVariableW(L"PATH", buf, n); }));
     return smatchet::executable_search::FindInFolders(name, folders, extensions, IsExistingFile);
 }
 #endif

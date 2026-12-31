@@ -11,6 +11,7 @@
 // descriptor sweep) the child kept the write end and EOF came only at its exit.
 
 #include "ChildProcessSpawn.h"
+#include "NonAsciiFolder.h"
 
 #include <doctest/doctest.h>
 #include <ghc/filesystem.hpp>
@@ -247,44 +248,7 @@ std::string ReadWholeFile(const std::string& path) {
     return s;
 }
 
-unsigned long OwnProcessId() {
-#ifdef _WIN32
-    return static_cast<unsigned long>(GetCurrentProcessId());
-#else
-    return static_cast<unsigned long>(getpid());
-#endif
-}
-
-/// A folder no single Windows code page can name (o-umlaut, Cyrillic and Japanese). Removed on destruction.
-class NonAsciiFolder {
-  public:
-    NonAsciiFolder() {
-        static int counter = 0;
-        path_ = ghc::filesystem::temp_directory_path() /
-                ghc::filesystem::path("smatchet-J\xC3\xB6rg \xD0\x96 \xE6\x97\xA5-" + std::to_string(OwnProcessId()) +
-                                      "-" + std::to_string(++counter));
-        ghc::filesystem::create_directories(path_);
-    }
-    ~NonAsciiFolder() {
-        for (int attempt = 0; attempt < 40; ++attempt) { // Windows may hold a program for a moment after it ended
-            std::error_code ec;
-            ghc::filesystem::remove_all(path_, ec);
-            if (!ec) {
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    }
-    NonAsciiFolder(const NonAsciiFolder&) = delete;
-    NonAsciiFolder& operator=(const NonAsciiFolder&) = delete;
-
-    const ghc::filesystem::path& Path() const { return path_; }
-
-  private:
-    ghc::filesystem::path path_;
-};
-
-/// A copy of a test helper in such a folder.
+/// A copy of a test helper in a folder no single Windows code page can name.
 class NonAsciiInstall {
   public:
     explicit NonAsciiInstall(const char* helper) {
@@ -344,6 +308,29 @@ TEST_SUITE("ChildProcessSpawn::SpawnDetached") {
         ChildProcessSpawn::DetachedSpawnResult spawned;
         CHECK_FALSE(ChildProcessSpawn::SpawnDetached(req, spawned));
         CHECK_FALSE(ghc::filesystem::exists(ghc::filesystem::path(req.logPath)));
+    }
+#endif
+
+#ifdef _WIN32
+    TEST_CASE("a program path that is not valid UTF-8 is refused before a log is made") {
+        const NonAsciiFolder folder;
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = "C:\\J\xF6rg\\tool.exe"; // o-umlaut in the Windows code page
+        req.logPath = (folder.Path() / "unused.log").u8string();
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        CHECK_FALSE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        CHECK_FALSE(ghc::filesystem::exists(ghc::filesystem::path(req.logPath)));
+    }
+
+    TEST_CASE("a log path that is not valid UTF-8 gives no log, and the child still starts") {
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = HelperPath("subproc_helper_exit");
+        req.logPath = "C:\\J\xF6rg.log";
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        REQUIRE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        ChildGuard child(spawned);
+        CHECK_FALSE(spawned.logCaptured);
+        CHECK(child.WaitExit(10000));
     }
 #endif
 
@@ -497,3 +484,36 @@ TEST_CASE("CloseDescriptorsFromInChild closes every descriptor at or above the f
     close(fds[1]);
 }
 #endif
+
+TEST_SUITE("ChildProcessSpawn::LaunchDetachedProgram") {
+
+    TEST_CASE("an unknown program path starts nothing") {
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram(""));
+#ifdef _WIN32
+        const NonAsciiFolder folder;
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram((folder.Path() / "missing.exe").u8string()));
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram("C:\\J\xF6rg\\tool.exe"));
+#endif
+    }
+
+    TEST_CASE("the app starts again from a folder with non-ASCII letters") {
+#ifdef _WIN32
+        const NonAsciiInstall install("subproc_helper_exit");
+        CHECK(ChildProcessSpawn::LaunchDetachedProgram(install.Exe()));
+#else
+        const NonAsciiFolder folder;
+        const ghc::filesystem::path program = folder.Path() / "app";
+        const ghc::filesystem::path started = folder.Path() / "app.started";
+        {
+            ghc::filesystem::ofstream script(program);
+            script << "#!/bin/sh\n: > \"$0.started\"\n";
+        }
+        ghc::filesystem::permissions(program, ghc::filesystem::perms::owner_all);
+        CHECK(ChildProcessSpawn::LaunchDetachedProgram(program.u8string()));
+        for (int i = 0; i < 500 && !ghc::filesystem::exists(started); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(ghc::filesystem::exists(started));
+#endif
+    }
+}

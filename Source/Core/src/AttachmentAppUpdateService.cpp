@@ -34,6 +34,8 @@
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
 #include "Logger.h"
+#include "Platform/ExecutablePath.h"
+#include "Platform/Win32Text.h"
 #include "SemanticVersionPure.h"
 #include "SmatchetLocalization.h"
 #include "StringUtil.h"
@@ -213,20 +215,6 @@ struct AuthenticodeResult {
     std::string SignerSubject;
 };
 
-std::string WideToUtf8ForSubject(const std::wstring& wide) {
-    if (wide.empty()) {
-        return std::string();
-    }
-    const int bytes =
-        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0) {
-        return std::string();
-    }
-    std::string out(static_cast<size_t>(bytes), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], bytes, nullptr, nullptr);
-    return out;
-}
-
 // The subject of the signing certificate of a file WinVerifyTrust has just verified. `stateData` is
 // WINTRUST_DATA::hWVTStateData, still open. Empty when the provider data holds no signer certificate.
 std::string SignerSubjectFromVerifiedState(HANDLE stateData) {
@@ -256,7 +244,7 @@ std::string SignerSubjectFromVerifiedState(HANDLE stateData) {
         return std::string();
     }
     wide.resize(static_cast<size_t>(written) - 1); // drop the terminating NUL the count includes
-    return WideToUtf8ForSubject(wide);
+    return smatchet::win32::WideToUtf8Lossy(wide);
 }
 
 // Verify a file's Authenticode signature chain with no UI. `file` may be an open handle to the same
@@ -308,12 +296,10 @@ AuthenticodeResult VerifyDownloadedInstaller(const std::wstring& widePath, HANDL
 // with. `outSigned` is false for a build that carries no valid signature (a developer build).
 std::string RunningAppSignerSubject(bool& outSigned) {
     outSigned = false;
-    std::wstring exePath(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, &exePath[0], static_cast<DWORD>(exePath.size()));
-    if (length == 0 || length >= exePath.size()) {
+    const std::wstring exePath = smatchet::platform::ExecutablePathWide();
+    if (exePath.empty()) {
         return std::string();
     }
-    exePath.resize(length);
     const AuthenticodeResult self = VerifyAuthenticode(exePath, INVALID_HANDLE_VALUE, /*checkRevocation=*/false);
     if (self.Status != smatchet::app_update::kInstallerTrustOk || self.SignerSubject.empty()) {
         return std::string();

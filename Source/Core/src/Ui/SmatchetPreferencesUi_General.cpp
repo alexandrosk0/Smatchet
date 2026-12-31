@@ -3,38 +3,16 @@
 // old Appearance tab and the storage / recreate-DB blocks from the old
 // "Local data" tab; both tabs are gone as top-level entries.
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
-
-#if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__linux__)
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#endif
-#endif
-
 #include "SmatchetPreferencesUi_detail.h"
 #include "SmatchetAppUpdateCheck.h"
 #include "SmatchetUI.h"
 // AppController fan-in: these sections need only the update/quit (IAppMeta) and local-cache
 // (IAppSync) facets.
+#include "ChildProcessSpawn.h"
 #include "ConfigManager.h"
 #include "Interfaces/IAppMeta.h"
 #include "Interfaces/IAppSync.h"
+#include "Platform/ExecutablePath.h"
 #include "SmatchetHelpMarker.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
@@ -59,24 +37,6 @@ extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegrati
 
 #if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
 namespace {
-std::string GetCurrentExePath() {
-#if defined(_WIN32)
-    char buf[4096] = {};
-    DWORD n = GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf)));
-    return (n > 0 && n < sizeof(buf)) ? std::string(buf) : std::string();
-#elif defined(__linux__)
-    char buf[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
-#elif defined(__APPLE__)
-    char buf[4096] = {};
-    uint32_t sz = sizeof(buf);
-    return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
-#else
-    return std::string();
-#endif
-}
-
 // UI-test builds: true while a test holds the app's quit requests (the random-input UI monkey).
 // The restart button must then not start the second instance either, or the walk would go on
 // beside a detached copy that shares its profile. Always false in a shipped build.
@@ -98,41 +58,7 @@ bool LaunchDetachedSelf() {
         return s_relaunchForTest();
     }
 #endif
-    const std::string exe = GetCurrentExePath();
-    if (exe.empty()) {
-        return false;
-    }
-#if defined(_WIN32)
-    std::string cmdLine = "\"" + exe + "\"";
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    BOOL ok =
-        CreateProcessA(nullptr, &cmdLine[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi);
-    if (ok) {
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-    return ok != FALSE;
-#else
-    pid_t pid = fork();
-    if (pid < 0)
-        return false;
-    if (pid == 0) {
-        setsid();
-        pid_t pid2 = fork();
-        if (pid2 < 0)
-            _exit(127);
-        if (pid2 == 0) {
-            execl(exe.c_str(), exe.c_str(), static_cast<char*>(nullptr));
-            _exit(127);
-        }
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return true;
-#endif
+    return ChildProcessSpawn::LaunchDetachedProgram(smatchet::platform::ExecutablePath());
 }
 } // namespace
 

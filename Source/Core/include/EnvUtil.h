@@ -1,9 +1,11 @@
 #pragma once
 
-// EnvUtil — one portable environment-variable read. MSVC deprecates getenv (C4996) and the
-// warnings-as-errors build rejects it, so the Win32 path uses _dupenv_s; POSIX uses getenv.
-// Header-only + inline so any TU can include it with no CMake wiring. Returns "" when the
-// variable is unset (or on any read failure), never null.
+// EnvUtil — one portable environment-variable read. On Windows the value is read as UTF-16 and returned as UTF-8, so a
+// folder with any letter in its name comes back whole (getenv and _dupenv_s give the ANSI code page, with '?' for the
+// letters it does not have); POSIX uses getenv. Returns "" when the variable is unset (or its value cannot be read
+// exactly), never null. A Windows target that calls it links Platform/Win32Text.cpp.
+
+#include "Platform/Win32Text.h"
 
 #include <cstdlib>
 #include <string>
@@ -12,18 +14,8 @@ namespace smatchet {
 namespace env {
 
 inline std::string ReadVar(const char* name) {
-#if defined(_WIN32) && defined(_MSC_VER)
-    char* buf = nullptr;
-    size_t sz = 0;
-    if (_dupenv_s(&buf, &sz, name) != 0 || !buf) {
-        if (buf) {
-            std::free(buf);
-        }
-        return {};
-    }
-    std::string out(buf);
-    std::free(buf);
-    return out;
+#if defined(_WIN32)
+    return smatchet::win32::EnvironmentUtf8(name);
 #else
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();

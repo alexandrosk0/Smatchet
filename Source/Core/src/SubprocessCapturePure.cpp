@@ -5,10 +5,7 @@
 #include <algorithm>
 
 #if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "Platform/Win32Text.h"
 #else
 #include "TextMatchPure.h"
 #endif
@@ -16,26 +13,7 @@
 namespace SubprocessCapturePure {
 
 #if defined(_WIN32)
-// UTF-8 → UTF-16 conversion for env-block entries. We embed this helper
-// inside the pure TU rather than reusing the SubprocessCapture.cpp
-// helper because the env block is built entirely from KEY=VALUE pairs
-// the caller supplies in UTF-8 (the cross-platform CaptureOptions::env
-// shape), and CreateProcessW reads the block as UTF-16 when
-// CREATE_UNICODE_ENVIRONMENT is set. A failed/empty conversion
-// degrades to an empty wide string so the resulting env block omits
-// the corrupt entry rather than silently injecting partial bytes.
-std::wstring Utf8ToWide(const std::string& s) {
-    if (s.empty()) {
-        return std::wstring();
-    }
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-        return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
+std::wstring Utf8ToWide(const std::string& s) { return smatchet::win32::Utf8ToWideLossy(s); }
 #else
 // Only the unit tests call it here, so it gives what Windows gives: UTF-16 units, with U+FFFD for a byte that is not
 // UTF-8.

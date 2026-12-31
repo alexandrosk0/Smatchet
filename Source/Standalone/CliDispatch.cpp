@@ -3,6 +3,7 @@
 
 #include "CliArgCoercion.h"
 #include "CliResultFileRead.h"
+#include "CliSpawnLog.h"
 #include "StandaloneAppBootstrap.h"
 
 #include "Commands/Command.h"
@@ -39,7 +40,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream> // ReadChildLogTailSanitized — bounded child-log tail on child-died
 #include <random>
 #include <string>
 #include <thread>
@@ -262,33 +262,6 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
 static bool ResultFileNonEmpty(const std::string& outPath) {
     std::error_code ec;
     return fs::exists(fs::path(outPath), ec) && fs::file_size(fs::path(outPath), ec) > 0;
-}
-
-/// Bounded tail of the child's captured stdout/stderr, sanitized for a JSON envelope:
-/// bytes outside printable ASCII (keeping \n and \t) become '?', so a partial UTF-8
-/// sequence or binary noise in the crash output can never make the error dump throw.
-static std::string ReadChildLogTailSanitized(const std::string& logPath, size_t maxBytes) {
-    std::ifstream in(logPath.c_str(), std::ios::binary);
-    if (!in.is_open())
-        return std::string();
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size <= 0)
-        return std::string();
-    const std::streamoff start =
-        (static_cast<size_t>(size) > maxBytes) ? size - static_cast<std::streamoff>(maxBytes) : std::streamoff(0);
-    in.seekg(start, std::ios::beg);
-    std::string tail(static_cast<size_t>(size - start), '\0');
-    in.read(&tail[0], static_cast<std::streamsize>(tail.size()));
-    tail.resize(static_cast<size_t>(in.gcount()));
-    for (std::string::size_type i = 0; i < tail.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(tail[i]);
-        if (c == '\r')
-            tail[i] = '\n';
-        else if (c != '\n' && c != '\t' && (c < 0x20 || c > 0x7E))
-            tail[i] = '?';
-    }
-    return tail;
 }
 
 /// Child-aware replacement for the --spawn result wait: a child that dies before the

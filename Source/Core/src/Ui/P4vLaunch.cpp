@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include "ExecutableSearchPure.h"
+#include "Platform/Win32Text.h"
 #include "Ui/ExternalUrlOpen.h"
 #include "SubprocessCapture.h"
 #include "SubprocessCapturePure.h"
@@ -33,7 +34,8 @@ namespace P4vLaunch {
 
 namespace {
 
-using SubprocessCapturePure::Utf8ToWide;
+using smatchet::win32::Utf8ToWide;
+using smatchet::win32::WideToUtf8Lossy;
 
 std::wstring QuoteWinArgWide(const std::wstring& arg) {
     // Delegate to the pure, unit-tested helper. The canonical CommandLineToArgvW
@@ -75,8 +77,13 @@ std::wstring RegisteredProgram(std::wstring name) {
 // the current directory and in the working directory given to it, here the folder of the annotated file (#3157).
 std::wstring ResolveProgram(const std::string& exeUtf8, bool& refused) {
     using Kind = smatchet::executable_search::ProgramChoice::Kind;
-    const smatchet::executable_search::ProgramChoice choice =
-        smatchet::executable_search::ChooseProgram(Utf8ToWide(exeUtf8));
+    refused = false;
+    const std::wstring setting = Utf8ToWide(exeUtf8);
+    if (setting.empty()) { // also for a NUL: the checks for a batch file would see another name than Windows starts
+        LOG_WARN("P4vLaunch: the program is not given, or its name is not valid UTF-8; not started");
+        return std::wstring();
+    }
+    const smatchet::executable_search::ProgramChoice choice = smatchet::executable_search::ChooseProgram(setting);
     const std::wstring& name = choice.name;
     refused = choice.kind == Kind::Refused;
     if (refused) {
@@ -96,19 +103,6 @@ std::wstring ResolveProgram(const std::string& exeUtf8, bool& refused) {
             exeUtf8.c_str());
     }
     return found;
-}
-
-std::string WideToUtf8ForLog(const std::wstring& w) {
-    if (w.empty()) {
-        return std::string();
-    }
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) {
-        return std::string();
-    }
-    std::string s(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr);
-    return s;
 }
 
 // COM for this thread: Windows may hand the start of a program or a link to a shell extension.
@@ -161,6 +155,16 @@ bool StartProgram(const std::wstring& app, const std::wstring& params, const std
     return true;
 }
 
+// False for a file or changelist that P4V would not get as it is.
+bool CanBeOpened(const std::string& value) {
+    if (smatchet::p4arg::IsSafeP4Argument(value) && (value.empty() || !Utf8ToWide(value).empty())) {
+        return true;
+    }
+    LOG_WARN("LaunchP4VcLike: refused a value that would be read as an option, that holds control characters or that "
+             "is not valid UTF-8");
+    return false;
+}
+
 } // namespace
 
 bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timelapseTemplate,
@@ -174,9 +178,10 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
     };
     const ComScope com; // for the program and for a web link
     SubprocessCapture::KeepCmdOutOfCurrentDirectory();
+    // "", our own folder, for a file on no drive or, when a changelist is opened, one with a name that is not UTF-8.
     const std::wstring workDir = Utf8ToWide(smatchet::p4arg::LocalDriveFolder(file));
-    if (!smatchet::p4arg::IsSafeP4Argument(isTimelapse ? file : cl)) {
-        LOG_WARN("LaunchP4VcLike: refused a value that would be read as an option or that holds control characters");
+    const std::string& opened = isTimelapse ? file : cl;
+    if (!CanBeOpened(opened)) {
         return fail(SmatchetLocalization::T("p4v.fail.not_a_path",
                                             "P4V was not started: this is not a file path or changelist."));
     }
@@ -220,8 +225,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         if (app.empty()) {
             return refused ? relativePath(configured) : notStarted();
         }
-        const std::string& value = isTimelapse ? file : cl;
-        if (P4vLaunch::WouldRunAsCommand(WideToUtf8ForLog(app), value)) {
+        if (P4vLaunch::WouldRunAsCommand(WideToUtf8Lossy(app), opened)) {
             LOG_WARN("LaunchP4VcLike: refused, cmd.exe would read part of the file or changelist as a command");
             return fail(unsafeValue);
         }
@@ -235,8 +239,8 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
             params = L"change " + QuoteWinArgWide(Utf8ToWide(cl));
         }
         LOG_INFO("LaunchP4VcLike (direct p4vc): %s | CWD=%s",
-                 (WideToUtf8ForLog(app) + " " + WideToUtf8ForLog(params)).c_str(),
-                 workDir.empty() ? "(inherit)" : WideToUtf8ForLog(workDir).c_str());
+                 (WideToUtf8Lossy(app) + " " + WideToUtf8Lossy(params)).c_str(),
+                 workDir.empty() ? "(inherit)" : WideToUtf8Lossy(workDir).c_str());
         return StartProgram(app, params, workDir, reason) || (reason.empty() ? notStarted() : fail(reason));
     }
 
@@ -278,12 +282,13 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
     if (wexe.empty()) {
         return refused ? relativePath(exeUtf8) : notStarted();
     }
-    const std::string program = WideToUtf8ForLog(wexe);
+    const std::string program = WideToUtf8Lossy(wexe);
     if (P4vLaunch::TemplateWouldRunValue(program, commandTemplate, file, cl)) {
         LOG_WARN("LaunchP4VcLike: refused, a batch file or shell would read part of a value as a command");
         return fail(unsafeValue);
     }
-    return StartProgram(wexe, Utf8ToWide(argsUtf8), workDir, reason) || (reason.empty() ? notStarted() : fail(reason));
+    return StartProgram(wexe, smatchet::win32::Utf8ToWideLossy(argsUtf8), workDir, reason) ||
+           (reason.empty() ? notStarted() : fail(reason));
 }
 
 #else

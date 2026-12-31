@@ -338,6 +338,8 @@ TEST_SUITE("SubprocessCapture::Run") {
         CHECK(PrepareShellLaunch(tool.folder + L"\\other.exe", L"").status == Status::NotFound);
         CHECK(PrepareShellLaunch(tool.folder + L"\\smatchet_tool.1", L"").status == Status::NotFound);
         CHECK(PrepareShellLaunch(tool.folder + L"\\", L"").status == Status::NotFound);
+        // Windows stops at the NUL and would run the batch file; the check of the extension would see ".exe".
+        CHECK(PrepareShellLaunch(tool.Path() + std::wstring(1, L'\0') + L".exe", L"").status == Status::NotFound);
         CHECK(PrepareShellLaunch(tool.Path(), std::wstring(8200, L'a')).status == Status::TooLong);
     }
 
@@ -373,6 +375,21 @@ TEST_SUITE("SubprocessCapture::Run") {
             CHECK(run.value().stdoutText.compare(0, 5, "two [") == 0);
             CHECK(run.value().stdoutText.find("] [last]") != std::string::npos);
         }
+    }
+
+    TEST_CASE("a program or a working folder that is not valid UTF-8 is refused") {
+        SubprocessCapture::CaptureOptions opts;
+        opts.timeoutMs = 10000;
+        opts.argv0 = HelperPath("subproc_helper_exit");
+        opts.cwd = "C:\\J\xF6rg"; // o-umlaut in the Windows code page; the child must not start in our own folder
+        const Result<SubprocessCapture::CaptureResult> badFolder = SubprocessCapture::Run(opts);
+        REQUIRE_FALSE(badFolder.has_value());
+        CHECK(badFolder.error().find("not valid UTF-8") != std::string::npos);
+        opts.cwd.clear();
+        opts.argv0 = "C:\\J\xF6rg\\tool.bat";
+        const Result<SubprocessCapture::CaptureResult> badProgram = SubprocessCapture::Run(opts);
+        REQUIRE_FALSE(badProgram.has_value());
+        CHECK(badProgram.error().find("not valid UTF-8") != std::string::npos);
     }
 
     TEST_CASE("a batch file is refused when a line for it would be too long") {

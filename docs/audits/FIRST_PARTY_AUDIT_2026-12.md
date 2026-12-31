@@ -1203,6 +1203,7 @@ Paths without a directory are under `Source/Core/src/Ui/`. Nothing was built or 
 - Preventing gate (future): lint `raw-ofstream-write`: ban `std::ofstream` outside FileIo.cpp
 
 #### UIA-04 UTF-8 paths opened through narrow std::fstream on Windows  [sev: HIGH] [class: correctness]
+- Partly refuted (slice 1-A): `SmatchetAttachmentPreviewUi.cpp:319` is inside `#else // !_WIN32`. On Windows the thumbnail decoder opens a wide path, so thumbnails are not affected. The bulk import and export half stands.
 - Evidence: `SmatchetBulkTicketsUi.cpp:64` `std::ifstream f(path, ...)`, `:80` `std::ofstream f(path, ...)`; `SmatchetAttachmentPreviewUi.cpp:319` `std::ifstream ifs(path.c_str(), ...)`. The same file does it correctly at `:90-92` with a comment explaining why ("a narrow std::ifstream ..."). Other zone: `Persistence/BackendAuditTrail.cpp` `ReadRecentEvents`. No `activeCodePage` manifest and no `setlocale` in the tree.
 - Why it is wrong: MSVC reads the narrow path as the ANSI code page. A user folder or attachment name such as "Αλέξανδρος" cannot be imported, exported or thumbnailed; on export a mojibake file name can be created.
 - Best fix: `ghc::filesystem::ifstream(ghc::filesystem::path(p))`, or the FileIo helpers. Setting the UTF-8 active code page in the standalone manifest is not enough, because the Unreal host owns its own manifest.

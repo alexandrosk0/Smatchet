@@ -28,6 +28,7 @@
 #include "SmatchetLocalizedImGui.h"
 #include "SmatchetToast.h"
 #include "UiPerfMonitor.h"
+#include "WavFileRead.h"
 #include "WavWriter.h"
 #include "WhisperApiClient.h"
 #include "WhisperApiKeyResolve.h"
@@ -194,38 +195,6 @@ std::string ResolveWhisperKeyFromConfig(const TrackerConfig& cfg) {
     (void)cfg;
     return std::string();
 #endif
-}
-
-// Read a WAV file from disk into a byte buffer. No format validation — the
-// caller (WhisperApiClient) trusts the multipart content-type and Whisper's
-// server-side decoder. Returns false on stat failure / read truncation.
-bool ReadWavFile(const std::string& path, std::vector<std::uint8_t>& out, std::string& outError) {
-    std::error_code ec;
-    if (!ghc::filesystem::exists(path, ec)) {
-        outError = "WAV file not found: " + path;
-        return false;
-    }
-    /* PILLAR2_WORKER_ONLY */ // est-latency: ~100ms — sole call site is whisper.transcribe-once handler (AsyncSafe =
-                              // true, CLI worker thread).
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
-        outError = "failed to open WAV file: " + path;
-        return false;
-    }
-    f.seekg(0, std::ios::end);
-    const std::streampos sz = f.tellg();
-    if (sz <= 0) {
-        outError = "WAV file is empty: " + path;
-        return false;
-    }
-    f.seekg(0, std::ios::beg);
-    out.resize(static_cast<std::size_t>(sz));
-    f.read(reinterpret_cast<char*>(out.data()), sz);
-    if (!f) {
-        outError = "WAV file read truncated: " + path;
-        return false;
-    }
-    return true;
 }
 
 smatchet::cmd::Command BuildStatusCommand(WhisperPlugin::PhaseEState* state) {
