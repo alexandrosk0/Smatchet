@@ -220,6 +220,9 @@ PY
     rm -rf "$W/work"
     _fails_with linear-v1.1.0 linear-known-create-sent-twice "each queued create is accepted by Linear once, in order, and nothing else is sent -- Linear accepted "
     rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-also-edits "nothing else is sent -- Linear accepted "
+    [[ "$output" == *" of 4 write(s)"* ]]
+    rm -rf "$W/work"
     _fails_with linear-v1.1.0 linear-known-create-held "Linear accepts the queued creates and the queue is then empty"
     rm -rf "$W/work"
     # Linear answers a refusal with status 200; a build then gives the row up, and its queue is empty.

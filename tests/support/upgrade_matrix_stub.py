@@ -57,7 +57,7 @@ FAULTS = (
     "old-pane-goes-back", "pane-never-follows",
     "linear-create-sent", "linear-create-sent-when-asked", "linear-not-said", "linear-create-lost-at-quit",
     "linear-create-lost-at-offline-quit", "linear-create-doubled-at-quit", "linear-create-unlisted-online", "linear-account-not-asked",
-    "linear-known-create-held", "linear-known-create-refused", "linear-known-create-dead", "linear-known-create-sent-twice",
+    "linear-known-create-held", "linear-known-create-refused", "linear-known-create-dead", "linear-known-create-also-edits", "linear-known-create-sent-twice",
     "token-garbled", "token-site-lost-at-replay-quit", "token-lost-at-last-quit",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
@@ -505,6 +505,9 @@ class App:
                     team = {} if FAULT == "linear-known-create-refused" else {"teamId": self.config["linear_team_id"]}
                     self.linear("mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }",
                                 input=dict(team, title=draft["fields"]["summary"]))
+                if FAULT == "linear-known-create-also-edits":
+                    self.linear("mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) "
+                                "{ success } }", id="DIF-1", input={"priority": 1})
             except (OSError, ValueError):
                 continue
             if FAULT in ("linear-known-create-refused", "linear-known-create-dead"):
