@@ -1044,9 +1044,12 @@ static void DrawCodeLines(const PreviewPlan::Block& b, RenderState& r, smatchet:
                           ImFont* monoFont, const ImVec2& start, float viewW, int lineCount) {
     ImGuiWindow* const window = ImGui::GetCurrentWindow();
     ImGuiStorage& kept = window->StateStorage;
+    const char* const code = b.codeBuffer.c_str();
+    // What is kept belongs to this text: another one starts at its left edge. By its start only, because the code of a
+    // reply that comes in grows at the end.
+    ImGui::PushID(code, code + (std::min)(b.codeBuffer.size(), std::size_t{64}));
     const ImGuiID scrollKey = window->GetID("##codescrollx");
     const ImGuiID extraKey = window->GetID("##codeextraw");
-    const char* const code = b.codeBuffer.c_str();
     const float measuredW = std::ceil(ImGui::CalcTextSize(code, code + b.codeBuffer.size()).x);
     // Drawn piece by piece, each a whole number of pixels wide, a line is a little wider than that.
     const float keptExtraW = kept.GetFloat(extraKey);
@@ -1076,16 +1079,20 @@ static void DrawCodeLines(const PreviewPlan::Block& b, RenderState& r, smatchet:
         RegisterCodeBlockSegments(b, r, ImVec2(start.x - scroll, start.y), CodeRowHeight(lang),
                                   wide ? ImVec2(start.x, right) : ImVec2(-FLT_MAX, FLT_MAX), monoFont);
     }
-    if (wide) {
+    // The first frame of a text that is too wide only as drawn has the bar too, so that its height and width stay.
+    const float shownW = measuredW + extraW;
+    const bool bar = viewW >= 1.0f && shownW > viewW;
+    if (bar) {
         const float linesEnd = start.y + static_cast<float>(lineCount) * CodeRowHeight(lang);
         ImGui::SetCursorScreenPos(ImVec2(start.x, (std::max)(ImGui::GetCursorScreenPos().y, linesEnd)));
-        CodeBlockScrollBar(start.y, viewW, codeW, scroll);
+        CodeBlockScrollBar(start.y, viewW, shownW, scroll);
     }
     // Wide lines take no more room than the block, so nothing around them scrolls sideways for them.
-    window->DC.CursorMaxPos.x = (std::max)(outerMaxX, wide ? right : drawnMaxX);
+    window->DC.CursorMaxPos.x = (std::max)(outerMaxX, bar ? right : drawnMaxX);
     if (scroll != keptScroll) {
-        kept.SetFloat(scrollKey, scroll); // zero again when a narrow text takes the place of a wide one
+        kept.SetFloat(scrollKey, scroll); // zero again when the text is no longer too wide
     }
+    ImGui::PopID();
 }
 
 // Full (non-tooltip) inline code block: language badge + hover tooltip + Copy
