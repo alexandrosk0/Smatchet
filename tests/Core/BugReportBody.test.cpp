@@ -230,6 +230,19 @@ TEST_CASE("ResolveBugReportTarget — relay wins even when direct owner/repo als
     CHECK(t.UseRelay);
 }
 
+TEST_CASE("Bug report — only a redacted screenshot is sent") {
+    BugReportOptions opts;
+    opts.ScreenshotAbsPath = "shot.png";
+    CHECK_FALSE(HasScreenshotToSend(opts)); // not redacted, the default
+    opts.Censored = true;
+    CHECK(HasScreenshotToSend(opts));
+    opts.IncludeScreenshot = false;
+    CHECK_FALSE(HasScreenshotToSend(opts));
+    opts.IncludeScreenshot = true;
+    opts.ScreenshotAbsPath.clear();
+    CHECK_FALSE(HasScreenshotToSend(opts));
+}
+
 TEST_CASE("BuildRelayRequest — title/body/censored; screenshot only when present") {
     const nlohmann::json a = BuildRelayRequest("[Bug] x", "the body", "", false);
     CHECK(a["title"] == "[Bug] x");

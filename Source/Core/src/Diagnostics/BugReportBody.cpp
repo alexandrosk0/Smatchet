@@ -185,6 +185,10 @@ bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl
     return upload == base && upload.compare(0, 8, "https://") == 0;
 }
 
+bool HasScreenshotToSend(const BugReportOptions& opts) {
+    return opts.IncludeScreenshot && opts.Censored && !opts.ScreenshotAbsPath.empty();
+}
+
 nlohmann::json BuildRelayRequest(const std::string& title, const std::string& body, const std::string& screenshotBase64,
                                  bool censored, const std::string& dumpBase64, const std::string& dumpName) {
     nlohmann::json out = nlohmann::json::object();

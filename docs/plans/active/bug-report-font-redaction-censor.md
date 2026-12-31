@@ -43,7 +43,7 @@ Slices 2 and 3 are independent of slice 1 and of each other; ship in whatever or
 - `SmatchetPushRedactionFonts` / `SmatchetPopRedactionFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h:43` — the one-frame whole-UI swap primitive built in v1; all three slices build on it rather than replacing it.
 - `SmatchetGetPreviewFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h:36` — the preview font set the swap repoints (plus `io.FontDefault`).
 - `ScreenshotCensor` downscale-to-1280px — `Source/Core/src/Imaging/ScreenshotCensor.cpp` — retained from v1; the coarse fallback for texture-baked text (slice 3).
-- The Submit+1 arm → request-next-frame capture handshake in `main.cpp` (`bugReportShotArmed` / ready signal) — reused; offscreen pass slots into it.
+- The capture handshake after Submit in `SmatchetBugReportUi.cpp` (`bugReportShotFramesLeft` / ready signal) — reused; offscreen pass slots into it.
 
 ## UX Pillar callouts
 

@@ -75,8 +75,9 @@ page for these settings; close Smatchet before you edit the file):
 A submitted report may include:
 
 - the title and description you write
-- a screenshot, if you attach one (an optional censoring tool lets you redact
-  regions before sending)
+- a screenshot, if you attach one. It is redacted when it is taken: all text is
+  drawn as blocks, or left out, and images are left out. Layout, colors and
+  the app's own icons stay visible
 - a short summary of your environment (OS and application version)
 - a recent tail of application logs and audit events
 - a crash minidump, if the report follows a crash **and you leave the "Attach
@@ -86,8 +87,7 @@ Smatchet runs an automatic redaction pass over logs, audit events, and
 environment data to strip credentials and tokens before sending, and takes your
 account name out of folder paths such as `C:\Users\<name>`. **This
 redaction is best-effort and cannot be guaranteed to catch everything** —
-please review a report's contents before submitting it, and use the screenshot
-censoring tool for anything sensitive on screen.
+please review a report's contents before submitting it.
 
 **Crash minidumps are not redacted.** A minidump is a snapshot of the
 application's state at the moment it crashed. Smatchet narrows what goes into
