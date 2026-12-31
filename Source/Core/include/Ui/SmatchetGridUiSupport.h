@@ -225,7 +225,7 @@ class GridFacetPaneSource {
     virtual bool TrackerOffline() const = 0;
 
   protected:
-    ~GridFacetPaneSource() = default;
+    virtual ~GridFacetPaneSource() = default;
 };
 
 /// The facet chip row under the toolbar: one chip per condition of `pane`'s own view query, with "+ Filter". A chip

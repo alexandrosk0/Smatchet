@@ -744,6 +744,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         md4c
     )
     target_compile_features(SmatchetTsanTests PRIVATE cxx_std_14)
+    smatchet_apply_test_warnings(SmatchetTsanTests)
     smatchet_apply_sanitizers(SmatchetTsanTests)
     add_test(NAME smatchet_tsan_tests COMMAND SmatchetTsanTests)
     # Skip the full SmatchetTests rig below (ImGuiLib-linked).
@@ -2754,6 +2755,17 @@ if(WIN32)
 endif()
 
 target_compile_features(SmatchetTests PRIVATE cxx_std_14)
+smatchet_apply_test_warnings(SmatchetTests)
+# TextEditor.cpp is third-party code that this target compiles itself, so it carries this target's warning flags.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(_smatchet_texteditor_quiet -w)
+else()
+    set(_smatchet_texteditor_quiet ${SMATCHET_S0_FLAGS})
+    list(FILTER _smatchet_texteditor_quiet INCLUDE REGEX "^/we")
+    list(TRANSFORM _smatchet_texteditor_quiet REPLACE "^/we" "/wd")
+endif()
+set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
+    PROPERTIES COMPILE_OPTIONS "${_smatchet_texteditor_quiet}")
 
 # B8 (/EHsc on SmatchetTests, docs/plans/b8-bucket-e-coverage.md) — force
 # C++ exception unwinding ON for the doctest rig, immune to flag clobbering. The
@@ -2812,6 +2824,9 @@ target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
+foreach(_helper subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
+    smatchet_apply_test_warnings(${_helper})
+endforeach()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
@@ -3158,6 +3173,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     # SMATCHET_SANITIZER is set, but if the build dir IS configured for ASan (the monkey
     # nightly does), the exe must link the runtime too or it fails at link time.
     smatchet_apply_sanitizers(SmatchetCommandsTests)
+    smatchet_apply_test_warnings(SmatchetCommandsTests)
     add_test(NAME smatchet_commands_tests COMMAND SmatchetCommandsTests)
 
     # ============================================================================
@@ -3200,6 +3216,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         httplib::httplib
     )
     smatchet_apply_sanitizers(SmatchetMonkeyCli)
+    smatchet_apply_test_warnings(SmatchetMonkeyCli)
     # Bounded, fixed-seed smoke so the driver never bit-rots and stays reproducible. The
     # nightly runs the binary directly with a large --steps/--time-budget-ms budget.
     add_test(NAME monkey_command_registry_smoke

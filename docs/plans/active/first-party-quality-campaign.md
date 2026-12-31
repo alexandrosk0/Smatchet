@@ -416,11 +416,25 @@ Open, with who answers:
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+- 0-B · `PLT-23` (S0 part) · every first-party target compiles with the stage S0 flags, tests and `SmatchetCore_PosixCheck` included, and warnings are errors in the POSIX and Android presets too; third-party directories are system ones. `scripts/dev/check-warning-flags.py` asserts the flags per target.
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
+- 0-B: on cl.exe the test targets report `/W4` and do not fail on it yet, because cl.exe has never compiled them at that level and its count can only come from CI. The `/we` codes fail there from the start, and Clang and clang-cl fail on everything. Follow-up: turn on `/WX` once that count is zero.
+- 0-B: `-Wdate-time`, which the register lists and the row does not, stays out. Its four hits are the build dates shown in the About box and in bug reports, on purpose.
+- 0-B: `/Zc:throwingNew` and `/external:anglebrackets` go to cl.exe only; clang-cl reports them as unused arguments. The GCC and Clang flags go to clang-cl as well.
+- 0-B: four interfaces with a protected destructor get a virtual one. C4265 reports them otherwise; `-Wnon-virtual-dtor` does not.
+- 0-B: the third-party directories become system ones through one interface target (`SmatchetSystemIncludes`), not through `SYSTEM` at each include list, because `ImGuiLib` also publishes `Source/Core/include`, which must keep its warnings.
+- 0-B: the flag check runs in two places, not one. `scripts/dev/test-build-warnings.sh` runs in the Windows job only, so the build target `SmatchetWarningFlagCheck` runs the same script before any first-party object is compiled. That covers the POSIX, sanitizer, fuzz and Android lanes without a workflow change.
+- 0-B: needs 0-A first. `-Wformat=2` reports every printf wrapper that has no format attribute.
+- 0-B: GCC is measured, not gated. No CI lane uses it, and GCC 13 refuses `TrackerConfig` in `ConfigManager.h` (`-Wchanges-meaning`).
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- 0-B: report-only counts over 1,290 first-party files, before the fixes. Clang 18 and Clang 22: 15 first-party (4 of them `-Wdate-time`) and 1 third-party. GCC 13: 24 first-party (4 `-Wdate-time`), no third-party; 566 files end in the `ConfigManager.h` error named under Deviations. GCC 13 for MinGW, over the 118 files with Windows code: 9 (6 `-Wnon-virtual-dtor` on COM classes, which Clang does not report for `final` classes, 2 `-Wformat-nonliteral`, 1 `-Wcast-function-type`). 13 of those files do not compile there, so CI is the check for them. MSVC: not run here; the CI log of the pull request has the count for the test targets.
+- 0-B: with 0-A merged in and warnings as errors, Clang 18 compiles every first-party target of the Linux configurations (the full-feature one, `posix-core-check`, `ninja-test-linux`, `ninja-fuzzer-linux`), and NDK Clang 17 compiles all of `SmatchetMobile` (not linked here). `SmatchetCommandsTests` (571), the core subset (3,070) and `SmatchetLuaTests` (100) pass. `SmatchetTests` passes 7,302 of 7,303 on Linux; `SubprocessCapturePure`'s wide-text case needs the Windows conversion. The flag check fails on the tree before the change and passes on all seven configurations after it.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
