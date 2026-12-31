@@ -1,9 +1,9 @@
 #include <doctest/doctest.h>
 
 #include "MarkdownConvert.h"
+#include "../support/GrowthCheck.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <string>
 
@@ -503,17 +503,26 @@ TEST_CASE("HtmlToMarkdown: a table cell with a block that needs its own lines fa
 }
 
 TEST_CASE("HtmlToMarkdown: closing tags after many backslashes in a cell take linear time") {
-    const std::size_t count = 100000;
-    std::string html = "<table><tr><td>" + std::string(count, '\\');
-    for (std::size_t i = 0; i < count; ++i)
-        html += "</p>";
-    html += "</td></tr></table>";
-    const auto start = std::chrono::steady_clock::now();
-    const std::string markdown = Md(html);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(markdown.size() < 5 * count);
-    // Milliseconds when linear; reading the backslashes again at every tag took over ten seconds.
-    CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+    const auto cell = [](std::size_t count) {
+        std::string html = "<table><tr><td>" + std::string(count, '\\');
+        for (std::size_t i = 0; i < count; ++i)
+            html += "</p>";
+        html += "</td></tr></table>";
+        return html;
+    };
+    const std::size_t count = 25000;
+    const std::size_t largeCount = count * smatchet_test::kGrowthInputFactor;
+    const std::string small = cell(count);
+    const std::string large = cell(largeCount);
+    std::string markdown;
+    const double smallSeconds = smatchet_test::FastestSeconds([&] { markdown = Md(small); }, 3);
+    const double largeSeconds = smatchet_test::FastestSeconds([&] { markdown = Md(large); }, 1);
+    CHECK(markdown.size() < 5 * largeCount);
+    // Printed on a pass too: the sharded rig's log then shows the growth each build measured.
+    MESSAGE("growth at 8x input: " << largeSeconds / smallSeconds << "x (" << smallSeconds << " s, " << largeSeconds
+                                   << " s)");
+    // Reading the backslashes again at every tag is quadratic.
+    CHECK(largeSeconds < smatchet_test::GrowthLimitSeconds(smallSeconds));
 }
 
 TEST_CASE("HtmlToMarkdown: a huge code block in a deep list is written without the list indent") {
