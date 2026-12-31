@@ -225,6 +225,14 @@ TEST_CASE("Text in an HTML block is not Markdown, as on GitHub (#3544)") {
         {"<li>\n\n**b**", "- **b**"},
         {"<h2>\n\n**b**", "## **b**"},
         {"<div>_a_\n<!-- x\n\n -->_b_", "\\_a\\_\n_b_"},
+        // Not at the '>' of a tag that stands on a line of its own.
+        {"<p\n  align=\"center\"\n>\n_x_", "\\_x\\_"},
+        // A tag or comment does not reach over that blank line, however deep the quote is.
+        {">>>>>>>>> <div>a\n>>>>>>>>> x <b title=\"\n>>>>>>>>>\n>>>>>>>>> SHOWN\n>>>>>>>>> \">y",
+         ">>>>>>>>>\n\na\n>>>>>>>>> x <b title=\"\n>>>>>>>>>\n>>>>>>>>> SHOWN\n>>>>>>>>> \">y"},
+        {">>>>>>>>> <div>a\n>>>>>>>>> x <!--\n>>>>>>>>>\n>>>>>>>>> SHOWN\n>>>>>>>>> -->y",
+         ">>>>>>>>>\n\na\n>>>>>>>>> x <!--\n>>>>>>>>>\n>>>>>>>>> SHOWN\n>>>>>>>>> -->y"},
+        {"- > <div> x <b title=\"\n  >\n  > SHOWN\n  > \">y", "- >  x <b title=\"\n  >\n  > SHOWN\n  > \">y"},
         // It ends with its quote or list item.
         {"> > <div>_x_\n> _y_", "> > \\_x\\_\n> _y_"},
         {"> - <div>_x_\n> _y_", "> - \\_x\\_\n> _y_"},
