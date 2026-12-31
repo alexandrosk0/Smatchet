@@ -78,9 +78,10 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
     if (scenario->LocalUserOnly() && IsRemoteControl(ctx)) {
         LOG_WARN("ScenarioRunner: refused local-user-only scenario '%s' from source=%s", name.c_str(),
                  CommandSourceString(ctx.Source));
-        return CommandResult::Failure(ErrorCode::Forbidden,
-                                      "Scenario '" + name + "' can only be run by the person using this computer.",
-                                      "Run it from the command line with --spawn.");
+        return CommandResult::Failure(
+            ErrorCode::Forbidden, "Scenario '" + name + "' can only be run by the person using this computer.",
+            "Run it from the command palette, or from the command line with --spawn while no Smatchet "
+            "window with MCP on is open.");
     }
 
     const std::string argError = NumberBeyondIntError(name, args);

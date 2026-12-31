@@ -792,7 +792,55 @@ TEST_CASE("scenarios: which callers may start the built-in scenarios") {
             openToRemoteCallers.push_back(name);
         }
     }
-    // Today: every scenario but the ones that say otherwise themselves.
-    CHECK(openToRemoteCallers.size() + 2U >= names.size());
-    CHECK(std::find(openToRemoteCallers.begin(), openToRemoteCallers.end(), "idle") != openToRemoteCallers.end());
+    // The scenarios an MCP client or a script may start. One that opts out of IScenario::LocalUserOnly is added
+    // here by hand, with the review that needs.
+    const std::vector<std::string> expected = {};
+    CHECK(openToRemoteCallers == expected);
+}
+
+TEST_CASE("scenarios: the commands that start or cancel one refuse an MCP client and a script") {
+    BuiltinsFixture fx;
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    const auto dispatch = [&fx](const std::string& command, const nlohmann::json& args, CommandSource source,
+                                bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        ctx.ConfirmedDestructive = true;
+        ctx.DryRun = true;
+        return DispatchFromWorker(fx, command, args, ctx);
+    };
+    const nlohmann::json idle = {{"name", "idle"}};
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        for (const char* command : {"scenario.run", "ui_test.run"}) {
+            CAPTURE(command);
+            const CommandResult refused = dispatch(command, idle, remote, false);
+            REQUIRE_FALSE(refused.Ok);
+            CHECK(refused.Error.Code == ErrorCode::Forbidden);
+        }
+    }
+    CHECK(dispatch("scenario.run", idle, CommandSource::Mcp, true).Ok); // the user's own command line
+    CHECK(dispatch("scenario.run", idle, CommandSource::Cli, false).Ok);
+
+    // Nothing runs: anyone may ask to cancel.
+    CommandContext remote = fx.Ctx;
+    remote.Source = CommandSource::Mcp;
+    CHECK(DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), remote).Ok);
+
+    // The local user's run: a remote caller cannot end it, they can.
+    CommandContext local = fx.Ctx;
+    local.Source = CommandSource::Cli;
+    local.ConfirmedDestructive = true;
+    REQUIRE(DispatchFromWorker(fx, "scenario.run", nlohmann::json{{"name", "idle"}, {"frames", 100000}}, local).Ok);
+    REQUIRE(fx.App.Scenarios().Active());
+    for (const CommandSource source : {CommandSource::Mcp, CommandSource::Lua}) {
+        remote.Source = source;
+        const CommandResult refused = DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), remote);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+        CHECK(fx.App.Scenarios().Active());
+    }
+    const CommandResult cancelled = DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), local);
+    REQUIRE(cancelled.Ok);
+    CHECK_FALSE(fx.App.Scenarios().Active());
 }

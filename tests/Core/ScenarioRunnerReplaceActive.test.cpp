@@ -205,16 +205,17 @@ TEST_CASE("ScenarioRunner::Start refuses a number the scenario cannot hold as an
 
 TEST_CASE("ScenarioRunner::Start refuses a local-user-only scenario to an MCP client and a script") {
     smatchet_tests::TestEnvGuard env;
-    class LocalProbeScenario : public ThreadedProbeScenario {
+    class OpenProbeScenario : public ThreadedProbeScenario {
       public:
         using ThreadedProbeScenario::ThreadedProbeScenario;
-        bool LocalUserOnly() const override { return true; }
+        bool LocalUserOnly() const override { return false; }
     };
     ScenarioRunner runner;
     auto running = std::make_shared<ReplaceProbe>();
     auto local = std::make_shared<ReplaceProbe>();
-    runner.RegisterFactory("running", [&running]() { return std::make_unique<ThreadedProbeScenario>(running); });
-    runner.RegisterFactory("local", [&local]() { return std::make_unique<LocalProbeScenario>(local); });
+    // "running" opts out; "local" keeps the default.
+    runner.RegisterFactory("running", [&running]() { return std::make_unique<OpenProbeScenario>(running); });
+    runner.RegisterFactory("local", [&local]() { return std::make_unique<ThreadedProbeScenario>(local); });
 
     NullScenarioHost host;
     CommandContext ctx;

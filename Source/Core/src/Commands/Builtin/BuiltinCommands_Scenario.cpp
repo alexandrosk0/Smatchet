@@ -10,6 +10,7 @@
 // fan-in Phase 5: depend on the narrow IAppScenarios facet, not the full AppController.h
 // (ScenarioRunner's full definition comes from Commands/Scenarios/IScenario.h, included above).
 #include "Interfaces/IAppScenarios.h"
+#include "Logger.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
 
 #include <string>
@@ -67,6 +68,7 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
         c.Idempotent = false;
         c.AsyncSafe = false;
         c.DryRunSupported = true;
+        // Not LocalUserOnly: the runner decides per scenario (IScenario::LocalUserOnly, true unless one opts out).
         c.Params = {
             PString("name", "Scenario name (from scenario.list).", true),
             PInt("frames", "Frame count to run.", 600),
@@ -80,8 +82,20 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
         // scenario.cancel resets ScenarioRunner::active_ while Tick() may be reading it.
         // Same race as scenario.run — must run on UI thread.
         Command c = MakeCommand("scenario.cancel", "Abort the active running scenario.",
-                                [&app, &poster](const nlohmann::json&, const CommandContext&) {
-                                    return RunOnUiThreadAsCommandResult(poster, [&app]() {
+                                [&app, &poster](const nlohmann::json&, const CommandContext& ctx) {
+                                    const bool remote = IsRemoteControl(ctx);
+                                    const CommandSource source = ctx.Source;
+                                    return RunOnUiThreadAsCommandResult(poster, [&app, remote, source]() {
+                                        // A run only the local user may start is theirs to end as well.
+                                        if (remote && app.Scenarios().ActiveIsLocalUserOnly()) {
+                                            LOG_WARN("scenario.cancel: refused for source=%s while a local-user-only "
+                                                     "scenario runs",
+                                                     CommandSourceString(source));
+                                            return CommandResult::Failure(
+                                                ErrorCode::Forbidden,
+                                                "The running scenario can only be cancelled by the person using this "
+                                                "computer.");
+                                        }
                                         const bool was = app.Scenarios().Active();
                                         app.Scenarios().Cancel();
                                         return CommandResult::Success({{"wasCancelled", was}});

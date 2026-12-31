@@ -86,8 +86,6 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
   public:
     std::string Name() const override { return "whisper-ai-assistant-autosend"; }
 
-    bool LocalUserOnly() const override { return true; } // it presses the dictation key
-
     void OnStart(IAppScenarioHost& app, const nlohmann::json& args, std::string& outErr) override {
         // clang-format off
         // SMATCHET_DEVIATION(rule=duplication; reason=the two whisper scenarios read the same press and release arguments with their own defaults, and the reads are older than this marker; owner=orchestrator; revisit=2027-03-25)
