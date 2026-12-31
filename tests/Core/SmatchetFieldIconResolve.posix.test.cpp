@@ -13,6 +13,7 @@
 
 #include "AppController.h"
 #include "ConfigManager.h"
+#include "Logger.h"
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender.h"
 #include "TrackerFieldSchema.h"
@@ -23,6 +24,9 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
+
+#include <unistd.h>
 
 namespace {
 
@@ -173,8 +177,78 @@ TEST_CASE("Field icon: an icon a script names is loaded from the tracker's site 
         CHECK(g_launches.load() == 1); // accepted: a worker looked for it
         CHECK(fetches->load() == 0);
     }
+    SUBCASE("a site that was just saved applies once a worker has read it") {
+        const char* const url = "https://icon-saved.example.invalid/icons/a.png";
+        const char* const other = "https://icon-saved.example.invalid/icons/b.png";
+        SmatchetFieldIconRender::SetPriorityIconDomainForTest(std::string()); // read the saved configuration
+        const auto drawBoth = [&](const char* priorityUrl) {
+            CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, url, 16.0f, 16.0f));
+            CHECK_FALSE(DrawOnce(app, priorityUrl));
+        };
+        drawBoth(url);
+        drawBoth(url); // no site: the refusal is remembered
+        const int launchesWithoutSite = g_launches.load();
+        drawBoth(url);
+        CHECK(g_launches.load() == launchesWithoutSite);
+        CHECK(fetches->load() == 0);
+
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Jira";
+        cfg.Domain = "https://icon-saved.example.invalid";
+        ConfigManager::Save(cfg);
+        // The read has not run: nothing is fetched, and nothing is remembered as refused. Every frame tries again.
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&DropUnrunLauncher);
+        drawBoth(other);
+        drawBoth(other);
+        CHECK(g_launches.load() == launchesWithoutSite + 4);
+        CHECK(fetches->load() == 0);
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&InlineLauncher);
+        drawBoth(other); // reads the site
+        drawBoth(other);
+        CHECK(fetches->load() == 2);
+
+        // Another site is saved. The one before it is not asked again, even while the new one has not been read.
+        cfg.Domain = "https://icon-saved-later.example.invalid";
+        ConfigManager::Save(cfg);
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&DropUnrunLauncher);
+        const char* const former = "https://icon-saved.example.invalid/icons/c.png";
+        const int launchesBefore = g_launches.load();
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, former, 16.0f, 16.0f));
+        CHECK(g_launches.load() == launchesBefore + 1); // the read of the site, no request
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&InlineLauncher);
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, former, 16.0f, 16.0f));
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, former, 16.0f, 16.0f));
+        CHECK(fetches->load() == 2);
+    }
+    SUBCASE("a link in the asset folder that leads out of it is not read") {
+        const std::string link = ConfigManager::GetRuntimeAssetDirectory() + "script-named-link.png";
+        REQUIRE(::symlink("/etc/hostname", link.c_str()) == 0);
+        const std::size_t before = Logger::Instance().GetEntriesSnapshot().size();
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, link, 16.0f, 16.0f));
+        ::unlink(link.c_str());
+        bool refused = false;
+        const std::vector<LogEntry> entries = Logger::Instance().GetEntriesSnapshot();
+        for (std::size_t i = before; i < entries.size(); ++i) {
+            refused = refused || entries[i].message.find("outside the scripts and asset folders") != std::string::npos;
+        }
+        CHECK(refused);
+    }
     SUBCASE("a file outside both folders is not") {
         CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, "/etc/script-named-icon.png", 16.0f, 16.0f));
         CHECK(g_launches.load() == 0);
+    }
+    SUBCASE("a URL on any other origin is not, on any frame") {
+        for (const char* url :
+             {"https://elsewhere.example.invalid/icons/a.png", "http://icon-site.example.invalid/icons/a.png",
+              "https://icon-site.example.invalid:8443/icons/a.png",
+              "https://icon-site.example.invalid@elsewhere.example.invalid/a.png",
+              "HTTPS://elsewhere.example.invalid/a.png", "  https://elsewhere.example.invalid/a.png"}) {
+            CAPTURE(url);
+            for (int frame = 0; frame < kManyFrames; ++frame) {
+                CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, url, 16.0f, 16.0f));
+            }
+        }
+        CHECK(g_launches.load() == 0);
+        CHECK(fetches->load() == 0);
     }
 }
