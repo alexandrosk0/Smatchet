@@ -999,6 +999,60 @@ void RegisterHistoryHeightsFollowTheFont(ImGuiTestEngine* engine) {
     };
 }
 
+// Which of the values that the history keeps from frame to frame are not zero.
+std::vector<ImGuiID> KeptValues(const ImGuiWindow& history) {
+    std::vector<ImGuiID> keys;
+    for (const ImGuiStoragePair& pair : history.StateStorage.Data) {
+        if (pair.val_i != 0) {
+            keys.push_back(pair.key);
+        }
+    }
+    return keys;
+}
+
+// A code block that is too wide scrolls sideways, whatever code the other messages have (#3557).
+void RegisterHistoryCodeScrollsAlone(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_WideCodeScrollsOnItsOwn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            g_ui.assistantHistory.clear();
+            g_ui.assistantHistoryRowIds.clear();
+            // Short, so that both are in view.
+            for (const std::string& code : {std::string("short"), std::string(600, 'x')}) {
+                AppendTurn();
+                g_ui.assistantHistory.back().Content = "```\n" + code + "\n```";
+            }
+            ctx->Yield(5);
+            const ImGuiWindow* const h = HistoryChild();
+            IM_CHECK_NO_RET(h != nullptr);
+            if (h != nullptr) {
+                // The pane can be low: show the end of the first message and the start of the second one.
+                g_ui.assistantAutoScrollAtTail = false;
+                ImGui::SetScrollY(HistoryChild(), h->ScrollMax.y * 0.5f);
+                ctx->Yield(3);
+                const std::vector<ImGuiID> before = KeptValues(*h);
+                // Down the pane until the mouse is on a block that scrolls.
+                std::vector<ImGuiID> after = before;
+                for (float y = h->InnerRect.Min.y + 5.0f; y < h->InnerRect.Max.y && after == before; y += 12.0f) {
+                    ctx->MouseMoveToPos(ImVec2(h->InnerRect.Min.x + 40.0f, y));
+                    ctx->MouseWheelX(-3.0f);
+                    ctx->Yield(3);
+                    after = KeptValues(*h);
+                }
+                IM_CHECK_EQ_NO_RET(static_cast<int>(after.size()), static_cast<int>(before.size()) + 1);
+            }
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // A script cannot take over the reply the user is reading (#3135).
 void RegisterPromptAiWaitsForTheReply(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ScriptPrompt_RefusedWhileAReplyComesIn");
@@ -1294,6 +1348,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterHistorySelectionSurvivesScrolling(engine);
     RegisterRetryOpeningKeepsTurns(engine);
     RegisterHistoryHeightsFollowTheFont(engine);
+    RegisterHistoryCodeScrollsAlone(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);
 #endif

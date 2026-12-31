@@ -14,6 +14,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "FontChangeTestHelpers.h"
 #include "MarkdownPreviewRender.h"
 #include "SelectableTextRun.h"
 
@@ -22,6 +23,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace {
@@ -368,10 +370,41 @@ void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
             ctx->MouseWheelX(-100.0f);
             ctx->Yield(2);
             IM_CHECK_LE_NO_RET(s.drawn->segments[1].pos.x + atEnd.totalWidth, right + 1.0f);
+            // An ordinary wheel with Shift too.
+            ctx->KeyDown(ImGuiMod_Shift);
+            ctx->MouseWheelY(100.0f);
+            ctx->Yield(2);
+            ctx->KeyUp(ImGuiMod_Shift);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
             ShowText(ctx, fence + "short\nlast\n```\n\nafter");
             IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, s.left);
             IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.y - s.drawn->segments[0].pos.y, narrowStep);
         }
+    };
+}
+
+// ImGui rounds the width of each piece up, so a line of many pieces is wider than its text measured at once. Its end
+// can be reached too.
+void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WideCodeOfManyPiecesIsReachable");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        const font_change_test::ScopedOtherFont font; // its characters are not a whole number of pixels wide
+        std::string code;
+        for (int i = 0; i < 40; ++i) {
+            code += "a+";
+        }
+        ShowText(ctx, "```cpp\n" + code + "\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        const float measured = s.drawn->segments[0].totalWidth;
+        const float drawn = 80.0f * std::ceil(measured / 80.0f);
+        IM_CHECK_GT(drawn, measured + 10.0f);
+        const float y = s.drawn->segments[0].pos.y + s.drawn->segments[0].lineH * 0.5f;
+        ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, y));
+        ctx->MouseWheelX(-100.0f);
+        ctx->Yield(3);
+        IM_CHECK_LE_NO_RET(s.drawn->segments[0].pos.x + drawn, s.left + s.width + 1.0f);
     };
 }
 
@@ -408,6 +441,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterZoomVariant(engine);
     RegisterWholeCharactersVariant(engine);
     RegisterWideCodeVariant(engine);
+    RegisterManyPiecesVariant(engine);
     RegisterCodeRowsVariant(engine);
 }
 
