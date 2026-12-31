@@ -570,7 +570,7 @@ Applied by the app at startup. All are stable API — renaming is a breaking cha
 | `SMATCHET_UPDATE_CHECK` | `cfg.UpdateCheckEnabled` | `0`/`false` turns the startup update check off |
 | `SMATCHET_MERGE_WATCH_NOTIFY` | Developer notification listener | `1`/`true`/`yes`/`on` starts the merge-watcher toast listener on `127.0.0.1:7679`. Off when unset |
 
-Some variables switch a safeguard off and should not be set on a machine in normal use: `SMATCHET_MCP_ALLOW_REMOTE`, `SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK`, `SMATCHET_LUA_CONSENT` and `SMATCHET_UPDATE_ALLOW_UNSIGNED`. The [deployment guide](../security/ENTERPRISE_DEPLOYMENT.md#environment-variables-to-control) lists what each does.
+Some variables switch a safeguard off and should not be set on a machine in normal use: `SMATCHET_MCP_ALLOW_REMOTE`, `SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK` and `SMATCHET_LUA_CONSENT`. The [deployment guide](../security/ENTERPRISE_DEPLOYMENT.md#environment-variables-to-control) lists what each does.
 
 `config.path` lists which `SMATCHET_*` vars were observed at startup (token values redacted as `***`):
 
