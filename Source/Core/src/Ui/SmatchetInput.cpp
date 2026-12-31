@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <climits>
 #include <cstddef>
-#include <cstdio>
 #include <string>
 
 namespace SmatchetInput {
@@ -165,11 +164,9 @@ int GrowingCallback(ImGuiInputTextCallbackData* data) {
 
 void AnnounceCut() {
     const char* title = SmatchetLocalization::T("input.text_limit_title", "Text limit reached");
-    char message[256];
-    std::snprintf(message, sizeof(message),
-                  SmatchetLocalization::T("input.text_limit_message",
-                                          "This field takes up to %d characters. The rest was left out."),
-                  static_cast<int>(ti::kMaxFieldChars));
+    const std::string message = SmatchetLocalization::Format(
+        "input.text_limit_message", "This field takes up to %d characters. The rest was left out.",
+        static_cast<int>(ti::kMaxFieldChars));
     if (!SmatchetToastManager::Instance().HasLive(title, message)) {
         SmatchetToastManager::Instance().Push(title, message, ToastType::Warning);
     }
