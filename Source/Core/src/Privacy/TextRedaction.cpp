@@ -481,19 +481,23 @@ bool EndsPathComponent(const std::string& s, std::size_t i) {
 }
 
 // End of the user's name in a profile path, for a component that starts at `begin`. A name can hold spaces only
-// when a separator or a quote follows it directly; anywhere else the first space ends it
-// ("in C:\Users\ann then /tmp").
+// when a separator or a quote follows it directly, it is no longer than a name can be, and it has none of the
+// characters that Windows forbids in one; anywhere else the first space ends it ("in C:\Users\ann then /tmp",
+// "/home/ann token=ab/cd").
 std::size_t ProfileNameEnd(const std::string& s, std::size_t begin) {
+    constexpr std::size_t kLongestName = 96; // bytes; Windows allows 20 characters and may add the domain
     std::size_t end = begin;
     std::size_t firstSpace = kNpos;
+    bool hasForbidden = false;
     while (end < s.size() && !EndsPathComponent(s, end)) {
+        hasForbidden = hasForbidden || std::strchr("=+,;", s[end]) != nullptr;
         if (s[end] == ' ' && firstSpace == kNpos) {
             firstSpace = end;
         }
         ++end;
     }
     const bool isClosed = end < s.size() && (IsPathSeparator(s[end]) || std::strchr("\"'`", s[end]) != nullptr);
-    const bool isWhole = isClosed && end > begin && s[end - 1] != ' ';
+    const bool isWhole = isClosed && !hasForbidden && end > begin && end - begin <= kLongestName && s[end - 1] != ' ';
     return (isWhole || firstSpace == kNpos) ? end : firstSpace;
 }
 
@@ -521,11 +525,12 @@ bool EndsWebAddress(const std::string& s, std::size_t i) {
            (c != '/' && c != ':' && c != '?' && EndsPathComponent(s, i));
 }
 
-} // namespace
-
-std::string RedactUserFolders(const std::string& text) {
+// RedactUserFolders, in place.
+void ReplaceUserFolders(std::string& s) {
+    if (s.find_first_of("/\\") == kNpos) {
+        return; // most log lines
+    }
     static const char kUser[] = "[user]"; // not "<user>", which a rendered issue drops as an HTML tag
-    std::string s(text);
     SpanRewriter rewriter(s);
     std::size_t componentBegin = kNpos; // of the component that ends at `i`, when a separator precedes it
     bool inWebAddress = false;          // "/users/<name>" is an API route there
@@ -568,6 +573,13 @@ std::string RedactUserFolders(const std::string& text) {
         i = next;
     }
     rewriter.Finish(s);
+}
+
+} // namespace
+
+std::string RedactUserFolders(const std::string& text) {
+    std::string s(text);
+    ReplaceUserFolders(s);
     return s;
 }
 
@@ -584,6 +596,9 @@ std::string RedactLogLine(const std::string& line) {
         RedactEmails(s);
         RedactPrefixedTokens(s);
         RedactUuids(s);
+        // Just before the long-token pass, which takes a run with '/' in it for a token: what that leaves of a path no
+        // longer shows where the user's name ends. After the named secrets, whose text could pass for a name.
+        ReplaceUserFolders(s);
         RedactLongTokens(s);
         return s;
     } catch (const std::exception&) {

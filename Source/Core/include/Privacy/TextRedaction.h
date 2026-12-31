@@ -19,6 +19,7 @@ namespace privacy {
 
 /// Redact secret-shaped substrings from a single log line:
 ///  - CR / LF / ESC / ANSI CSI+OSC / C0 control bytes -> space (anti-injection)
+///  - the user's name in profile paths            -> `[user]`  (RedactUserFolders)
 ///  - `Authorization: Bearer/Basic <tok>`        -> `Authorization: <redacted>`
 ///  - URL params `token|api_key|access_token|password|secret=<v>` -> `=<redacted>`
 ///  - URL userinfo `scheme://user:pass@host`      -> `scheme://user:<redacted>@host`
@@ -41,8 +42,8 @@ std::string RedactLogText(const std::string& text);
 /// Replace the user's name in profile paths with `[user]`, so a text that may be published does not carry it: the
 /// folder below `Users` or `home` (`C:\Users\<name>`, `/home/<name>`, also below a share or a mounted drive, but
 /// not in a web address), and the folder that holds `AppData` or `.config`. Either slash, any case, also with the
-/// doubled backslashes of JSON. The rest of the path stays. An unquoted name with a space is only recognised whole
-/// when more of the path follows it. Not part of RedactLogLine: the user's own log keeps the paths that they need.
+/// doubled backslashes of JSON. The rest of the path stays. A name with a space is only recognised whole when more of
+/// the path or a closing quote follows it. RedactLogLine does this too, so a log line is safe without a second call.
 /// Pure; linear in the length. A name elsewhere in the text, or a profile folder with another layout, is not
 /// recognised.
 std::string RedactUserFolders(const std::string& text);
