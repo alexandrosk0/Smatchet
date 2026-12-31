@@ -1049,7 +1049,8 @@ float OpenTooltipHeight() {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// GridPanes / AddTooltipNamesItsKeys — the hover text of "+" is the same with and without keys for `pane.new`.
+// GridPanes / AddTooltipNamesItsKeys — the hover text of "+" has a line with the keys of `pane.new`, read live: without
+// a binding the line is gone.
 // ---------------------------------------------------------------------------
 static void RegisterAddTooltipNamesItsKeys(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "AddTooltipNamesItsKeys");
@@ -1070,7 +1071,7 @@ static void RegisterAddTooltipNamesItsKeys(ImGuiTestEngine* engine) {
         const float withoutKeys = OpenTooltipHeight();
         bindings = before;
         IM_CHECK_NO_RET(withoutKeys > 0.0f);
-        IM_CHECK_NO_RET(withKeys == withoutKeys);
+        IM_CHECK_NO_RET(withKeys > withoutKeys);
     };
 }
 
