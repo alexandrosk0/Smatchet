@@ -38,6 +38,9 @@ struct TouchState {
     bool tooltipHover[kRows];
     ImVec2 centers[kRows];
     ImVec2 splitCenter;
+    ImVec2 fieldCenter; // a one-line text field inside the list
+    ImGuiID fieldId;
+    char fieldText[64];
     ImVec2 emptyPoint; // a spot in the test window outside the list (for mouse clicks)
     ImVec2 framedMin;  // a framed button below the list: its size follows FramePadding
     ImVec2 framedMax;
@@ -58,6 +61,9 @@ void ResetTouchState() {
         g_touch.centers[i] = ImVec2(0.0f, 0.0f);
     }
     g_touch.splitCenter = ImVec2(0.0f, 0.0f);
+    g_touch.fieldCenter = ImVec2(0.0f, 0.0f);
+    g_touch.fieldId = 0;
+    ImFormatString(g_touch.fieldText, IM_ARRAYSIZE(g_touch.fieldText), "abcdefghijklmnopqrstuvwxyz");
     g_touch.emptyPoint = ImVec2(0.0f, 0.0f);
     g_touch.framedMin = ImVec2(0.0f, 0.0f);
     g_touch.framedMax = ImVec2(0.0f, 0.0f);
@@ -74,11 +80,11 @@ ImVec2 ItemCenter() {
 
 void TouchGuiFunc(ImGuiTestContext* ctx) {
     TouchState& s = *static_cast<TouchState*>(ctx->Test->UserData);
-    ImGui::SetNextWindowSize(ImVec2(360.0f, 320.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 370.0f), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(60.0f, 60.0f), ImGuiCond_Always);
     if (ImGui::Begin(kWindowName, nullptr,
                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize)) {
-        if (ImGui::BeginChild("##list", ImVec2(300.0f, 220.0f), ImGuiChildFlags_Borders)) {
+        if (ImGui::BeginChild("##list", ImVec2(300.0f, 270.0f), ImGuiChildFlags_Borders)) {
             if (s.resetScroll) {
                 ImGui::SetScrollY(0.0f);
                 s.resetScroll = false;
@@ -113,6 +119,12 @@ void TouchGuiFunc(ImGuiTestContext* ctx) {
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
+                if (i == 4) {
+                    ImGui::SetNextItemWidth(260.0f);
+                    ImGui::InputText("##field", s.fieldText, IM_ARRAYSIZE(s.fieldText));
+                    s.fieldCenter = ItemCenter();
+                    s.fieldId = ImGui::GetItemID();
+                }
             }
             s.scrollY = ImGui::GetScrollY();
         }
@@ -528,6 +540,28 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
     };
 }
 
+void DragUpFromTheField(ImGuiTestContext* ctx) {
+    ImVec2 p = g_touch.fieldCenter;
+    FingerDown(ctx, p);
+    FingerMoveBy(ctx, p, 0.0f, -10.0f, 12);
+    Step(ctx, 15);
+    FingerUp(ctx);
+    Step(ctx, 3);
+}
+
+void RegisterTextFieldDrag(ImGuiTestEngine* engine) {
+    Register(engine, "TextFieldDragStaysADragWithoutTheAndroidFlag")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        DragUpFromTheField(ctx);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        IM_CHECK_EQ(ImGui::GetActiveID(), g_touch.fieldId); // the drag reached the field
+        ctx->KeyPress(ImGuiKey_Escape);
+        Disarm(ctx);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
@@ -537,6 +571,7 @@ extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
     RegisterFling(engine);
     RegisterSplitterDragThrough(engine);
     RegisterTapShowsTooltip(engine);
+    RegisterTextFieldDrag(engine);
     RegisterDoubleTap(engine);
     RegisterCancelGesture(engine);
     RegisterMouseDragDoesNotPan(engine);
