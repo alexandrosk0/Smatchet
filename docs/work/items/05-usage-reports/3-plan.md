@@ -66,7 +66,10 @@ Fixes A4. Golden images are not touched: only the report's own frame is redacted
 1. Kind, title, new names, unticked boxes, version part with the id, link to the filed Issue; French.
 2. `ReportStore`, ordinary and crash; the switch between them; "send started" on disk first; the crash hand-over with acknowledgement. Tests:
    close and open again keeps the file; a second window cannot open a report after a save; list it, send it in the first window, open it in the
-   second; two windows starting after one crash; a process ended during a send; a write that fails; a folder without locks; two crashes in a row.
+   second; two windows starting after one crash; a process ended during a send; a write that fails; a folder without locks; two crashes in a
+   row; a failed
+   save of a crash report and a restart, which keeps the right log and minidump; an end between saving and acknowledging, which gives one
+   report; a second window that starts before the first acknowledged.
 3. `FindFiledReport`, the "may have arrived" message, Open in GitHub.
 4. `bug.report`: `kind`, `title`, full dry run, only B2.1. `bugreport_screenshot_default` without effect.
 5. Menu entry before a tracker is set up. `PRIVACY.md`, the user guides, snapshots, `scripts/publish/lib/differential_script.py`.
@@ -109,10 +112,12 @@ Starts after #3584.
 
 1. Failing tests: A21 to A24 at the command layer and one live over HTTP, also with the assistant switched off and in a build without it.
    A22 covers a line written with `debug.log`, by a worker that a call started, before a crash, by a sync over MCP with a query the client
-   chose, and rows of `ticket.add_comment` and of an
+   chose, by such a sync that had to wait, by the MCP server itself (a refused
+   tool name), and rows of `ticket.add_comment` and of an
    offline replay.
 2. The source of each log entry, in memory and in the log file, from `FieldEditAuditSource`; the source carried into the
-   sync worker, its later apply and both post functions.
+   sync worker, a sync that waits for a running one, the later apply, both post functions
+   and the MCP server's own handlers.
 3. `BuiltinCommands_Report.cpp`; the notification and notice, with a keyboard-only test; refusal of screenshots while a report is shown;
    `bug.report`'s hint.
 4. MCP snapshot, `docs/guides/mcp.md` with an example, `PRIVACY.md`.

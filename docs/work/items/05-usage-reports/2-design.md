@@ -123,8 +123,9 @@ a write there has no answer that says "it is on disk".
 
 - A window holds a `persistence::FileLease` on a separate file, `<report id>.json.lock`, for the report it has open. Not on the report itself: the
   lease removes its file at the end. **The report is read only after the lease is held**, so a window cannot open an old copy of a report that
-  another one just sent. A lease ends with its process, so the next start finds the reports left behind and offers them. In a folder without
-  locks the report still opens, with a warning, and the lookup always runs before a send.
+  another one just sent. A lease ends with its process, so the next start finds the reports left behind and offers them. A lease can fail
+  for a moment on Windows, so it is
+  tried again as in the draft store. In a folder without locks the report still opens, with a warning, and the lookup always runs before a send.
 - One ordinary and one crash report are open in a window. More can be on the disk after several windows; they are offered one after the other.
 - `Save(document, done)` answers after the file is in place, written with `Durable = true` so that it survives a power loss. It runs half a
   second after the last change, on close, and before a send. **A send
@@ -132,7 +133,11 @@ a write there has no answer that says "it is on disk".
   and the person decides.
 - JSON is read with `json_safe::ParseBounded`, at most 1 MiB. A file with an unknown version is left alone.
 - **Crash hand-over.** `CrashSinkConsume` is split into reading and acknowledging. The crash marker is removed only after the crash report is on
-  the disk, and a lease is held around reading, saving and acknowledging, so that two windows do not make two reports of one crash. Every
+  the disk, and a lease is held around reading, saving and acknowledging, so that two windows do not make two reports of one crash. The
+  hand-over can be
+  repeated at any point: `CrashSinkInit` stores the log path of the crashed run once, beside the marker, and later starts do not replace
+  it (today they do); reading changes nothing, and the minidump is archived only when acknowledging; the report id is made once for each
+  crash and kept beside the marker, so a second try finds the saved report instead of making another. Every
   crash gets its own report, so none replaces another; the five newest are kept, like the minidumps.
 
 ### Sending (B4)
@@ -211,7 +216,9 @@ class TroubleshootSession {   // UI thread only; no thread, file, network or ImG
   it for MCP, and `LaunchBackgroundTask` carries it into workers. Every log entry stores it. Entries from `mcp` or `lua` are shown with the
   mark `[from a client or script]`, also in the log file, so they keep it in the summary of a crash. The source is lost today in the sync
   worker (a plain `std::thread`), in
-  `PostToMainThread` and `PostCompletionToMainThread`, and in the MCP server's own handlers; PR 6 carries it through all of them. Change
+  `PostToMainThread` and `PostCompletionToMainThread`, and in the MCP server's own handlers; a sync that waits for a running one starts
+  later without it. PR 6 carries it through all of
+  them; when waiting requests are merged, `mcp` or `lua` wins over `ui`. Change
   history never
   counts as evidence, because most of its rows do not say who started the change. The evidence says
   where a line comes from, not that it is true (B7.2).

@@ -119,9 +119,20 @@ The constant-time comparison of `key` was dropped as the review suggested.
 
 ## Second pass of the same reviewer
 
-It found R1 and R6 not finished, and one point that would mislead. All three are fixed as it proposed; there was no third pass.
+It found R1 and R6 not finished, and one point that would mislead. All three are fixed as it proposed.
 
 - **R1:** the lock is a separate file, the report is read after it is held, a folder without locks is covered, writes are durable (design § Kept report,
   plan PR 3.2).
 - **R6:** the source did not reach the sync worker and the post functions, and most history rows do not store it (as under R6).
 - **Crash hand-over:** a lease covers reading, saving and acknowledging (design § Kept report).
+
+---
+
+## Third pass, by another reviewer, on those three fixes
+
+Two major findings, both fixed as proposed.
+
+- **Crash hand-over:** a lease alone did not make it repeatable; the log path, the minidump and the report id are now settled once for each crash
+  (design § Kept report, plan PR 3.2).
+- **Source of log entries:** the plan left out the MCP server's own handlers, and a sync that waits for a running one lost its source
+  (design § Troubleshooting session, plan PR 6.1 and 6.2).
