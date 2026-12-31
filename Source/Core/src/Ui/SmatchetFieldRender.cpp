@@ -64,7 +64,7 @@ TooltipPlanRef CachedTooltipPlan(const std::string& source, TooltipSource kind) 
 void RenderTooltipBody(const std::string& source, TooltipSource kind) {
     const TooltipPlanRef ref = CachedTooltipPlan(source, kind);
     const float wrapWidth = MarkdownTooltipWrapWidth();
-    // Width is not capped: prose wraps at wrapWidth, but indented lists, code lines and tables
+    // Width is not capped: prose and tables keep to wrapWidth, but indented lists and code lines
     // may be wider, and the tooltip grows to show them in full as it did before the child.
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImGui::GetIO().DisplaySize.y * 0.5f));
     if (ref.ContentChanged) {

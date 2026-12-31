@@ -1186,7 +1186,17 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
     // SMATCHET_DEVIATION(rule=drag-without-command; reason=cells cannot take focus; owner=orchestrator; revisit=2027-03-17)
     const ImGuiTableFlags flags =
         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
-    if (ImGui::BeginTable("##mdpreview_tbl", b.tableColCount, flags)) {
+    // With a given wrap width (a tooltip, whose size follows its content) that is the width of the table, and the
+    // cells share it; without one the table is as wide as the window.
+    const float textWrapWidth = r.fixedWrapWidth;
+    if (ImGui::BeginTable("##mdpreview_tbl", b.tableColCount, flags, ImVec2((std::max)(textWrapWidth, 0.0f), 0.0f))) {
+        r.fixedWrapWidth = 0.0f; // a cell wraps at its column
+        // Equal columns from the first frame on. Other texts show their tables under this id too, and ImGui would give
+        // the columns this one has more than the last one the width of what is in them: next to nothing, as the text of
+        // a cell takes the width it is given.
+        for (int i = 0; i < b.tableColCount; ++i) {
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        }
         if (r.tableRows != nullptr) {
             RenderTableRows(b, *r.tableRows, r);
         } else {
@@ -1194,9 +1204,17 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
                 RenderTableRow(row, b.tableColCount, r);
             }
         }
+        r.fixedWrapWidth = textWrapWidth;
         ImGui::EndTable();
     }
     ImGui::PopID();
+}
+
+// A nested list item lies inside the items around it, whose indents are still there: it adds one step of its own. A
+// text can nest thousands of levels, so the deep ones add none and stay in the window.
+static bool ListItemIndents(const PreviewPlan::Block& b) {
+    constexpr int kMaxIndentedListDepth = 16;
+    return b.listDepth > 1 && b.listDepth <= kMaxIndentedListDepth;
 }
 
 // Emit a single plan block as ImGui draw calls.
@@ -1227,12 +1245,12 @@ static void RenderPlanBlock(const PreviewPlan::Block& b, RenderState& r) {
         ImGui::Unindent(16.0f);
         break;
     case BK::kListItemBegin:
-        for (int i = 0; i < b.listDepth - 1; ++i) {
+        if (ListItemIndents(b)) {
             ImGui::Indent(16.0f);
         }
         break;
     case BK::kListItemEnd:
-        for (int i = 0; i < b.listDepth - 1; ++i) {
+        if (ListItemIndents(b)) {
             ImGui::Unindent(16.0f);
         }
         break;
@@ -1355,7 +1373,7 @@ static void RenderPlanBlocksCulled(const PreviewPlan& plan, MarkdownPreviewRende
             grownInView += height - size.height;
         }
         size.height = height;
-        // ImGui gives a table its final column widths only in the second frame it is drawn in.
+        // A table counts as measured after two frames in a row: its columns can change with the first one.
         // A table that drew only its rows in view kept to sizes that still hold.
         size.measured = b.kind != PreviewPlan::Block::kTable || r.cullTableRows || size.drawnFrame == frame - 1;
         size.drawnFrame = frame;
