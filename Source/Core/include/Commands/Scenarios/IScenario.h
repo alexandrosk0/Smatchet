@@ -87,10 +87,12 @@ class IScenario {
     /// See tooling.md `p99-gate-warmup-frame-exclusion`.
     virtual int WarmupFrames() const { return 0; }
 
-    /// True for a scenario that does something only the person at this computer may do: Start refuses it to an MCP
+    /// True, the default, for a scenario only the person at this computer may start: Start refuses it to an MCP
     /// client and a script. A scenario dispatches its commands as CommandSource::Internal, so a command's own check of
-    /// the caller does not hold inside one.
-    virtual bool LocalUserOnly() const { return false; }
+    /// the caller does not hold inside one, and it drives the user's window, settings and data as a test would.
+    /// A scenario returns false only when everything it does is something those callers may do themselves; the
+    /// tests that list the scenarios open to them then have to name it.
+    virtual bool LocalUserOnly() const { return true; }
 };
 
 /// Owns the active scenario instance, drives it from SmatchetUI::Draw, and
@@ -115,6 +117,9 @@ class ScenarioRunner {
 
     void Cancel();
     bool Active() const { return active_ != nullptr; }
+    /// True while a scenario runs that only the person at this computer may start; such a run is theirs to cancel
+    /// or replace.
+    bool ActiveIsLocalUserOnly() const { return active_ != nullptr && active_->LocalUserOnly(); }
     std::vector<std::string> ListNames() const;
 
   private:

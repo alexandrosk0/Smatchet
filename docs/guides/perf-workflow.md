@@ -84,7 +84,7 @@ build/ninja-iter-msvc/Smatchet.exe cmd scenario.run \
   --name=priority-grid-scroll --frames=600 --outPath=perf_before.json --spawn --yes
 ```
 
-`--spawn` flow (all automatic): detects no running instance → launches a hidden ephemeral app on a free port (`GLFW_VISIBLE=false`) → polls until MCP is reachable (up to 30 s; `SMATCHET_SPAWN_READY_MS` overrides) → sends `scenario.run` → waits for the result file (`frames/60 s` + 30 s buffer) → reads the file → sends `app.quit` → waits up to 10 s for the app to exit (one that refuses the request, because the command changed the MCP token, is stopped) → prints the result. An app that crashes on the way out fails the command: exit code 4 and a `child-died` error with its exit code and log tail, and no result on stdout.
+`--spawn` flow (all automatic): detects no running instance → launches a hidden ephemeral app on a free port (`GLFW_VISIBLE=false`) → polls until MCP is reachable (up to 30 s; `SMATCHET_SPAWN_READY_MS` overrides) → sends `scenario.run` → waits for the result file (`frames/60 s` + 30 s buffer) → reads the file → sends `app.quit` → waits up to 10 s for the app to exit (one that refuses the request, because the command changed the MCP token, is stopped) → prints the result. Close any Smatchet window with MCP on first: the command would go to that window, which refuses to run a scenario. An app that crashes on the way out fails the command: exit code 4 and a `child-died` error with its exit code and log tail, and no result on stdout.
 
 Read the result directly once the command returns — no paste, no panel:
 
