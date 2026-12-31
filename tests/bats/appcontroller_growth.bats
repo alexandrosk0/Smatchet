@@ -159,10 +159,20 @@ broken() { # <expected message>
     red PRIVATE 'int extra_ GUARDED_BY(rowsMutex_) = 0;' ': extra_'
     red PRIVATE 'std::function<void()> extra_{[this](int a) { Hidden_(a); }};' ': extra_'
     red PRIVATE 'union { int extra_; };' ': extra_'
+    red PRIVATE 'void (WINAPI* extra_)(int) = nullptr;' ': extra_'
+    red PRIVATE 'void (__attribute__((cdecl)) *extra_)(int);' ': extra_'
+    red PRIVATE 'static constexpr int MAX_EXTRA = 4;' ': MAX_EXTRA'
+    red PRIVATE 'const unsigned long long extra_ = 1;' ': extra_'
+    red PRIVATE 'typename Row::Kind extra_;' ': extra_'
+    red PRIVATE '::ns::Type<int>::Inner* const extra_ = nullptr;' ': extra_'
+    red PRIVATE 'const ::ns::Type extra_{};' ': extra_'
+    red PRIVATE 'decltype(ready_) extra_ = 0;' ': extra_'
 }
 
 @test "two members in one declaration are two" {
     red PRIVATE 'int a_ = 1, b_{2};' 'data members: 8 at the merge base, 10 now'
+    red PRIVATE 'bool a_ = A < 2, b_ = 3 > A;' 'data members: 8 at the merge base, 10 now'
+    red PRIVATE 'int a_ = Max<int, 3>(1), (*b_)(int, int) = nullptr;' 'data members: 8 at the merge base, 10 now'
 }
 
 @test "a new synchronisation member is growth, in a nested type too" {
@@ -172,7 +182,15 @@ broken() { # <expected message>
     red PRIVATE 'std::atomic_bool extra_;' 'synchronisation members: 2'
     red PRIVATE 'std::shared_ptr<std::atomic<bool>> extra_;' 'synchronisation members: 2'
     red IMPL 'mutable std::shared_timed_mutex extra_;' 'synchronisation members: 2'
+    red PRIVATE 'static std::atomic<int> LIVE_COUNT;' 'synchronisation members: 2'
     red PRIVATE 'struct Lane { std::mutex m; };' 'synchronisation members: 2'
+    red PRIVATE 'struct alignas(64) Lane { std::mutex m; };' 'synchronisation members: 2'
+    red PRIVATE 'typedef struct { std::mutex m; } Lane;' 'synchronisation members: 2'
+    put PRIVATE 'struct Lane;'
+    echo 'struct AppController::Lane : Base<int, 2>, Other { std::mutex m; };' >> "$REPO_TMP/$HEADER"
+    check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"synchronisation members: 2 at the merge base, 3 now"* ]]
 }
 
 @test "a plain member turned into an atomic is growth although the member count is flat" {
@@ -199,6 +217,11 @@ broken() { # <expected message>
     red PUBLIC 'explicit operator bool() const { return true; }' ': operatorbool'
     red PUBLIC 'SMATCHET_PRINTF_LIKE(2, 3) void Extra(const char* f, ...);' ': Extra'
     red PUBLIC 'auto Extra() const -> std::vector<int> { return {}; }' ': Extra'
+    red PUBLIC 'void (*Extra())(int);' ': Extra'
+    red PUBLIC 'operator std::map<std::string, std::vector<int>>() const;' ': operatorstd::map'
+    red PUBLIC 'template <typename T, bool B = sizeof(T) >= 4> void Extra(T);' ': Extra'
+    red PUBLIC 'SMATCHET_NODISCARD Result Extra() noexcept(true) override;' ': Extra'
+    red PUBLIC 'using IMeta::Extra;' ': Extra'
     red IMPL 'void Extra();' 'public methods: 5'
 }
 
@@ -223,6 +246,11 @@ broken() { # <expected message>
     green PRIVATE 'void Extra_() { static std::mutex m; std::lock_guard<std::mutex> lock(m); }'
     green PRIVATE 'struct Extra { int a = 0; int b() const { return a; } };'
     green PRIVATE 'struct Extra;'
+    green PRIVATE 'struct alignas(64) Extra { int a; };'
+    green PRIVATE 'void Extra_(int Row::*field, int v);'
+    green PRIVATE 'void Extra_(void (AppController::*fn)(int));'
+    green PRIVATE 'void (*Extra_())(int);'
+    green PRIVATE 'explicit AppController(int a) : ready_(a), rows_{{"a", {1}}} { Hidden_(a); }'
     green PRIVATE 'enum class Extra : std::uint8_t { A, B = 3 };'
     green PRIVATE 'enum Extra : int;'
     green PUBLIC 'friend bool operator==(const Row& a, const Row& b) { return a.Count == b.Count; }'
@@ -238,6 +266,9 @@ broken() { # <expected message>
     green PRIVATE '#if 0
     std::mutex extra_;
 #endif'
+    green PRIVATE "#if 0
+    text that isn't code
+#endif"
 }
 
 @test "a moved, reformatted or removed member is not growth" {
@@ -285,6 +316,13 @@ broken() { # <expected message>
     int extra_;" ': extra_'
     red PRIVATE "${mark/app-controller-growth/duplication}
     int extra_;" ': extra_'
+    # A marked declaration that is an old one with another parameter name makes no room either.
+    put PUBLIC 'void Extra();'
+    swap 'T Get(const std::map<std::string, T>& from) const;' "T Get(const std::map<std::string, T>& in) const; $mark"
+    check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"public methods: 5 at the merge base, 6 now"* ]]
+    green PUBLIC "bool IsReady(int a) const; $mark"
     # Marking an old member must not make room for a new one.
     put PRIVATE 'int extra_;'
     swap 'int ready_ = 0; ///< a comment; with a semicolon' "int ready_ = 0; $mark"
@@ -323,7 +361,11 @@ broken() { # <expected message>
 
 @test "code the reader does not understand is an error" {
     put PRIVATE '#include "Members.inl"'
-    broken "#include inside the class"
+    broken "#include or a #define inside the class"
+    put PRIVATE '#define FLAG(name) std::atomic<bool> name{false};
+    FLAG(extra_)
+#undef FLAG'
+    broken "#include or a #define inside the class"
     put PRIVATE 'int a_, b_();'
     broken "two declarations in one statement"
     put PRIVATE 'void A_(), B_();'
@@ -346,4 +388,22 @@ broken() { # <expected message>
     run python3 "$ROOT/scripts/dev/check-appcontroller-growth.py" --list
     [ "$status" -eq 0 ]
     [[ "$output" == *"impl_"* ]]
+}
+
+@test "a macro that may declare members is an error" {
+    local code
+    for code in 'FLAG(extra_)' 'DeclareFlag(extra_) int alsoNew_ = 0;' 'Lockable(std::mutex, extra_);' \
+        'EXTRA_STATE' 'EXTRA_STATE;' 'EXTRA_STATE int a_ = 0;' 'EXTRA_STATE std::string a_;' \
+        'EXTRA_STATE void A_();' 'EXTRA_STATE using A = int;' 'EXTRA_STATE struct A { int a; };' \
+        'EXTRA_STATE template <typename T> void A_(T);' 'EXTRA_STATE AppController(int);' 'EXTRA_STATE public:' \
+        'int a_ EXTRA_STATE;' 'int a_{0} EXTRA_STATE;' 'int a_ FLAG(b_);' 'void A_() EXTRA_STATE;' \
+        'int NAMED(a_);' 'std::string (a_);' 'void (SOME_CALL* a_)(int);' 'struct EXTRA_API A { int a; };'; do
+        put PRIVATE "$code"
+        check
+        if [ "$status" -ne 2 ]; then
+            echo "expected an error for: $code"
+            echo "status $status: $output"
+            return 1
+        fi
+    done
 }
