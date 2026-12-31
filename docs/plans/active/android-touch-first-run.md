@@ -3,7 +3,7 @@
 
 > **Slug**: `android-touch-first-run`
 >
-> **Status**: `shipped`
+> **Status**: `active`
 
 ## Context
 
@@ -162,6 +162,8 @@ None.
 - **Not checked on the emulator**: "Open Preferences" from the grid's welcome and error states (covered by `MobileFirstRun/OpenPreferences_GoesToTheSettingsPage`), French text, a physical phone, a stylus, a mouse or a Chromebook on Android.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
+
+**Deferred.** The plan stays under `docs/plans/active` in the touch and first-run PR, because `docs/plans/INDEX.md` would conflict with another open PR. The session that coordinates the open PRs archives it with the shared log PR.
 
 1. flip the § Status header to `shipped`,
 2. `git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,
