@@ -458,6 +458,8 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
     # it fuzzes. NOTE: any executable that links this archive under a sanitizer must ALSO
     # call smatchet_apply_sanitizers() on itself (to link the runtime) — see the test exes.
     smatchet_apply_sanitizers(SmatchetCore_PosixCheck)
+    # The exception to "no strict-warnings" above: LP64 is where `%d` for a `long` is undefined.
+    smatchet_apply_format_checks(SmatchetCore_PosixCheck)
     target_include_directories(SmatchetCore_PosixCheck PRIVATE
             ${imgui_SOURCE_DIR}
             ${imgui_SOURCE_DIR}/backends

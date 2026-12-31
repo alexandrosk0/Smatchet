@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CompilerAttributes.h"
+
 #include <string>
 #include <vector>
 #include <deque>
@@ -42,7 +44,7 @@ class Logger {
 
     // Core logging API
     void Log(LogLevel level, const std::string& message);
-    void Logf(LogLevel level, const char* fmt, ...);
+    void Logf(LogLevel level, const char* fmt, ...) SMATCHET_PRINTF_LIKE(3, 4);
 
     // Convenience helpers
     void Trace(const std::string& msg) { Log(LogLevel::Trace, msg); }
@@ -120,12 +122,12 @@ class Logger {
     static constexpr int kFileSinkErrorBackoffMs = 1000;
 };
 
-// printf‑style macros for convenience.
-#define LOG_TRACE(fmt, ...) Logger::Instance().Logf(LogLevel::Trace, (fmt), ##__VA_ARGS__)
-#define LOG_DEBUG(fmt, ...) Logger::Instance().Logf(LogLevel::Debug, (fmt), ##__VA_ARGS__)
-#define LOG_INFO(fmt, ...) Logger::Instance().Logf(LogLevel::Info, (fmt), ##__VA_ARGS__)
-#define LOG_WARN(fmt, ...) Logger::Instance().Logf(LogLevel::Warn, (fmt), ##__VA_ARGS__)
-#define LOG_ERROR(fmt, ...) Logger::Instance().Logf(LogLevel::Error, (fmt), ##__VA_ARGS__)
+// printf‑style macros for convenience. `fmt` stays unparenthesised so that the compiler sees a plain string literal.
+#define LOG_TRACE(fmt, ...) Logger::Instance().Logf(LogLevel::Trace, fmt, ##__VA_ARGS__)
+#define LOG_DEBUG(fmt, ...) Logger::Instance().Logf(LogLevel::Debug, fmt, ##__VA_ARGS__)
+#define LOG_INFO(fmt, ...) Logger::Instance().Logf(LogLevel::Info, fmt, ##__VA_ARGS__)
+#define LOG_WARN(fmt, ...) Logger::Instance().Logf(LogLevel::Warn, fmt, ##__VA_ARGS__)
+#define LOG_ERROR(fmt, ...) Logger::Instance().Logf(LogLevel::Error, fmt, ##__VA_ARGS__)
 
 // LOG_AGENT_DEBUG — bridge to the boundary-crossing NDJSON helper
 // (tests/_debug/SmatchetAgentDebug.h). Single resolution per debug-off

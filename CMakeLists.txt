@@ -462,6 +462,20 @@ set(SMATCHET_STANDALONE_ORIGINAL_FILENAME "${SMATCHET_STANDALONE_OUTPUT_NAME}.ex
 set(SMATCHET_WITH_MCP_UNREAL OFF)
 
 
+# Format strings are checked as errors whatever SMATCHET_WARNINGS_AS_ERRORS says: a mismatch is undefined behaviour.
+# Clang and GCC check every function marked SMATCHET_PRINTF_LIKE (CompilerAttributes.h) and refuse a format that is not
+# a literal. MSVC's C4473 (too few arguments) and C4477 (wrong type) see the C runtime's own functions only, so the
+# clang-cl builds are what checks Windows code. tests/compile_fail/ proves that the flags bite.
+if(MSVC)
+    set(SMATCHET_FORMAT_CHECK_FLAGS /we4473 /we4477)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND SMATCHET_FORMAT_CHECK_FLAGS -Wformat -Werror=format -Werror=format-nonliteral)
+endif()
+function(smatchet_apply_format_checks _target)
+    target_compile_options("${_target}" PRIVATE ${SMATCHET_FORMAT_CHECK_FLAGS})
+endfunction()
+
 function(smatchet_apply_strict_warnings _target)
     if(NOT SMATCHET_ENABLE_STRICT_WARNINGS)
         return()
@@ -499,6 +513,7 @@ function(smatchet_apply_strict_warnings _target)
             target_compile_options("${_target}" PRIVATE -Werror)
         endif()
     endif()
+    smatchet_apply_format_checks("${_target}")
 endfunction()
 
 # ==============================================================================

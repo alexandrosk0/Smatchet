@@ -472,10 +472,6 @@ std::string BulkToastTitle(const char* fieldName) {
     return SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName);
 }
 
-std::string CountText(const char* key, const char* fallback, int count) {
-    return SmatchetLocalization::Format(key, fallback, count);
-}
-
 // The first `count` sort-order rows, leaving out SMAT-12: an earlier case marks it not editable (an answer with no
 // editable field stays with that one issue, whatever its type), and these cases want every selected row to save.
 std::set<int> EditableRows(int count) {
@@ -784,7 +780,8 @@ static void RegisterPickSavesEveryRow(ImGuiTestEngine* engine) {
         const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
-            IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_saved", "%d saved", 5)) != std::string::npos);
+            IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_saved", "%d saved", 5)) !=
+                            std::string::npos);
         }
 
         // The first landed edit bumped the snapshot revision, which cleared the sort-order selection; the same five
@@ -986,10 +983,10 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
-            IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_saved", "%d saved", expectedSaved)) !=
-                            std::string::npos);
-            IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_skipped", "%d skipped",
-                                                          static_cast<int>(expectedSkipped.size()))) !=
+            IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_saved", "%d saved",
+                                                                             expectedSaved)) != std::string::npos);
+            IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format(
+                                "grid.bulk.n_skipped", "%d skipped", static_cast<int>(expectedSkipped.size()))) !=
                             std::string::npos);
             // The toast says which rows were skipped, so nobody has to open the log.
             IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::T("grid.bulk.toast_skipped", "Skipped:")) !=
@@ -1068,7 +1065,8 @@ static void RegisterOfflineQueues(ImGuiTestEngine* engine) {
         const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
-            IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_queued", "%d queued", 3)) != std::string::npos);
+            IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_queued", "%d queued", 3)) !=
+                            std::string::npos);
         }
         SelectRows({});
         smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
@@ -1327,8 +1325,8 @@ static void RegisterBulkRequest(ImGuiTestEngine* engine) {
         const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
         BULK_REQUIRE(toast != nullptr);
         IM_CHECK_NO_RET(toast->Type == ToastType::Warning);
-        IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_unconfirmed", "%d not confirmed", 3)) !=
-                        std::string::npos);
+        IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_unconfirmed", "%d not confirmed",
+                                                                         3)) != std::string::npos);
         BULK_REQUIRE(static_cast<bool>(toast->RowAction));
         const ToastRowAction selectRows = toast->RowAction;
         SelectRows({});

@@ -1,5 +1,8 @@
 include(FetchContent)
 
+# Before the early returns below, so that every preset with tests runs it.
+add_subdirectory(compile_fail)
+
 # doctest — header-only C++ unit test framework. Latest stable v2.4.x.
 # Pinned to the exact commit the v2.4.11 lightweight tag resolves to (reproducible
 # builds / supply chain) — same content the floating tag points to today, zero
