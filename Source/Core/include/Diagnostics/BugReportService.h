@@ -31,7 +31,7 @@ struct BugReportOptions {
     // preview — WYSIWYG consent). When empty, the body is built via BuildMarkdownBody.
     std::string BodyOverride;
     bool IncludeScreenshot = true;
-    bool Censored = false;
+    bool Censored = false; // the screenshot was redacted when it was drawn; any other one never leaves the machine
     std::size_t MaxLogLines = 200;
     std::size_t MaxAuditEvents = 50;
 };
@@ -102,6 +102,9 @@ std::string BuildIssueTitle(const std::string& userDescription);
 /// (backs off continuation bytes). A byte-level resize can produce invalid
 /// UTF-8 that GitHub rejects with 422 Validation Failed (#989). Pure.
 void TruncateUtf8(std::string& s, std::size_t cap);
+
+/// Whether the report carries a screenshot that may leave the machine: asked for, taken and redacted. Pure.
+bool HasScreenshotToSend(const BugReportOptions& opts);
 
 /// Build the JSON payload POSTed to the bug-report relay (`tools/bug-report-relay`).
 /// Pure. `screenshotBase64` is included only when non-empty. The relay re-files

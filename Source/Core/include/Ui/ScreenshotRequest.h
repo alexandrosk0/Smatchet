@@ -24,6 +24,16 @@ inline void FinishScreenshotRequest(UiDrawSession& d, const std::string& path, c
     }
 }
 
+/// UI thread. Settles the screenshot of a bug report, after FinishScreenshotRequest. The report may carry it only when
+/// the frame was redacted and the file was written where this report asked for it.
+inline void FinishBugReportShot(UiDrawSession& d, const std::string& path, bool isRedacted, const std::string& error) {
+    d.bugReportShotRedacted = isRedacted && error.empty() && !path.empty() && path == d.bugReportStagedShotPath;
+    if (!d.bugReportShotRedacted) {
+        d.bugReportStagedShotPath.clear();
+    }
+    d.bugReportShotReady = true; // always, or the dialog would wait for its timeout
+}
+
 } // namespace ui
 } // namespace smatchet
 

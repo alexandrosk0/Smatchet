@@ -1568,8 +1568,8 @@ struct UiDrawSession {
     /// report (not a debug/test shot). The standalone capture path echoes completion back
     /// via bugReportShotReady so the modal never polls the filesystem on the UI thread.
     bool requestScreenshotBugReport = false;
-    /// font-redaction censor — set on the bug-report Submit frame; the standalone loop
-    /// repoints the fonts to the Redaction font on the NEXT (captured) frame so every
+    /// font-redaction censor — set on the bug-report Submit frame and renewed by the capture steps; the
+    /// standalone loop repoints the fonts to the Redaction font on the NEXT frame so every
     /// attached bug-report screenshot is █-redacted (sharp, layout-preserving).
     bool requestRedactFontThisFrame = false;
 
@@ -1596,8 +1596,9 @@ struct UiDrawSession {
     bool bugReportPreviewOpen = false;       // egress-preview collapsible open
     bool bugReportInFlight = false;          // submit in progress (capture handshake or worker)
     bool bugReportShotPending = false;       // requested a screenshot; waiting for the capture to land
-    bool bugReportShotArmed = false;         // submit pressed — arm capture on the NEXT (modal-suppressed) frame
+    int bugReportShotFramesLeft = 0;         // redacted, modal-free frames still to draw; the last one is captured
     bool bugReportShotReady = false;         // standalone capture path signals completion here (UI-thread only)
+    bool bugReportShotRedacted = false;      // the captured file was drawn redacted (FinishBugReportShot)
     double bugReportShotDeadline = 0.0;      // ImGui::GetTime() deadline — frees the modal if capture never lands
     bool bugReportCrashMode = false;         // phase-2: pre-filled crash report
     std::string bugReportCrashContext;       // phase-2: crash summary seeded into the description on next launch

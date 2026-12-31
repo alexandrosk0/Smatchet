@@ -114,8 +114,8 @@ DUMPS_REPO = "you/smatchet-crash-dumps"   # must be PRIVATE
 The bot token needs **Contents: write** on that repo (Release assets). Redeploy
 after editing — vars are bundled at deploy time.
 
-> Screenshots are unaffected: they are font-redacted client-side (every glyph
-> renders as a block) and still go to `ASSETS_REPO`.
+> Screenshots are unaffected: they are redacted client-side (every glyph
+> renders as a block, and images are left out) and still go to `ASSETS_REPO`.
 
 ## Abuse protection
 
