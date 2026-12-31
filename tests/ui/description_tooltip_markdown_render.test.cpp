@@ -15,11 +15,13 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "MarkdownPreviewRender.h"
+#include "SelectableTextRun.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -104,10 +106,214 @@ void RegisterDescriptionTooltipVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// A text in a window of a fixed width, and what the last frame drew of it: every piece with its place.
+struct TextWindowState {
+    MarkdownPreviewRender::PreviewPlan plan; // kept over the frames, as the assistant chat does
+    float fontScale = 1.0f;
+    float left = 0.0f;
+    float width = 0.0f;
+    SelectableText::Context* drawn = nullptr;
+};
+
+TextWindowState g_textWindow;
+
+void DrawTextWindow(ImGuiTestContext*) {
+    TextWindowState& s = g_textWindow;
+    ImGui::SetNextWindowSize(ImVec2(300, 500));
+    if (ImGui::Begin("SmatchetTest::TextWindow", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::SetWindowFontScale(s.fontScale);
+        s.left = ImGui::GetCursorScreenPos().x;
+        s.width = ImGui::GetContentRegionAvail().x;
+        s.drawn = &SelectableText::Begin("##text");
+        MarkdownPreviewRender::Options opts;
+        opts.existingSelCtx = s.drawn;
+        MarkdownPreviewRender::RenderPlan(s.plan, opts);
+        SelectableText::End(*s.drawn);
+        ImGui::SetWindowFontScale(1.0f);
+    }
+    ImGui::End();
+}
+
+void ShowText(ImGuiTestContext* ctx, const std::string& markdown) {
+    g_textWindow.plan = MarkdownPreviewRender::PreviewPlan();
+    MarkdownPreviewRender::BuildPlan(markdown, g_textWindow.plan);
+    ctx->Yield(3);
+}
+
+// What "Select all" and "Copy" give.
+std::string DrawnText(const TextWindowState& s) {
+    if (s.drawn->segments.empty()) {
+        return std::string();
+    }
+    SelectableText::Context all = *s.drawn; // the window's own selection stays as it is
+    all.hasSelection = true;
+    all.selStartSeg = 0;
+    all.selStartChar = 0;
+    all.selEndSeg = static_cast<int>(all.segments.size()) - 1;
+    all.selEndChar = static_cast<int>(all.segments.back().textOwned.size());
+    return SelectableText::GetSelectedText(all);
+}
+
+int DrawnLines(const TextWindowState& s) {
+    int lines = 0;
+    float y = 0.0f;
+    for (const SelectableText::Segment& segment : s.drawn->segments) {
+        if (lines == 0 || segment.pos.y > y) {
+            ++lines;
+            y = segment.pos.y;
+        }
+    }
+    return lines;
+}
+
+// A word wider than the window goes on in the next line: nothing scrolls sideways there (#3209).
+void RegisterLongWordVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_BreaksWordsWiderThanTheWindow");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        const std::string url = "https://example.com/" + std::string(180, 'a') + "/end";
+        std::string greek;
+        std::string japanese;
+        for (int i = 0; i < 80; ++i) {
+            greek += "\xCE\xA9";        // two bytes
+            japanese += "\xE6\x97\xA5"; // three bytes
+        }
+        const std::string path = "C:/" + std::string(150, 'p') + "/file.txt";
+        for (const std::string& word : {url, greek, japanese, path}) {
+            ShowText(ctx, "See " + word + " now");
+            // Whole and in order, so a copy has no line breaks in it either.
+            IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), ("See " + word + " now").c_str());
+            IM_CHECK_GT_NO_RET(DrawnLines(s), 2);
+            float rightEnd = 0.0f;
+            bool wholeCharacters = true;
+            for (const SelectableText::Segment& segment : s.drawn->segments) {
+                rightEnd = std::max(rightEnd, segment.pos.x + segment.totalWidth);
+                wholeCharacters = wholeCharacters && (static_cast<unsigned char>(segment.textOwned[0]) & 0xC0) != 0x80;
+            }
+            IM_CHECK_LE_NO_RET(rightEnd, s.left + s.width + 1.0f);
+            IM_CHECK_NO_RET(wholeCharacters);
+            // The next word goes on after the last piece when there is room.
+            const SelectableText::Segment& last = s.drawn->segments.back();
+            const SelectableText::Segment& piece = s.drawn->segments[s.drawn->segments.size() - 3];
+            IM_CHECK_STR_EQ_NO_RET(last.textOwned.c_str(), "now");
+            const bool room = piece.pos.x + piece.totalWidth + 2.0f * last.totalWidth < s.left + s.width;
+            IM_CHECK_NO_RET(!room || last.pos.y == piece.pos.y);
+        }
+
+        // Every piece of a link opens the whole link, and inline code breaks the same way.
+        ShowText(ctx, "[" + std::string(150, 'x') + "](" + url + ")");
+        IM_CHECK_GT_NO_RET(DrawnLines(s), 1);
+        bool allLinked = true;
+        for (const SelectableText::Segment& segment : s.drawn->segments) {
+            allLinked = allLinked && segment.href != nullptr;
+        }
+        IM_CHECK_NO_RET(allLinked);
+        ShowText(ctx, "`" + std::string(150, 'x') + "`");
+        IM_CHECK_GT_NO_RET(DrawnLines(s), 1);
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), std::string(150, 'x').c_str());
+
+        // Words that fit stay whole.
+        ShowText(ctx, "one two three");
+        IM_CHECK_EQ_NO_RET(static_cast<int>(s.drawn->segments.size()), 5);
+        IM_CHECK_EQ_NO_RET(DrawnLines(s), 1);
+    };
+}
+
+// What is copied is the text: its spaces and line breaks, also where a line wraps (#3184), and no others (#3208).
+void RegisterCopiedTextVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_CopyHasTheSpacesOfTheText");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        const std::string prose = "several short words that need more than a single line in a window this narrow";
+        ShowText(ctx, prose);
+        IM_CHECK_GT_NO_RET(DrawnLines(s), 1);
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), prose.c_str());
+        ShowText(ctx, "first  \nsecond");
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), "first\nsecond");
+
+        ShowText(ctx, "Use **foo**, then [docs](https://x.y).");
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), "Use foo, then docs.");
+        ShowText(ctx, "un**believ**able `foo`.bar");
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), "unbelievable foo.bar");
+
+        ShowText(ctx, "# A **big**, heading\n\n| head |\n| --- |\n| a **cell**, here |");
+        IM_CHECK_STR_EQ_NO_RET(DrawnText(s).c_str(), "A big, heading\nhead\na cell, here");
+
+        // Wherever the line ends, the comma stays with its word.
+        for (int before = 1; before <= 40; ++before) {
+            ShowText(ctx, std::string(static_cast<std::size_t>(before), 'i') + " word word **word**, end");
+            float wordY = 0.0f;
+            for (const SelectableText::Segment& segment : s.drawn->segments) {
+                if (segment.textOwned == ",") {
+                    IM_CHECK_EQ_NO_RET(segment.pos.y, wordY);
+                }
+                wordY = segment.pos.y;
+            }
+        }
+    };
+}
+
+// A plan kept over a zoom is measured again, or its words are drawn over each other (#3211).
+void RegisterZoomVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_ZoomMeasuresTheWordsAgain");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_textWindow.fontScale = 1.0f;
+        ShowText(ctx, "wide words");
+        IM_CHECK_EQ(static_cast<int>(g_textWindow.drawn->segments.size()), 3);
+        const float before = g_textWindow.drawn->segments[0].totalWidth;
+        g_textWindow.fontScale = 2.0f;
+        ctx->Yield(3);
+        IM_CHECK_EQ(static_cast<int>(g_textWindow.drawn->segments.size()), 3);
+        IM_CHECK_GT_NO_RET(g_textWindow.drawn->segments[0].totalWidth, before * 1.5f);
+        g_textWindow.fontScale = 1.0f;
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_textWindow.drawn->segments[0].totalWidth, before);
+    };
+}
+
+// A selection starts and ends between characters, wherever the mouse is (#3216).
+void RegisterWholeCharactersVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_SelectionKeepsCharactersWhole");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ShowText(ctx, "\xC3\xA9\xC3\xA0\xE6\x97\xA5\xC3\xBC"); // 2, 2, 3 and 2 bytes
+        SelectableText::Context& run = *g_textWindow.drawn;
+        IM_CHECK_EQ(static_cast<int>(run.segments.size()), 1);
+        const SelectableText::Segment segment = run.segments[0];
+        const float y = segment.pos.y + segment.lineH * 0.5f;
+        const auto isBoundary = [&segment](int at) {
+            return at == static_cast<int>(segment.textOwned.size()) ||
+                   (static_cast<unsigned char>(segment.textOwned[static_cast<std::size_t>(at)]) & 0xC0) != 0x80;
+        };
+        for (float x = 1.0f; x < segment.totalWidth; x += 3.0f) {
+            ctx->MouseMoveToPos(ImVec2(segment.pos.x + x, y));
+            ctx->MouseDown(0);
+            IM_CHECK_NO_RET(isBoundary(run.selStartChar));
+            ctx->MouseMoveToPos(ImVec2(segment.pos.x + segment.totalWidth - x, y));
+            ctx->MouseUp(0);
+            IM_CHECK_NO_RET(isBoundary(run.selEndChar));
+        }
+        // Past the middle of the first character: from the second one on.
+        ctx->MouseMoveToPos(ImVec2(segment.pos.x + 6.0f, y));
+        ctx->MouseDown(0);
+        ctx->MouseMoveToPos(ImVec2(segment.pos.x + segment.totalWidth - 1.0f, y));
+        ctx->MouseUp(0);
+        IM_CHECK_STR_EQ_NO_RET(SelectableText::GetSelectedText(run).c_str(), "\xC3\xA0\xE6\x97\xA5\xC3\xBC");
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestEngine* engine) {
     RegisterDescriptionTooltipVariant(engine);
+    RegisterLongWordVariant(engine);
+    RegisterCopiedTextVariant(engine);
+    RegisterZoomVariant(engine);
+    RegisterWholeCharactersVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
