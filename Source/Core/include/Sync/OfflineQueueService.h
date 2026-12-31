@@ -443,6 +443,10 @@ class OfflineQueueService {
     /// How long to wait after a pass that found rows (`hadRows`) or left one to its open draft (`leftToDraft`).
     static std::chrono::seconds NextCreatePassDelay(const CreateReplayTally& tally, bool hadRows, bool leftToDraft);
 
+    /// Start a pass that sends the rows queued for `target`, when it has some, may be sent to and one is due.
+    void StartFieldEditPass(const LatchedReplayBackend& target);
+    void StartCreatePass(const LatchedReplayBackend& target);
+
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
     /// `backendKey` is the cache namespace CAPTURED at work-capture time (issue #1081) — the

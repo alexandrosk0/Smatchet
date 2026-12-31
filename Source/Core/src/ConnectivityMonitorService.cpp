@@ -2,6 +2,7 @@
 
 #include "AppActivity.h"
 #include "CatalogOfflinePolicyPure.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConnectivityProbeSchedule.h"
 #include "OfflineFirstPure.h"
 #include "IConnectivityDeps.h"
@@ -25,7 +26,6 @@
 #include "Logger.h"
 
 namespace {
-constexpr auto kOfflineReplayDelayWhileTransportDown = std::chrono::seconds{25};
 // Ceiling for the degraded-probe streak counter; DegradedProbeInterval saturates long before it.
 constexpr int kMaxCountedDegradedProbes = 16;
 } // namespace
@@ -87,7 +87,7 @@ bool ConnectivityMonitorService::IsConnectivityDegradedForProbeInterval(TrackerC
 
 void ConnectivityMonitorService::PushOfflineReplayTimersDuringTransportOutage(
     std::chrono::steady_clock::time_point now) {
-    const auto pushTo = now + kOfflineReplayDelayWhileTransportDown;
+    const auto pushTo = now + ReplayDelayWhileDown();
     deps_.PushReplayTimers(pushTo);
 }
 
@@ -180,6 +180,9 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
                 LOG_WARN("TrackerConnectivityProbe: future get failed: unknown exception");
             }
             probeInFlight_ = false;
+            if (!probedSiteKey_.empty()) {
+                deps_.NoteProbedTracker(probedSiteKey_, IsTrackerDown(r.Kind));
+            }
             ApplyTrackerConnectivityProbeResult(now, r);
         }
         return;
@@ -212,7 +215,12 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
     try {
         // Latch a strong handle before dispatching: a live tracker swap (SetBackend) while the
         // probe runs would otherwise free the backend under the async worker (ADR 0012).
+        const std::string siteKey = deps_.FocusedSiteKey();
         std::shared_ptr<ITrackerBackend> backend = deps_.FocusedBackendShared();
+        // A swap in between, or settings that name another site than the pane's: the answer is not this pane's
+        // tracker's.
+        const bool sameSite = siteKey == deps_.FocusedSiteKey() && !smatchet::cache_keys::IsOffActiveSite(cfg, siteKey);
+        probedSiteKey_ = sameSite ? siteKey : std::string();
         if (!backend) {
             nextProbeAt_ = now + smatchet::kProbeAggressiveInterval;
             return;

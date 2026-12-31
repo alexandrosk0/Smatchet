@@ -386,7 +386,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | Command | Params | Notes |
 |---|---|---|
 | `offline.list_pending` | `limit?`, `offset?` | Lists queued creates + field edits separately. From the palette it runs in the background and shows the totals as a toast, like the two below |
-| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for the current tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
+| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for every open tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
 | `offline.prune_dead` | — | Destructive (`--yes`). Delete all dead-letter items. Dry-run shows counts. |
 
 ---

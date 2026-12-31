@@ -54,6 +54,7 @@ bool IsReplayPaused(const std::string& backendKey) {
 using smatchet::ScopeExit;
 using smatchet::sync::ReplaySchedule;
 using ReplayPass = ReplaySchedule::Pass;
+using smatchet::sync::ReplayGate;
 
 // How soon a failed first read of the queues (no view published yet) is retried.
 constexpr std::chrono::seconds kSnapshotLoadRetryAfter{5};
@@ -1147,30 +1148,33 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // One latch for the key, the client and the generation: a site switch between separate reads would
-    // send these rows to the other site (#2871).
-    // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
-    // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
-    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
-    const std::string& backendKey = latched.CacheKey;
-    // Asked for the latched site: a separate read could clear one site and send to another.
-    if (deps_.IsTrackerKnownDown() || IsReplayPaused(backendKey)) {
+    if (Snapshot()->PendingEdits.empty()) {
         return;
     }
-    // Capture-then-check token (issue #1081), re-checked before the post-replay RefreshLocalData below, so a replay
-    // that completed against the OLD backend never wholesale-replaces the NEW backend's ActiveTickets after a swap.
-    const std::uint64_t capturedGeneration = latched.Generation;
+    for (const LatchedReplayBackend& target : deps_.LatchReplayTargets()) {
+        StartFieldEditPass(target);
+    }
+}
+
+void OfflineQueueService::StartFieldEditPass(const LatchedReplayBackend& latched) {
+    // The key, the client and the generation come from one latch: a site switch between separate reads would send these
+    // rows to the other site (#2871).
+    // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
+    // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
+    const std::string& backendKey = latched.CacheKey;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     // Conflict-suspended rows wait for the user, so they start no pass.
     if (!HasReplayableRow(Snapshot()->PendingEdits, backendKey,
                           [](const PendingFieldEditRecord& row) { return !row.HasMergeConflict; })) {
         return;
     }
+    const ReplayGate gate = deps_.AskReplayGate(backendKey);
+    if (gate == ReplayGate::Wait || IsReplayPaused(backendKey)) {
+        return;
+    }
     // Latched like the client: StartRecreateLocalCacheDatabase may swap the cache meanwhile.
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
-    const std::shared_ptr<ITrackerIssueReader>& reader = latched.Reader;
-    const std::shared_ptr<ITrackerIssueMutations>& mutations = latched.Mutations;
-    if (!cache || !reader || !mutations) {
+    if (!cache || !latched.Reader || !latched.Mutations) {
         return;
     }
     const std::shared_ptr<ReplayPass> pass = fieldEditSchedule_->TryBegin(backendKey, ConfigManager::ChangeCount());
@@ -1180,7 +1184,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, backendKey, cache, reader, mutations, capturedGeneration]() {
+        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, latched, cache]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             FieldEditReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again (DR5). The view is republished
@@ -1193,6 +1197,10 @@ void OfflineQueueService::TickOfflineFieldEdits() {
                 pass->End();
             });
 
+            if (gate == ReplayGate::CheckFirst && !depsRef.CheckTargetAnswers(latched)) {
+                pass->NextIn(std::chrono::seconds(0)); // the gate says when to ask again
+                return;
+            }
             std::vector<PendingFieldEditRecord> pending;
             try {
                 pending = cache->LoadPendingFieldEdits();
@@ -1202,7 +1210,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             }
             // Backend-scoped replay (multi-grid Slice 1c): only rows queued against THIS context's
             // backend are replayed; other backends' rows stay queued for their own context.
-            FilterRowsToReplayBackendKey(pending, backendKey, "TickOfflineFieldEdits");
+            FilterRowsToReplayBackendKey(pending, latched.CacheKey, "TickOfflineFieldEdits");
 
             for (const auto& row : pending) {
                 if (depsRef.IsShuttingDown()) {
@@ -1212,20 +1220,14 @@ void OfflineQueueService::TickOfflineFieldEdits() {
                     !smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::FieldEdits, row.Id)) {
                     continue;
                 }
-                ReplayOneFieldEdit(row, cache.get(), reader.get(), mutations.get(), depsRef, tally);
+                ReplayOneFieldEdit(row, cache.get(), latched.Reader.get(), latched.Mutations.get(), depsRef, tally);
             }
 
             if (tally.Successes > 0) {
-                if (depsRef.BackendGeneration() == capturedGeneration) {
-                    // Pre-check above is only a cheap skip of the full-table cache read; the
-                    // checked overload re-checks the generation under activeTicketsMutex_
-                    // immediately before the swap-in (TOCTOU close).
-                    depsRef.RefreshLocalData(capturedGeneration);
-                } else {
-                    LOG_INFO("OfflineQueueService::TickOfflineFieldEdits skipped RefreshLocalData — backend "
-                             "generation moved mid-replay (issue #1081); replayed rows stay cached under their "
-                             "own backend key.");
-                }
+                // The pane this pass ran for is read again, wherever the focus is now. It checks that pane's
+                // generation, so rows of the site it left never reach the site it switched to (issue #1081); they stay
+                // cached.
+                depsRef.ShowCreatedIssues(latched, {});
             }
             if (tally.Successes > 0 || tally.Failures > 0 || tally.Archived > 0 || tally.CacheOpFailures > 0) {
                 LOG_INFO("OfflineQueueService: offline field edit replay finished successes=%d failures=%d "
@@ -1330,7 +1332,8 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     if (!fetchOk || freshTickets.empty()) {
         const bool transient = fetchOk ? true : fetchErrTransient;
         if (fetchErrTransient) {
-            deps_.RequestConnectivityProbe(); // in an outage a based edit fails here, before its write is tried
+            deps_.RequestConnectivityProbe(
+                row.BackendKey); // in an outage a based edit fails here, before its write is tried
         }
         if (transient && !OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
             // Transient + below cap: retry next tick (caller bumps attempts). Never a silent replay.
@@ -1658,7 +1661,7 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
                                     row.FieldId)) { // else the shown value is not this one
             depsRef.NoteFieldEditSent(row.BackendKey, row.IssueKey, row.FieldId);
         }
-        depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
+        depsRef.NoteTrackerAnswered(row.BackendKey);
         BackendAuditTrail::AppendResult("offline_replay_field_edit", "offline_field_replay", row.IssueKey,
                                         std::to_string(row.Id), true, std::string(),
                                         nlohmann::json{{"pending_field_edit_id", row.Id}, {"field_id", row.FieldId}});
@@ -1715,7 +1718,7 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
         return;
     }
     if (updateErr.CanRepeatQueuedWrite()) {
-        deps_.RequestConnectivityProbe();
+        deps_.RequestConnectivityProbe(row.BackendKey);
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
             const std::string terminal = FormatOfflineQueueTerminalLine(
@@ -2156,7 +2159,7 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     if (HasPartialFailure(result)) {
         depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
     }
-    depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
+    depsRef.NoteTrackerAnswered(backendKey);
     // The issue exists whether or not its row could be deleted, so it is recorded here, once. One that was only updated
     // is not new to its pane, and may be outside the pane's view.
     IssueDraft sent;
@@ -2270,7 +2273,7 @@ bool OfflineQueueService::SettleClaimedCreate(const PendingCreate& pc, ISyncCach
 
 void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
                                              const IssueCreateResult& result, CreateReplayTally& tally) {
-    deps_.RequestConnectivityProbe();
+    deps_.RequestConnectivityProbe(pc.BackendKey);
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
     const int nextAttempts = pc.Attempts + 1;
     // A create that may have been applied (its response lost) is never resent blind: it goes to the
@@ -2528,20 +2531,28 @@ void OfflineQueueService::TickOfflineCreates() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): a site switch between
+    if (Snapshot()->PendingCreates.empty()) {
+        return;
+    }
+    for (const LatchedReplayBackend& target : deps_.LatchReplayTargets()) {
+        StartCreatePass(target);
+    }
+}
+
+void OfflineQueueService::StartCreatePass(const LatchedReplayBackend& latched) {
+    // Key + client + generation come from ONE latch at work-capture time (issues #1081, #2871): a site switch between
     // separate reads would create these issues on the other site. The captured key is passed through ReplayOneCreate
     // into IssueCreatePipeline::Run so a successful create seeds the cache under the backend the rows were QUEUED
     // against — a write-time CacheBackendKey() re-read after a mid-replay swap landed Jira rows in the GitHub namespace
-    // (proven TOCTOU). The generation gates the post-replay RefreshLocalData.
-    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    // (proven TOCTOU). The generation gates the refresh of the pane after the pass.
     const std::string& capturedBackendKey = latched.CacheKey;
-    // Asked for the latched site: a separate read could clear one site and send to another.
-    if (deps_.IsTrackerKnownDown() || IsReplayPaused(capturedBackendKey)) {
-        return;
-    }
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey,
                           [this](const PendingCreate& row) { return !createHolds_->IsHeld(row.Id); })) {
+        return;
+    }
+    const ReplayGate gate = deps_.AskReplayGate(capturedBackendKey);
+    if (gate == ReplayGate::Wait || IsReplayPaused(capturedBackendKey)) {
         return;
     }
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
@@ -2550,7 +2561,7 @@ void OfflineQueueService::TickOfflineCreates() {
     // no mutations support has nothing to replay against.
     // The catalog and the issue types come from the same latch: the focused pane can show another tracker by the time a
     // row is sent.
-    if (!cache || !latched.Reader || !latched.Mutations || !latched.Fields || !latched.IssueTypes) {
+    if (!cache || !latched.CanCreate()) {
         return;
     }
     const std::shared_ptr<ReplayPass> pass =
@@ -2561,7 +2572,7 @@ void OfflineQueueService::TickOfflineCreates() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, cache, latched]() {
+        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, cache, latched]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             CreateReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again. The view is republished first,
@@ -2574,6 +2585,10 @@ void OfflineQueueService::TickOfflineCreates() {
                 pass->End();
             });
 
+            if (gate == ReplayGate::CheckFirst && !depsRef.CheckTargetAnswers(latched)) {
+                pass->NextIn(std::chrono::seconds(0)); // the gate says when to ask again
+                return;
+            }
             // Before the load: a row whose draft goes from here on is not taken.
             createHolds_->BeginPass(ReplaySchedule::LaneOf(latched.CacheKey));
             std::vector<PendingCreate> pending;

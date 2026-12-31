@@ -17,6 +17,7 @@
 #include "ITrackerBackend.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,6 +66,27 @@ class FakeConnectivityDeps : public IConnectivityDeps {
 
     void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override { PushReplayCalls.push_back(pushTo); }
     void RestartReplayTimers(std::chrono::steady_clock::time_point now) override { RestartReplayCalls.push_back(now); }
+
+    /// The focused pane's cache key. A read calls OnSiteKeyRead first, so a test can move the focus between two reads.
+    std::string SiteKeyImpl = "GitHub@api.github.com/owner/repo";
+    std::function<void()> OnSiteKeyRead;
+    std::string FocusedSiteKey() const override {
+        if (OnSiteKeyRead) {
+            OnSiteKeyRead();
+        }
+        return SiteKeyImpl;
+    }
+    struct ProbedTracker {
+        std::string SiteKey;
+        bool Down = false;
+    };
+    std::vector<ProbedTracker> ProbedTrackers;
+    void NoteProbedTracker(const std::string& siteKey, bool down) override {
+        ProbedTracker probed;
+        probed.SiteKey = siteKey;
+        probed.Down = down;
+        ProbedTrackers.push_back(probed);
+    }
 };
 
 } // namespace smatchet_tests

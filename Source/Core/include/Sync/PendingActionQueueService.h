@@ -30,6 +30,7 @@
 
 class IOfflineQueueDeps;
 class ISyncCache;
+struct LatchedReplayBackend;
 class ITrackerCollaboration;
 class ITrackerIssueMutations;
 struct CreateLeftoverOutcome;
@@ -134,7 +135,10 @@ class PendingActionQueueService {
     /// `account` is the mark of the account the row belongs to (cache_keys::QueuedAccountMark).
     SubmitOutcome Enqueue(const std::string& account, PendingActionKind kind, const std::string& backendKey,
                           const std::string& issueKey, const std::string& payloadJson, const char* state);
-    /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
+    /// Starts a pass that sends the rows queued for `target`, when it has some, may be sent to and one is due.
+    void StartReplayPass(const std::shared_ptr<ISyncCache>& cache, const PendingActionsSnapshot& snap,
+                         const LatchedReplayBackend& target);
+    /// One replay pass over the rows of `backendKey` (worker). Returns the delay before the next pass.
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
     void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const PendingActionRecord& row, ReplayTally& tally);
     /// True when a queued comment must wait because a file it refers to is still being uploaded.

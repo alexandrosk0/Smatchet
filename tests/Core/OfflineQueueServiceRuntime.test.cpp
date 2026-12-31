@@ -339,10 +339,19 @@ TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and rec
         actions.RequestSnapshotRefresh();
         actions.Tick();
     };
-    deps.TrackerKnownDownImpl = true;
+    SUBCASE("it is not asked again yet") { deps.ReplayGateImpl = smatchet::sync::ReplayGate::Wait; }
+    SUBCASE("it is asked first, and does not answer") {
+        deps.ReplayGateImpl = smatchet::sync::ReplayGate::CheckFirst;
+        deps.TargetAnswersImpl = false;
+    }
     for (int pass = 0; pass < 8; ++pass) { // more passes than a row has attempts
         tickAll();
     }
+    // The gate alone says when to ask again: a queue whose pass was refused adds no wait of its own.
+    const auto due = std::chrono::steady_clock::now();
+    CHECK(svc.NextCreateReplayAtForTest(deps.CacheBackendKey()) <= due);
+    CHECK(svc.NextFieldEditReplayAtForTest(deps.CacheBackendKey()) <= due);
+    CHECK(actions.NextReplayAtForTest(deps.CacheBackendKey()) <= due);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
     CHECK(deps.BackendImpl->AddCommentCalls().empty());
@@ -354,7 +363,13 @@ TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and rec
 
     deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
     deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
-    deps.TrackerKnownDownImpl = false;
+    deps.TargetAnswersImpl = true;
+    if (deps.ReplayGateImpl == smatchet::sync::ReplayGate::Wait) {
+        CHECK(deps.Checks == 0);
+        deps.ReplayGateImpl = smatchet::sync::ReplayGate::Send;
+    } else {
+        CHECK(deps.Checks == 24); // each queue's every pass
+    }
     tickAll();
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
@@ -402,7 +417,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a replay that cannot reach the tracker as
         actions.RequestSnapshotRefresh();
         actions.Tick();
     }
-    CHECK(deps.ProbeRequests == 1);
+    CHECK(deps.ProbeRequests == std::vector<std::string>{"Jira"});
 }
 
 // ---------------------------------------------------------------------------

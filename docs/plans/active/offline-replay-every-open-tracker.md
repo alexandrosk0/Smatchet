@@ -282,18 +282,25 @@ Everything under Non-goals. If scope shrinks, search `CONTEXT*.md`, `docs/adr/`,
 - Slice 0: four characterization cases over the real controller, `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.
 - Slice 1: a create is checked and built with the field list and issue types of its own tracker.
 - Slice 2: `ReplaySchedule` (due time per cache key, one running pass per lane), draft holds per lane, id sets and a guarded map of unsaved results in `OfflineQueueService`, and the field-edit loop stops at shutdown.
+- Slice 3: `ReplayReachability` (what is known of each tracker), the gate and the check before a pass, and the monitor's result kept for the tracker it asked. A failed sync of one pane delays its own tracker's queue only.
+- Slice 4: `LatchReplayTargets`, one pass per open tracker in all three queues; `offline.replay_now` counts over all of them.
+- Slice 5: this file, `Sync/AGENTS.md`, `docs/guides/cli.md`, the correction in `multi-grid-tabs.md`, F40 in the historical findings.
 
 ## Deviations from plan
 
 - Slice 1: the field list and the issue types travel in `LatchedReplayBackend` (`Fields`, `IssueTypes`), read together with the client. There is no keyed `GetRequiredFieldSet`: `AvailableFields()` and `GetRequiredFieldSet()` left `IOfflineQueueDeps`, and `IssueDraftHelpers::RequiredFieldsOf` works on the latched issue types. One latch cannot mix two trackers; separate reads by key could. A pane drops its catalog right before it gets another site's client (`GridContextDepsAdapter::SetBackend`), so the old site's rules never apply to the new one's rows. Before, the focused pane kept them until the next frame, and a pane that took over a closed pane's id could keep them for good.
 - Slice 1: the issue types of a pane are a copy-on-write list now, like its fields, so a latch copies a pointer.
 - Slice 2: the key parameter of `PushReplayTimersForward` came here, with the schedule it writes to, not in slice 3.
+- Slice 3: `ReplayReachability` is header-only. The adapter names the monitor's calls `FocusedSiteKey()` and `NoteProbedTracker()`, because `CacheBackendKey()` exists on the other deps interfaces with other rules. After the monitor found its tracker down, a pass waits 15 seconds longer than the monitor's own next probe before it asks, so that one of the two asks, not both.
+- Slice 4: a second pane on the same tracker lends its field catalog when the first pane's is empty. `offline.replay_now` counts the rows that go now; when none can go, it counts those that wait for the reason it gives. A created issue of an unfocused tracker is not read back while the focused tracker is offline; the pane's next sync fills it.
+- Slices 3 to 5 are one commit: they were reviewed together, and slice 3 alone changes little that a user sees.
 
 ## Verification (actual)
 
 - Slice 0: the four cases pass on unmodified product code (Linux, Clang).
 - Slice 1: `SmatchetCommandsTests` and `SmatchetTests` on Linux, Clang.
 - Slice 2: the same two programs, and the `ReplaySchedule` cases under ThreadSanitizer.
+- Slices 3 to 5: the same two programs; `SmatchetTsanTests`, with two trackers sent at the same time by real threads; the `OfflineFirst` on-screen group, with a comment queued in an unfocused pane.
 
 ## Archive
 

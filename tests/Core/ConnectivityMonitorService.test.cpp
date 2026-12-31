@@ -206,6 +206,37 @@ TEST_CASE("ConnectivityMonitorService probe-down sets warning + pushes replay ti
     CHECK_FALSE(svc.ConsumeTrackerConnectivityRecovery());
 }
 
+TEST_CASE("ConnectivityMonitorService: a probe's answer is kept for the tracker it asked (#3303)") {
+    FakeConnectivityDeps deps;
+    const std::string asked = deps.SiteKeyImpl;
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::ServiceUnavailable, "maintenance");
+    ConnectivityMonitorService svc(deps);
+    TrackerConfig cfg;
+    SUBCASE("the focus moves while the probe runs") {
+        svc.TickTrackerConnectivityMonitor(cfg);
+        deps.SiteKeyImpl = "Plane@other.example/team";
+        for (int i = 0; i < 2000 && deps.ProbedTrackers.empty(); ++i) {
+            svc.TickTrackerConnectivityMonitor(cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(deps.ProbedTrackers.size() == 1u);
+        CHECK(deps.ProbedTrackers[0].SiteKey == asked);
+        CHECK(deps.ProbedTrackers[0].Down);
+    }
+    SUBCASE("the focus moves while the probe is being started: nobody knows whom it asks") {
+        int reads = 0;
+        deps.OnSiteKeyRead = [&]() { deps.SiteKeyImpl = ++reads % 2 == 0 ? "Plane@other.example/team" : asked; };
+        REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::ServiceUnavailable));
+        CHECK(deps.ProbedTrackers.empty());
+    }
+    SUBCASE("the settings name another Jira site than the pane's") {
+        deps.SiteKeyImpl = "Jira@old.example";
+        cfg.Domain = "new.example";
+        REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::ServiceUnavailable));
+        CHECK(deps.ProbedTrackers.empty());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Two-writer banner reconciliation: the sync-warning writer + the FSM probe-loss writer both feed
 // the one ticket-sync string; the banner reflects whichever is current.

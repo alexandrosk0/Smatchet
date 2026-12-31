@@ -23,6 +23,7 @@
 #include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
 #include "LuaScriptLibraryService.h"
+#include "Sync/ReplayReachability.h"
 #include "Sync/TrackerAccountService.h"
 #include "Sync/QueuedRowDiscards.h"
 
@@ -124,6 +125,8 @@ struct AppController::Impl {
     LuaScriptLibraryService luaScriptLibrary_{luaScriptLibraryDeps_};
     /// Shared by all panes, so that one new API key is asked about once.
     smatchet::sync::TrackerAccountService trackerAccounts_;
+    /// Which trackers the offline queues may send to now.
+    smatchet::sync::ReplayReachability replayReachability_;
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     // Value-type aliases relocated from AppController.h (19c). Backed by AppController_LuaTypes.h.

@@ -981,8 +981,8 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
         backendRaw->SetFieldCatalogResult(generation(nextMarker));
         nextMarker = nextMarker == 'a' ? 'b' : 'a';
     };
-    adapter.SetBackend(std::move(backend));
     const TrackerConfig cfg = ConfigManager::Load();
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 
     // One generation's own fields: every gen-prefixed id shares one marker and the count matches it. The synthetic
     // columns the Jira fixups add (history, comments) are not part of a generation.
@@ -1021,7 +1021,9 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     while (!writerDone.load() || reads < 200) {
         ++reads;
         const std::shared_ptr<const std::vector<TrackerField>> fields = app.GetAvailableFields();
-        const std::shared_ptr<const std::vector<TrackerField>> depsFields = adapter.LatchReplayBackend().Fields;
+        const std::vector<LatchedReplayBackend> targets = adapter.LatchReplayTargets();
+        const std::shared_ptr<const std::vector<TrackerField>> depsFields =
+            targets.empty() ? nullptr : targets.front().Fields;
         if (!fields || !depsFields) {
             sawNull = true;
             continue;

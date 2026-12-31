@@ -566,24 +566,35 @@ void PendingActionQueueService::Tick() {
         }
     }
     // Pillar 2: decide from the in-memory snapshot — no worker, no SQLite, while nothing is queued.
-    // One latch: rows are picked by this key and sent through this client, which must be the same site's (#2871).
-    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
-    const std::string& backendKey = latched.CacheKey;
     const std::shared_ptr<const PendingActionsSnapshot> snap = Snapshot();
-    const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
-    const ClaimLeases leases = CurrentClaimLeases();
-    if (backendKey.empty() || snap->Pending.empty() || deps_.IsTrackerKnownDown()) {
+    if (snap->Pending.empty()) {
         return;
     }
+    for (const LatchedReplayBackend& target : deps_.LatchReplayTargets()) {
+        StartReplayPass(cache, *snap, target);
+    }
+}
+
+void PendingActionQueueService::StartReplayPass(const std::shared_ptr<ISyncCache>& cache,
+                                                const PendingActionsSnapshot& snap,
+                                                const LatchedReplayBackend& latched) {
+    // Rows are picked by this key and sent through this client, both from one latch, so of the same site (#2871).
+    const std::string& backendKey = latched.CacheKey;
+    const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
+    const ClaimLeases leases = CurrentClaimLeases();
     const std::shared_ptr<ITrackerCollaboration>& collab = latched.Collaboration;
     const std::shared_ptr<ITrackerIssueMutations>& mutations = latched.Mutations;
     if (!collab && !mutations) {
         return;
     }
-    if (std::none_of(snap->Pending.begin(), snap->Pending.end(), [&](const PendingActionRecord& row) {
+    if (std::none_of(snap.Pending.begin(), snap.Pending.end(), [&](const PendingActionRecord& row) {
             return IsReplayable(row, backendKey, nowSec, leases) &&
                    BackendCanSettle(row, collab.get(), mutations.get());
         })) {
+        return;
+    }
+    const smatchet::sync::ReplayGate gate = deps_.AskReplayGate(backendKey);
+    if (gate == smatchet::sync::ReplayGate::Wait) {
         return;
     }
     const TrackerConfig cfg = ConfigManager::Load();
@@ -596,12 +607,16 @@ void PendingActionQueueService::Tick() {
         return;
     }
     try {
-        deps_.LaunchBackgroundTask([this, pass, cache, collab, mutations, backendKey]() {
+        deps_.LaunchBackgroundTask([this, pass, gate, cache, latched]() {
             ScopeExit endPass([pass]() { pass->End(); }); // on every exit, a throw included
+            if (gate == smatchet::sync::ReplayGate::CheckFirst && !deps_.CheckTargetAnswers(latched)) {
+                pass->NextIn(std::chrono::seconds(0)); // the gate says when to ask again
+                return;
+            }
             SendInterfaces send;
-            send.Collab = collab.get();
-            send.Mutations = mutations.get();
-            pass->NextIn(RunReplayPass(*cache, send, backendKey));
+            send.Collab = latched.Collaboration.get();
+            send.Mutations = latched.Mutations.get();
+            pass->NextIn(RunReplayPass(*cache, send, latched.CacheKey));
         });
     } catch (const std::exception& ex) {
         LOG_WARN("PendingActionQueueService: could not start a replay pass: %s", ex.what());
@@ -653,13 +668,13 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
         }
         ReplayOne(cache, send, row, tally);
         if (tally.TransportDown) {
-            deps_.RequestConnectivityProbe();
+            deps_.RequestConnectivityProbe(backendKey);
             break; // the tracker is unreachable: leave the rest untouched instead of spending their attempts
         }
     }
     PublishSnapshot(cache);
     if (tally.Successes > 0) {
-        deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
+        deps_.NoteTrackerAnswered(backendKey);
     }
     if (tally.Successes > 0 || tally.Failures > 0) {
         LOG_INFO("PendingActionQueueService: replay finished successes=%d failures=%d", tally.Successes,

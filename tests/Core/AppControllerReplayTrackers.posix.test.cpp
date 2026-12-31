@@ -50,6 +50,12 @@ class SentCounter : public smatchet_tests::FakeTrackerClient {
     std::atomic<int> Edits{0};
     std::atomic<int> Creates{0};
     std::atomic<int> Comments{0};
+    /// The tracker kind named by the settings of the last reachability check. Read it on the thread that asked.
+    std::string AskedAsKind;
+    TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override {
+        AskedAsKind = cfg.TrackerType;
+        return FakeTrackerClient::ProbeReachability(cfg);
+    }
     /// Runs once, when the client is next asked for its mutations: in the middle of a latch.
     std::function<void()> OnNextMutations;
     ITrackerIssueMutations* Mutations() override {
@@ -146,6 +152,13 @@ struct Rig {
         REQUIRE(Cache->EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(draft)) > 0);
     }
 
+    static void SetFields(GridLiveContext& pane, const char* fieldId) {
+        TrackerField field;
+        field.Id = fieldId;
+        std::lock_guard<std::mutex> lock(pane.fieldCatalog.availableFieldsMutex_);
+        pane.fieldCatalog.AvailableFields = std::make_shared<std::vector<TrackerField>>(1, field);
+    }
+
     static void SetIssueTypes(GridLiveContext& pane, std::vector<TrackerIssueTypeCreateMeta> types) {
         std::lock_guard<std::mutex> lock(pane.fieldCatalog.availableFieldsMutex_);
         pane.fieldCatalog.AvailableIssueTypeMeta =
@@ -182,7 +195,8 @@ struct Rig {
         return out;
     }
 
-    /// Focuses the Jira pane once the services know what the test queued for it. Nothing is sent yet.
+    /// Focuses the Jira pane once the services know the create queued for it. It was not sent: that pane has no
+    /// catalog.
     void FocusJiraWithQueuesLoaded() {
         App.SetFocusedPane("github");
         App.RetryOfflineQueuesNow();
@@ -218,39 +232,219 @@ struct Rig {
 
 } // namespace
 
-TEST_CASE("Replay trackers: the queued writes of an unfocused pane's tracker wait for the focus (#3303)") {
+TEST_CASE("Replay trackers: the queued writes of every open pane's tracker are sent, whatever has the focus (#3303)") {
     Rig rig;
+    rig.SetFields(*rig.JiraPane, "jira_field");
     rig.QueueOneOfEach(kGitHubKey, "owner/repo#1");
     rig.QueueOneOfEach(kJiraKey, "PROJ-1");
     rig.App.RetryOfflineQueuesNow();
     REQUIRE(rig.Drains(kGitHubKey));
-    rig.RunFrames(std::chrono::milliseconds(300));
-    CHECK(rig.GitHub->Edits == 1);
-    CHECK(rig.GitHub->Creates == 1);
-    CHECK(rig.GitHub->Comments == 1);
-    CHECK(rig.Jira->Sent() == 0);
-    CHECK(rig.WaitingFor(kJiraKey).Rows == 3);
-    CHECK(rig.WaitingFor(kJiraKey).Attempts == 0);
-
-    rig.App.SetFocusedPane("jira");
-    rig.App.RetryOfflineQueuesNow();
     REQUIRE(rig.Drains(kJiraKey));
-    CHECK(rig.Jira->Edits == 1);
-    CHECK(rig.Jira->Creates == 1);
-    CHECK(rig.Jira->Comments == 1);
-    CHECK(rig.GitHub->Sent() == 3);
+    for (const std::shared_ptr<SentCounter>& client : {rig.GitHub, rig.Jira}) { // each its own rows, once
+        CHECK(client->Edits == 1);
+        CHECK(client->Creates == 1);
+        CHECK(client->Comments == 1);
+    }
 }
 
-TEST_CASE("Replay trackers: a failed sync of an unfocused pane pauses the focused tracker's queue too (#3303)") {
+TEST_CASE("Replay trackers: a tracker that hangs does not hold up another one's queue (#3303)") {
+    Rig rig;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    rig.Jira->SetOnUpdateIssueFields([&rig, released]() {
+        ++rig.Jira->Edits;
+        released.wait();
+    });
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kJiraKey, "PROJ-1", "summary", R"({"summary":"mine"})") > 0);
+    rig.App.RetryOfflineQueuesNow();
+    const bool hangs = WaitUntil([&rig]() {
+        rig.Tick();
+        return rig.Jira->Edits == 1;
+    });
+    rig.QueueOneOfEach(kGitHubKey, "owner/repo#1");
+    rig.App.RetryOfflineQueuesNow();
+    const bool drained = rig.Drains(kGitHubKey);
+    CHECK(rig.WaitingFor(kJiraKey).Rows == 1);
+    release.set_value();
+    CHECK(hangs);
+    CHECK(drained);
+    CHECK(rig.Drains(kJiraKey));
+    CHECK(rig.Jira->Edits == 1); // the retry above started no second pass for it
+}
+
+TEST_CASE("Replay trackers: two panes on one tracker send its rows once (#3303)") {
+    Rig rig;
+    GridLiveContext* const second = rig.App.EnsurePaneContextLive("jira-2", "Jira");
+    REQUIRE(second != nullptr);
+    const std::shared_ptr<SentCounter> client = std::make_shared<SentCounter>("Jira");
+    (void)second->InstallBackend(client, kJiraKey);
+    rig.SetFields(*second, "jira_field"); // only one of the two has loaded its catalog
+    rig.QueueOneOfEach(kJiraKey, "PROJ-1");
+    rig.App.RetryOfflineQueuesNow();
+    REQUIRE(rig.Drains(kJiraKey));
+    rig.RunFrames(std::chrono::milliseconds(100));
+    CHECK(rig.Jira->Sent() + client->Sent() == 3);
+}
+
+TEST_CASE("Replay trackers: a create of an unfocused pane waits for that pane's catalog (#3303)") {
+    Rig rig;
+    rig.QueueCreate(kJiraKey);
+    rig.App.RetryOfflineQueuesNow();
+    rig.RunFrames(std::chrono::milliseconds(200));
+    CHECK(rig.Jira->Creates == 0);
+    CHECK(rig.WaitingFor(kJiraKey).Attempts == 0);
+    CHECK(rig.App.ReplayOfflineQueuesNow(true).Reason == "held-rows");
+    rig.SetFields(*rig.JiraPane, "jira_field");
+    REQUIRE(rig.Drains(kJiraKey));
+    CHECK(rig.Jira->Creates == 1);
+}
+
+TEST_CASE("Replay trackers: replay-now sends to the trackers that answer and counts only those (#3303)") {
     Rig rig;
     rig.QueueOneOfEach(kGitHubKey, "owner/repo#1");
-    rig.App.RetryOfflineQueuesNow(); // rereads the queues; the first tick after it only waits for that
-    GridContextDepsAdapter(rig.App, *rig.JiraPane)
-        .PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::now());
-    const int before = rig.GitHub->Sent();
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kJiraKey, "PROJ-1", "summary", R"({"summary":"mine"})") > 0);
+    GridContextDepsAdapter github(rig.App, *rig.GitHubPane);
+    github.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    const OfflineReplayStart start = rig.App.ReplayOfflineQueuesNow(true);
+    CHECK(start.Started);
+    CHECK(start.FieldEdits == 1);
+    CHECK(start.Creates == 0);
+    CHECK(start.Actions == 0);
+    GridContextDepsAdapter jira(rig.App, *rig.JiraPane);
+    jira.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    const OfflineReplayStart none = rig.App.ReplayOfflineQueuesNow(true);
+    CHECK_FALSE(none.Started);
+    CHECK(none.Reason == "tracker-offline");
+    CHECK(none.FieldEdits == 2);
+}
+
+TEST_CASE("Replay trackers: a failed sync of an unfocused pane holds only its own tracker's queue (#3303)") {
+    Rig rig;
+    rig.QueueOneOfEach(kGitHubKey, "owner/repo#1");
+    GridContextDepsAdapter jira(rig.App, *rig.JiraPane);
+    jira.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    jira.PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::now());
+    CHECK(jira.AskReplayGate(kJiraKey) == smatchet::sync::ReplayGate::Wait);
+    REQUIRE(rig.Drains(kGitHubKey));
+    CHECK(rig.GitHub->Sent() == 3);
+    CHECK(rig.GitHub->ProbeReachabilityCallCount() == 0u); // it was never in doubt
+}
+
+TEST_CASE("Replay trackers: a tracker that was down is asked once before anything is sent (#3303)") {
+    Rig rig;
+    rig.QueueOneOfEach(kGitHubKey, "owner/repo#1");
+    GridContextDepsAdapter github(rig.App, *rig.GitHubPane);
+    github.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    rig.GitHub->SetReachabilityResult(TrackerReachabilityProbeKind::ServiceUnavailable, "maintenance");
+    rig.App.RetryOfflineQueuesNow(); // its check is due now
+    REQUIRE(WaitUntil([&]() {
+        rig.Tick();
+        return github.AskReplayGate(kGitHubKey) == smatchet::sync::ReplayGate::Wait;
+    }));
     rig.RunFrames(std::chrono::milliseconds(300));
-    CHECK(rig.GitHub->Sent() == before);
+    CHECK(rig.GitHub->Sent() == 0);
+    CHECK(rig.WaitingFor(kGitHubKey).Rows == 3);
     CHECK(rig.WaitingFor(kGitHubKey).Attempts == 0);
+    CHECK(rig.GitHub->ProbeReachabilityCallCount() == 1u); // for all three queues
+
+    rig.GitHub->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable);
+    rig.App.RetryOfflineQueuesNow();
+    REQUIRE(rig.Drains(kGitHubKey));
+    CHECK(rig.GitHub->Sent() == 3);
+    CHECK(rig.GitHub->ProbeReachabilityCallCount() == 2u);
+}
+
+TEST_CASE("Replay trackers: a send that fails in an outage makes the next pass ask first, focused or not (#3303)") {
+    Rig rig;
+    rig.App.SetFocusedPane("jira");
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kGitHubKey, "owner/repo#1", "summary", R"({"summary":"mine"})") > 0);
+    rig.GitHub->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("no route"));
+    rig.GitHub->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "no route");
+    rig.App.RetryOfflineQueuesNow();
+    REQUIRE(WaitUntil([&rig]() {
+        rig.Tick();
+        return rig.WaitingFor(kGitHubKey).Attempts == 1;
+    }));
+    for (int retry = 0; retry < 12; ++retry) { // more passes than a row has attempts
+        rig.App.RetryOfflineQueuesNow();
+        rig.RunFrames(std::chrono::milliseconds(20));
+    }
+    CHECK(rig.GitHub->Edits == 1);
+    CHECK(rig.GitHub->ProbeReachabilityCallCount() > 0u);
+    CHECK(rig.WaitingFor(kGitHubKey).Attempts == 1);
+}
+
+TEST_CASE("Replay trackers: a tracker that answers its check may be sent to at once (#3303)") {
+    using smatchet::sync::ReplayGate;
+    Rig rig;
+    rig.App.SetFocusedPane("jira");
+    GridContextDepsAdapter github(rig.App, *rig.GitHubPane);
+    const LatchedReplayBackend target = github.LatchReplayTargets().front();
+    REQUIRE(target.CacheKey == kGitHubKey);
+    github.RequestConnectivityProbe(kGitHubKey); // a send failed
+    REQUIRE(github.AskReplayGate(kGitHubKey) == ReplayGate::CheckFirst);
+    CHECK(github.CheckTargetAnswers(target));
+    CHECK(github.AskReplayGate(kGitHubKey) == ReplayGate::Send); // though no row was sent yet
+    CHECK(rig.GitHub->AskedAsKind == "GitHub");                  // the settings name the focused tracker's kind
+}
+
+TEST_CASE("Replay trackers: only a send to the focused tracker says that tracker is back (#3303)") {
+    Rig rig;
+    const char* sentTo = nullptr;
+    SUBCASE("the other pane's") { sentTo = kJiraKey; }
+    SUBCASE("the focused pane's") { sentTo = kGitHubKey; }
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(sentTo, "ONE-1", "summary", R"({"summary":"mine"})") > 0);
+    (void)rig.App.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny();
+    rig.App.RetryOfflineQueuesNow();
+    REQUIRE(rig.Drains(sentTo));
+    if (sentTo == kGitHubKey) {
+        CHECK(WaitUntil([&rig]() { return rig.App.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny(); }));
+    } else {
+        rig.RunFrames(std::chrono::milliseconds(100));
+        CHECK_FALSE(rig.App.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny());
+    }
+}
+
+TEST_CASE("Replay trackers: the rows of a tracker that was down go as soon as it answers (#3303)") {
+    Rig rig;
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kGitHubKey, "owner/repo#1", "summary", R"({"summary":"mine"})") > 0);
+    rig.App.SetFocusedPane("jira");
+    GridContextDepsAdapter github(rig.App, *rig.GitHubPane);
+    github.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    github.PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::now()); // by 25 s
+    rig.RunFrames(std::chrono::milliseconds(100));
+    REQUIRE(rig.GitHub->Sent() == 0);
+    const auto from = std::chrono::steady_clock::now();
+    SUBCASE("to the connectivity monitor") { github.NoteProbedTracker(kGitHubKey, false); }
+    SUBCASE("to its own pane's sync") { github.RequestDeferredLiveTrackerBackendSuccessNotify(); }
+    SUBCASE("to the check that replay-now asks for") {
+        CHECK(rig.App.ReplayOfflineQueuesNow(false).Reason == "tracker-offline");
+        REQUIRE(WaitUntil([&rig]() {
+            rig.App.mainThreadDispatcher.Drain();
+            rig.Tick();
+            return rig.GitHub->ProbeReachabilityCallCount() > 0u;
+        }));
+    }
+    REQUIRE(rig.Drains(kGitHubKey));
+    CHECK(std::chrono::steady_clock::now() - from < std::chrono::seconds(15));
+    CHECK(rig.GitHub->Edits == 1);
+}
+
+TEST_CASE("Replay trackers: a tracker in doubt that the settings do not name now is not asked (#3303)") {
+    Rig rig; // the Jira pane's site is not the active one
+    REQUIRE(rig.Cache->EnqueuePendingFieldEdit(kJiraKey, "PROJ-1", "summary", R"({"summary":"mine"})") > 0);
+    const GridContextDepsAdapter focused(rig.App);
+    CHECK(rig.App.ReplayOfflineQueuesNow(true).Started);
+    GridContextDepsAdapter(rig.App, *rig.JiraPane).RequestConnectivityProbe(kJiraKey); // a send failed
+    CHECK(focused.AskReplayGate(kJiraKey) == smatchet::sync::ReplayGate::Wait);
+    const OfflineReplayStart start = rig.App.ReplayOfflineQueuesNow(true);
+    CHECK_FALSE(start.Started);
+    CHECK(start.Reason == "tracker-offline");
+    CHECK(start.FieldEdits == 1);
+    rig.App.RetryOfflineQueuesNow();
+    rig.RunFrames(std::chrono::milliseconds(200));
+    CHECK(rig.Jira->Sent() == 0);
+    CHECK(rig.Jira->ProbeReachabilityCallCount() == 0u);
 }
 
 TEST_CASE("Replay trackers: the writes of a tracker with no open pane stay queued with no attempt spent (#3303)") {
@@ -297,22 +491,11 @@ TEST_CASE("Replay trackers: a queued create is checked by the rules of its own t
 
 TEST_CASE("Replay trackers: a queued create is built with the fields of its own tracker (#3303)") {
     Rig rig;
-    const auto oneField = [](const char* id) {
-        TrackerField field;
-        field.Id = id;
-        return std::make_shared<std::vector<TrackerField>>(1, field);
-    };
-    {
-        std::lock_guard<std::mutex> lock(rig.JiraPane->fieldCatalog.availableFieldsMutex_);
-        rig.JiraPane->fieldCatalog.AvailableFields = oneField("jira_field");
-    }
-    {
-        std::lock_guard<std::mutex> lock(rig.GitHubPane->fieldCatalog.availableFieldsMutex_);
-        rig.GitHubPane->fieldCatalog.AvailableFields = oneField("github_field");
-    }
+    rig.SetFields(*rig.GitHubPane, "github_field");
     // The focus moves after the client was latched and before the worker builds the issue.
     rig.QueueCreate(kJiraKey);
     rig.FocusJiraWithQueuesLoaded();
+    rig.SetFields(*rig.JiraPane, "jira_field");
     rig.Jira->OnNextMutations = [&rig]() { rig.App.SetFocusedPane("github"); };
     rig.App.TickOfflineCreates();
     REQUIRE(WaitUntil([&rig]() { return rig.WaitingFor(kJiraKey).Rows == 0; }));
@@ -327,7 +510,8 @@ TEST_CASE("Replay trackers: a create waits when the pane changes its client whil
     rig.FocusJiraWithQueuesLoaded();
     rig.Jira->OnNextMutations = [&rig]() { (void)rig.JiraPane->InstallBackend(rig.Jira, kJiraKey); };
     SUBCASE("the latch gives neither list") {
-        const LatchedReplayBackend latched = GridContextDepsAdapter(rig.App, *rig.JiraPane).LatchReplayBackend();
+        const LatchedReplayBackend latched =
+            GridContextDepsAdapter(rig.App, *rig.JiraPane).LatchReplayTargets().front();
         CHECK(latched.CacheKey == kJiraKey);
         CHECK_FALSE(latched.Fields);
         CHECK_FALSE(latched.IssueTypes);

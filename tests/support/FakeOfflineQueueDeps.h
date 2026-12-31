@@ -90,7 +90,13 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         return collab ? std::shared_ptr<ITrackerCollaboration>(BackendImpl, collab) : nullptr;
     }
     /// Built from the role accessors above, so a subclass that overrides one of them is honoured here too.
-    LatchedReplayBackend LatchReplayBackend() const override {
+    std::vector<LatchedReplayBackend> LatchReplayTargets() const override {
+        std::vector<LatchedReplayBackend> targets{LatchOwnBackend()};
+        targets.insert(targets.end(), OtherTargets.begin(), OtherTargets.end());
+        return targets;
+    }
+    std::vector<LatchedReplayBackend> OtherTargets; ///< of unfocused panes
+    LatchedReplayBackend LatchOwnBackend() const {
         LatchedReplayBackend out;
         out.Reader = ReaderShared();
         out.Mutations = MutationsShared();
@@ -141,11 +147,18 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         return EnqueueBlockImpl != smatchet::persistence::CacheEnqueueBlock::None ? EnqueueBlockImpl
                                                                                   : IOfflineQueueDeps::EnqueueBlock();
     }
-    /// Set by a test to model an outage the connectivity monitor has reported.
-    bool TrackerKnownDownImpl = false;
-    bool IsTrackerKnownDown() const override { return TrackerKnownDownImpl; }
-    int ProbeRequests = 0;
-    void RequestConnectivityProbe() override { ++ProbeRequests; }
+    /// Set by a test to model an outage that is known, or suspected. The answer to a check is TargetAnswersImpl.
+    smatchet::sync::ReplayGate ReplayGateImpl = smatchet::sync::ReplayGate::Send;
+    smatchet::sync::ReplayGate AskReplayGate(const std::string&) const override { return ReplayGateImpl; }
+    bool TargetAnswersImpl = true;
+    int Checks = 0;
+    bool CheckTargetAnswers(const LatchedReplayBackend&) override {
+        ++Checks;
+        return TargetAnswersImpl;
+    }
+    /// The cache keys RequestConnectivityProbe was called for, in order.
+    std::vector<std::string> ProbeRequests;
+    void RequestConnectivityProbe(const std::string& backendKey) override { ProbeRequests.push_back(backendKey); }
     std::uint64_t BackendGeneration() const override { return BackendGenerationImpl; }
     void LaunchBackgroundTask(std::function<void()> task) override {
         if (BackgroundTaskRunner) {

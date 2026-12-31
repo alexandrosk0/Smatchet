@@ -71,4 +71,9 @@ class IConnectivityDeps {
     /// transport reachability is regained (connectivity recovery). The null-queue guard lives in
     /// the adapter.
     virtual void RestartReplayTimers(std::chrono::steady_clock::time_point now) = 0;
+
+    /// The cache key of the LIVE-focus pane. Defaulted, like the next one, for the test fakes.
+    virtual std::string FocusedSiteKey() const { return std::string(); }
+    /// A probe found the tracker keyed `siteKey` down or up. The replay keeps this per tracker.
+    virtual void NoteProbedTracker(const std::string& /*siteKey*/, bool /*down*/) {}
 };
