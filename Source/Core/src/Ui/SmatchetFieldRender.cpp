@@ -33,8 +33,7 @@ struct TooltipPlanRef {
 
 // Only one tooltip is visible at a time, so a single-slot plan cache skips the conversion,
 // md4c parse and per-word measurement on every frame the same value stays hovered (Pillar 1:
-// a comment thread or history blob is up to ~16 KB). Keyed on source kind, content AND font
-// size — the plan caches word widths measured at the font size of its first render.
+// a comment thread or history blob is up to ~16 KB). Keyed on source kind, content AND font size.
 TooltipPlanRef CachedTooltipPlan(const std::string& source, TooltipSource kind) {
     static MarkdownPreviewRender::PreviewPlanPtr s_plan;
     static std::uint64_t s_hash = 0;

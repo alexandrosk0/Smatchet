@@ -744,6 +744,9 @@ static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const char* beg
 // gets on. Never splits a UTF-8 sequence. `outW` is the width of the part.
 static const char* FitWordPiece(ImFont* font, float fontSize, const char* begin, const char* end, float maxW,
                                 float& outW) {
+    if (font == nullptr) {
+        font = ImGui::GetFont(); // no preview fonts loaded: the text is drawn in this one
+    }
     const char* pieceEnd = end;
     outW = font->CalcTextSizeA(fontSize, maxW, 0.0f, begin, end, &pieceEnd).x;
     if (pieceEnd == begin) {
@@ -826,7 +829,8 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
         const bool isCode = (w.marks & MARK_CODE) != 0;
         const bool isLink = (w.marks & MARK_LINK) != 0;
         // A word wider than a whole line (a long URL, a path, text without spaces) is broken, or its end could not be
-        // reached: nothing here scrolls sideways. A window still finding its size can be narrower than a character.
+        // reached: most windows do not scroll sideways. A window still finding its size can be narrower than a
+        // character.
         const bool breakWord = wordW > effectiveWrap && effectiveWrap >= lineH;
         const bool glued = !firstOnLine && !w.spaceBefore;
         // Next to the background of inline code there is a little room even without a space.

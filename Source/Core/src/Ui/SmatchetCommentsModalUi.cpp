@@ -73,7 +73,7 @@ struct CommentsModalState {
     PendingActionTarget Target;
     std::vector<TrackerIssueComment> Comments;
     /// Parsed Markdown per comment body, index-aligned with `Comments`; rebuilt when the sizes
-    /// diverge or the font size changes (a plan caches word widths), so the thread is not
+    /// diverge or the font size changes, so the thread is not
     /// re-parsed every frame the modal is open.
     std::vector<MarkdownPreviewRender::PreviewPlanPtr> BodyPlans;
     float BodyPlansFontSize = 0.0f;
@@ -82,6 +82,7 @@ struct CommentsModalState {
     /// known height draw as a spacer instead of re-emitting every word each frame (Pillar 1).
     std::vector<float> BodyHeights;
     float BodyHeightsWidth = 0.0f;
+    ImGuiID BodyHeightsFontId = 0;
     bool FetchInFlight = false;
     bool PostInFlight = false;
     /// The user's comment went through and no load has finished since: the next one brings it.
@@ -438,7 +439,9 @@ void EnsureCommentBodyPlans(float fontSize, float width) {
         st.BodyPlansFontSize = fontSize;
         st.BodyHeightsWidth = -1.0f;
     }
-    if (st.BodyHeightsWidth != width || st.BodyHeights.size() != st.Comments.size()) {
+    const ImGuiID fontId = ImGui::GetFont()->FontId; // another font of the same size wraps the text differently
+    if (st.BodyHeightsWidth != width || st.BodyHeightsFontId != fontId || st.BodyHeights.size() != st.Comments.size()) {
+        st.BodyHeightsFontId = fontId;
         st.BodyHeights.assign(st.Comments.size(), 0.0f);
         st.BodyHeightsWidth = width;
     }

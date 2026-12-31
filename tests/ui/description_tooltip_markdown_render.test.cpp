@@ -272,6 +272,13 @@ void RegisterZoomVariant(ImGuiTestEngine* engine) {
         g_textWindow.fontScale = 1.0f;
         ctx->Yield(3);
         IM_CHECK_EQ_NO_RET(g_textWindow.drawn->segments[0].totalWidth, before);
+
+        // Another font of the same size: the kept width is from a font that is gone.
+        const MarkdownPreviewRender::PreviewPlan::Block& block = g_textWindow.plan.blocks[0];
+        block.wordsFontId += 1000;
+        block.words[0].widthPx = 1.0f;
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_textWindow.drawn->segments[0].totalWidth, before);
     };
 }
 
