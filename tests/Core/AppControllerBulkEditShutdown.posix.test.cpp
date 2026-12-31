@@ -30,6 +30,7 @@
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
+#include "StagedCopyLeases.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Sync/PendingCreateHold.h"
 #include "Sync/QueuedRowDiscards.h"
@@ -45,8 +46,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -488,6 +491,30 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
         CHECK_FALSE(unqueued.Ok);
         CHECK(unqueued.QueuedOfflineId == 0);
         CHECK(unqueued.Error.find("Not created") == 0);
+
+        // Its files stay leased, and the lease is a full one: a deletion that was under way is over by then.
+        smatchet::staging::StagedCopyLeases& leases = GridContextDepsAdapter(*app).StagedLeases();
+        const auto isLeased = [&leases](const std::string& id) {
+            std::set<std::string> leased;
+            leases.AddLeased(leased);
+            return leased.count(id) != 0;
+        };
+        StagedAttachment file;
+        file.StagedId = std::string(32, 'a');
+        file.FileName = "a.png";
+        draft.StagedAttachments.push_back(file);
+        {
+            std::unique_lock<std::mutex> deletion = leases.LockForDeletion();
+            std::future<IssueCreateResult> waiting = app->CreateIssueAsync(draft);
+            CHECK(isLeased(file.StagedId));
+            // Long enough for a create that does not wait to be seen; a slow machine only makes the check weaker.
+            CHECK(waiting.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+            deletion.unlock();
+            const IssueCreateResult held = waiting.get();
+            CHECK(held.HeldForSite);
+            CHECK(isLeased(file.StagedId));
+        }
+        CHECK_FALSE(isLeased(file.StagedId));
         CHECK(factory->UpdatesSent() == 0);
         CHECK(factory->CommentsSent() == 0);
         CHECK(factory->CreatesSent() == 0);
