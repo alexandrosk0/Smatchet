@@ -4,7 +4,7 @@
 # previous release and the candidate that no reviewed entry names.
 #
 # System under test: scripts/publish/differential-run.py with scripts/publish/lib/differential.py (the
-# comparison), differential_script.py (the steps), differential_jira.py and differential_github.py (the
+# comparison), differential_script.py (the steps) and differential_{jira,github,plane,linear}.py (the
 # tracker stand-ins).
 #
 # Two kinds of case:
@@ -317,6 +317,85 @@ rows.append(dict(rows[0], backend_key="Jira@site", cache_key="|bug"))'
         "rows / lookup_cache / editmeta_project_type||bug: <absent> ->"
 }
 
+@test "compare: files, the hash of the run's API key is the run's, any other hash and the account's are not" {
+    _records
+    local side hash
+    for side in old new; do
+        [ "$side" = old ] && hash=0123456789ab || hash=ba9876543210
+        _edit "$side" "r['meta']['api_key_sha256'] = '$hash' + 'c' * 52
+f = r['files']['writes']['json']
+f['smatchet_config.json']['linear_accounts'] = [{'host': '127.0.0.1', 'key_hash': '$hash', 'user_hash': 'aaaaaaaaaaaa'}]
+f['smatchet_field_catalog_cache.json'] = {'schema_version': 1, 'Linear|http://127.0.0.1:1|team#ffffffffffff.aaaaaaaaaaaa|': {'fields': ['title']},
+    'entries': [{'cacheKey': 'Linear|http://127.0.0.1:1|team#ffffffffffff.aaaaaaaaaaaa|', 'at': 'k$hash'}]}
+r['database']['writes']['tables']['lookup_cache'] = {'key': ['backend_key', 'kind', 'cache_key'], 'rows': [
+    {'backend_key': 'Linear', 'kind': 'x', 'cache_key': 'team#k$hash', 'payload_json': '{}'}]}"
+    done
+    # Stored before the account was known, in one of the two runs.
+    _edit new "c = r['files']['writes']['json']['smatchet_field_catalog_cache.json']
+c['Linear|http://127.0.0.1:1|team#k$hash|'] = {'fields': []}
+c['entries'].insert(0, {'cacheKey': 'Linear|http://127.0.0.1:1|team#k$hash|'})"
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit new "f = r['files']['writes']['json']
+f['smatchet_config.json']['linear_accounts'][0]['user_hash'] = 'bbbbbbbbbbbb'
+f['smatchet_field_catalog_cache.json']['Linear|http://127.0.0.1:1|team#ffffffffffff.aaaaaaaaaaaa|']['fields'] = ['title', 'state']
+f['smatchet_field_catalog_cache.json']['Linear|http://127.0.0.1:1|team#kcccccccccccc|'] = {'fields': []}
+f['smatchet_config.json']['other'] = 'x${hash}0'"
+    _compare
+    _fails "linear_accounts / 0 / user_hash: aaaaaaaaaaaa -> bbbbbbbbbbbb" "team#ffffffffffff.aaaaaaaaaaaa| / fields" \
+        "team#kcccccccccccc|: <absent> ->" "smatchet_config.json / other: <absent> -> xba98765432100" "4 not approved"
+    # A build that stores another value as the key's hash has lost the user's accounts.
+    _records
+    for side in old new; do
+        _edit "$side" "r['meta']['api_key_sha256'] = '0123456789ab' + 'c' * 52
+r['files']['writes']['json']['smatchet_config.json']['linear_accounts'] = [{'key_hash': '0123456789ab'}]"
+    done
+    _edit new "r['files']['writes']['json']['smatchet_config.json']['linear_accounts'][0]['key_hash'] = 'e3b0c44298fc'"
+    _compare
+    _fails "linear_accounts / 0 / key_hash: <api key hash> -> e3b0c44298fc" "1 not approved"
+}
+
+@test "floor: a session without stored tickets, or without a write, is named for every tracker" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import differential
+problems = differential.floor_problems({"meta": {"tag": "x"}, "surface": {}, "steps": []}, (), 2)
+for tracker in ("", "github-", "plane-", "linear-"):
+    assert "x: no cache database with stored tickets was found after the session `%sreads`" % tracker in problems, (tracker, problems)
+    for session in ("writes", "replay"):
+        assert "x sent the tracker no write in the session `%s%s`" % (tracker, session) in problems, (tracker, session, problems)
+PY
+}
+
+@test "rule connect-time: how long a refused connection took is not a difference, the rest of the text is" {
+    _records
+    # The port is one of the run's own: its placeholder must not keep the time from being found.
+    _edit old 'r["meta"]["ports"] = {"tracker": 43001}
+r["files"]["writes"]["json"]["smatchet_config.json"].update(
+    a="lost: Failed to connect to 127.0.0.1:43001 after 0 ms: refused", b="Failed to connect to h port 7 after 1 ms: x", c="after 0 ms")'
+    _edit new 'r["meta"]["ports"] = {"tracker": 43001}
+r["files"]["writes"]["json"]["smatchet_config.json"].update(
+    a="lost: Failed to connect to 127.0.0.1:43001 after 2031 ms: refused", b="Failed to connect to h port 7 after 40 ms: x", c="after 0 ms")'
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit new 'c = r["files"]["writes"]["json"]["smatchet_config.json"]
+c["a"], c["b"], c["c"] = c["a"].replace("refused", "timed out"), c["b"].replace("to h", "to other"), "after 3 ms"'
+    _compare
+    _fails "smatchet_config.json / a: " "smatchet_config.json / b: " "smatchet_config.json / c: after 0 ms -> after 3 ms" "3 not approved"
+}
+
+@test "compare: files, a build that names no usable key hash is compared as it is" {
+    _records
+    # Too short to be one: only the first digits of the key's hash.
+    _edit old 'r["meta"]["api_key_sha256"] = "abc" + "d" * 61
+r["files"]["writes"]["json"]["smatchet_config.json"]["linear_accounts"] = [{"key_hash": "secret"}]'
+    _edit new 'r["meta"]["api_key_sha256"] = "abc" + "d" * 61
+r["files"]["writes"]["json"]["smatchet_config.json"]["linear_accounts"] = [{"key_hash": "abc"}]'
+    _compare
+    _fails "linear_accounts / 0 / key_hash: secret -> abc"
+}
+
 @test "compare: files, a setting changed, a file added, a layout key changed" {
     _records
     _edit new 'f = r["files"]["writes"]
@@ -586,15 +665,17 @@ for region, count in (([0, 95, 1027, 584], 155112), ([0, 95, 1027, 673], 150000)
     assert drawn(region, count) is None, (region, count)
 assert all("first-start frame" in entry["why"] and "wrong docked tab" not in entry["why"] for entry in entries
            if entry["where"][0] == "images" and entry["where"][1].startswith("user-info-desktop-")), "the two explanations"
-# The field-list race of both published builds: three places, each in both directions, every one `sometimes`.
-race = sorted((entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
+# The field-list race of both published builds, seen with Jira and with Linear: three places, each in both
+# directions, every one `sometimes`.
+race = sorted((entry["where"][1], entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
               for entry in entries if entry["ref"] == "#3482")
 assert all("sometimes" in entry for entry in entries if entry["ref"] == "#3482")
 history = differential.canonical({"id": "history", "name": "History", "type": ""})
 comments = differential.canonical({"id": "comments", "name": "Comments", "type": "number"})
-assert race == sorted([("history", "regression", history, '"<absent>"'), ("history", "old-build-defect", '"<absent>"', history),
-                       ("comments", "regression", comments, '"<absent>"'), ("comments", "old-build-defect", '"<absent>"', comments),
-                       ("total", "regression", "7", "5"), ("total", "old-build-defect", "5", "7")]), race
+assert race == sorted((session,) + place for session in ("reads", "linear-reads") for place in [
+    ("history", "regression", history, '"<absent>"'), ("history", "old-build-defect", '"<absent>"', history),
+    ("comments", "regression", comments, '"<absent>"'), ("comments", "old-build-defect", '"<absent>"', comments),
+    ("total", "regression", "7", "5"), ("total", "old-build-defect", "5", "7")]), race
 # The toolchain rule: the patch and what follows it, only in a version of three parts or more, only under `build`.
 context = differential.Context({"meta": {"window": [1000.0, 2000.0], "version": "9.9.9"}, "steps": []})
 versions = {"compilerVersion": "19.44.35228.0", "cmakeVersion": "3.31.6-msvc6"}
@@ -669,7 +750,7 @@ assert differential.unmatched_old_defect(position, [position], answers, False)[1
 assert differential.unmatched_old_defect(dict(position, to="q"), [], answers, False)[0] is None
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 76"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 82"* ]] || { echo "$output"; false; }
 }
 
 @test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
@@ -729,7 +810,7 @@ d["endpoint"] = "http://127.0.0.1:56395/mcp, client on 127.0.0.1:56396"'
     _fails "4 difference(s)" \
         "files / writes / json / smatchet_config.json / token_site: <absent> -> http://127.0.0.1:<tracker port>" \
         "files / writes / json / smatchet_config.json / sites: <absent> -> {\"Jira|http://127.0.0.1:<tracker port>|\":{\"kindKeyed\":true}}" \
-        "answers / reads / app.version#1 / data / warning: <absent> -> Failed to connect to 127.0.0.1 port <tracker port> after 0 ms" \
+        "answers / reads / app.version#1 / data / warning: <absent> -> Failed to connect to 127.0.0.1 port <tracker port> after <n> ms" \
         "data / endpoint: <absent> -> http://127.0.0.1:<endpoint port>/mcp, client on 127.0.0.1:<cli port>"
     [[ "$output" != *"5639"* ]] || { echo "$output"; false; }
     # The same values on both sides, each record with its own run's ports, are no difference at all.
@@ -1557,7 +1638,7 @@ PY
 import sys
 sys.path.insert(0, sys.argv[1])
 import differential_script as script
-for session in ("replay", "github-replay"):
+for session in ("replay", "github-replay", "plane-replay", "linear-replay"):
     first = script.SEQUENCES[session][0]
     assert first["command"] == "sync.incremental" and first["settle"], session
 PY
@@ -1593,11 +1674,13 @@ work = sys.argv[1]
 report = json.load(open(os.path.join(work, "differential-report.json")))
 assert report["ok"] and report["differences"] == 0, report
 assert report["coverage"]["commands"]["listed"] == report["coverage"]["commands"]["sent"] == 19, report["coverage"]
-assert report["coverage"]["tracker"].startswith("Jira and GitHub;"), report["coverage"]
+assert report["coverage"]["tracker"].startswith("Jira, GitHub, Plane and Linear;"), report["coverage"]
 for side in ("old", "new"):
     record = json.load(open(os.path.join(work, side, "record.json")))
     sessions = ["setup", "reads", "writes", "queue", "replay", "interface",
-                "github-reads", "github-writes", "github-queue", "github-replay"]
+                "github-reads", "github-writes", "github-queue", "github-replay",
+                "plane-reads", "plane-writes", "plane-queue", "plane-replay",
+                "linear-reads", "linear-writes", "linear-queue", "linear-replay"]
     # Every session, and the command-line runs, leave their requests, their database and their files.
     for stream in ("database", "requests", "files"):
         assert sorted(record[stream]) == sorted(sessions + ["cli"]), (stream, sorted(record[stream]))
@@ -1610,14 +1693,23 @@ for side in ("old", "new"):
     assert ports == json.load(open(os.path.join(work, "old", "record.json")))["meta"]["ports"], ports
     # The Jira steps stand first, so a difference both trackers show is listed at the Jira session.
     order = list(dict.fromkeys(step["session"] for step in record["steps"]))
-    assert order[0] == "setup" and order[-4:] == sessions[-4:], order
+    assert order[0] == "setup" and order[-12:] == sessions[-12:], order
     # The queue session ends with both creates queued, and the replay session sends exactly those two.
     queued = ["Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"]
-    for prefix in ("", "github-"):
+    for prefix in ("", "github-", "plane-", "linear-"):
         assert len(record["database"][prefix + "queue"]["tables"]["pending_creates"]["rows"]) == 2
     assert [r["body"]["fields"]["summary"] for r in record["requests"]["replay"] if r["method"] == "POST"] == queued
     assert [r["body"]["title"] for r in record["requests"]["github-replay"] if r["path"].endswith("/issues")] == queued
+    assert [r["body"]["name"] for r in record["requests"]["plane-replay"] if r["method"] == "POST"] == queued
+    assert [r["body"]["variables"]["input"]["title"] for r in record["requests"]["linear-replay"]
+            if "issueCreate" in r["body"]["query"]] == queued
     # Each set ran on a profile of its own.
+    plane = record["files"]["plane-reads"]["json"]["smatchet_config.json"]
+    assert plane["tracker_type"] == "Plane" and "github_owner" not in plane
+    linear = record["files"]["linear-reads"]["json"]["smatchet_config.json"]
+    assert linear["tracker_type"] == "Linear" and "plane_workspace_slug" not in linear
+    for session in ("interface", "github-reads"):
+        assert not {"plane_workspace_slug", "linear_team_key"} & set(record["files"][session]["json"]["smatchet_config.json"])
     assert record["files"]["github-reads"]["json"]["smatchet_config.json"]["tracker_type"] == "GitHub"
     assert "github_owner" not in record["files"]["interface"]["json"]["smatchet_config.json"]
     text = json.dumps(record)
@@ -1830,6 +1922,32 @@ PY
     _fault github-write-not-sent "requests / github-writes / writes / 0: " "-> <absent>"
 }
 
+@test "run fault, Plane: a request body, a read, a stored value, a write that is not sent" {
+    _fault plane-body-changed "requests / plane-writes / writes / 0 / body / priority: <absent> ->" \
+        "requests / plane-replay / writes / 0 / body / priority: <absent> ->"
+    rm -rf "$W/work"
+    _fault plane-read-changed "requests / plane-reads / reads / "
+    [[ "$output" != *"/ writes /"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _fault plane-value-changed "database / plane-reads / rows / tickets_v2 / DIF-1 / summary:"
+    rm -rf "$W/work"
+    _fault plane-write-not-sent "requests / plane-writes / writes / 0: " "-> <absent>" \
+        'sent the tracker no write in the session `plane-writes`'
+}
+
+@test "run fault, Linear: a request body, a query document, a stored value, a write that is not sent" {
+    _fault linear-body-changed "requests / linear-writes / writes / 0 / body / variables / input / priority: <absent> ->" \
+        "requests / linear-replay / writes / 0 / body / variables / input / priority: <absent> ->"
+    rm -rf "$W/work"
+    _fault linear-read-changed "requests / linear-reads / reads / "
+    [[ "$output" != *"/ writes /"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _fault linear-value-changed "database / linear-reads / rows / tickets_v2 / DIF-1 / summary:"
+    rm -rf "$W/work"
+    _fault linear-write-not-sent "requests / linear-writes / writes / 0: " "-> <absent>" \
+        'sent the tracker no write in the session `linear-writes`'
+}
+
 @test "compare: a GraphQL query is a read; a mutation, and a document that cannot be read as a query, is a write" {
     "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
 import sys
@@ -1888,6 +2006,126 @@ assert "stand-in-token" not in open(sys.argv[2], encoding="utf-8").read()
 PY
 }
 
+@test "the Plane stand-in answers its credential only, in the shapes the client reads, and keeps no token" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$W/requests.jsonl" <<'PY'
+import json, sys, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+import differential_plane as stand_in, recording_jira
+tracker = stand_in.DifferentialPlane(sys.argv[2], recording_jira.free_port(), "stand-in-token")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def ask(method, path, body=None, headers={"X-API-Key": "stand-in-token"}):
+    request = urllib.request.Request(tracker.url + path, method=method, headers=headers,
+                                     data=None if body is None else json.dumps(body).encode())
+    try:
+        with opener.open(request, timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, None
+base, items = stand_in.PROJECT_ROOT, stand_in.PROJECT_ROOT + "/work-items/"
+# Another key, none, and the right one in the header other trackers use.
+for wrong in ({"X-API-Key": "other"}, {}, {"Authorization": "stand-in-token"}, {"Authorization": "Bearer stand-in-token"}):
+    assert ask("GET", items, headers=wrong)[0] == 401, wrong
+assert ask("GET", stand_in.ROOT + "/projects/?per_page=100")[1]["results"][0]["identifier"] == "DIF"
+assert tracker.issue_keys() == ["DIF-1", "DIF-2", "DIF-3"]
+# An id, or the expanded object: the client reads them on different paths.
+plain, expanded = ask("GET", items)[1]["results"][0], ask("GET", items + "?expand=assignees%2Clabels%2Cstate")[1]["results"][0]
+assert plain["state"] == stand_in.STATES[0]["id"] and expanded["state"]["name"] == "Todo"
+assert [label["name"] for label in expanded["labels"]] == ["bug"] and expanded["assignees"][0]["display_name"] == "fixture-user"
+assert "assignee_details" not in plain and expanded["assignee_details"] == expanded["assignees"]
+assert [sorted(row) for row in ask("GET", items + "?fields=id,sequence_id")[1]["results"]] == [["id", "sequence_id"]] * 3
+assert [row["sequence_id"] for row in ask("GET", items + "?sequence_id__in=1,3")[1]["results"]] == [1, 3]
+mark = tracker.mark()
+status, made = ask("POST", items, {"name": "new", "description_html": "<p>text</p>"})
+assert status == 201 and made["sequence_id"] == 4 and made["description_stripped"] == "text", made
+assert ask("POST", items, {})[0] == 400 and len(tracker.creates_since(mark)) == 1
+assert tracker.issue_keys()[-1] == "DIF-4"
+changed = ask("PATCH", items + made["id"] + "/", {"state": stand_in.STATES[2]["id"], "labels": [], "sequence_id": 9})[1]
+assert changed["state"] == stand_in.STATES[2]["id"] and changed["sequence_id"] == 4, changed
+assert ask("GET", stand_in.ROOT + "/work-items/DIF-4/?expand=state")[1]["state"]["name"] == "Done"
+assert ask("POST", items + made["id"] + "/comments/", {"comment_html": "<p>c</p>"})[1]["comment_html"] == "<p>c</p>"
+assert ask("GET", items + made["id"] + "/activities/")[1]["results"] == []
+for unknown in (stand_in.ROOT + "/work-items/DIF-0/", stand_in.ROOT + "/work-items/DIF-99/", items + "none/", base + "/no-such-route/",
+                items + made["id"] + "/no-such-part/"):
+    assert ask("GET", unknown)[0] == 404, unknown
+assert ask("PATCH", items + made["id"] + "/", {"labels": None, "assignees": None})[0] == 200
+assert ask("GET", items + "?expand=labels,assignees")[0] == 200
+# The key in a second header is not kept, and not overlooked.
+assert ask("GET", items, headers={"X-API-Key": "stand-in-token", "Authorization": "stand-in-token"})[0] == 200
+# A request the stand-in cannot answer is recorded all the same, and says so.
+mark = tracker.mark()
+tracker._rest_answer = lambda *args: {}["gone"]
+assert ask("PATCH", items + made["id"] + "/", {"name": "x"})[0] == 500
+assert [(r["status"], r["method"], r["stand_in_fault"]) for r in tracker.requests_since(mark)] == [(500, "PATCH", "KeyError")]
+tracker.close()
+log = open(sys.argv[2], encoding="utf-8").read()
+assert "stand-in-token" not in log
+assert [json.loads(line)["headers"]["authorization"] for line in log.splitlines()].count(
+    "<fixture credentials>, and an Authorization header") == 1
+assert {json.loads(line)["headers"]["authorization"] for line in log.splitlines()} == {
+    "<other>", "<fixture credentials>", "<fixture credentials>, and an Authorization header"}
+PY
+}
+
+@test "the Linear stand-in answers its credential only, evaluates the filter, counts a create, and keeps no token" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$W/requests.jsonl" <<'PY'
+import json, sys, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+import differential_linear as stand_in, recording_jira
+tracker = stand_in.DifferentialLinear(sys.argv[2], recording_jira.free_port(), "stand-in-token")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def ask(document, variables=None, token="stand-in-token", address=tracker.address):
+    request = urllib.request.Request(address, method="POST", headers={"Authorization": token},
+                                     data=json.dumps({"query": document, "variables": variables or {}}).encode())
+    try:
+        with opener.open(request, timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, None
+data = lambda *args: ask(*args)[1]["data"]
+refused = lambda *args: ask(*args)[1]["data"] is None and bool(ask(*args)[1]["errors"])
+assert ask("query { viewer { id } }", None, "Bearer stand-in-token")[0] == 401
+assert ask("query { viewer { id } }", None, "stand-in-token", tracker.url + "/other")[0] == 404
+assert data("query { viewer { id } organization { urlKey } }")["organization"]["urlKey"] == "fixture"
+team = data("query($key:String!){ teams(first:1, filter:{ key:{ eqIgnoreCase:$key } }){ nodes{ id key } } }", {"key": "dif"})["teams"]["nodes"]
+assert [row["key"] for row in team] == ["DIF"]
+assert data("query($key:String!){ teams(x){ nodes{ id } } }", {"key": "ENG"})["teams"]["nodes"] == []
+assert [s["name"] for s in data("query($id:String!){ team(id:$id){ id } }", {"id": team[0]["id"]})["team"]["states"]["nodes"]] == [
+    "Todo", "In Progress", "Done"]
+issues = "query($filter: IssueFilter) { issues(filter: $filter) { nodes { identifier } } }"
+def listed(wanted):
+    return [node["number"] for node in data(issues, {"filter": wanted})["issues"]["nodes"]]
+dif = {"team": {"key": {"eq": "DIF"}}}
+assert listed(dif) == [1, 2, 3] and listed({"team": {"key": {"eq": "ENG"}}}) == [] and listed({}) == [1, 2, 3]
+assert listed(dict(dif, assignee={"isMe": {"eq": True}})) == [1, 2, 3]
+assert listed(dict(dif, state={"name": {"eq": "Done"}})) == [3] and listed({"state": {"name": {"neq": "Done"}}}) == [1, 2]
+assert listed({"labels": {"name": {"in": ["enhancement"]}}}) == [3] and listed({"project": {"name": {"eq": "Project one"}}}) == [2]
+assert listed({"or": [{"number": {"eq": 1}, "team": {"key": {"eq": "DIF"}}}, {"number": {"eq": 3}}]}) == [1, 3]
+assert listed({"and": [{"updatedAt": {"gte": "2026-01-02T00:00:00Z"}}]}) == [] and listed({"updatedAt": {"gte": "2025-01-01T00:00:00Z"}}) == [1, 2, 3]
+assert listed({"parent": {"or": [{"number": {"eq": 1}}]}}) == [] and listed({"title": {"containsIgnoreCase": "TWO"}}) == [2]
+# A filter it cannot evaluate is refused, not taken as "everything".
+for unknown in ({"nobodyKnows": {"eq": 1}}, {"title": {"startsWith": "D"}}, {"number": 1}, {"number": {"gte": "x"}}):
+    assert refused(issues, {"filter": unknown}), unknown
+mark = tracker.mark()
+create = "mutation($input: IssueCreateInput!){ issueCreate(input:$input){ success issue{ id identifier } } }"
+made = data(create, {"input": {"teamId": team[0]["id"], "title": "new", "priority": 1}})["issueCreate"]["issue"]
+assert made["identifier"] == "DIF-4" and made["priorityLabel"] == "Urgent" and tracker.issue_keys()[-1] == "DIF-4"
+for wrong in ({"title": "no team"}, {"teamId": team[0]["id"]}, {"teamId": "other", "title": "x"}):
+    assert refused(create, {"input": wrong}), wrong
+assert len(tracker.creates_since(mark)) == 1 and len(tracker.other_writes_since(mark)) > 1
+update = "mutation($id: String!, $input: IssueUpdateInput!){ issueUpdate(id:$id, input:$input){ success } }"
+assert data(update, {"id": made["id"], "input": {"stateId": stand_in.STATES[2]["id"], "labelIds": []}})["issueUpdate"]["success"]
+assert data("query($id:String!){ issue(id:$id){ id } }", {"id": "DIF-4"})["issue"]["state"]["name"] == "Done"
+batch = "mutation($ids: [UUID!]!, $input: IssueUpdateInput!){ issueBatchUpdate(ids:$ids, input:$input){ success } }"
+assert data(batch, {"ids": [made["id"]], "input": {"title": "renamed"}})["issueBatchUpdate"]["issues"][0]["title"] == "renamed"
+assert data("mutation($input: CommentCreateInput!){ commentCreate(input:$input){ success } }", {"input": {"issueId": made["id"]}})
+for unknown in ("mutation { issueDelete(id: 1) { success } }", "query { nobodyKnows }", ""):
+    assert refused(unknown), unknown
+assert refused(update, {"id": "DIF-99", "input": {}})
+tracker.close()
+assert "stand-in-token" not in open(sys.argv[2], encoding="utf-8").read()
+PY
+}
+
 @test "run fault: a write nobody asked for" {
     _fault request-extra-write "requests / writes / writes / 1: <absent> ->"
 }
@@ -1906,6 +2144,26 @@ PY
 
 @test "run fault: a read request only the candidate sends, once for the run and not once per session" {
     _fault request-extra-read "requests / reads / reads / " "/rest/api/3/myself" "1 not approved"
+}
+
+@test "run: a request the stand-in could not answer fails the run" {
+    "$PY" - "$RUN" <<'PY'
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+run.SETTLE = 0
+request = {"method": "GET", "path": "/x", "query": "", "body": None, "status": 500, "stand_in_fault": "KeyError"}
+failures = []
+driver = types.SimpleNamespace(session="reads", requests={}, fail=failures.append,
+                               tracker=types.SimpleNamespace(requests_since=lambda mark: [dict(request)]))
+run.Driver.keep_requests(driver, 0)
+assert len(failures) == 1 and "could not answer 1 request(s), the first: GET /x (KeyError)" in failures[0], failures
+assert [kept["status"] for kept in driver.requests["reads"]] == [500], driver.requests
+del request["stand_in_fault"]
+run.Driver.keep_requests(driver, 0)
+assert len(failures) == 1, failures
+PY
 }
 
 @test "run fault: a request without the run's credential fails the run and is no difference between the builds" {

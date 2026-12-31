@@ -12,6 +12,7 @@
 // Pure: no I/O, no Logger.h.
 
 #include "CachedTicketTypes.h"
+#include "Types/BoardFieldId.h"
 
 #include <string>
 #include <utility>
@@ -19,13 +20,6 @@
 
 namespace smatchet {
 namespace sync {
-
-/// What the id of a field read by a separate board request starts with.
-constexpr char kBoardFieldPrefix[] = "pv2.";
-
-inline bool IsBoardFieldId(const std::string& fieldId) {
-    return fieldId.compare(0, sizeof(kBoardFieldPrefix) - 1, kBoardFieldPrefix) == 0;
-}
 
 inline bool HasBoardFields(const CachedTicket& ticket) {
     for (const auto& field : ticket.fieldValues) {

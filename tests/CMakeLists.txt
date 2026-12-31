@@ -508,7 +508,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraCommentMappingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClientHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentBlobFormatPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentHtmlPure.cpp"
         Core/CommentBlobFormatPure.test.cpp
+        Core/CommentHtmlPure.test.cpp
         Core/PublishedSnapshot.test.cpp
         Core/SerialTaskQueue.test.cpp
         Core/LaunchClaim.test.cpp
@@ -1751,6 +1753,8 @@ add_executable(SmatchetTests
     Core/StatusComboOptionsPure.test.cpp
     Core/IssueTransitionsCacheService.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentBlobFormatPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentHtmlPure.cpp"
+    Core/CommentHtmlPure.test.cpp
     Core/OfflineFirstPure.test.cpp
     Core/DraftStore.test.cpp
     Core/KeyedLookupCache.test.cpp
@@ -3121,12 +3125,14 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PlanDocViewer.posix.test.cpp
         # History: "none" only when the tracker answered (#3225).
         Core/HistoryViewer.posix.test.cpp
+        # The answer of fields.list_available for a Jira default pane in the catalog orders that lost the synthetic
+        # History and Comments fields in 0.6.9 and 0.7.0 (#3482).
+        Core/FieldsListAvailableCatalogOrder.posix.test.cpp
     )
     # Where the contract snapshot tests find tests/contracts/ and the role-interface headers they scan.
     target_compile_definitions(SmatchetCommandsTests PRIVATE
         "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
-        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"

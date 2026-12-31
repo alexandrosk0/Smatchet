@@ -1,4 +1,4 @@
-// SmatchetLinkGesture.h — the text slot of the Jira link gesture (work item 02, design C3): the seam through which
+// SmatchetLinkGesture.h — the text slot of the link gesture (work item 02, design C3): the seam through which
 // dropped or pasted text reaches the gesture at the top of the next SmatchetUI::Draw.
 //
 // Hosts (the Windows OLE drop target, via the standalone host) call PostLinkTextDrop; nothing here includes ImGui or a

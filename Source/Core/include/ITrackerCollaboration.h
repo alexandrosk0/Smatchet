@@ -24,6 +24,7 @@ struct TrackerIssueComment {
     std::string Body;              // comment body as Markdown (GitHub native; Jira ADF / Plane HTML converted)
     std::int64_t CreatedAtSec = 0; // unix epoch seconds
     std::int64_t UpdatedAtSec = 0; // unix epoch seconds (== CreatedAtSec if never edited)
+    bool BodyHasHtml = false;      // tags and HTML comments in Body are markup (GitHub), not text the author typed
 };
 
 /// Multi-out payload for `FetchIssueVotes` — replaces the old (outVoters, int* outVoteCount,
