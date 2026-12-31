@@ -13,7 +13,7 @@ namespace tracker {
 ///    a list item a bullet, a block tag (details, p, div, ...) a paragraph break, and an image its alt text.
 ///  - `[!NOTE]` and the other alert markers of a quote become a bold label.
 ///  - Text in an HTML block (from a block tag at the start of a line to the next blank line) is not Markdown: `_`, `*`,
-///    backticks and the like are escaped, so they show as they are. A heading, list, quote or table in it is still drawn.
+///    backticks and the like are escaped, so they show as they are. A heading, list, quote or table is still drawn.
 /// Unknown tags (`vector<int>`), escaped ones, code spans and fenced code are not touched. Linear in the input; pure.
 std::string CommentHtmlToMarkdown(const std::string& body);
 

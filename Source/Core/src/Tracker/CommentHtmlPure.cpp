@@ -352,7 +352,7 @@ class Converter {
                     return true;
                 }
                 blank = true;
-            } else if (!IsBlank(in_[from]) && in_[from] != '>') {
+            } else if (!IsBlank(in_[from]) && (in_[from] != '>' || htmlBlockQuotes_ == 0)) {
                 blank = false;
             }
         }
@@ -564,10 +564,10 @@ class Converter {
         return pos == 0 || in_[pos - 1] == '\n';
     }
 
-    // Whether what is between `pos_` and `end` belongs to one block. In an HTML block it does.
+    // Whether what is between `pos_` and `end` belongs to one block. In an HTML block outside a quote it does.
     bool StaysInBlock(std::size_t end) {
         const bool quoted = !QuotePrefix().empty();
-        return (inHtmlBlock_ && !quoted) || end < BlockEnd(pos_, quoted);
+        return (inHtmlBlock_ && htmlBlockQuotes_ == 0) || end < BlockEnd(pos_, quoted);
     }
 
     // Where the line after `from` starts that may be part of another block: any line that is not plain text. A heading
