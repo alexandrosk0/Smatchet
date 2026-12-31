@@ -280,6 +280,7 @@ require_package_files "$PORTABLE_DIR" "$PORTABLE_ZIP"
 PORTABLE_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
     "$PORTABLE_EXE" --expected-version "$EXPECTED_VERSION")"
 require_valid_signature "$PORTABLE_EXE"
+"$PYTHON" "$SCRIPT_DIR/check-dll-search.py" "$PORTABLE_EXE" >&2
 launch_package "$PORTABLE_EXE" full
 
 LIGHT_VERSION_JSON="null"
@@ -294,6 +295,7 @@ if [ "$SKIP_LIGHT_STANDALONE" -eq 0 ]; then
         --expected-file-description "Smatchet Light Standalone")"
     require_package_files "$LIGHT_DIR" "$LIGHT_ZIP"
     require_valid_signature "$LIGHT_EXE"
+    "$PYTHON" "$SCRIPT_DIR/check-dll-search.py" "$LIGHT_EXE" >&2
 
     # The light build must expose the command surface minus every ai.* command,
     # so an unknown-command exit 2 from ai.send-once is the positive assertion
