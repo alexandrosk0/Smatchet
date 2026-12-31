@@ -42,8 +42,11 @@ class ScopedOtherFont {
 inline float ScrollRangeWithAllDrawn(ImGuiTestContext* ctx, ImGuiWindow* pane) {
     ImGui::SetScrollY(pane, 0.0f);
     ctx->Yield(2);
-    for (int step = 0; step < 200 && pane->Scroll.y < pane->ScrollMax.y; ++step) {
-        ImGui::SetScrollY(pane, pane->Scroll.y + pane->InnerRect.GetHeight() * 0.5f);
+    const float step = ImMax(pane->InnerRect.GetHeight() * 0.9f, 1.0f);
+    // The limit is for a pane that does not scroll. A new profile can show a very low one, which takes many steps.
+    for (int left = static_cast<int>(pane->ScrollMax.y / step) * 2 + 10; left > 0 && pane->Scroll.y < pane->ScrollMax.y;
+         --left) {
+        ImGui::SetScrollY(pane, pane->Scroll.y + step);
         ctx->Yield(2);
     }
     IM_CHECK_NO_RET(pane->Scroll.y >= pane->ScrollMax.y);
