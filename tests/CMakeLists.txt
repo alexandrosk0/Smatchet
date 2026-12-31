@@ -348,6 +348,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TextRedactionScan.test.cpp
         Core/CallstackParserScan.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/CallstackParser.cpp"
+        # The p4 output parsers checked against the patterns that define their formats. Pure.
+        Core/P4AnnotateParseScan.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/P4AnnotateParse.cpp"
         # --- Sync layer: the ADR-0012 atomic backend-swap race + ADR-0020 ISyncCache
         #     seam. GridLiveContext owns the live TicketSyncService (atomic Backend slot,
         #     latched strong handles surviving live swaps); TicketSyncService drives the
@@ -1243,6 +1246,7 @@ add_executable(SmatchetTests
     Core/OfflineQueueDraftAuditRedaction.test.cpp
     Core/IssueCreatePipelineIntegration.test.cpp
     Core/P4AnnotateParse.test.cpp
+    Core/P4AnnotateParseScan.test.cpp
     # Slice 3 of autonomous-debugging-no-creds — runner-seam fake exercises
     # P4Annotate.cpp's P4RunCommand path via AnnotateAnalysisConfig::P4RunOverride,
     # without spawning the real `p4` binary. FakeP4Runner.h lives in

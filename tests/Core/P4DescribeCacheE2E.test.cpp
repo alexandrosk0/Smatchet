@@ -194,3 +194,59 @@ TEST_CASE("P4ChangelistDescribeCache: an unknown-changelist answer never replace
     CHECK(kept.Error.empty());
     CHECK(kept.Author == "alice");
 }
+
+namespace {
+
+// What the cache keeps of one `p4 describe -s` answer.
+P4ChangelistDetails DescribeFrom(const std::string& stdoutText) {
+    AnnotateAnalysisConfig cfg;
+    cfg.P4RunOverride = [stdoutText](const std::vector<std::string>&, int& outExit, std::string& outStdout,
+                                     std::string& outStderr) -> bool {
+        outExit = 0;
+        outStdout = stdoutText;
+        outStderr.clear();
+        return true;
+    };
+    P4ChangelistDescribeCache cache(/*maxEntries=*/4);
+    return cache.GetOrFetch(cfg, "1");
+}
+
+} // namespace
+
+TEST_CASE("P4ChangelistDescribeCache: author and date are read from either header shape") {
+    SUBCASE("Change N by user@client on date") {
+        const P4ChangelistDetails d =
+            DescribeFrom("Change 41 by alice@ws on 2026/01/15 14:33:00 *pending*\n\n\tFix it\n");
+        CHECK(d.Author == "alice");
+        CHECK(d.Date == "2026/01/15 14:33:00 *pending*");
+        CHECK(d.Description == "Fix it");
+    }
+    SUBCASE("Change N on date by user@client") {
+        const P4ChangelistDetails d = DescribeFrom("Change 41 on 2026/01/15 by bob@ws 'Fix it'\n");
+        CHECK(d.Author == "bob");
+        CHECK(d.Date == "2026/01/15");
+    }
+    SUBCASE("the first header in the text wins, and the by-on shape is looked for first") {
+        const P4ChangelistDetails d =
+            DescribeFrom("Change 1 on 2026/01/01 by carol@ws\nChange 2 by dave@ws on 2026/02/02\r\n\tText\n");
+        CHECK(d.Author == "dave");
+        CHECK(d.Date == "2026/02/02");
+    }
+    SUBCASE("the date stops at the end of its line") {
+        const P4ChangelistDetails d = DescribeFrom("Change 7 by erin@ws on\n  2026/03/03 10:00:00  \nnext line\n");
+        CHECK(d.Author == "erin");
+        CHECK(d.Date == "2026/03/03 10:00:00");
+    }
+    SUBCASE("no header leaves both empty and keeps the text") {
+        const P4ChangelistDetails d = DescribeFrom("Changed 7 by nobody\n\tSome text\n");
+        CHECK(d.Loaded);
+        CHECK(d.Author.empty());
+        CHECK(d.Date.empty());
+        CHECK(d.Description == "Some text");
+    }
+    SUBCASE("a word that only starts like a keyword is not one") {
+        const P4ChangelistDetails d = DescribeFrom("Change 7 by frank@ws only 2026/03/03\n");
+        CHECK(d.Author.empty());
+        CHECK(d.Date.empty());
+    }
+}
