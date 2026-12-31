@@ -100,7 +100,7 @@ show_port_holder() {
     if ! command -v tasklist >/dev/null 2>&1; then return 0; fi
     pid="$(netstat -ano -p TCP 2>/dev/null | tr -d '\r' \
         | awk -v end=":$1" '$4 == "LISTENING" && substr($2, length($2) - length(end) + 1) == end { print $5; exit }')"
-    echo "ui-fixture: port $1 is held by: $(tasklist //FI "PID eq ${pid:-none}" //NH 2>/dev/null | tr -d '\r' | grep -v '^ *$' | head -n 1)"
+    echo "ui-fixture: port $1 is held by: $(tasklist //FI "PID eq ${pid:-none}" //NH 2>/dev/null | tr -d '\r' | awk 'NF && !shown++')"
 }
 
 # run_driver <attempt dir> <driver> <fixture> <filter> <process ids that ran before it>
