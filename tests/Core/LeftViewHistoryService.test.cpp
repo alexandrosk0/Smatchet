@@ -113,7 +113,7 @@ struct Rig {
         return std::unique_ptr<LeftViewHistoryService>(new LeftViewHistoryService(std::move(deps)));
     }
 
-    LeftViewCapture Capture(const std::string& query = "status != Done") {
+    LeftViewCapture Capture(const std::string& query = "status != Done") const {
         LeftViewCapture capture;
         capture.backendKey = "Jira@x";
         capture.paneId = "main";

@@ -287,7 +287,7 @@ The text is written by whoever sent the message. What must hold: it can only pic
 
 No command, config key, MCP tool, Lua function or saved-file format changes. No new virtual. Requests keep their shapes. Only a query with a `place`, which no snapshot of #3408 has, causes a read by key where a list read ran.
 
-**One exception:** Linear's issue query has no `includeArchived`, so an archived issue does not come back, and Linear archives closed issues by itself. The specification asks for issues "whatever their state". Adding the argument to the read by key is a new request shape. It is its own slice and waits for #3408.
+**One exception:** Linear's issue query has no `includeArchived`, so an archived issue does not come back, and Linear archives closed issues by itself. The specification asks for issues "whatever their state". Adding the argument to the read by key is a new request shape. It is its own slice, S9. Linear counts a deleted issue in its trash as archived, so the read asks for `trashed` too and leaves those out.
 
 - A refused place is `InvalidRequest`, which the watch words as "rejected the query" today (`SmatchetGridPaneWindows.cpp:379-385`). For the three trackers it shows the error's own text. `FetchIssuesForKeys*` never returns this error, because the sync reads it there as "issue gone" (`RefusalIsolatingFetchPure.h:42`).
 

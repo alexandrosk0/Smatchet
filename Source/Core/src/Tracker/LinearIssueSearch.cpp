@@ -47,12 +47,8 @@ constexpr int kLinearKeysPerPage = 250;  // the most Linear allows; a row of onl
 // A history entry costs about 20 points: 10 issues with kMaxLinearHistoryEntries each stay well below the limit.
 constexpr std::size_t kLinearHistoriesPerRequest = 10;
 
-// The `issues(filter,first,after)` document — every CachedTicket-relevant field
-// the pure mapper reads (LinearIssueMappingPure.cpp), plus the cursor pageInfo.
-const char* const kIssuesQuery = R"GQL(
-query Issues($filter: IssueFilter, $first: Int, $after: String) {
-  issues(filter: $filter, first: $first, after: $after) {
-    nodes {
+// What a row of the grid is made of: every field the pure mapper reads (LinearIssueMappingPure.cpp).
+const char* const kIssueFields = R"GQL(
       id
       identifier
       number
@@ -71,11 +67,23 @@ query Issues($filter: IssueFilter, $first: Int, $after: String) {
       project { id name }
       cycle { id number name }
       parent { identifier title }
-    }
-    pageInfo { hasNextPage endCursor }
-  }
-}
 )GQL";
+
+/// Which rows a list of issues has, and what is read of each.
+enum class IssueRows : unsigned char {
+    Active,     ///< all fields, without the archived issues, as Linear lists them
+    ActiveKeys, ///< the key only
+    AnyState,   ///< all fields, archived issues too; those in the trash are left out
+};
+
+std::string IssuesQuery(IssueRows which) {
+    // An issue in the trash is archived too, and nothing else tells the two apart.
+    const bool archived = which == IssueRows::AnyState;
+    return std::string("query Issues($filter: IssueFilter, $first: Int, $after: String) {\n"
+                       "  issues(filter: $filter, first: $first, after: $after") +
+           (archived ? ", includeArchived: true" : "") + ") {\n    nodes {" + kIssueFields +
+           (archived ? "      trashed\n" : "") + "    }\n    pageInfo { hasNextPage endCursor }\n  }\n}\n";
+}
 
 // Without orderBy Linear lists by creation date, and its cursor names a row. An issue that is edited or leaves the view
 // between two pages therefore moves no other one past the walk. Do not order a list of keys by updatedAt.
@@ -224,9 +232,15 @@ Result<bool, TrackerError> HasNextPage(const nlohmann::json& issues) {
     return Result<bool, TrackerError>::Ok(issues.at(path).get<bool>());
 }
 
+// Deleted: Linear keeps the issue for a while, as an archived one.
+bool IsInTrash(const nlohmann::json& issue) {
+    const auto trashed = issue.find("trashed");
+    return trashed != issue.end() && trashed->is_boolean() && trashed->get<bool>();
+}
+
 // Reads one page of the `issues` list. The sync deletes cached rows that a complete list does not name, so an answer
 // that does not show its rows, or whether more follow, is an error and never "that was all".
-Result<IssuesPage, TrackerError> ReadIssuesPage(const nlohmann::json& issues, int perPage) {
+Result<IssuesPage, TrackerError> ReadIssuesPage(nlohmann::json issues, int perPage) {
     using PageResult = Result<IssuesPage, TrackerError>;
     const Result<const nlohmann::json*, TrackerError> rows = RowsOf(issues, static_cast<std::size_t>(perPage));
     if (!rows) {
@@ -236,7 +250,8 @@ Result<IssuesPage, TrackerError> ReadIssuesPage(const nlohmann::json& issues, in
     if (!hasNext) {
         return PageResult::Err(hasNext.error());
     }
-    const nlohmann::json& nodes = *rows.value();
+    nlohmann::json& nodes = issues["nodes"];
+    nodes.erase(std::remove_if(nodes.begin(), nodes.end(), IsInTrash), nodes.end());
     IssuesPage out;
     out.HasNext = hasNext.value();
     out.EndCursor = StringOrEmpty(issues.at("pageInfo"), "endCursor");
@@ -254,12 +269,14 @@ Result<IssuesPage, TrackerError> ReadIssuesPage(const nlohmann::json& issues, in
 // Fetch and map one issues page.
 Result<IssuesPage, TrackerError> FetchIssuesPage(const LinearRequestAuth& auth, const nlohmann::json& filter,
                                                  const std::string& cursor, const std::function<bool()>& shouldCancel,
-                                                 bool keysOnly = false) {
+                                                 IssueRows which) {
+    const bool keysOnly = which == IssueRows::ActiveKeys;
     const int perPage = keysOnly ? kLinearKeysPerPage : kLinearPerPage;
-    const Result<nlohmann::json, TrackerError> fetched =
-        PostLinearObjectQuery(auth, keysOnly ? kIssueKeysQuery : kIssuesQuery,
+    Result<nlohmann::json, TrackerError> fetched =
+        PostLinearObjectQuery(auth, keysOnly ? kIssueKeysQuery : IssuesQuery(which),
                               BuildIssuesVariables(filter, cursor, perPage), "issues", shouldCancel);
-    return fetched ? ReadIssuesPage(fetched.value(), perPage) : Result<IssuesPage, TrackerError>::Err(fetched.error());
+    return fetched ? ReadIssuesPage(std::move(fetched.value()), perPage)
+                   : Result<IssuesPage, TrackerError>::Err(fetched.error());
 }
 
 // The filter clause of each key, as {team, number}. A key that is not TEAM-123 is a caller's mistake.
@@ -314,7 +331,7 @@ void MoveRowsInto(std::vector<CachedTicket>& rows, std::vector<CachedTicket>& pa
 // `maxPages`, no usable cursor to the next page, or a row without a key.
 Result<bool, TrackerError> ReadPages(const LinearRequestAuth& auth, const nlohmann::json& filter, int maxPages,
                                      const std::function<bool()>& cancelled, std::vector<CachedTicket>& rows,
-                                     bool keysOnly = false) {
+                                     IssueRows which) {
     using ReadResult = Result<bool, TrackerError>;
     bool complete = true;
     std::string cursor;
@@ -322,7 +339,7 @@ Result<bool, TrackerError> ReadPages(const LinearRequestAuth& auth, const nlohma
         if (cancelled && cancelled()) {
             return ReadResult::Err(TrackerErrorCancelled());
         }
-        Result<IssuesPage, TrackerError> page = FetchIssuesPage(auth, filter, cursor, cancelled, keysOnly);
+        Result<IssuesPage, TrackerError> page = FetchIssuesPage(auth, filter, cursor, cancelled, which);
         if (!page) {
             return ReadResult::Err(page.error());
         }
@@ -403,7 +420,8 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
             LOG_INFO("LinearIssueSearch::FetchIssuesViaGraphQl: cancelled before page %d", page);
             break;
         }
-        Result<IssuesPage, TrackerError> fetched = FetchIssuesPage(auth, filter, cursor, shouldCancel);
+        Result<IssuesPage, TrackerError> fetched =
+            FetchIssuesPage(auth, filter, cursor, shouldCancel, IssueRows::Active);
         if (!fetched) {
             const TrackerError& error = fetched.error();
             if (error.Kind == TrackerErrorKind::Cancelled) {
@@ -486,8 +504,8 @@ Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaGraphQl(con
     for (std::size_t begin = 0; begin < clauses.value().size(); begin += kLinearKeysPerRequest) {
         std::vector<CachedTicket> batch;
         // A key names one issue at most, so the answer for a batch fits one page.
-        const Result<bool, TrackerError> complete =
-            ReadPages(auth, KeyBatchFilter(clauses.value(), begin, /*onParent=*/false), 1, cancelled, batch);
+        const Result<bool, TrackerError> complete = ReadPages(
+            auth, KeyBatchFilter(clauses.value(), begin, /*onParent=*/false), 1, cancelled, batch, IssueRows::AnyState);
         if (!complete) {
             LOG_ERROR("LinearIssueSearch: fetch by key failed — %s", complete.error().Detail.c_str());
             return FetchResult::Err(NotAboutTheKeys(complete.error()));
@@ -513,8 +531,9 @@ FetchChildrenOfKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<s
     }
     std::vector<CachedTicket> rows;
     for (std::size_t begin = 0; begin < clauses.value().size(); begin += kLinearKeysPerRequest) {
-        const Result<bool, TrackerError> complete = ReadPages(
-            auth, KeyBatchFilter(clauses.value(), begin, /*onParent=*/true), kLinearMaxChildPages, cancelled, rows);
+        const Result<bool, TrackerError> complete =
+            ReadPages(auth, KeyBatchFilter(clauses.value(), begin, /*onParent=*/true), kLinearMaxChildPages, cancelled,
+                      rows, IssueRows::Active);
         if (!complete) {
             LOG_ERROR("LinearIssueSearch: fetching sub-issues failed — %s", complete.error().Detail.c_str());
             return FetchResult::Err(NotAboutTheKeys(complete.error()));
@@ -542,8 +561,8 @@ FetchWholeViewViaGraphQl(const LinearRequestAuth& auth, const std::string& teamI
     const int maxRows = smatchet::limits::Get().LinearMaxPages * kLinearPerPage;
     const int perPage = keysOnly ? kLinearKeysPerPage : kLinearPerPage;
     std::vector<CachedTicket> rows;
-    const Result<bool, TrackerError> complete =
-        ReadPages(auth, filter, (maxRows + perPage - 1) / perPage, nullptr, rows, keysOnly);
+    const Result<bool, TrackerError> complete = ReadPages(auth, filter, (maxRows + perPage - 1) / perPage, nullptr,
+                                                          rows, keysOnly ? IssueRows::ActiveKeys : IssueRows::Active);
     if (!complete) {
         return FetchResult::Err(complete.error());
     }
@@ -568,9 +587,8 @@ Result<bool, TrackerError> IssueExistsViaGraphQl(const LinearRequestAuth& auth, 
     }
     // "Gone" erases the cached row, so the answer has to be about this issue. One that moved to another team has a new
     // key there.
-    const auto trashed = issue.value().find("trashed");
-    const bool inTrash = trashed != issue.value().end() && trashed->is_boolean() && trashed->get<bool>();
-    return ProbeResult::Ok(!inTrash || IssueOfKey(StringOrEmpty(issue.value(), "identifier")) != IssueOfKey(issueKey));
+    return ProbeResult::Ok(!IsInTrash(issue.value()) ||
+                           IssueOfKey(StringOrEmpty(issue.value(), "identifier")) != IssueOfKey(issueKey));
 }
 
 Result<std::vector<TrackerFieldChange>, TrackerError>

@@ -247,6 +247,11 @@ PR 2, branch `claude/parity-s12-open-links`:
 - **S5** `c3e3e2166`: the reader of a web address moves to `HttpsAuthorityPure`. No behaviour changes.
 - **S6 to S8**, the next commit: the reader of GitHub, Linear and Plane links with its places and a fuzz target; the gesture that opens them; no filter on a view of fixed issues; UI tests and docs.
 
+PR 3, branch `claude/parity-s12-linear-archived`:
+
+- Tests only: which Linear reads leave archived issues out.
+- **S9**, the next commit: the read by key asks for archived issues, and leaves out those in the trash.
+
 ## Deviations from plan
 
 - **S1 is one commit, not two:** the review of the first half changed files of both.
@@ -279,6 +284,9 @@ PR 2, branch `claude/parity-s12-open-links`:
 - **S8, the list of fixed keys:** `Config/FixedShortcuts.h` and its French text say "issue links" too, as the guide does; a test holds the two together.
 - **S8, no new driver and no fixture per tracker:** the new cases run in `test-ui-jira-link-gesture.sh`, so CI starts no more apps and the credential scan covers them. `NamedViewFakeClient` stands for the three trackers in every run on a Jira fixture. The fixture backends of `src/Tracker/` are not changed: the scripted-server tests of PR 1 cover the real clients.
 
+- **S9, the trash:** `includeArchived` also brings back issues that were deleted less than 30 days ago. The read asks for `trashed` and drops them, or a view would show a deleted issue as an open one.
+- **S9, all reads by key:** they share one function, so a re-read after an edit, the details of an issue that left a view, and the parents loaded beside an ordinary view get archived issues too. Lists and sub-issues still leave them out. The parent of a listed issue therefore shows even when it is archived, and an offline edit of an issue archived meanwhile is compared and sent, where it was retried and then put to the user.
+
 ## Verification (actual)
 
 PR 1:
@@ -292,3 +300,8 @@ PR 2:
 
 - **A1 to A5, A9 to A11:** `TrackerLinkGesturePure`, `TrackerLinkPlaces` and `LinkGestureTrackers` in `tests/Core/`, `fuzz_tracker_links`, and `tests/ui/tracker_link_gesture.test.cpp`. The Jira cases pass unedited. Results are in the PR.
 - **Not checked:** A12, one real link per tracker. Tracked in `docs/self-improvement/categories/test/2026-12-30-tracker-links-live-qa-not-run.md`.
+
+PR 3:
+
+- **B4.1 for archived issues:** the "Linear archived issues" cases in `tests/Core/LinearRefresh.test.cpp`, against a server that follows Linear's schema: archived issues only on request, trashed ones among them. `requests-linear.snap` has the new request. Results are in the PR.
+- **Not checked:** a real archived issue (QA step 6). Tracked in `docs/self-improvement/categories/test/2026-12-30-tracker-links-live-qa-not-run.md`.

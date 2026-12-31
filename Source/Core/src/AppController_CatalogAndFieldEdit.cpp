@@ -946,6 +946,13 @@ void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, c
         EnsurePaneOwnedIdsRestored_();
     }
     const bool namesItsIssues = paneRowRule_(*ctx)->Restricts(); // it shows none but its own, and records none here
+    if (!namesItsIssues) {
+        // Before they are recorded below: a sync that ends in between replaces the recorded ids, and names these again.
+        std::lock_guard<std::mutex> lock(ctx->activeTicketsMutex_);
+        if (ctx->backendGeneration_.load() == target.BackendGeneration) {
+            ctx->addedDuringSync_.insert(ids.begin(), ids.end());
+        }
+    }
     for (const std::string& id : ids) {
         if (!id.empty() && !namesItsIssues) {
             AddPaneOwnedTicketId(target.BackendKey, ctx->PaneId, id);
@@ -1957,6 +1964,10 @@ void AppController::AddUnappliedFieldEdits(const PendingActionTarget& target, Ca
 
 FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditCommitRequest& req) {
     return fieldEdit_->CommitOrQueue(req);
+}
+
+FieldEditCommitOutcome AppController::QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req) {
+    return fieldEdit_->QueueWithoutSending(req);
 }
 
 std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,

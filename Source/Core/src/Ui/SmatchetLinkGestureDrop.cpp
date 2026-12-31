@@ -1,4 +1,4 @@
-// SmatchetLinkGestureDrop.cpp — the one pending-text slot of the Jira link gesture (Ui/SmatchetLinkGesture.h).
+// SmatchetLinkGestureDrop.cpp — the one pending-text slot of the link gesture (Ui/SmatchetLinkGesture.h).
 // Plain file-static state, no ImGui, no platform header. UI thread only.
 
 #include "Ui/SmatchetLinkGesture.h"
