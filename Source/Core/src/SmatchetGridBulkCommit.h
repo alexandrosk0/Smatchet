@@ -26,8 +26,9 @@ std::vector<PendingFieldEdit> TakeBulkRun(const AppController& app, UiDrawSessio
 /// thread by itself; one last completion opens the gate again.
 void DispatchBulkRun(AppController& app, UiDrawSession& d, std::vector<PendingFieldEdit> rows);
 
-/// The steps of a commit that no input makes fail: starting its worker, sending a batch, applying a row's result.
-enum class CommitStep { None, StartWorker, SendBatch, ApplyRow };
+/// The steps of a commit that no input makes fail: starting its worker, sending a batch, applying a row's result, and
+/// the worker of a save before suspend running at all (AppController skips a task that a quit overtakes).
+enum class CommitStep { None, StartWorker, SendBatch, ApplyRow, RunSuspendSave };
 
 /// Tests only: commits throw at `step` until this is called with None. A single edit has the StartWorker step only.
 void FailCommitsAtForTest(CommitStep step);

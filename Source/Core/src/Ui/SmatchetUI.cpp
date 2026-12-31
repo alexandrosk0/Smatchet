@@ -130,6 +130,9 @@ void SmatchetUI::Draw(AppController& app) {
     // Dictation reload before the palette, Quick Create and bug report overlays draw. It covers splices from
     // hosts that also drain the dispatcher before NewFrame, such as the spawn and Android loops (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    serviceUiTestSuspendRequest(app);
+#endif
     drawInitConfigOnce(app, d);
     drawResolveUiMode(d);
     drawApplyAppearanceSettings(d);
@@ -142,7 +145,7 @@ void SmatchetUI::Draw(AppController& app) {
     // one of these latches — never mid-frame from a click handler.
     applyPendingViewCreate(app, d);
     applyPendingViewDelete(app, d);
-    // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
+    // A pasted or dropped issue link text, and the gesture's next step; it can add a view, so it runs here too.
     applyPendingLinkGesture(app, d);
     UiPerfMonitor::Instance().BeginFrame();
     SmatchetImageTextureCache::TickPendingDestroys();
@@ -1091,20 +1094,7 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
     }
 }
 
-SmatchetUI::~SmatchetUI() {
-    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
-    if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
-        return;
-    }
-    g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
-    try {
-        saveViewsKeepingConfirmedQuery(g_ui);
-    } catch (const std::exception& ex) {
-        LOG_ERROR("SmatchetUI: layout save at exit failed: %s", ex.what());
-    } catch (...) {
-        LOG_ERROR("SmatchetUI: layout save at exit failed (unknown exception)");
-    }
-}
+SmatchetUI::~SmatchetUI() { flushDebouncedLayoutSaves("exit"); }
 
 bool SmatchetUI::saveViewsKeepingConfirmedQuery(UiDrawSession& d) {
     if (!d.viewsDirty) {

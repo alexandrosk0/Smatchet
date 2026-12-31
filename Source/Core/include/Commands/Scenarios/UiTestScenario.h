@@ -115,6 +115,12 @@ AppController* SmatchetActiveUiTestAppController();
 // the top of its next dispatchKeybindings (no cached SmatchetUI pointer, so nothing dangles if the
 // UI object is torn down between calls). No-op before the first dispatchKeybindings frame.
 extern "C" void SmatchetUiTestMarkKeybindingsDirty();
+
+// Asks the live SmatchetUI to run SaveBeforeSuspend (the method a mobile host calls from its suspend callback) at the
+// top of its next Draw, the same flag pattern as above. SmatchetUiTestSaveBeforeSuspendResult returns -1 until that
+// frame ran, then the method's result as 0 or 1. Defined in Ui/SmatchetUI_Layout.cpp. UI thread only.
+extern "C" void SmatchetUiTestRequestSaveBeforeSuspend();
+extern "C" int SmatchetUiTestSaveBeforeSuspendResult();
 #endif
 
 #endif // SMATCHET_COMMANDS_SCENARIOS_UITESTSCENARIO_H

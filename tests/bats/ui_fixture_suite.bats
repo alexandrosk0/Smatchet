@@ -163,7 +163,7 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 
 @test "an app that came up and gives no result is a timeout, and is not tried again" {
     local said
-    for said in "scenario did not finish within expected time." "no answer within 365 s" "command dispatch failed after launch."; do
+    for said in "scenario did not finish within expected time." "no answer within 365 s" "No answer from Smatchet at 127.0.0.1:58831 within 365 s." "command dispatch failed after launch."; do
         : > "$CALLS"
         stub test-ui-grid-search-apply \
             "[ \"\$(grep -c '^test-ui-grid-search-apply ' \"\$CALLS\")\" -gt 1 ] || echo 'message: --spawn: $said'" \
@@ -173,6 +173,46 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
         [[ "$output" == *"FAILED: test-ui-grid-search-apply [timeout]"* ]]
         [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
     done
+}
+
+# Stand-ins for the process list, the dump writer and the debugger of a Windows runner: app 520 runs until taskkill.
+fake_windows() {
+    local bin="$BATS_TEST_TMPDIR/bin"
+    mkdir -p "$bin"
+    fake_tasklist 999 "case \"\$*\" in *Smatchet.exe*) [ ! -f '$BATS_TEST_TMPDIR/app-runs' ] || echo 'Smatchet.exe 520' ;; *) echo 'runner-agent.exe 77' ;; esac"
+    printf '#!/usr/bin/env bash\nprintf "%%s\n" "${@: -1}"\n' >"$bin/cygpath"
+    cat >"$bin/powershell.exe" <<STUB
+#!/usr/bin/env bash
+[ ! -f "$BATS_TEST_TMPDIR/app-runs" ] || echo 520
+STUB
+    printf '#!/usr/bin/env bash\nrm -f "%s"\n' "$BATS_TEST_TMPDIR/app-runs" >"$bin/taskkill"
+    printf '#!/usr/bin/env bash\necho dump >"${@: -1}"\n' >"$bin/fakepython"
+    printf '#!/usr/bin/env bash\necho "00 Smatchet!RunRenderLoop"\n' >"$bin/fakecdb"
+    printf '#!/usr/bin/env bash\necho "  TCP    127.0.0.1:58831    0.0.0.0:0    LISTENING    77"\n' >"$bin/netstat"
+    chmod +x "$bin/"*
+    export HANG_DUMP_DIR="$BATS_TEST_TMPDIR/dumps" HANG_DUMP_PYTHON=fakepython HANG_DUMP_CDB=fakecdb
+}
+
+@test "an app that hangs leaves its stacks and a minidump, although its driver ends it" {
+    local said
+    fake_windows
+    for said in '"code":"timeout","message":"--spawn: no answer within 365 s."' 'WARN: ephemeral instance is still shutting down after 10 s'; do
+        rm -rf "$HANG_DUMP_DIR"
+        stub test-ui-grid-search-apply "touch '$BATS_TEST_TMPDIR/app-runs'; echo '$said'" 'taskkill; exit 1'
+        UI_TEST_EXIT_SECS=1 run_suite
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"the app (pid 520) is still running"* ]]
+        [[ "$output" == *"00 Smatchet!RunRenderLoop"* ]]
+        [ -s "$HANG_DUMP_DIR/smatchet-hang-520.dmp" ]
+    done
+}
+
+@test "a program that already held the port is named, and is no failure when the run passed" {
+    fake_windows
+    stub test-ui-grid-search-apply 'echo "[spawn] a program holds 127.0.0.1:58831 but gives no HTTP answer; not using it"'
+    run_suite
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"port 58831 is held by: runner-agent.exe 77"* ]]
 }
 
 @test "a CLI that the driver's outer limit ends is a timeout, and is not tried again" {
@@ -203,6 +243,8 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 
 @test "the messages the timeout verdict tells apart are the ones the CLI prints" {
     grep -qF 'command dispatch failed after launch' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+    grep -qF '"No answer from Smatchet at "' "$REPO_ROOT/Source/Standalone/CliHelpAndAttach.cpp"
+    grep -qF '[spawn] a program holds %s:%d but gives no HTTP answer' "$REPO_ROOT/Source/Standalone/CliHelpAndAttach.cpp"
     grep -qF 'no answer within ' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
     grep -qF 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
     grep -qF 'did not become reachable in time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"

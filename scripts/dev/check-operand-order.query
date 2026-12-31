@@ -1,0 +1,35 @@
+# Read by check-operand-order.py. Finds a comparison where one side passes a variable to a
+# call that may change it and the other side reads that variable. C++14 leaves the order of
+# the two sides open: Clang and MSVC differ, so such a CHECK can pass on one and fail on the other.
+# The variable is a local or a parameter ("var"), or a data member of one ("field").
+#
+# A call that returns a pointer or a reference, or is named begin / find / ..., is taken for an
+# accessor (front(), at(), a non-const overload of a lookup) and is left out.
+#
+# Not seen: such a call that does change its argument (m[key], an Add() that returns *this); a
+# call through a smart pointer; an argument passed as *pointer; a second reference to the same
+# object; a member of the fixture class, of another member or behind a pointer; a member changed
+# here and read through the whole object there; a lambda that changes a capture; ++n == n.
+set bind-root false
+set output diag
+let accessor callee(functionDecl(anyOf(returns(hasCanonicalType(pointerType())), returns(hasCanonicalType(referenceType())), hasAnyName("begin", "end", "rbegin", "rend", "find", "lower_bound", "upper_bound", "equal_range"))))
+let varByRef callExpr(forEachArgumentWithParam(declRefExpr(to(varDecl().bind("var"))), parmVarDecl(hasType(references(qualType(unless(isConstQualified())))))))
+let varByPtr callExpr(forEachArgumentWithParam(ignoringImpCasts(unaryOperator(hasOperatorName("&"), hasUnaryOperand(declRefExpr(to(varDecl().bind("var")))))), parmVarDecl(hasType(pointsTo(qualType(unless(isConstQualified())))))))
+let varOnObject cxxMemberCallExpr(on(declRefExpr(to(varDecl().bind("var")))), callee(cxxMethodDecl(unless(isConst()))))
+let varChanges callExpr(unless(accessor), eachOf(varByRef, varByPtr, varOnObject))
+let varReads declRefExpr(to(varDecl(equalsBoundNode("var"))))
+let varChanging expr(eachOf(ignoringParenImpCasts(varChanges), forEachDescendant(varChanges)))
+let varReading expr(anyOf(ignoringParenImpCasts(varReads), hasDescendant(varReads)))
+let fieldByRef callExpr(forEachArgumentWithParam(memberExpr(member(fieldDecl().bind("field")), hasObjectExpression(declRefExpr(to(varDecl().bind("object"))))), parmVarDecl(hasType(references(qualType(unless(isConstQualified())))))))
+let fieldByPtr callExpr(forEachArgumentWithParam(ignoringImpCasts(unaryOperator(hasOperatorName("&"), hasUnaryOperand(memberExpr(member(fieldDecl().bind("field")), hasObjectExpression(declRefExpr(to(varDecl().bind("object")))))))), parmVarDecl(hasType(pointsTo(qualType(unless(isConstQualified())))))))
+let fieldOnObject cxxMemberCallExpr(on(memberExpr(member(fieldDecl().bind("field")), hasObjectExpression(declRefExpr(to(varDecl().bind("object")))))), callee(cxxMethodDecl(unless(isConst()))))
+let fieldChanges callExpr(unless(accessor), eachOf(fieldByRef, fieldByPtr, fieldOnObject))
+let fieldReads memberExpr(member(fieldDecl(equalsBoundNode("field"))), hasObjectExpression(declRefExpr(to(varDecl(equalsBoundNode("object"))))))
+let fieldChanging expr(eachOf(ignoringParenImpCasts(fieldChanges), forEachDescendant(fieldChanges)))
+let fieldReading expr(anyOf(ignoringParenImpCasts(fieldReads), hasDescendant(fieldReads)))
+# CHECK, REQUIRE and any other comparison operator.
+match binaryOperation(isExpansionInMainFile(), hasAnyOperatorName("==", "!=", "<", "<=", ">", ">="), anyOf(allOf(hasLHS(varChanging), hasRHS(varReading)), allOf(hasRHS(varChanging), hasLHS(varReading)))).bind("comparison")
+match binaryOperation(isExpansionInMainFile(), hasAnyOperatorName("==", "!=", "<", "<=", ">", ">="), anyOf(allOf(hasLHS(fieldChanging), hasRHS(fieldReading)), allOf(hasRHS(fieldChanging), hasLHS(fieldReading)))).bind("comparison")
+# CHECK_EQ and its relatives pass both sides as arguments of one call.
+match callExpr(isExpansionInMainFile(), callee(functionDecl(hasName("binary_assert"))), anyOf(allOf(hasArgument(0, varChanging), hasArgument(1, varReading)), allOf(hasArgument(1, varChanging), hasArgument(0, varReading)))).bind("comparison")
+match callExpr(isExpansionInMainFile(), callee(functionDecl(hasName("binary_assert"))), anyOf(allOf(hasArgument(0, fieldChanging), hasArgument(1, fieldReading)), allOf(hasArgument(1, fieldChanging), hasArgument(0, fieldReading)))).bind("comparison")

@@ -124,6 +124,13 @@ class SmatchetUI {
     /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
     /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
+    /// The host is about to be suspended and may be killed without a clean exit (Android's APP_CMD_SAVE_STATE): writes
+    /// what would otherwise only be written by a later frame or at exit. That is the ImGui layout (the mobile shell's
+    /// own file while it is attached), a layout edit still inside the autosave debounce, and the grid edits not sent
+    /// yet, which go to the offline queue (SaveUnsentGridFieldEditsBeforeSuspend; `budget` bounds that wait). UI
+    /// thread, between frames. False when the edits were not all written in time. Call
+    /// AppController::FlushPendingCacheWrites after it: the edits' local values are saved through that queue.
+    bool SaveBeforeSuspend(AppController& app, std::chrono::milliseconds budget);
 
     // Forwarding shims for split-TU helpers in SmatchetPreferencesUi_*.cpp.
     const ViewsStore& GetViewsStore() const { return ViewState.GetStore(); }
@@ -397,6 +404,11 @@ class SmatchetUI {
     /// confirmed query and the unconfirmed one stays in memory for the strip's Save/Discard.
     /// Returns false (nothing written) when the confirmed query is unknown.
     bool saveViewsKeepingConfirmedQuery(UiDrawSession& d);
+    /// Writes the pane and view layout edits still inside their autosave debounce. `when` names the moment in the log.
+    void flushDebouncedLayoutSaves(const char* when);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    void serviceUiTestSuspendRequest(AppController& app); // SmatchetUiTestRequestSaveBeforeSuspend
+#endif
 
     /// Hoisted Draw-body function-local `static`s. Behaviour-identical for this single
     /// SmatchetUI instance; promoting to members removes the statics so the section

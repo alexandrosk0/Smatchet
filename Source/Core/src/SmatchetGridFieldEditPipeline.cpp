@@ -26,11 +26,14 @@
 #include "imgui.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <exception>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -54,8 +57,11 @@ bool ApplyFieldEditResultBool(AppController& app, const PendingFieldEdit& edit, 
 }
 
 // A single-cell edit raises its own toast; a bulk row stays quiet and reports through its job's summary toast.
+// UI thread only: set while a save before suspend applies its results, which reports them in one toast of its own.
+bool g_singleEditToastsQuiet = false;
+
 void PushUnlessBulk(bool bulkRow, const std::string& title, const std::string& message, ToastType type) {
-    if (!bulkRow) {
+    if (!bulkRow && !g_singleEditToastsQuiet) {
         SmatchetToastManager::Instance().Push(title, message, type);
     }
 }
@@ -899,7 +905,8 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
     // Dispatch the next queued edit, or the next run of bulk rows that share a value, to a worker thread. Only one of
     // them in flight at a time so the offline-queue ordering matches user intent and the
     // status chip can show progress meaningfully.
-    if (!readOnlyMode && !d.hasInFlightEdit && !d.queuedFieldEdits.empty()) {
+    // Nothing goes out while a save before suspend still holds older edits (SaveUnsentGridFieldEditsBeforeSuspend).
+    if (!readOnlyMode && !d.hasInFlightEdit && !d.suspendSave && !d.queuedFieldEdits.empty()) {
         std::vector<PendingFieldEdit> run = smatchet::grid::commit::TakeBulkRun(app, d);
         if (run.empty()) {
             DispatchSingleEdit(app, d);
@@ -925,6 +932,262 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
     }
 }
 
+// --- Save before suspend ---
+// Android stops drawing frames when the app goes to the background and may then kill the process with no clean exit, so
+// the shutdown hand-off below never runs. Its host calls SaveUnsentGridFieldEditsBeforeSuspend from APP_CMD_SAVE_STATE.
+
+namespace smatchet {
+namespace grid {
+namespace commit {
+
+/// The edits one save gave to its worker. The UI thread fills it before the worker exists and reads `Results` only
+/// once `Done` is set.
+struct SuspendSave {
+    std::vector<PendingFieldEdit> Edits;          ///< oldest first
+    std::vector<FieldEditCommitRequest> Requests; ///< by index of Edits
+    std::vector<FieldEditCommitResult> Results;   ///< by index of Edits; the worker's
+    /// Set by whoever takes the rows: the worker as it starts, or a quit that came before it ran.
+    std::atomic<bool> Claimed{false};
+    std::mutex Mutex;
+    std::condition_variable Finished;
+    bool Done = false;    ///< under Mutex: every result is written
+    bool Applied = false; ///< UI thread: the results have been applied
+};
+
+} // namespace commit
+} // namespace grid
+} // namespace smatchet
+
+namespace {
+
+using smatchet::grid::commit::SuspendSave;
+
+// Worker: one offline-queue row per edit, in the order they waited. A throw is that edit's failed result.
+void WriteSuspendSave(AppController& app, SuspendSave& save) {
+    for (std::size_t i = 0; i < save.Requests.size(); ++i) {
+        FieldEditCommitResult result;
+        try {
+            result = smatchet::grid::commit::ToCommitResult(app.QueueFieldEditRequestWithoutSending(save.Requests[i]));
+        } catch (const std::exception& ex) {
+            LOG_ERROR("GridFieldEdit: queueing before suspend threw issue=%s field=%s: %s",
+                      save.Requests[i].IssueId.c_str(), save.Requests[i].Field.Id.c_str(), ex.what());
+            result.Error = kFieldEditThrewMessage;
+        } catch (...) {
+            LOG_ERROR("GridFieldEdit: queueing before suspend threw a non-std exception issue=%s field=%s",
+                      save.Requests[i].IssueId.c_str(), save.Requests[i].Field.Id.c_str());
+            result.Error = kFieldEditThrewMessage;
+        }
+        save.Results[i] = std::move(result);
+    }
+}
+
+// UI thread, once per save (the wait in the save itself and the worker's completion both come here). A written edit
+// is applied as any queued edit is. One the queue did not take goes back to be sent, ahead of the edits made since:
+// it is older, and a newer edit of its cell replaces it.
+void FinishSuspendSave(AppController& app, UiDrawSession& d, const std::shared_ptr<SuspendSave>& save) {
+    if (save->Applied) {
+        return;
+    }
+    save->Applied = true;
+    if (d.suspendSave == save) {
+        d.suspendSave.reset();
+    }
+    std::vector<PendingFieldEdit> back;
+    // One toast for the whole save, not one per edit; a bulk row still reports through its job.
+    struct QuietToasts {
+        QuietToasts() { g_singleEditToastsQuiet = true; }
+        ~QuietToasts() { g_singleEditToastsQuiet = false; }
+    };
+    std::size_t written = 0;
+    const QuietToasts quiet;
+    for (std::size_t i = 0; i < save->Edits.size(); ++i) {
+        const PendingFieldEdit& edit = save->Edits[i];
+        const FieldEditCommitResult& result = save->Results[i];
+        if (result.CommitKind != FieldEditCommitResult::Kind::QueuedOffline) {
+            LOG_WARN("GridFieldEdit: not written to the offline queue before suspend, so it stays to be sent "
+                     "issue=%s field=%s: %s",
+                     edit.IssueId.c_str(), edit.Field->Id.c_str(), result.Error.c_str());
+            back.push_back(edit);
+            continue;
+        }
+        written += edit.BulkJobId == 0 ? 1 : 0;
+        try { // one edit's throw must not cost the others their local value
+            smatchet::grid::commit::ApplyCommitResultOnUiThread(app, d, edit, result);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("GridFieldEdit: applying an edit queued before suspend threw issue=%s: %s", edit.IssueId.c_str(),
+                      ex.what());
+            smatchet::grid::commit::ReportApplyThrew(d, edit, result);
+        } catch (...) {
+            LOG_ERROR("GridFieldEdit: applying an edit queued before suspend threw issue=%s (unknown exception)",
+                      edit.IssueId.c_str());
+            smatchet::grid::commit::ReportApplyThrew(d, edit, result);
+        }
+    }
+    if (written > 0) {
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.edits_kept_on_suspend", "Edits kept"),
+            SmatchetLocalization::T("toast.edits_kept_on_suspend_detail",
+                                    "Edits not sent yet were saved on this device. They are sent from the offline "
+                                    "queue."),
+            ToastType::Info);
+    }
+    if (back.empty()) {
+        return;
+    }
+    back.insert(back.end(), std::make_move_iterator(d.queuedFieldEdits.begin()),
+                std::make_move_iterator(d.queuedFieldEdits.end()));
+    d.queuedFieldEdits.clear();
+    QueueLatestPerCell(d, std::move(back));
+}
+
+// Blocks the calling thread until the worker is done or `deadline` passes. Only the suspend callback calls it, when
+// no frame is drawn any more.
+bool WaitForSuspendSave(SuspendSave& save, std::chrono::steady_clock::time_point deadline) {
+    std::unique_lock<std::mutex> lock(save.Mutex);
+    return save.Finished.wait_until(lock, deadline, [&save]() { return save.Done; });
+}
+
+// Starts the worker of `save`. It takes the rows unless a quit took them first, writes them and posts the completion
+// that applies the results in case the caller has stopped waiting. Throws when no thread could be made.
+void LaunchSuspendSave(AppController& app, UiDrawSession& d, const std::shared_ptr<SuspendSave>& save) {
+    smatchet::grid::commit::ThrowIfFailingForTest(smatchet::grid::commit::CommitStep::StartWorker);
+    app.LaunchBackgroundTask([&app, &d, save]() {
+        try {
+            smatchet::grid::commit::ThrowIfFailingForTest(smatchet::grid::commit::CommitStep::RunSuspendSave);
+        } catch (const std::exception&) {
+            return; // a test stands in for the quit that skips this task
+        }
+        if (save->Claimed.exchange(true)) {
+            return;
+        }
+        WriteSuspendSave(app, *save);
+        {
+            std::lock_guard<std::mutex> lock(save->Mutex);
+            save->Done = true;
+        }
+        save->Finished.notify_all();
+        app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, save]() { FinishSuspendSave(app, d, save); });
+    });
+}
+
+} // namespace
+
+bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget) {
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + budget;
+    if (d.suspendSave) { // an earlier save is still with its worker
+        const std::shared_ptr<SuspendSave> earlier = d.suspendSave;
+        if (!WaitForSuspendSave(*earlier, deadline)) {
+            return false;
+        }
+        FinishSuspendSave(app, d, earlier);
+    }
+    // A tick-box dropdown still open holds its ticks: they are queued like any other edit first.
+    std::vector<PendingFieldEdit> openLists;
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::gridlist::FinishNow(pane.gridState, openLists);
+    }
+    if (!openLists.empty()) {
+        EnqueueGridFieldEdits(d, openLists, d.cfg.ReadOnlyMode);
+    }
+    LOG_INFO("GridFieldEdit: save before suspend: %zu edit(s) waiting, %s being sent", d.queuedFieldEdits.size(),
+             d.hasInFlightEdit ? "one" : "none");
+    if (d.queuedFieldEdits.empty()) {
+        return true;
+    }
+    // An edit of a cell whose earlier edit is with its worker stays where it is: that worker's result is applied
+    // after this save and would put the older value back over it, and the queue would replay the two out of order.
+    std::set<std::string> sendingCells;
+    ForEachInFlightEdit(
+        d, [&sendingCells](const PendingFieldEdit& sending) { sendingCells.insert(QueuedCellKey(sending)); });
+    const std::shared_ptr<SuspendSave> save = std::make_shared<SuspendSave>();
+    // Requests are built while every edit is still in the queue, so a failure here leaves the queue whole.
+    std::vector<char> stays;
+    stays.reserve(d.queuedFieldEdits.size());
+    save->Edits.reserve(d.queuedFieldEdits.size());
+    for (PendingFieldEdit& edit : d.queuedFieldEdits) {
+        BindToFocusedPaneIfUnbound(app, edit);
+        const bool behindSending = sendingCells.count(QueuedCellKey(edit)) != 0;
+        stays.push_back(behindSending ? 1 : 0);
+        if (!behindSending) {
+            save->Requests.push_back(BuildGridCommitRequest(app, edit));
+        }
+    }
+    std::deque<PendingFieldEdit> staying;
+    for (std::size_t i = 0; i < stays.size(); ++i) {
+        if (stays[i] != 0) {
+            staying.push_back(std::move(d.queuedFieldEdits[i]));
+        } else {
+            save->Edits.push_back(std::move(d.queuedFieldEdits[i]));
+        }
+    }
+    d.queuedFieldEdits = std::move(staying);
+    const bool allTaken = d.queuedFieldEdits.empty();
+    if (!allTaken) {
+        LOG_WARN("GridFieldEdit: %zu edit(s) wait for an earlier edit of their cell and were not written before "
+                 "suspend",
+                 d.queuedFieldEdits.size());
+    }
+    if (save->Edits.empty()) {
+        return false;
+    }
+    save->Results.resize(save->Edits.size());
+    d.suspendSave = save;
+    try {
+        LaunchSuspendSave(app, d, save);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("GridFieldEdit: could not start the save before suspend; %zu edit(s) stay to be sent: %s",
+                  save->Edits.size(), ex.what());
+        d.suspendSave.reset();
+        // Back in front of the ones that stayed: they are older.
+        d.queuedFieldEdits.insert(d.queuedFieldEdits.begin(), std::make_move_iterator(save->Edits.begin()),
+                                  std::make_move_iterator(save->Edits.end()));
+        return false;
+    }
+    if (!WaitForSuspendSave(*save, deadline)) {
+        LOG_WARN("GridFieldEdit: %zu edit(s) were still being written to the offline queue after %lld ms",
+                 save->Edits.size(), static_cast<long long>(budget.count()));
+        return false;
+    }
+    FinishSuspendSave(app, d, save);
+    LOG_INFO("GridFieldEdit: %zu unsent edit(s) handled before suspend", save->Edits.size());
+    return allTaken && d.queuedFieldEdits.empty();
+}
+
+bool SaveLayoutAndUnsentEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget) {
+    const bool haveImGui = ImGui::GetCurrentContext() != nullptr;
+    if (haveImGui) {
+        // The mobile shell detaches io.IniFilename and writes its own file only from a frame, and frames have stopped.
+        ImGuiIO& io = ImGui::GetIO();
+        if (d.mobileDockSeeded) {
+            ImGui::SaveIniSettingsToDisk(ConfigManager::GetMobileImGuiSettingsPath().c_str());
+            io.WantSaveIniSettings = false;
+        } else if (io.IniFilename != nullptr) {
+            ImGui::SaveIniSettingsToDisk(io.IniFilename);
+        }
+    }
+    // Results posted since the last frame (a commit that finished, a sync) are applied first, so the save sees which
+    // edits are still unsent. Each Drain call stops at its frame budget; the passes are capped. Not without an ImGui
+    // context (a host that lost its surface and could not rebuild): posted texture uploads need one. A posted task
+    // that throws must not cost the edits their save, so the drain has its own handler.
+    try {
+        for (int pass = 0; haveImGui && pass < 16 && app.mainThreadDispatcher.QueueLen() > 0; ++pass) {
+            app.mainThreadDispatcher.Drain();
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("SmatchetUI: a posted task failed before suspend: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("SmatchetUI: a posted task failed before suspend (unknown exception)");
+    }
+    try {
+        return SaveUnsentGridFieldEditsBeforeSuspend(app, d, budget);
+    } catch (const std::exception& ex) { // the host calls this from a lifecycle callback
+        LOG_ERROR("SmatchetUI: the unsent grid edits could not be saved before suspend: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("SmatchetUI: the unsent grid edits could not be saved before suspend (unknown exception)");
+    }
+    return false;
+}
+
 void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) {
     // A tick-box dropdown still open holds its ticks: they are queued like any other edit first.
     std::vector<PendingFieldEdit> openLists;
@@ -948,7 +1211,15 @@ void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) 
             unsent.InFlight.push_back(BuildGridCommitRequest(app, d.inFlightEdit));
         }
     }
-    unsent.Waiting.reserve(d.queuedFieldEdits.size());
+    if (d.suspendSave) {
+        // A save before suspend whose worker has not taken its rows will not run any more: they are older than
+        // everything still waiting. A worker that has taken them writes them itself before it is joined.
+        if (!d.suspendSave->Claimed.exchange(true)) {
+            unsent.Waiting = std::move(d.suspendSave->Requests);
+        }
+        d.suspendSave.reset();
+    }
+    unsent.Waiting.reserve(unsent.Waiting.size() + d.queuedFieldEdits.size());
     std::size_t bulkRows = 0;
     for (PendingFieldEdit& edit : d.queuedFieldEdits) {
         BindToFocusedPaneIfUnbound(app, edit);

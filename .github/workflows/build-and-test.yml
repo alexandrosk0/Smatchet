@@ -2985,6 +2985,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          # The base commit too: the operand-order check compares with HEAD^1.
+          fetch-depth: 2
           persist-credentials: false
 
       # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
@@ -2997,7 +2999,7 @@ jobs:
       - name: Install clang + X11/GL dev headers (glfw configure-time deps)
         uses: ./.github/actions/apt-install
         with:
-          packages: clang lld xorg-dev libgl1-mesa-dev
+          packages: clang clang-tools lld xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent _deps (posix-core-check)
         uses: ./.github/actions/develop-cache
@@ -3065,6 +3067,15 @@ jobs:
           grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
             || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
           ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
+
+      - name: Changed tests compare nothing that one side changes and the other reads
+        # MSVC and Clang run the two sides of a comparison in a different order, so such a CHECK
+        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit,
+        # and the previous commit on develop. Last: a header that does not compile is reported in
+        # full by the steps above.
+        run: |
+          python3 scripts/dev/check-operand-order.py --selftest
+          python3 scripts/dev/check-operand-order.py --base HEAD^1
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
