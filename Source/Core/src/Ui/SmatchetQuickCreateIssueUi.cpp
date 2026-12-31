@@ -118,7 +118,8 @@ bool s_quickCreateMarkedBeforeSend = false;
 // The type was picked for another project: its name waits for that project's catalog, which gives the id
 // (ResolveCarriedType).
 bool s_quickCreateTypeCarried = false;
-// The window holds an issue that SeedOnOpen started: an open asked for now finds it there, instead of an empty window.
+// The window holds an issue that SeedOnOpen started, also while it is hidden with its panel: an open asked for now
+// finds it there, instead of an empty window.
 bool s_quickCreateHoldsIssue = false;
 // How a create that failed after the popup was closed ended, shown again when the kept draft comes back.
 std::string s_quickCreateClosedError;
@@ -1049,9 +1050,10 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     PollCreateFuture(app, d);
 
     if (!d.showQuickCreateIssue) {
-        s_quickCreateHoldsIssue = false;
+        s_quickCreateHoldsIssue = s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
         return;
     }
+    d.quickCreateHiddenWithPanel = false;
 
     if (d.quickCreateOpenLatch) {
         if (s_quickCreateHoldsIssue && !smatchet::ui::AnyModalDialogOpen()) {
