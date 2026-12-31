@@ -12,6 +12,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "ConfigManager.h"
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender.h"
 #include "TrackerFieldSchema.h"
@@ -151,4 +152,29 @@ TEST_CASE("Field icon: a failed fetch is retried exactly once after the five-min
     DrawFrames(app, iconPath, kManyFrames);
     CHECK(fetches->load() == 2); // past the window: exactly one more fetch, then backed off again
     CHECK(g_launches.load() == 2);
+}
+
+TEST_CASE("Field icon: an icon a script names is loaded from the tracker's site or the asset folder") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    const auto fetches = std::make_shared<std::atomic<int>>(0);
+    const SeamGuard seams(&InlineLauncher, "https://icon-site.example.invalid", fetches);
+
+    SUBCASE("a URL on the tracker's site is fetched") {
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(
+            app, "https://icon-site.example.invalid/icons/script-named.png", 16.0f, 16.0f)); // the bytes are no image
+        CHECK(g_launches.load() == 1);
+        CHECK(fetches->load() == 1);
+    }
+    SUBCASE("a file under the asset folder is read") {
+        const std::string base = ConfigManager::GetRuntimeAssetDirectory();
+        REQUIRE_FALSE(base.empty());
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, base + "no-such-script-icon.png", 16.0f, 16.0f));
+        CHECK(g_launches.load() == 1); // accepted: a worker looked for it
+        CHECK(fetches->load() == 0);
+    }
+    SUBCASE("a file outside both folders is not") {
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, "/etc/script-named-icon.png", 16.0f, 16.0f));
+        CHECK(g_launches.load() == 0);
+    }
 }
