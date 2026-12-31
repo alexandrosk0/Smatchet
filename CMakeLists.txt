@@ -464,18 +464,39 @@ set(SMATCHET_STANDALONE_ORIGINAL_FILENAME "${SMATCHET_STANDALONE_OUTPUT_NAME}.ex
 set(SMATCHET_WITH_MCP_UNREAL OFF)
 
 
+# Format strings are checked as errors whatever SMATCHET_WARNINGS_AS_ERRORS says: a mismatch is undefined behaviour.
+# Clang and GCC check every function marked SMATCHET_PRINTF_LIKE (CompilerAttributes.h) and refuse a format that is not
+# a literal. MSVC's C4473 (too few arguments) and C4477 (wrong type) see the C runtime's own functions only, so the
+# clang-cl builds are what checks Windows code. tests/compile_fail/ proves that the flags bite.
+if(MSVC)
+    set(SMATCHET_FORMAT_CHECK_FLAGS /we4473 /we4477)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND SMATCHET_FORMAT_CHECK_FLAGS -Wformat -Werror=format -Werror=format-nonliteral)
+endif()
+function(smatchet_apply_format_checks _target)
+    target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${SMATCHET_FORMAT_CHECK_FLAGS}>")
+endfunction()
+
 # Warning stage S0 (plan first-party-quality-campaign, slice 0-B): conformance switches, and warnings that find real defects
 # and that the tree is clean of. scripts/dev/check-warning-flags.py holds a second copy of this list and checks it for each
 # target. Every option is limited to C++, because rc.exe refuses the ones it does not know.
-#   C4263, C4264: a function hides a virtual one instead of overriding it.  C4265: virtual functions, no virtual destructor
-#   (a protected one that is not virtual is reported too, unless the class is final).
+#   C4263, C4264: a function hides a virtual one instead of overriding it.  C4265: virtual functions and a
+#   non-trivial destructor that is not virtual (documented; a class marked final is not reported).
 #   C4287, C4296: an unsigned value compared with what it can never be.  C4311, C4826: a pointer cut or sign-extended.
 #   C4555: an expression without effect.   C4905, C4906: a wide string literal cast to a narrow pointer, or the reverse.
 #   C4928: more than one user conversion.  C5038: members initialized in another order than declared.
 set(SMATCHET_S0_FLAGS "")
 if(MSVC)
-    list(APPEND SMATCHET_S0_FLAGS /utf-8 /permissive- /Zc:__cplusplus /Zc:inline
-        /we4263 /we4264 /we4265 /we4287 /we4296 /we4311 /we4555 /we4826 /we4905 /we4906 /we4928 /we5038)
+    list(APPEND SMATCHET_S0_FLAGS /utf-8 /permissive- /Zc:__cplusplus /Zc:inline)
+    # Most of these are off by default. /we turns one on as an error, /w1 as a warning.
+    foreach(_code 4263 4264 4265 4287 4296 4311 4555 4826 4905 4906 4928 5038)
+        if(SMATCHET_WARNINGS_AS_ERRORS)
+            list(APPEND SMATCHET_S0_FLAGS "/we${_code}")
+        else()
+            list(APPEND SMATCHET_S0_FLAGS "/w1${_code}")
+        endif()
+    endforeach()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         # clang-cl reports these as unused arguments; it treats the SDK and standard library as system headers by itself.
         list(APPEND SMATCHET_S0_FLAGS /Zc:throwingNew /external:W0 /external:anglebrackets)
@@ -491,9 +512,9 @@ endif()
 # is enough, and an include list elsewhere does not have to say SYSTEM.
 add_library(SmatchetSystemIncludes INTERFACE)
 
-# Checks the flags in compile_commands.json before the first first-party object is compiled, so a target that lacks them
-# fails every build that compiles any first-party target. It cannot run without that file, and is off without /WX or
-# -Werror, which it asserts too.
+# Checks the flags in compile_commands.json before any target that carries them is compiled, so one target without them
+# fails the build of all others. Building only a target that never called the function below does not run it. It cannot
+# run without that file, and is off without /WX or -Werror, which it asserts too.
 if(SMATCHET_ENABLE_STRICT_WARNINGS AND SMATCHET_WARNINGS_AS_ERRORS AND CMAKE_EXPORT_COMPILE_COMMANDS
         AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -547,6 +568,8 @@ function(smatchet_apply_strict_warnings _target)
     if(SMATCHET_WARNINGS_AS_ERRORS)
         list(APPEND _flags ${_error_flag})
     endif()
+    # First, so that the -Wformat=2 of S0 comes after its -Wformat: GCC uses the last level it is given.
+    smatchet_apply_format_checks("${_target}")
     target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${_flags}>")
     target_link_libraries("${_target}" PRIVATE SmatchetSystemIncludes)
     if(TARGET SmatchetWarningFlagCheck)

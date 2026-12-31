@@ -161,19 +161,63 @@ check_flags() {
 
 @test "flags: a switch that turns warnings off is reported" {
     local switch
-    for switch in -w -Wno-error -Wno-vla -Wno-error=format -Wno-everything; do
+    for switch in -w -Wno-error -Wno-vla -Wno-error=format -Wno-everything --no-warnings -Wp,-w '\"-Wno-vla\"'; do
         database SmatchetCore Source/Core/src/a.cpp "g++ $GNU_FLAGS $switch"
         check_flags
         [ "$status" -eq 1 ]
-        [[ "$output" == *"has $switch "* ]]
+        switch="${switch//\\\"/}"
+        [[ "$output" == *"has ${switch%% *} "* ]]
     done
-    for switch in /w /W0 /W1 -W3 /WX- /wd4265 /w44265 -wd5038; do
+    for switch in /w /W0 /W1 -W3 /WX- /wd4265 /w44265 -wd5038 '/wd 4265' '\"/wd4265\"'; do
         database SmatchetCore Source/Core/src/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /WX $switch"
         check_flags
         [ "$status" -eq 1 ]
-        [[ "$output" == *"has $switch "* ]]
+        switch="${switch//\\\"/}"
+        [[ "$output" == *"has ${switch%% *} "* ]]
     done
     database SmatchetStandalone tests/ui/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /WX /wd4127"
+    check_flags
+    [ "$status" -eq 0 ]
+}
+
+@test "flags: a later switch that overrides a required one is reported" {
+    local switch
+    for switch in -std=gnu++17 -std=c++17 -Wformat=0 -Wformat=1 -Wformat -Werror=format -Wimplicit-fallthrough=0 \
+        -Woverloaded-virtual=1 --std=gnu++17 '--std gnu++17' -ansi; do
+        database SmatchetCore Source/Core/src/a.cpp "g++ $GNU_FLAGS $switch"
+        check_flags
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"is overridden by ${switch%% *} "* ]]
+    done
+    for switch in /permissive -permissive /external:W3 /std:c++17 -std:c++latest; do
+        database SmatchetCore Source/Core/src/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /WX $switch"
+        check_flags
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"is overridden by $switch "* ]]
+    done
+    for switch in /wo4265 /Zc:inline- -Zc:__cplusplus- /Zc:throwingNew- /Wv:18; do
+        database SmatchetCore Source/Core/src/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /WX $switch"
+        check_flags
+        [ "$status" -eq 1 ]
+        switch="${switch//\\\"/}"
+        [[ "$output" == *"has ${switch%% *} "* ]]
+    done
+    for switch in /clang:-Wno-vla /clang:-Wformat=1 /clang:-std=gnu++17 '-Xclang -std=gnu++17'; do
+        database SmatchetCore Source/Core/src/a.cpp "clang-cl.exe $CL_FLAGS $S0_FLAGS /WX $switch"
+        check_flags
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"${switch##* } "* ]]
+    done
+}
+
+@test "flags: a weaker switch before the required one is no finding" {
+    database SmatchetCore Source/Core/src/a.cpp "g++ -std=gnu++17 -Wformat -Werror=format -Werror=format-nonliteral $GNU_FLAGS -stdlib=libc++"
+    check_flags
+    [ "$status" -eq 0 ]
+    database SmatchetCore Source/Core/src/a.cpp "clang-cl.exe $CL_FLAGS $S0_FLAGS /WX -clang:-std=c++14"
+    check_flags
+    [ "$status" -eq 0 ]
+    database SmatchetCore Source/Core/src/a.cpp "cl.exe /permissive $CL_FLAGS $CL_ONLY /WX -std:c++14"
     check_flags
     [ "$status" -eq 0 ]
 }
@@ -202,6 +246,9 @@ check_flags() {
     check_flags
     [ "$status" -eq 1 ]
     [[ "$output" == *"first-party directory is a system directory"* ]]
+    database SmatchetCore Source/Core/src/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /WX -external:I/repo/.fetchcontent-msvc/json-src/include"
+    check_flags
+    [ "$status" -eq 0 ]
     database SmatchetCore Source/Core/src/a.cpp \
         "g++ $GNU_FLAGS -I/repo/Source/Core/include -I/repo/build/generated -isystem /repo/.fetchcontent-src/json-src/include"
     check_flags

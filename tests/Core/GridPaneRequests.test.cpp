@@ -466,6 +466,7 @@ TEST_CASE("BuildPersistedPanes keeps order and focus, and marks panes that must 
 using SmatchetGridPaneWindows::detail::CarryPickedView;
 using SmatchetGridPaneWindows::detail::GiveViewToPendingPane;
 using SmatchetGridPaneWindows::detail::OweRefreshToPendingPane;
+using SmatchetGridPaneWindows::detail::PendingRefresh;
 using SmatchetGridPaneWindows::detail::ViewIsForRequestedPane;
 
 TEST_CASE("A view picked before a requested pane exists goes to that pane (#3525)") {
@@ -574,34 +575,44 @@ TEST_CASE("A refresh asked for while the focus is moving goes to the pane that s
     std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("pane-2", "Jira", "v2")};
     panes[0].focused = true;
     PaneAddRequest none;
-    CHECK_FALSE(OweRefreshToPendingPane(panes, "pane-2", none, false, "v2", "Jira", PaneViewRun::Full));
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Full));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, false, "v2", "Jira", PaneViewRun::Full) ==
+          PendingRefresh::NoPendingPane);
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Full) ==
+          PendingRefresh::Owed);
     CHECK(panes[1].viewRunOwed == PaneViewRun::Full);
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Changed));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Changed) ==
+          PendingRefresh::Owed);
     CHECK(panes[1].viewRunOwed == PaneViewRun::Full); // a plain refresh does not weaken it
     CHECK(panes[0].viewRunOwed == PaneViewRun::None);
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v1", "Jira", PaneViewRun::Changed));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v1", "Jira", PaneViewRun::Changed) ==
+          PendingRefresh::Owed);
     CHECK(panes[0].viewRunOwed == PaneViewRun::Changed); // the active view is still the left pane's
 
     // The script picked v3 for pane-3 and moved on to pane-2 before pane-3 had the focus.
     panes.push_back(MakePane("pane-3", "Jira", "v3"));
     panes[0].viewRunOwed = PaneViewRun::None;
     panes[1].viewRunOwed = PaneViewRun::None;
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v3", "Jira", PaneViewRun::Full));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v3", "Jira", PaneViewRun::Full) ==
+          PendingRefresh::Owed);
     CHECK(panes[2].viewRunOwed == PaneViewRun::Full);
     // No pane shows the view: handled all the same, so the pane being left does not run it.
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v4", "Jira", PaneViewRun::Changed));
-    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "GitHub", PaneViewRun::Changed));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v4", "Jira", PaneViewRun::Changed) ==
+          PendingRefresh::NotShown);
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "GitHub", PaneViewRun::Changed) ==
+          PendingRefresh::NotShown);
     CHECK(panes[0].viewRunOwed == PaneViewRun::None);
     CHECK(panes[1].viewRunOwed == PaneViewRun::None);
     // The focus was set to the pane that has it already: a plain sync reaches it.
-    CHECK_FALSE(OweRefreshToPendingPane(panes, "main", none, true, "v1", "Jira", PaneViewRun::Changed));
+    CHECK(OweRefreshToPendingPane(panes, "main", none, true, "v1", "Jira", PaneViewRun::Changed) ==
+          PendingRefresh::NoPendingPane);
 
     PaneAddRequest request;
     request.sourceId = "main";
-    CHECK_FALSE(OweRefreshToPendingPane(panes, "main", request, false, "v1", "Jira", PaneViewRun::Full));
+    CHECK(OweRefreshToPendingPane(panes, "main", request, false, "v1", "Jira", PaneViewRun::Full) ==
+          PendingRefresh::NoPendingPane);
     CHECK(GiveViewToPendingPane(panes, "main", request, false, "v3", "Jira"));
-    CHECK(OweRefreshToPendingPane(panes, "main", request, false, "v3", "Jira", PaneViewRun::Full));
+    CHECK(OweRefreshToPendingPane(panes, "main", request, false, "v3", "Jira", PaneViewRun::Full) ==
+          PendingRefresh::Owed);
     CHECK(request.targetViewRun == PaneViewRun::Full);
 }
 

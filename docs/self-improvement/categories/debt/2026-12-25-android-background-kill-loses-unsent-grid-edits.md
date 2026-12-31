@@ -11,5 +11,8 @@
   to the offline queue, bounded in time like `FlushPendingCacheWrites`. The app may resume instead of being killed, so
   an edit written there must leave `queuedFieldEdits`, and one whose request already started must not be queued twice.
   Needs a check on an Android device or emulator: tick two labels, press Home, kill the process, reopen.
-  Status: open
-  Last-reviewed: 2026-12-25
+  Status: applied (2026-12-30, plan `android-touch-first-run`: `SmatchetUI::SaveBeforeSuspend` finishes the open
+  lists and writes the waiting edits to the offline queue from `APP_CMD_SAVE_STATE`. An edit whose request is in
+  flight at the kill is still not written; that part is the open entry
+  `2026-12-30-android-kill-loses-the-edit-being-sent.md`.)
+  Last-reviewed: 2026-12-30

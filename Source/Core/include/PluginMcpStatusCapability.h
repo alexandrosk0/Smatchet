@@ -26,5 +26,5 @@ class IPluginMcpStatus {
     virtual void InheritSpawnToken(const McpAdoptedSpawnToken& /*adopted*/) {}
 
   protected:
-    virtual ~IPluginMcpStatus() = default;
+    ~IPluginMcpStatus() = default;
 };

@@ -74,6 +74,8 @@ Smatchet.exe cmd config.set --key=mcpEnabled --value=true --spawn
 
 If no instance is reachable, the CLI exits with code **6** (`not-connected`) and prints a structured error to stderr.
 
+With `--spawn`, the CLI starts an instance of its own when nothing listens on the endpoint, and also when a program there gives no HTTP answer within 5 seconds; it names that endpoint in a `[spawn]` line on stderr. It does not check this when `instance.json` names the endpoint: a running app of the profile may only be busy, and is used.
+
 ---
 
 ## Flags
@@ -171,7 +173,7 @@ Smatchet.exe cmd commands.search --query=sync
 |---|---|---|
 | `app.version` | — | `{version, releaseRepo}` |
 | `app.quit` | — | Destructive (`--yes`). Requests graceful shutdown. |
-| `app.check_updates` | — | Queries GitHub for a newer release |
+| `app.check_updates` | — | Queries GitHub for a newer release. Prereleases count when "Include prerelease builds" is on; `includesPrereleases` in the answer says so |
 | `app.set_readonly` | `on` *(bool, required)* | Destructive (`--yes`). Persists to config. Dry-run supported. Turning it off is [local-user-only](#local-user-only-commands-and-settings). |
 
 ---
@@ -207,7 +209,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
-| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R) |
+| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R). `{triggered, full}`; `triggered` is false when the focus is about to move and no pane shows the active view: nothing runs then |
 | `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
 | `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
 | `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
@@ -319,6 +321,8 @@ Read-only queries against the active view's loaded ticket cache.
 Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
+
+The audit trail names who made a field edit (a transition is one) or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and so are a Jira comment, worklog and attachment. A comment that goes straight to GitHub, Linear or Plane is not listed. The replay of a queued write is listed under the replay (for example `offline_replay`).
 
 | Command | Params | Notes |
 |---|---|---|

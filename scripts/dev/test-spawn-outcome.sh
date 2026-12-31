@@ -10,6 +10,7 @@
 #   cancel: `scenario.cancel` in the middle of a UI test leaves the app running, and
 #           the app prints the partial result with the name of the test it stopped.
 #   attach: `--spawn` says so when it uses that running app instead of launching one.
+#   silent: `--spawn` launches its own app when a program holds the port and never answers (#3546).
 #   token:  the run works on a platform profile with a saved MCP token, which the CLI does not read.
 #   late:   an app that is not ready in time is stopped, not left running.
 #   who:    the saved token goes only to an app tied to this profile (test-cmd-operator-token.sh).
@@ -34,6 +35,7 @@ checks_ok=0
 checks_bad=0
 APP_PID=""
 KEPT_PID=""
+SILENT_PID=""
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -59,8 +61,15 @@ stop_kept_app() {
     fi
     KEPT_PID=""
 }
+stop_silent() {
+    [ -n "$SILENT_PID" ] || return 0
+    kill "$SILENT_PID" 2>/dev/null || true
+    wait "$SILENT_PID" 2>/dev/null || true
+    SILENT_PID=""
+}
 finish() {
     local rc=$?
+    stop_silent
     stop_app
     stop_kept_app
     # A pinned profile is the caller's and stays.
@@ -218,6 +227,42 @@ else
     check "--spawn says that it used the running app" "$ok"
     stop_app
 fi
+
+echo "[test-spawn-outcome] a port that another program holds ..."
+silent_port_file="$UI_TEST_HOME/silent-port.txt"
+"${PYTHON:-python}" -c '
+import os, socket, time
+held = socket.socket()
+held.bind(("127.0.0.1", 0))
+held.listen(8)
+print(held.getsockname()[1], os.getpid(), flush=True)
+time.sleep(600)' >"$silent_port_file" &
+SILENT_PID=$!
+for _ in $(seq 1 50); do
+    [ ! -s "$silent_port_file" ] || break
+    sleep 0.2
+done
+silent_port="" silent_id=""
+read -r silent_port silent_id < <(tr -d '\r' <"$silent_port_file") || true
+UI_TEST_OUTPUT="no stand-in program listens" UI_TEST_RC=2
+if [ -n "$silent_port" ]; then
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --spawn --yes --timeout=20000 --mcp-port="$silent_port"
+fi
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true' && says "holds 127.0.0.1:$silent_port but gives no HTTP answer" \
+    && says '^\[spawn\] launching ephemeral instance'; then ok=0; fi
+check "--spawn launches its own app when the port does not answer (exit $UI_TEST_RC)" "$ok"
+# The same program, recorded as this profile's running app: that one may only be busy, and must not get a rival.
+UI_TEST_OUTPUT="no stand-in program listens" UI_TEST_RC=2
+if [ -n "$silent_port" ]; then
+    printf '{"pid":%s,"port":%s}' "$silent_id" "$silent_port" >"$UI_TEST_HOME/instance.json"
+    ui_test_capture "$RUN_TIMEOUT" env -u SMATCHET_MCP_PORT "$EXE" cmd app.version --spawn --yes --timeout=2000
+    rm -f "$UI_TEST_HOME/instance.json"
+fi
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && says "No answer from Smatchet at 127.0.0.1:$silent_port" && ! says 'launching'; then ok=0; fi
+check "--spawn waits for the app that the profile records as running (exit $UI_TEST_RC)" "$ok"
+stop_silent
 
 echo "[test-spawn-outcome] saved token in the platform profile ..."
 # --shadow-platform-dirs put the platform's profile under $UI_TEST_HOME too, in Smatchet/.

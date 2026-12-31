@@ -1976,7 +1976,8 @@ def build_parser():
     run_parser.add_argument("--reason", default=None, help="why the proof is waived (required with --mode override)")
     run_parser.add_argument("--allow-open-findings", default="", metavar="REASON",
                             help="waive the open-findings check only (gate R7): a sentence saying why an issue "
-                                 "a scheduled lane filed may stay open for this release. Empty keeps the check")
+                                 "a scheduled lane filed may stay open for this release, naming each such issue as #N. "
+                                 "An issue it does not name still refuses. Empty keeps the check")
     run_parser.add_argument("--allow-owed-escapes", default="", metavar="REASON",
                             help="waive the owed release escapes (gate R9): a sentence that names each owed "
                                  "issue as #N and says why the release goes out without its test. Empty keeps "

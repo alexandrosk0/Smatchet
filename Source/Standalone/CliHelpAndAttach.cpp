@@ -314,6 +314,26 @@ int ReportAttachCallFailure(McpCallFailure failure, const std::string& toolName,
     return ExitCodeForErrorCode(code);
 }
 
+/// True when `--spawn` has to launch its own instance because no server can take the command. Another program may hold
+/// the port and never answer (#3546): handing it the command would use up the whole `--timeout`.
+bool SpawnInsteadOfAttach(const McpEndpoint& endpoint) {
+    // The app that this profile records as running may only be busy, and is the one to use.
+    if (endpoint.portSource == McpPortSource::InstanceRecord) {
+        return false;
+    }
+    switch (ProbeMcpListener(endpoint.host, endpoint.port, kListenerAnswerTimeout)) {
+    case McpListener::Answers:
+        return false;
+    case McpListener::Silent:
+        std::fprintf(stderr, "[spawn] a program holds %s:%d but gives no HTTP answer; not using it\n",
+                     endpoint.host.c_str(), endpoint.port); // CLI stdout — product output, not logging
+        break;
+    case McpListener::None:
+        break;
+    }
+    return true;
+}
+
 /// Phase 3 of RunCmdAttach: POST the command to the MCP endpoint and extract the response envelope.
 /// On connection failure, delegates to SpawnAndRun if pa.spawn is set.
 /// Returns kExitOk with envelope filled; otherwise emits an error to stderr and returns exit code.
@@ -327,6 +347,10 @@ int ReportAttachCallFailure(McpCallFailure failure, const std::string& toolName,
 int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, const std::string& toolName,
                          const nlohmann::json& argsToSend, nlohmann::json& outEnvelope, bool& outSpawnHandled) {
     outSpawnHandled = false;
+    if (pa.spawn && SpawnInsteadOfAttach(endpoint)) {
+        outSpawnHandled = true;
+        return SpawnAndRun(pa, toolName, argsToSend);
+    }
     const std::string& host = endpoint.host;
     const int port = endpoint.port;
     // pa.timeoutMs now already carries the SMATCHET_SPAWN_TIMEOUT_MS default (ParseArgs resolves it

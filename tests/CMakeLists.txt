@@ -1,5 +1,8 @@
 include(FetchContent)
 
+# Before the early returns below, so that every preset with tests runs it.
+add_subdirectory(compile_fail)
+
 # doctest — header-only C++ unit test framework. Latest stable v2.4.x.
 # Pinned to the exact commit the v2.4.11 lightweight tag resolves to (reproducible
 # builds / supply chain) — same content the floating tag points to today, zero
@@ -2653,6 +2656,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        Core/HotkeyHookRules.test.cpp
         # The push-to-talk hook thread itself, not the fake. Windows only.
         Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
@@ -2660,6 +2664,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
         Core/WhisperMockSeams.test.cpp
+        Core/WhisperStopCheck.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiKeyResolve.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiClient.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"
@@ -2761,8 +2766,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(_smatchet_texteditor_quiet -w)
 else()
     set(_smatchet_texteditor_quiet ${SMATCHET_S0_FLAGS})
-    list(FILTER _smatchet_texteditor_quiet INCLUDE REGEX "^/we")
-    list(TRANSFORM _smatchet_texteditor_quiet REPLACE "^/we" "/wd")
+    list(FILTER _smatchet_texteditor_quiet INCLUDE REGEX "^/w[e1][0-9]+$")
+    list(TRANSFORM _smatchet_texteditor_quiet REPLACE "^/w[e1]" "/wd")
 endif()
 set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
     PROPERTIES COMPILE_OPTIONS "${_smatchet_texteditor_quiet}")
@@ -3138,6 +3143,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PlanDocViewer.posix.test.cpp
         # History: "none" only when the tracker answered (#3225).
         Core/HistoryViewer.posix.test.cpp
+        # The answer of fields.list_available for a Jira default pane in the catalog orders that lost the synthetic
+        # History and Comments fields in 0.6.9 and 0.7.0 (#3482).
+        Core/FieldsListAvailableCatalogOrder.posix.test.cpp
     )
     # Where the contract snapshot tests find tests/contracts/ and the role-interface headers they scan.
     target_compile_definitions(SmatchetCommandsTests PRIVATE

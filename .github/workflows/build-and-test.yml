@@ -819,7 +819,7 @@ jobs:
     runs-on: windows-2022
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
     # matrix (three upgrade rows, a downgrade, two rollback rows per release, ~30 min)
-    # + the differential draft (two builds driven through the whole script, ~30 min).
+    # + the differential draft (two builds driven through the whole script, the new one twice, ~15 min).
     timeout-minutes: 150
     permissions:
       contents: read
@@ -940,6 +940,9 @@ jobs:
       # The job stays red either way. The step has its own limit (the two
       # builds take about 8 minutes): a build that stops answering must end as
       # a failed step, not run the job into its limit.
+      # `--repeat-candidate` drives the new build a second time and warns about every
+      # place where it differs from itself: a race, which a later run would report as
+      # a change (4 more minutes).
       - name: Differential run against the newest published release (draft)
         if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
         timeout-minutes: 45
@@ -951,7 +954,7 @@ jobs:
           installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
           python scripts/publish/differential-run.py run --candidate-installer "$installer" \
             --repo "$GITHUB_REPOSITORY" --work out/differential --approved scripts/publish/differential-approved.json \
-            --disposable-machine --draft
+            --disposable-machine --draft --repeat-candidate
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -2985,6 +2988,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          # The base commit too: the operand-order check compares with HEAD^1.
+          fetch-depth: 2
           persist-credentials: false
 
       # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
@@ -2997,7 +3002,7 @@ jobs:
       - name: Install clang + X11/GL dev headers (glfw configure-time deps)
         uses: ./.github/actions/apt-install
         with:
-          packages: clang lld xorg-dev libgl1-mesa-dev
+          packages: clang clang-tools lld xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent _deps (posix-core-check)
         uses: ./.github/actions/develop-cache
@@ -3065,6 +3070,15 @@ jobs:
           grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
             || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
           ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
+
+      - name: Changed tests compare nothing that one side changes and the other reads
+        # MSVC and Clang run the two sides of a comparison in a different order, so such a CHECK
+        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit,
+        # and the previous commit on develop. Last: a header that does not compile is reported in
+        # full by the steps above.
+        run: |
+          python3 scripts/dev/check-operand-order.py --selftest
+          python3 scripts/dev/check-operand-order.py --base HEAD^1
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)

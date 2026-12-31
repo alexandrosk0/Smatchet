@@ -35,7 +35,7 @@ class IPluginPreferencesPage {
     virtual void DrawPreferencesPage(IAppThreading& app, UiDrawSession& d) = 0;
 
   protected:
-    virtual ~IPluginPreferencesPage() = default; // never deleted through the capability
+    ~IPluginPreferencesPage() = default; // never deleted through the capability
 };
 
 /// Pre-dock-space banner slot under the menu bar / toolbar. UI thread only.
@@ -49,7 +49,7 @@ class IPluginMainWindowBanner {
     virtual bool DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) = 0;
 
   protected:
-    virtual ~IPluginMainWindowBanner() = default;
+    ~IPluginMainWindowBanner() = default;
 };
 
 /// Typed query. nullptr when the plugin lacks the capability. Defined in IPlugin.h.

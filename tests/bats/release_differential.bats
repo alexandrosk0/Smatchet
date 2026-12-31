@@ -298,23 +298,29 @@ log.sort(key=lambda line: line["action"], reverse=True)'
     _fails 'smatchet_backend_audit.jsonl / a#1: {"action":"a","source":"ui"} -> <absent>' "1 not approved"
 }
 
-@test "compare: database, GitHub's saved-permissions row without a project is timing, any other row is not" {
+@test "compare: database, the saved-permissions row of a new GitHub or Plane issue is timing, any other row is not" {
     _records
     local side
     for side in old new; do
         _edit "$side" 'r["database"]["writes"]["tables"]["lookup_cache"] = {"key": ["backend_key", "kind", "cache_key"], "rows": []}'
     done
     _edit new 'r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
-    {"backend_key": "GitHub", "kind": "editmeta_project_type", "cache_key": "|task", "payload_json": "{}"})'
+    {"backend_key": "GitHub", "kind": "editmeta_project_type", "cache_key": "|task", "payload_json": "{}"})
+r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
+    {"backend_key": "Plane@127.0.0.1/w", "kind": "editmeta_project_type", "cache_key": "DIF|task", "payload_json": "{}"})'
     _compare
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     _edit new 'rows = r["database"]["writes"]["tables"]["lookup_cache"]["rows"]
 rows.append(dict(rows[0], cache_key="UPG|task"))
 rows.append(dict(rows[0], kind="view_listing"))
-rows.append(dict(rows[0], backend_key="Jira@site", cache_key="|bug"))'
+rows.append(dict(rows[0], backend_key="Jira@site", cache_key="|bug"))
+rows.append(dict(rows[1], cache_key="DIF|epic"))
+rows.append(dict(rows[1], backend_key="Linear@h#w.u", cache_key="ENG|task"))'
     _compare
     _fails "rows / lookup_cache / editmeta_project_type|UPG|task: <absent> ->" "rows / lookup_cache / view_listing||task: <absent> ->" \
-        "rows / lookup_cache / editmeta_project_type||bug: <absent> ->"
+        "rows / lookup_cache / editmeta_project_type||bug: <absent> ->" \
+        "rows / lookup_cache / editmeta_project_type|DIF|epic: <absent> ->" \
+        "rows / lookup_cache / editmeta_project_type|ENG|task: <absent> ->" "5 not approved"
 }
 
 @test "compare: files, the hash of the run's API key is the run's, any other hash and the account's are not" {
@@ -665,17 +671,19 @@ for region, count in (([0, 95, 1027, 584], 155112), ([0, 95, 1027, 673], 150000)
     assert drawn(region, count) is None, (region, count)
 assert all("first-start frame" in entry["why"] and "wrong docked tab" not in entry["why"] for entry in entries
            if entry["where"][0] == "images" and entry["where"][1].startswith("user-info-desktop-")), "the two explanations"
-# The field-list race of both published builds, seen with Jira and with Linear: three places, each in both
-# directions, every one `sometimes`.
+# The field-list race of both published builds, seen with Jira, Linear and GitHub (which lists the
+# comments field anyway): each place in both directions, every one `sometimes`.
 race = sorted((entry["where"][1], entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
               for entry in entries if entry["ref"] == "#3482")
 assert all("sometimes" in entry for entry in entries if entry["ref"] == "#3482")
 history = differential.canonical({"id": "history", "name": "History", "type": ""})
 comments = differential.canonical({"id": "comments", "name": "Comments", "type": "number"})
-assert race == sorted((session,) + place for session in ("reads", "linear-reads") for place in [
+assert race == sorted([(session,) + place for session in ("reads", "linear-reads") for place in [
     ("history", "regression", history, '"<absent>"'), ("history", "old-build-defect", '"<absent>"', history),
     ("comments", "regression", comments, '"<absent>"'), ("comments", "old-build-defect", '"<absent>"', comments),
-    ("total", "regression", "7", "5"), ("total", "old-build-defect", "5", "7")]), race
+    ("total", "regression", "7", "5"), ("total", "old-build-defect", "5", "7")]] + [("github-reads",) + place for place in [
+    ("history", "regression", history, '"<absent>"'), ("history", "old-build-defect", '"<absent>"', history),
+    ("total", "regression", "25", "24"), ("total", "old-build-defect", "24", "25")]]), race
 # The toolchain rule: the patch and what follows it, only in a version of three parts or more, only under `build`.
 context = differential.Context({"meta": {"window": [1000.0, 2000.0], "version": "9.9.9"}, "steps": []})
 versions = {"compilerVersion": "19.44.35228.0", "cmakeVersion": "3.31.6-msvc6"}
@@ -750,7 +758,7 @@ assert differential.unmatched_old_defect(position, [position], answers, False)[1
 assert differential.unmatched_old_defect(dict(position, to="q"), [], answers, False)[0] is None
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 82"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 86"* ]] || { echo "$output"; false; }
 }
 
 @test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
@@ -973,6 +981,14 @@ s["answer"]["data"]["wall_clock_ms"] = 0.1223; s["answer"]["data"]["edits"] = 1'
     _edit new 's = r["steps"][0]; s["answer"]["data"]["wall_clock_ms"] = False; s["answer"]["data"]["edits"] = 1'
     _compare
     _fails "app.version#1 / data / wall_clock_ms: true -> false"
+    # Whether a duration met its target is timing too, once the step says so: a flag, and no other value under its name.
+    _edit old 's = r["steps"][0]; s["timed_flags"] = ["ok_mean"]; s["answer"]["data"].update(wall_clock_ms=1.0, ok_mean=True, ok_p99=True)'
+    _edit new 's = r["steps"][0]; s["timed_flags"] = ["ok_mean"]; s["answer"]["data"].update(wall_clock_ms=2.0, ok_mean=False, ok_p99=True)'
+    _compare
+    _passes
+    _edit new 's = r["steps"][0]; s["answer"]["data"].update(ok_mean=1, ok_p99=False)'
+    _compare
+    _fails "app.version#1 / data / ok_mean: <bool> -> 1" "app.version#1 / data / ok_p99: true -> false" "2 not approved"
 }
 
 @test "rule secret-setting: a secret stored in clear, a key gone, a value emptied; and no value is ever printed" {
@@ -1194,6 +1210,103 @@ PY
     _fails "COULD NOT BE DRIVEN"
 }
 
+@test "approved: a draft prints its proposed entries into the log, and they are read back whole or not at all" {
+    # Where the report's files cannot be fetched, the job log is what a reviewer has: it cuts a value at 200
+    # characters, and an entry needs the whole one.
+    _one_difference
+    # Text that does not pack small (several pieces), non-ASCII, and half a surrogate pair, which a build's JSON may hold.
+    _edit new 'import random; random.seed(7)
+r["steps"][0]["answer"]["data"]["long"] = "".join(random.choice("0123456789abcdef") for _ in range(20000)) + " ünïcode " + chr(0xd83d)'
+    _compare --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"differential-run: PROPOSED ENTRIES 2 entr"* && "$output" == *"differential-run: PROPOSED END"* ]] || { echo "$output"; false; }
+    # As a job log has it: a time before each line, Windows line ends, other text around.
+    printf '%s\n' "$output" | sed 's/^/2026-12-30T05:40:11.1234567Z /; s/$/\r/' > "$W/job.log"
+    run "$PY" "$RUN" proposed --log "$W/job.log" --out "$W/read-back.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"2 proposed entr"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/report/proposed-entries.json" "$W/read-back.json" <<'PY'
+import json, sys
+written, read = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+assert written == read and len(read) == 2, read
+assert any(len(entry["to"]) > 20000 and entry["to"].endswith(" ünïcode " + chr(0xd83d)) for entry in read), read
+PY
+    # Each way a block can be damaged fails for its own reason and writes nothing.
+    "$PY" - "$RUN" "$W/job.log" "$W" <<'PY'
+import os, re, subprocess, sys
+run, log, work = sys.argv[1:4]
+lines = open(log, encoding="utf-8", newline="").read().split("\n")
+head = next(i for i, line in enumerate(lines) if "PROPOSED ENTRIES" in line)
+pieces = [i for i, line in enumerate(lines) if re.search(r"  PE \d+/\d+ ", line)]
+end = next(i for i, line in enumerate(lines) if "PROPOSED END" in line)
+assert len(pieces) >= 3, len(pieces)  # the random text below does not pack into one piece
+
+def changed(index, old, new):
+    out = list(lines)
+    assert re.search(old, out[index]), (old, out[index])
+    out[index] = re.sub(old, new, out[index], count=1)
+    return out
+
+def swapped():
+    out = list(lines)
+    out[pieces[0]], out[pieces[1]] = out[pieces[1]], out[pieces[0]]
+    return out
+
+digit = re.search(r"sha256 ([0-9a-f])", lines[head]).group(1)
+letter = re.search(r"  PE 2/\d+ (.)", lines[pieces[1]]).group(1)
+cases = {
+    "a lost piece": ([l for i, l in enumerate(lines) if i != pieces[1]], "stands where piece 2/"),
+    "two pieces in the wrong order": (swapped(), "stands where piece 1/"),
+    "a changed character": (changed(pieces[1], r"(  PE 2/\d+ ).", r"\g<1>" + ("B" if letter != "B" else "C")), ("checksum", "unpack")),
+    "another checksum": (changed(head, r"sha256 .", "sha256 " + ("0" if digit != "0" else "1")), "checksum"),
+    "another number of entries": (changed(head, r"ENTRIES \d+", "ENTRIES 7"), "states 7 entries"),
+    "no end line": ([l for i, l in enumerate(lines) if i != end], "cut off"),
+    "no block": (lines[:head] + lines[end + 1:], "holds no block"),
+    "two blocks": (lines[:end + 1] + lines[head:], "more than one block"),
+}
+for name, (text, wanted) in cases.items():
+    broken, out = os.path.join(work, "broken.log"), os.path.join(work, "none.json")
+    open(broken, "w", encoding="utf-8", newline="").write("\n".join(text))
+    done = subprocess.run([sys.executable, run, "proposed", "--log", broken, "--out", out], capture_output=True, text=True, timeout=60)
+    said = done.stdout + done.stderr
+    assert done.returncode == 1 and "Traceback" not in said, (name, done.returncode, said)
+    assert any(part in said for part in ([wanted] if isinstance(wanted, str) else wanted)), (name, said)
+    assert not os.path.exists(out), name
+# A place that cannot be written is said in one line.
+done = subprocess.run([sys.executable, run, "proposed", "--log", log, "--out", os.path.join(work, "no-such-dir", "o.json")],
+                      capture_output=True, text=True, timeout=60)
+assert done.returncode == 1 and "cannot write" in done.stderr and "Traceback" not in done.stderr, done.stderr
+PY
+    # A run that is not a draft, and a draft with nothing to propose, print no block.
+    _compare
+    [[ "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
+    _records
+    _compare --draft
+    [[ "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
+}
+
+@test "approved: proposed entries too large for a log are not printed, and the log says so" {
+    "$PY" - "$RUN" <<'PY'
+import importlib.util, io, contextlib, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(sys.argv[1]), "lib"))
+spec = importlib.util.spec_from_file_location("differential_run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+entries = [{"where": ["answers", "reads", "x"], "from": os.urandom(4000).hex(), "to": "", "kind": "", "why": "", "ref": ""}]
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    run.print_proposed(entries, limit=1000)
+text = out.getvalue()
+assert "not printed" in text and " PE " not in text and "PROPOSED END" not in text, text
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    run.print_proposed(entries)
+lines = out.getvalue().splitlines()
+assert all(len(line) <= run.PROPOSED_LINE + 40 for line in lines) and len(lines) > 3, [len(line) for line in lines]
+assert run.read_proposed(lines) == entries
+PY
+}
+
 @test "approved: a sometimes entry may match nothing, is printed either way, and approves nothing else" {
     _one_difference
     local entry='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "old-build-defect", "why": "the old build loses the capital letters in some runs", "ref": "#77", "sometimes": "two fetches race in the old build"}'
@@ -1410,7 +1523,7 @@ assert len(build) == 1 and len(draft) == 1 and build[0] < draft[0], (build, draf
 assert names[build[0]].startswith("Build x64 installer"), names[build[0]]
 step = job["steps"][draft[0]]
 assert step["if"] == "${{ !cancelled() && steps.build_installer.outcome == 'success' }}", step.get("if")
-assert "continue-on-error" not in step and "--draft" in step["run"]
+assert "continue-on-error" not in step and "--draft" in step["run"] and "--repeat-candidate" in step["run"]
 assert step["timeout-minutes"] == 45, step.get("timeout-minutes")
 assert not any("continue-on-error" in other or "if" in other for other in job["steps"][build[0]:draft[0]])
 assert "continue-on-error" not in job
@@ -1619,6 +1732,16 @@ PY
     [[ "$output" =~ commands\ in\ commands.snap:\ [0-9]+\;\ sent:\ [0-9]+\;\ excluded:\ [0-9]+ ]]
 }
 
+@test "coverage: whether the grid edit met its time target is declared as timing" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import differential_script as script
+burst = [entry for _, entry in script.all_steps() if entry["command"] == "debug.grid.edit-burst" and entry["expect"] == "ok"]
+assert burst and all(entry["timed_flags"] == ["ok_mean", "ok_p99"] for entry in burst), burst
+PY
+}
+
 @test "coverage: a dry run is sent only to a command that has one" {
     "$PY" - "$REPO_ROOT/scripts/publish/lib" "$REPO_ROOT/tests/contracts/commands.snap" <<'PY'
 import re, sys
@@ -1819,6 +1942,156 @@ PY
     [[ "$output" == *"NOT APPROVED  answers / reads / app.version#1 / data / build: stub -> stub-changed"* ]]
     [[ "$output" == *"differential-run: DRAFT"* ]]
     [ "$(grep -c '"where"' "$W/work/proposed-entries.json")" -ge 1 ]
+}
+
+@test "run: a race of the candidate is found by driving it twice, and is not seen by driving it once" {
+    _builds
+    export DIFF_STUB_FAULT=lists-before-the-sync DIFFERENTIAL_SETTLE=0.2
+    _run
+    _passes
+    [[ "$output" != *"driven twice"* ]]
+    rm -rf "$W/work"
+    _run --repeat-candidate
+    _fails "DIFFERS FROM ITSELF  answers / replay / " "0 difference(s), 0 approved" "the candidate, driven twice, differs from itself"
+    # On a develop commit it is a warning: the draft decides nothing.
+    "$PY" - "$RUN" "$W/work" "$W/approved.json" <<'PY'
+import contextlib, importlib.util, io, os, sys, types
+spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+old, new, again = (run.differential.load_record(os.path.join(sys.argv[2], name)) for name in ("old", "new", "again"))
+said = io.StringIO()
+with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+    code = run.verdict(old, new, sys.argv[3], False, "", True, again=again)
+said = said.getvalue()
+assert code == 0 and "::warning title=Differential run::The candidate, driven twice, differs from itself in " in said, said
+assert "DRAFT. Nothing to approve" in said, said
+# A build that waits for a held answer is not quiet, however long the wait.
+driver = object.__new__(run.Driver)
+held = [True] * 8
+driver.tracker = types.SimpleNamespace(request_count=lambda: 1, holding=lambda: held.pop() if held else False)
+driver.session, driver.build, driver.notes = "replay", types.SimpleNamespace(tag="candidate"), []
+assert driver.settle(quiet=0.2) and not held
+PY
+}
+
+@test "run: a steady candidate driven twice passes; a second run that could not be driven fails, a draft too" {
+    _builds
+    _run --repeat-candidate
+    _passes
+    [[ "$output" == *"both builds, the candidate twice, driven in"* && "$output" == *"differs from itself in 0 place(s)"* ]]
+    "$PY" - "$RUN" "$W/work" "$W/approved.json" <<'PY'
+import contextlib, importlib.util, io, os, sys, types
+spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+old, new, again = (run.differential.load_record(os.path.join(sys.argv[2], name)) for name in ("old", "new", "again"))
+def verdict(**given):
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        code = run.verdict(old, new, sys.argv[3], False, "", True, **given)
+    return code, said.getvalue()
+assert verdict(again=again)[0] == 0
+again["meta"]["failures"] = ["it did not start"]
+code, said = verdict(again=again)
+assert code == 1 and "COULD NOT BE DRIVEN  candidate, driven again: it did not start" in said, said
+again["meta"]["failures"] = []
+step = next(step for step in again["steps"] if step["expect"] == "ok" and step["command"] and step["class"] == "call")
+step["answer"] = {"ok": False, "error": {"code": "internal", "message": "no"}}
+code, said = verdict(again=again)
+assert code == 1 and "candidate, driven again: step %s" % step["id"] in said, said
+# Only the second record is empty of what it must hold; a run without pictures owes none.
+again = run.differential.load_record(os.path.join(sys.argv[2], "again"))
+assert run.differential.floor_problems(again, None, 0) == []
+again["requests"], again["database"] = {}, {}
+work = os.path.join(sys.argv[2], "emptied")
+os.makedirs(work)
+driver = types.SimpleNamespace(work=work, failures=["a step"], install=lambda: None, drive=lambda plan, only: None, record=lambda window: again)
+failures = run.drive_again(driver, [])["meta"]["failures"]
+assert driver.hold_searches and failures[0] == "a step" and len(failures) == 13, failures
+PY
+}
+
+@test "run: a second drive that ends early fails the run, and keeps the comparison of the two builds" {
+    _builds
+    cat > "$W/break.py" <<'PY'
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("run", os.environ["REAL_RUN"])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+def broken(driver, plan):
+    raise {"drive": run.DriveError("the tool list cannot be read"), "uninstaller": subprocess.TimeoutExpired("unins000.exe", 5)}[os.environ["BREAK"]]
+run.drive_again = broken
+sys.exit(run.main(sys.argv[1:]))
+PY
+    BREAK=drive REAL_RUN="$RUN" RUN="$W/break.py" DIFF_STUB_FAULT=answer-changed _run --repeat-candidate --draft
+    _fails "COULD NOT BE DRIVEN  candidate, driven again: DriveError: the tool list cannot be read" "NOT APPROVED  answers / reads / app.version#1"
+    [ -s "$W/work/differential-report.json" ]
+    [ "$(grep -c '"where"' "$W/work/proposed-entries.json")" -ge 1 ]
+    # The comparison is whole, so its entries are in the log too, and read back the same.
+    printf '%s\n' "$output" > "$W/draft.log"
+    "$PY" "$RUN" proposed --log "$W/draft.log" --out "$W/read-back.json"
+    "$PY" -c 'import json, sys; a, b = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:]); sys.exit(a != b)' \
+        "$W/read-back.json" "$W/work/proposed-entries.json"
+    rm -rf "$W/work"
+    BREAK=uninstaller REAL_RUN="$RUN" RUN="$W/break.py" DIFF_STUB_FAULT=answer-changed _run --repeat-candidate --draft
+    _fails "COULD NOT BE DRIVEN  candidate, driven again: TimeoutExpired" "NOT APPROVED  answers / reads / app.version#1"
+}
+
+@test "every stand-in: a write moves the issue's updated time on, a read and another issue's write do not; one search can be held" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$W" <<'PY'
+import sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import differential_github, differential_jira, differential_linear, differential_plane
+def check(tracker, search, updated, edits):
+    """`search`, `edits`: (method, path, body); `updated`: the two issues' times from the search's answer."""
+    ask = lambda request: tracker._answer(request[0], request[1], {}, request[2])
+    first, second = updated(ask(search)[1])
+    assert updated(ask(search)[1]) == [first, second] and "T00:00:00" in first and first == second, (first, second)
+    for count, edit in enumerate(edits, 1):
+        status, answer = ask(edit)
+        assert status < 300 and not (isinstance(answer, dict) and answer.get("errors")), (edit, status, answer)
+        assert updated(ask(search)[1]) == [first.replace("T00:00:00", "T00:00:%02d" % count), second], (edit, updated(ask(search)[1]))
+    # Held once, and only a search.
+    tracker.hold_next_search(0.2)
+    begun = time.time()
+    tracker._hold("GET", "/something-else", None)
+    assert time.time() - begun < 0.15
+    waiting = threading.Thread(target=tracker._hold, args=search)
+    waiting.start()
+    time.sleep(0.05)
+    assert tracker.holding()
+    waiting.join()
+    assert time.time() - begun >= 0.2 and not tracker.holding()
+    begun = time.time()
+    tracker._hold(*search)
+    assert time.time() - begun < 0.15
+    tracker.close()
+log = sys.argv[2] + "/stand-in-%s.jsonl"
+port = lambda module: module.recording_jira.free_port()
+jira = "/rest/api/3/issue/UPG-1"
+check(differential_jira.DifferentialJira(log % "jira", port(differential_jira), "t"), ("GET", "/rest/api/3/search/jql", None),
+      lambda answer: [issue["fields"]["updated"] for issue in answer["issues"][:2]],
+      [("PUT", jira, {"fields": {"summary": "x"}}), ("POST", jira + "/transitions", {"transition": {"id": "31"}}),
+       ("POST", jira + "/comment", {}), ("POST", jira + "/worklog", {})])
+github = "/repos/fixture/differential/issues/1"
+check(differential_github.DifferentialGitHub(log % "github", port(differential_github), "t"),
+      ("POST", "/graphql", {"query": "query { search(x) }", "variables": {"q": "is:issue"}}),
+      lambda answer: [node["updatedAt"] for node in answer["data"]["search"]["nodes"][:2]],
+      [("PATCH", github, {"title": "x"}), ("POST", github + "/labels", {"labels": ["new"]}), ("DELETE", github + "/labels/new", None),
+       ("POST", github + "/comments", {"body": "x"})])
+items = differential_plane.PROJECT_ROOT + "/work-items"
+plane = items + "/22222222-aaaa-4bbb-8ccc-000000000001"
+check(differential_plane.DifferentialPlane(log % "plane", port(differential_plane), "t"), ("GET", items, None),
+      lambda answer: [item["updated_at"] for item in answer["results"][:2]],
+      [("PATCH", plane, {"name": "x"}), ("POST", plane + "/comments", {"comment_html": "x"})])
+linear = lambda document, **variables: ("POST", "/graphql", {"query": document, "variables": variables})
+check(differential_linear.DifferentialLinear(log % "linear", port(differential_linear), "t"), linear("query { issues(first: 9) }"),
+      lambda answer: [node["updatedAt"] for node in answer["data"]["issues"]["nodes"][:2]],
+      [linear("mutation { issueUpdate(x) }", id="DIF-1", input={"title": "x"}),
+       linear("mutation { issueBatchUpdate(x) }", ids=["DIF-1"], input={"title": "y"}),
+       linear("mutation { commentCreate(x) }", input={"issueId": "DIF-1", "body": "x"})])
+PY
 }
 
 @test "run: an approved difference passes, and the same file fails once the difference is gone" {
@@ -2480,6 +2753,8 @@ PY
     _builds
     DIFF_STUB_FAULT=exit-nonzero DIFF_STUB_FAULT_VERSION=0.7.0 _run --draft
     _fails "the old build ended with 'exit 3'" "COULD NOT BE DRIVEN"
+    # Its differences are no list to approve: the entries stay out of the log.
+    [[ "$output" == *"NOT APPROVED"* && "$output" != *"PROPOSED"* ]] || { echo "$output"; false; }
 }
 
 @test "run: the candidate installer handed in is the old release's own; a publishing run without a version" {

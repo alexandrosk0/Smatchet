@@ -7,9 +7,10 @@ The flag lists below repeat the ones in the root CMakeLists.txt (smatchet_apply_
 second copy that notices when a flag, or a call for a new target, goes missing. A target counts as first-party when it
 compiles a source under Source/ or tests/ of this repository that is not under a ThirdParty/ directory.
 
-Checked per compile command: the flags of the compiler in use, warnings as errors, no switch that turns one of them off,
-third-party include directories (a known directory name, or outside the repository) passed as system directories, and no
-first-party directory passed as one, because a compiler reports nothing for a header that it finds there.
+Checked per compile command: the flags of the compiler in use, warnings as errors, no switch that turns one of them off
+or, where the last one counts (-std=, -Wformat=, /permissive), a later one with another value, third-party include
+directories (a known directory name, or outside the repository) passed as system directories, and no first-party
+directory passed as one, because a compiler reports nothing for a header that it finds there.
 
 Exit codes: 0 all good, 1 a finding, 2 bad usage or an input that is missing, unreadable or holds no first-party source.
 """
@@ -29,16 +30,22 @@ CL_ONLY = ["/Zc:throwingNew", "/external:W0", "/external:anglebrackets"]
 GCC_AND_CLANG = ["-Wformat=2", "-Wnon-virtual-dtor", "-Woverloaded-virtual", "-Wimplicit-fallthrough", "-Wvla"]
 GNU_DRIVER_ONLY = ["-Wall", "-Wextra", "-std=c++14"]
 
+CPP14_ON_CL = "/std:c++14"  # the default there, so it can be absent
+
 # cl.exe reports the /W4 warnings of these test targets and does not fail on them. clang-cl, Clang and GCC do.
 REPORT_ONLY_ON_CL = {
     "SmatchetTests", "SmatchetLuaTests", "subproc_helper_env", "subproc_helper_exit", "subproc_helper_flood",
     "subproc_helper_sleep",
 }
 
-# Switches that turn off a warning, or its error, whatever comes before them. A /wd for another code is allowed.
-SILENCER = re.compile(r"-w|-Wno-.*|[-/](w|W[0-3]|WX-|w[d1-4](%s))" % "|".join(
-    flag[3:] for flag in CL_AND_CLANG_CL if flag.startswith("/we")))
-THIRD_PARTY_DIR = re.compile(r"/(\.fetchcontent-src|_deps|ThirdParty)(/|$)", re.IGNORECASE)
+# Switches that turn off a check, or its error, whatever comes before them. A /wd for another code is
+# allowed when it is one token; "/wd 4127" is refused, because the code is not read.
+CL_CODES = "|".join(flag[3:] for flag in CL_AND_CLANG_CL if flag.startswith("/we"))
+SILENCER = re.compile(
+    r"-w|--no-warnings|-Wno-.*|-fpermissive|"
+    r"[-/](w|wd|wo|W[0-3]|WX-|Wv:.*|Zc:(__cplusplus|inline|throwingNew)-|w[do1-4](%s))"
+    % CL_CODES)
+THIRD_PARTY_DIR = re.compile(r"/(\.fetchcontent-[^/]+|_deps|ThirdParty)(/|$)", re.IGNORECASE)
 TOKEN = re.compile(r'(?:\\"|[^\s"]|"(?:\\.|[^"\\])*")+')
 INCLUDE = re.compile(r"^(-isystem|[-/]external:I|[-/]imsvc|[-/]I)(.*)$")
 
@@ -81,6 +88,38 @@ def is_below(directory, parent):
     return (directory + "/").lower().startswith(slashes(parent).rstrip("/").lower() + "/")
 
 
+def plain(token):
+    """The switch without quotes and without the prefix that hands it on to Clang or to the preprocessor."""
+    return re.sub(r"^([-/]clang:|-Wp,)", "", token.replace('"', ""))
+
+
+def option_name(switch):
+    """The part that two spellings of one option share when the last of them on the command line counts, else None."""
+    if re.fullmatch(r"-Werror=format(=\d)?", switch):
+        return "-Wformat"  # it also sets the level
+    match = re.fullmatch(r"(-std|-W(?!error)[a-z-]+)(=.*)?|(/permissive)-?|(/external:W)\d|(/std:).*", switch)
+    return next(filter(None, (match.group(i) for i in (1, 3, 4, 5))), None) if match else None
+
+
+def overridden(tokens, expected, family):
+    last = {}
+    for token in tokens:
+        switch = plain(token)
+        standard = re.fullmatch(r"--?std(?:=(.*))?|-ansi", switch)
+        if standard and not switch.startswith("-std:"):
+            # A value that is a token of its own is not read, and counts as a wrong one. In cl mode it overrides /std:.
+            switch = ("-std=" if family == "gnu" else "/std:") + (standard.group(1) or "")
+        if family != "gnu" and re.match(r"-(permissive|external:|std:)", switch):
+            switch = "/" + switch[1:]
+        last[option_name(switch)] = (switch, token)
+    found = []
+    for flag in expected:
+        name = option_name(flag)
+        if name in last and last[name][0] != flag:
+            found.append("%s is overridden by %s" % (flag, last[name][1]))
+    return found
+
+
 def problems_in(tokens, target, repo, build_dir):
     family = compiler_family(tokens)
     if family is None:
@@ -103,7 +142,9 @@ def problems_in(tokens, target, repo, build_dir):
         return flag in switches or (family != "gnu" and "/" + flag[1:] in switches)
 
     found = ["missing " + flag for flag in expected if not has(flag)]
-    found += ["has " + token for token in tokens if SILENCER.fullmatch(token)]
+    found += ["has " + token.replace('"', "") for token in tokens if SILENCER.fullmatch(plain(token))]
+    found += overridden(tokens, [flag for flag in expected if option_name(flag) and has(flag)]
+                        + ([CPP14_ON_CL] if family != "gnu" else []), family)
     for directory, is_system in include_dirs(tokens):
         ours = is_below(directory, repo) or is_below(directory, build_dir) or not re.match(r"/|[A-Za-z]:", directory)
         third_party = THIRD_PARTY_DIR.search(directory) is not None or not ours
