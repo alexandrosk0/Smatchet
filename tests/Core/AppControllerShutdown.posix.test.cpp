@@ -21,7 +21,10 @@
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
+#include "QuickCreateDraftKeys.h"
 #include "SmatchetUiSession.h"
+#include "Tracker/IssueCreatePipeline.h"
+#include "Ui/GuardedFutureGet.h"
 #include "Ui/SmatchetQueuedRowDiscardUi.h"
 
 #include <atomic>
@@ -187,6 +190,60 @@ TEST_CASE("~AppController finishes a discarded edit: its row loses its version a
     drafts.close();
     smatchet::drafts::ResetForTests();
     removeFiles();
+}
+
+// Quit while Quick Create's issue is being created (#3581): the result is only known during the shutdown. A created or
+// queued issue must not be offered again as a draft at the next start; one that may have been created is, with its
+// mark.
+TEST_CASE("~AppController settles the kept Quick Create draft with the result of the create it waits for") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string draftsPath = ConfigManager::GetUserDataDirectory() + "shutdown_quick_create_drafts.json";
+    const std::string scope = smatchet::drafts::kQuickCreateScope;
+    const auto quitWith = [&](const IssueCreateResult& result) {
+        std::remove(draftsPath.c_str());
+        {
+            AppController app;
+            smatchet::drafts::ResetForTests();
+            smatchet::drafts::Start(draftsPath);
+            REQUIRE(smatchet::drafts::Put("quickcreate.summary", scope, "typed by hand"));
+            REQUIRE(smatchet::drafts::Put(smatchet::drafts::kQuickCreateMaybeCreatedSurface, scope, "1"));
+            const std::string typed = "typed by hand";
+            g_ui.quickCreateSummaryBuf.assign(typed.begin(), typed.end());
+            g_ui.quickCreateSummaryBuf.push_back('\0');
+            g_ui.quickCreateInFlight = true;
+            g_ui.quickCreateFuture = std::async(std::launch::async, [result]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(150)); // still running when the shutdown begins
+                return result;
+            });
+        }
+        CHECK_FALSE(g_ui.quickCreateInFlight);
+        g_ui.quickCreateSummaryBuf.clear();
+        std::ifstream drafts(draftsPath, std::ios::binary);
+        std::string text;
+        std::getline(drafts, text, '\0');
+        drafts.close();
+        smatchet::drafts::ResetForTests();
+        std::remove(draftsPath.c_str());
+        return text;
+    };
+    IssueCreateResult created;
+    created.Ok = true;
+    created.IssueKey = "A-1";
+    CHECK(quitWith(created).find("typed by hand") == std::string::npos);
+    IssueCreateResult queued;
+    queued.QueuedOfflineId = 7;
+    CHECK(quitWith(queued).find("typed by hand") == std::string::npos);
+
+    const std::string unknown = quitWith(smatchet::ui::CreateResultForFailedTask("no result"));
+    CHECK(unknown.find("typed by hand") != std::string::npos);
+    CHECK(unknown.find("maybe_created") != std::string::npos);
+
+    // "Create another": other text than was sent is the next issue, typed while the create ran. It was not created.
+    g_ui.cfg.CreateAnotherIssue = true;
+    const std::string next = quitWith(created);
+    g_ui.cfg.CreateAnotherIssue = false;
+    CHECK(next.find("typed by hand") != std::string::npos);
+    CHECK(next.find("maybe_created") == std::string::npos);
 }
 
 // A save posted AFTER shutdown was flagged loses its drain (LaunchBackgroundTask refuses once the flag is set) and

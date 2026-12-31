@@ -22,9 +22,12 @@
 #include "SmatchetUiSession.h"
 #include "Sync/PendingCreateHold.h"
 #include "TicketGridModel.h"
+#include "Ui/SmatchetBottomPanelDrag.h"
+#include "Ui/SmatchetDockNodeIds.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
 #include "Ui/SmatchetToast.h"
+#include "Ui/SmatchetUI.h"
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -367,6 +370,77 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         ImGui::ClosePopupToLevel(0, true); // also after a failed check, unlike PopupCloseAll
         ctx->Yield(2);
         CloseQuickCreate(ctx);
+    };
+
+    // #3555: hiding the bottom panel hides the window, and does not close it.
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_HiddenWithItsPanelKeepsTheIssue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto openAgain = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            return YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30);
+        };
+        using SmatchetDockNodeIds::kBottomPanel;
+        const bool panelBefore = SmatchetBottomPanelDrag::IsPanelVisible();
+        if (ImGui::DockBuilderGetNode(kBottomPanel) == nullptr) {
+            SmatchetUI_ResetLayoutToDefault(g_ui); // an earlier case can leave a layout without the panel
+            IM_CHECK(YieldUntil(ctx, [] { return ImGui::DockBuilderGetNode(kBottomPanel) != nullptr; }, 120));
+        }
+        SmatchetBottomPanelDrag::Expand(g_ui, 0.0f);
+        IM_CHECK(YieldUntil(ctx, [] { return SmatchetBottomPanelDrag::IsPanelVisible(); }, 120));
+        ctx->Yield(4); // the panel's own tab takes the focus first
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
+        IM_CHECK(window != nullptr);
+        const ImVec2 oldPos = window->Pos;
+        const ImVec2 oldSize = window->SizeFull;
+        ImGui::SetWindowDock(window, kBottomPanel, ImGuiCond_Always);
+        IM_CHECK_NO_RET(YieldUntil(
+            ctx, [window] { return window->DockNode != nullptr && window->DockNode->ID == kBottomPanel; }, 30));
+
+        const auto pick = [ctx] {
+            g_ui.quickCreateDraft.ProjectKey = "PICKED";
+            g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+            g_ui.quickCreateError = "Why it failed";
+            ctx->Yield(2);
+        };
+        const auto hide = [ctx] {
+            SmatchetBottomPanelDrag::Collapse(g_ui);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        };
+        // The shortcut shows the hidden window as it was.
+        pick();
+        hide();
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Why it failed");
+
+        // Shown with its panel and then closed: the next open starts over.
+        ctx->Yield(2);
+        pick();
+        hide();
+        SmatchetBottomPanelDrag::Expand(g_ui, 0.0f);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.showQuickCreateIssue; }, 30));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        g_ui.showQuickCreateIssue = false; // what its close button does
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_NE_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+
+        ctx->Yield(2);
+        ImGui::DockContextQueueUndockWindow(GImGui, window);
+        ctx->Yield(3);
+        ImGui::SetWindowPos("Quick Create Issue", oldPos);
+        ImGui::SetWindowSize("Quick Create Issue", oldSize);
+        CloseQuickCreate(ctx);
+        if (!panelBefore) {
+            SmatchetBottomPanelDrag::Collapse(g_ui);
+        }
+        ctx->Yield(2);
     };
 
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainKeepsTheChosenProject");
