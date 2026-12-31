@@ -2119,6 +2119,16 @@ static void RegisterTextCellCap(ImGuiTestEngine* engine) {
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), smatchet::textinput::kMaxFieldChars);
         IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.substr(0, 4).c_str(), "Oldp");
         IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 1);
+        // The toast names the limit in characters, in the active language's own sentence.
+        std::string expected = SmatchetLocalization::T("input.text_limit_message",
+                                                       "This field takes up to %d characters. The rest was left out.");
+        const std::size_t number = expected.find("%d");
+        IM_CHECK_NO_RET(number != std::string::npos);
+        if (number != std::string::npos) {
+            expected.replace(number, 2, std::to_string(smatchet::textinput::kMaxFieldChars));
+        }
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            SmatchetLocalization::T("input.text_limit_title", "Text limit reached"), expected));
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         SmatchetToastManager::Instance().DismissAllLive();
