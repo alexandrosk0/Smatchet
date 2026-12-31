@@ -67,6 +67,15 @@ if [ "${#SUITES[@]}" -eq 0 ]; then
     echo "run-selftests-parallel: no suites found" >&2
     exit 2
 fi
+# A suite with the line "# selftests: first" starts before the others: it is long and runs its own parts side by
+# side, so near the end of the run it would keep one worker busy while the rest have nothing left. Order only: every
+# suite stays in the list.
+FIRST=()
+REST=()
+for suite in "${SUITES[@]}"; do
+    if grep -qE '^# selftests: first[[:space:]]*$' "$suite"; then FIRST+=("$suite"); else REST+=("$suite"); fi
+done
+SUITES=(${FIRST[@]+"${FIRST[@]}"} ${REST[@]+"${REST[@]}"})
 [ "$JOBS" -le "${#SUITES[@]}" ] || JOBS="${#SUITES[@]}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/selftests.XXXXXX")"
