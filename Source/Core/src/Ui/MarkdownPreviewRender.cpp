@@ -1030,8 +1030,61 @@ static void CodeBlockScrollBar(float blockTop, float viewW, float contentW, floa
     ImGui::ScrollbarEx(bar, id, ImGuiAxis_X, &value, static_cast<ImS64>(viewW), static_cast<ImS64>(contentW));
     scroll = static_cast<float>(value);
     if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(pos.x, blockTop), bar.Max)) {
-        ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, id); // a window that scrolls sideways itself stays
-        scroll -= std::floor(ImGui::GetIO().MouseWheelH * ImGui::GetFontSize() * 2.0f);
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool shiftWheel = io.MouseWheelRequestAxisSwap; // the ordinary wheel with Shift
+        // A window that scrolls sideways itself stays.
+        ImGui::SetKeyOwner(shiftWheel ? ImGuiKey_MouseWheelY : ImGuiKey_MouseWheelX, id);
+        scroll -= std::floor((shiftWheel ? io.MouseWheel : io.MouseWheelH) * ImGui::GetFontSize() * 2.0f);
+    }
+}
+
+// Draws the lines of a code block at `start`, `viewW` wide, and registers them for the selection. When one is wider,
+// they are shifted by what the user scrolled, with a scroll bar below them.
+static void DrawCodeLines(const PreviewPlan::Block& b, RenderState& r, smatchet::code_color::CodeLang lang,
+                          ImFont* monoFont, const ImVec2& start, float viewW, int lineCount) {
+    ImGuiWindow* const window = ImGui::GetCurrentWindow();
+    ImGuiStorage& kept = window->StateStorage;
+    const ImGuiID scrollKey = window->GetID("##codescrollx");
+    const ImGuiID extraKey = window->GetID("##codeextraw");
+    const char* const code = b.codeBuffer.c_str();
+    const float measuredW = std::ceil(ImGui::CalcTextSize(code, code + b.codeBuffer.size()).x);
+    // Drawn piece by piece, each a whole number of pixels wide, a line is a little wider than that.
+    const float keptExtraW = kept.GetFloat(extraKey);
+    const float codeW = measuredW + keptExtraW;
+    const bool wide = viewW >= 1.0f && codeW > viewW;
+    const float keptScroll = kept.GetFloat(scrollKey);
+    float scroll = wide ? std::floor((std::min)((std::max)(keptScroll, 0.0f), std::ceil(codeW - viewW))) : 0.0f;
+    const float right = start.x + viewW;
+    const float outerMaxX = window->DC.CursorMaxPos.x;
+    window->DC.CursorMaxPos.x = start.x - scroll;
+    if (wide) {
+        ImGui::PushClipRect(ImVec2(start.x, window->ClipRect.Min.y), ImVec2(right, window->ClipRect.Max.y), true);
+    }
+    window->DC.Indent.x -= scroll; // each line starts at the indent
+    window->DC.CursorPos.x -= scroll;
+    smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
+    window->DC.Indent.x += scroll;
+    if (wide) {
+        ImGui::PopClipRect();
+    }
+    const float drawnMaxX = window->DC.CursorMaxPos.x;
+    const float extraW = (std::max)(drawnMaxX - (start.x - scroll) - measuredW, 0.0f);
+    if (extraW != keptExtraW) {
+        kept.SetFloat(extraKey, extraW); // from the next frame on
+    }
+    if (r.selCtx) {
+        RegisterCodeBlockSegments(b, r, ImVec2(start.x - scroll, start.y), CodeRowHeight(lang),
+                                  wide ? ImVec2(start.x, right) : ImVec2(-FLT_MAX, FLT_MAX), monoFont);
+    }
+    if (wide) {
+        const float linesEnd = start.y + static_cast<float>(lineCount) * CodeRowHeight(lang);
+        ImGui::SetCursorScreenPos(ImVec2(start.x, (std::max)(ImGui::GetCursorScreenPos().y, linesEnd)));
+        CodeBlockScrollBar(start.y, viewW, codeW, scroll);
+    }
+    // Wide lines take no more room than the block, so nothing around them scrolls sideways for them.
+    window->DC.CursorMaxPos.x = (std::max)(outerMaxX, wide ? right : drawnMaxX);
+    if (scroll != keptScroll) {
+        kept.SetFloat(scrollKey, scroll); // zero again when a narrow text takes the place of a wide one
     }
 }
 
@@ -1102,41 +1155,7 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
     // line widths are measured under the same font the glyphs used.
     if (fonts.Mono)
         ImGui::PushFont(fonts.Mono);
-    const char* const code = b.codeBuffer.c_str();
-    const float codeW = std::ceil(ImGui::CalcTextSize(code, code + b.codeBuffer.size()).x);
-    const bool wide = codeAvailW >= 1.0f && codeW > codeAvailW;
-    ImGuiWindow* const window = ImGui::GetCurrentWindow();
-    const ImGuiID scrollKey = window->GetID("##codescrollx");
-    if (!wide) {
-        if (window->StateStorage.GetFloat(scrollKey) != 0.0f) {
-            window->StateStorage.SetFloat(scrollKey, 0.0f); // left by a wider text
-        }
-        smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
-        if (r.selCtx) {
-            RegisterCodeBlockSegments(b, r, codeStart, CodeRowHeight(lang), ImVec2(-FLT_MAX, FLT_MAX), monoFont);
-        }
-    } else {
-        float scroll = window->StateStorage.GetFloat(scrollKey);
-        scroll = std::floor((std::min)((std::max)(scroll, 0.0f), std::ceil(codeW - codeAvailW)));
-        const float outerMaxX = window->DC.CursorMaxPos.x;
-        const float right = codeStart.x + codeAvailW;
-        ImGui::PushClipRect(ImVec2(codeStart.x, window->ClipRect.Min.y), ImVec2(right, window->ClipRect.Max.y), true);
-        window->DC.Indent.x -= scroll; // each line starts at the indent
-        window->DC.CursorPos.x -= scroll;
-        smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
-        window->DC.Indent.x += scroll;
-        ImGui::PopClipRect();
-        if (r.selCtx) {
-            RegisterCodeBlockSegments(b, r, ImVec2(codeStart.x - scroll, codeStart.y), CodeRowHeight(lang),
-                                      ImVec2(codeStart.x, right), monoFont);
-        }
-        const float linesEnd = codeStart.y + static_cast<float>(lineCount) * CodeRowHeight(lang);
-        ImGui::SetCursorScreenPos(ImVec2(codeStart.x, (std::max)(ImGui::GetCursorScreenPos().y, linesEnd)));
-        CodeBlockScrollBar(codeStart.y, codeAvailW, codeW, scroll);
-        window->StateStorage.SetFloat(scrollKey, scroll);
-        // The lines take no more room than the block, so nothing around them scrolls sideways for them.
-        window->DC.CursorMaxPos.x = (std::max)(outerMaxX, right);
-    }
+    DrawCodeLines(b, r, lang, monoFont, codeStart, codeAvailW, lineCount);
     if (fonts.Mono)
         ImGui::PopFont();
     ImGui::PopID();
