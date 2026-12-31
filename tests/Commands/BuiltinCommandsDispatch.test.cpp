@@ -601,6 +601,36 @@ TEST_CASE("builtins — diagnostics and test commands are marked developer-only,
     CHECK(marked > 0U);
 }
 
+TEST_CASE("builtins — debug.grid.edit-burst times every edit it was asked for, from a worker and on the UI thread") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const auto checkAnswer = [](const CommandResult& r, int count) {
+        REQUIRE(r.Ok);
+        REQUIRE(r.Data);
+        const nlohmann::json& d = *r.Data;
+        CHECK(d.value("iterations", -1) == count);
+        CHECK(d.value("issue", std::string()) == "SMATCHET-PERF-1");
+        CHECK(d.value("field", std::string()) == "summary");
+        for (const char* key : {"wall_clock_ms", "per_event_mean_ms", "per_event_p50_ms", "per_event_p95_ms",
+                                "per_event_p99_ms", "per_event_max_ms"}) {
+            CAPTURE(key);
+            REQUIRE(d.contains(key));
+            CHECK(d[key].is_number());
+            CHECK(d[key].get<double>() >= 0.0);
+        }
+        CHECK(d["per_event_p50_ms"].get<double>() <= d["per_event_max_ms"].get<double>());
+        CHECK(d["per_event_p99_ms"].get<double>() <= d["per_event_max_ms"].get<double>());
+        CHECK_FALSE(d.contains("truncated"));
+    };
+    checkAnswer(DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 40}}, fx.Ctx), 40);
+    checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 7}}, fx.Ctx), 7);
+    checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 0}}, fx.Ctx), 1);
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 TEST_CASE("builtins — the debug Lua commands: never for an MCP client or a script, for --spawn only with the setting") {
     BuiltinsFixture fx;
     for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
