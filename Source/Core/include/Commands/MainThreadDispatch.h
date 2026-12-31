@@ -37,6 +37,7 @@
 
 #include "Commands/IMainThreadPoster.h"
 #include "Commands/Command.h"
+#include "Persistence/FieldEditAuditSource.h"
 
 #include <exception>
 #include <future>
@@ -57,9 +58,8 @@ template <typename Result> Result WaitForUiThreadResult(std::future<Result> futu
     try {
         return future.get();
     } catch (const std::future_error&) {
-        throw std::runtime_error(
-            "UI-thread dispatch cancelled: main-thread task was dropped before running "
-            "(dispatcher shutting down or queue saturated).");
+        throw std::runtime_error("UI-thread dispatch cancelled: main-thread task was dropped before running "
+                                 "(dispatcher shutting down or queue saturated).");
     }
 }
 
@@ -75,8 +75,9 @@ template <typename Result, typename Fn> Result RunOnUiThread(IMainThreadPoster& 
     // Slow path: cross-thread hop via the bounded main-thread dispatcher.
     auto promise = std::make_shared<std::promise<Result>>();
     auto future = promise->get_future();
-    app.PostToMainThread([promise, fn = std::move(fn)]() mutable {
+    app.PostToMainThread([promise, fn = std::move(fn), source = FieldEditAuditSource::Current()]() mutable {
         try {
+            const FieldEditAuditSource::ScopedOverride attribution(source); // the caller's, not the UI thread's
             promise->set_value(fn());
         } catch (...) {
             try {

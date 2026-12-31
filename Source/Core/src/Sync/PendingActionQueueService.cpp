@@ -3,6 +3,7 @@
 #include "AttachmentCachePure.h"
 #include "AttachmentStagingPure.h"
 #include "BackendAuditTrail.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "CommentDraftKeys.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/TunableLimits.h"
@@ -401,7 +402,7 @@ PendingActionQueueService::Enqueue(const std::string& account, PendingActionKind
     } catch (const std::exception& ex) {
         out.Error = "Saving it to the offline queue failed (local database error).";
         LOG_ERROR("PendingActionQueueService: enqueue %s on %s failed: %s", wire, issueKey.c_str(), ex.what());
-        BackendAuditTrail::AppendResult("offline_queue_action", "ui", issueKey,
+        BackendAuditTrail::AppendResult("offline_queue_action", FieldEditAuditSource::Current(), issueKey,
                                         BackendAuditTrail::MakeOperationId("offline-action-queue"), false, ex.what(),
                                         nlohmann::json{{"kind", wire}});
         return out;
@@ -409,8 +410,8 @@ PendingActionQueueService::Enqueue(const std::string& account, PendingActionKind
     LOG_INFO("PendingActionQueueService: queued %s id=%lld issue=%s state=%s", wire,
              static_cast<long long>(out.QueueId), issueKey.c_str(), state);
     BackendAuditTrail::AppendResult(
-        "offline_queue_action", "ui", issueKey, std::to_string(out.QueueId), true, std::string(),
-        nlohmann::json{{"pending_action_id", out.QueueId}, {"kind", wire}, {"state", state}});
+        "offline_queue_action", FieldEditAuditSource::Current(), issueKey, std::to_string(out.QueueId), true,
+        std::string(), nlohmann::json{{"pending_action_id", out.QueueId}, {"kind", wire}, {"state", state}});
     PublishSnapshot(*cache);
     return out;
 }

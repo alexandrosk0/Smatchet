@@ -17,7 +17,7 @@
 #include "LaunchClaim.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
-#include "Sync/LazyEnrichmentCarryForwardPure.h"
+#include "Types/BoardFieldId.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/QueuedRowDiscards.h"
 #include "SmatchetLocalization.h"
@@ -574,8 +574,8 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         const std::int64_t id = cache->EnqueuePendingCreate(stampKey, payload);
         LOG_INFO("OfflineQueueService: queued offline create id=%lld namespace=%s", static_cast<long long>(id),
                  stampKey.c_str());
-        BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(), std::to_string(id), true,
-                                        std::string(),
+        BackendAuditTrail::AppendResult("offline_queue_create", FieldEditAuditSource::Current(), std::string(),
+                                        std::to_string(id), true, std::string(),
                                         nlohmann::json{{"pending_create_id", id}, {"draft", auditDraft}});
         // After the insert: never without a row.
         DropReplacedCreateAsync(draft.ReplacesPending, cache, stampKey, queued.QueuedAccount);
@@ -583,7 +583,7 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         return id;
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::QueueCreateOffline failed: %s", ex.what());
-        BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(),
+        BackendAuditTrail::AppendResult("offline_queue_create", FieldEditAuditSource::Current(), std::string(),
                                         BackendAuditTrail::MakeOperationId("offline-queue"), false, ex.what(),
                                         nlohmann::json{{"draft", auditDraft}});
         return 0;
@@ -623,8 +623,8 @@ RowTally ApplyToRows(const std::vector<std::int64_t>& ids, const char* auditActi
             LOG_WARN("OfflineQueueService: %s id=%lld failed: %s", auditAction, static_cast<long long>(id),
                      error.c_str());
         }
-        BackendAuditTrail::AppendResult(auditAction, "ui", std::string(), std::to_string(id), error.empty(), error,
-                                        nlohmann::json{{idMember, id}});
+        BackendAuditTrail::AppendResult(auditAction, FieldEditAuditSource::Current(), std::string(), std::to_string(id),
+                                        error.empty(), error, nlohmann::json{{idMember, id}});
     }
     return tally;
 }
@@ -794,8 +794,8 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
                                            originalValue, hasOriginalValue, account);
         LOG_INFO("OfflineQueueService: queued offline field edit id=%lld issue=%s field=%s", static_cast<long long>(id),
                  issueKey.c_str(), fieldId.c_str());
-        BackendAuditTrail::AppendResult("offline_queue_field_edit", "ui", issueKey, std::to_string(id), true,
-                                        std::string(),
+        BackendAuditTrail::AppendResult("offline_queue_field_edit", FieldEditAuditSource::Current(), issueKey,
+                                        std::to_string(id), true, std::string(),
                                         nlohmann::json{{"pending_field_edit_id", id}, {"field_id", fieldId}});
         RefreshSnapshotAsync(true);
         return id;
@@ -803,7 +803,7 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
         outError = "Saving this edit to the offline queue failed (local database error). Retry the edit once "
                    "Tracker is reachable.";
         LOG_ERROR("OfflineQueueService::QueueFieldEditOffline failed: %s", ex.what());
-        BackendAuditTrail::AppendResult("offline_queue_field_edit", "ui", issueKey,
+        BackendAuditTrail::AppendResult("offline_queue_field_edit", FieldEditAuditSource::Current(), issueKey,
                                         BackendAuditTrail::MakeOperationId("offline-field-queue"), false, ex.what(),
                                         nlohmann::json{{"field_id", fieldId}});
         return 0;
@@ -1359,7 +1359,7 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
     }
-    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+    if (smatchet::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
         // The issue was read, its project board was not: "no value" would be a guess (#2935).
         // This cannot tell a short outage from an issue the board read never reaches, so it tries again before it asks.
         if (!OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {

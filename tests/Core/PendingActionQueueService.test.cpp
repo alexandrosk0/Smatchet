@@ -20,6 +20,7 @@
 #include "OfflineQueueReplayPolicy.h"
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Sync/PendingActionQueueService.h"
 
 #include <doctest/doctest.h>
@@ -125,6 +126,28 @@ TEST_CASE("PendingActionQueueService: the pass after a sent row is due within se
     const auto now = std::chrono::steady_clock::now();
     CHECK(due <= now + std::chrono::seconds(sent ? 6 : 31));
     CHECK(due > now + std::chrono::seconds(sent ? 0 : 20));
+}
+
+TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment under the one who sent it") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        REQUIRE(rig.svc
+                    .SubmitOrQueue(PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::TransportDown),
+                                   "ABC-1", CommentPayload("hi"))
+                    .K == PendingActionSubmitResult::Kind::Queued);
+    }
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+    const std::vector<nlohmann::json> events = BackendAuditTrail::ReadRecentEvents(50).value_or({});
+    int rows = 0;
+    for (const nlohmann::json& event : events) {
+        if (event.value("action", std::string()) == "offline_queue_action") {
+            ++rows;
+            CHECK(event.value("source", std::string()) == "mcp");
+        }
+    }
+    CHECK(rows == 1);
 }
 
 TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues nothing") {

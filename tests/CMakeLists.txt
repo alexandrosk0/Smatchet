@@ -3133,7 +3133,6 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     target_compile_definitions(SmatchetCommandsTests PRIVATE
         "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
-        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"
