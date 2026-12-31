@@ -458,7 +458,8 @@ bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d)
     (void)app;
     // A write that is still being sent stays on the site its client was built for (#2734), but its result would land
     // on a pane that already shows the new site, so a link does not switch sites under one the session knows of.
-    if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
+    if (d.hasInFlightEdit || d.suspendSave || d.newIssueCreateInFlight || d.quickCreateInFlight ||
+        d.pendingBulkConfirm.Active) {
         return false;
     }
     for (const PendingFieldEdit& edit : d.queuedFieldEdits) {

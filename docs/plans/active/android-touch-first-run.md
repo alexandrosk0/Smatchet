@@ -17,7 +17,7 @@ What the unchanged app does on a 1080x1920, 420 dpi emulator with no saved data:
 - The menu button and the help marks are drawn as a "?" glyph, because Roboto has no U+2630 or similar symbols.
 - Tab labels are cut (*Tickets*, *Settings*).
 
-After this lands: an edit made before a background kill is in the offline queue and visible in the grid after a restart; a link opens the browser or says why it could not; a finger pans, flings, long-presses for the context menu and double-taps to edit, as on Windows; and a new user goes from the first screen to a connected tracker without looking for anything.
+After this lands: an edit made before a background kill is in the offline queue and, from the saved copy, visible in the grid after a restart (a sync that runs before the replay can show the tracker's older value until the queue is sent); a link opens the browser or says why it could not; a finger pans, flings, long-presses for the context menu and double-taps to edit, as on Windows; and a new user goes from the first screen to a connected tracker without looking for anything.
 
 Debt closed: `docs/self-improvement/categories/debt/2026-12-25-android-background-kill-loses-unsent-grid-edits.md`.
 
@@ -31,10 +31,10 @@ Links: `ExternalUrlOpen` gets one installable system launcher. Every caller (App
 
 ## Interface contracts
 
-- `ExternalUrlOpen::SetSystemLauncher(std::function<bool(const std::string& checkedUrl)>)` — new. UI thread; an empty function restores the platform default. The launcher receives only a URL that passed `smatchet::urlpolicy::PrepareExternalUrlForLaunch`, and returns whether the system took it. A `false` gives the existing `openurl.failed.generic` toast.
-- `SmatchetActivity.openExternalUrl(String) -> boolean` — new, called over JNI by the new `SmatchetAndroidLinkBridge` (`Init(JavaVM*, jobject)`, `Open(const std::string&)`, `Shutdown()`). It checks the scheme again (http, https, mailto) and builds `ACTION_VIEW` with `CATEGORY_BROWSABLE`.
+- `ExternalUrlOpen::SetSystemLauncher(std::function<bool(const std::string& checkedUrl)>)` — new. Installed from any thread, and called on whichever thread calls `Open` (the UI thread, a Lua or MCP worker): the function is copied under a lock and called outside it. An empty function restores the platform default. The launcher receives only a URL that passed `smatchet::urlpolicy::PrepareExternalUrlForLaunch`, and returns whether the system took it. A `false` gives the existing `openurl.failed.generic` toast.
+- `SmatchetActivity.openExternalUrl(byte[] utf8Url) -> boolean` — new, called over JNI by the new `SmatchetAndroidLinkBridge` (`Init(JavaVM*, jobject)`, `Open(const std::string&)`, `Shutdown()`). It decodes the bytes as strict UTF-8, normalises and checks the scheme again (http, https, mailto), requires a host and no `user@` part for a web link, and builds `ACTION_VIEW` with `CATEGORY_BROWSABLE` (`ACTION_SENDTO` for mailto).
 - `AppController::QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest&) -> FieldEditCommitOutcome` — new, next to `CommitOrQueueFieldEdit`. Forwards to `FieldEditPipelineService::QueueWithoutSending`.
-- `SaveUnsentGridFieldEditsBeforeSuspend(AppController&, UiDrawSession&, std::chrono::milliseconds budget) -> bool` in `Ui/SmatchetGridUiSupport.h` — new. UI thread. `false` when the worker had not finished in time.
+- `SaveUnsentGridFieldEditsBeforeSuspend(AppController&, UiDrawSession&, std::chrono::milliseconds budget) -> bool` in `Ui/SmatchetGridUiSupport.h` — new. UI thread. `false` when the worker had not finished in time, could not be started, or an edit stayed in memory because an earlier edit of its cell is still being sent.
 - `SmatchetUI::SaveBeforeSuspend(AppController&, std::chrono::milliseconds budget) -> bool` — new host-facing method: layout file, then the edits.
 - `SmatchetTouchEdit::SetGesturesRouted(bool)` — new per-frame setting in `TouchCellEditGesture.h`, written by `SmatchetUI` from the installed router, so the domain-side header never includes `Ui/`.
 - No tracker interface, command, Lua binding, MCP schema, config key or cache schema changes.
@@ -46,10 +46,10 @@ PR 1:
 1. `Source/Core/src/SmatchetGridFieldEditPipeline.cpp`, `Source/Core/include/Ui/SmatchetGridUiSupport.h` — the save-before-suspend queueing, beside the shutdown stash it shares its helpers with; the pump waits while it runs.
 2. `Source/Core/include/Ui/SmatchetUiSession.h` — the running save's state.
 3. `Source/Core/include/AppController.h`, `Source/Core/src/AppController_CatalogAndFieldEdit.cpp` — the queue-only call.
-4. `Source/Core/include/Ui/SmatchetUI.h`, `Source/Core/src/Ui/SmatchetUI_Layout.cpp`, `Source/Core/src/Ui/SmatchetUI.cpp` — `SaveBeforeSuspend`; the replay waits while a started edit has a newer queued one for its cell.
+4. `Source/Core/include/Ui/SmatchetUI.h`, `Source/Core/src/Ui/SmatchetUI_Layout.cpp`, `Source/Core/src/Ui/SmatchetUI.cpp` — `SaveBeforeSuspend`, the host's entry; it calls `SaveLayoutAndUnsentEditsBeforeSuspend` of item 1, which a test can call.
 5. `Source/Core/src/Ui/ExternalUrlOpen.cpp`, `Source/Core/include/Ui/ExternalUrlOpen.h` — the launcher seam.
 6. `Source/Mobile/Android/SmatchetAndroidLinkBridge.{h,cpp}` (new), `Source/Mobile/Android/android_main.cpp`, `SmatchetActivity.java`, the mobile CMake list, the manifest if package visibility needs it.
-7. Tests: `tests/ui/bulk_field_edit.test.cpp`, `tests/Core/ExternalOpen.posix.test.cpp` and a platform-neutral launcher test.
+7. Tests: `tests/ui/bulk_field_edit.test.cpp`, `tests/Core/ExternalOpen.posix.test.cpp` (the launcher cases run on the Linux CI lanes only).
 8. Docs: `docs/mobile/PHASE0_MANUAL_VERIFICATION.md`, the closed debt entry.
 
 PR 2:
@@ -78,9 +78,9 @@ N/A — nothing is extracted; the first-run page is new code in its own file.
 
 ## UX Pillar callouts
 
-- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state cost on desktop; the pump and the replay gate each read one more field. On Android the router adds the queue scan the desktop already runs.
+- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state cost on desktop; the pump reads one more field. On Android the router adds the queue scan the desktop already runs.
 - **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: the save waits up to 1 s, but only inside `APP_CMD_SAVE_STATE`, when the app is not visible and Android expects the callback to save. SQLite stays on the worker.
-- **Pillar 3 (never crash)**: JNI exceptions are cleared on every call; the worker is owned and joined by `AppController`; the router is owned by its ImGui context, so a lost EGL context rebuilds both.
+- **Pillar 3 (never crash)**: JNI exceptions are cleared on every call; the worker is owned and joined by `AppController`; the router is owned by its ImGui context and installed right after `CreateContext`; an EGL recovery that keeps the ImGui context keeps the router.
 - **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: touch targets grow to the Windows touch size; the page wraps and scrolls at the largest system font.
 
 ## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
@@ -93,8 +93,9 @@ N/A — nothing is extracted; the first-run page is new code in its own file.
 
 ## Risks / non-goals
 
-- **Order of two edits of one cell.** A started request for a cell and a newer edit of the same cell queued by the save: the replay waits until the started one is finished, and if that one ends up in the queue too, its row is discarded, because the newer value replaces it. If the process dies between the two, both rows replay in queue order and the older value may win. Accepted: it needs two edits of one cell, a request that fails, and a kill, all within one request.
-- **A request in flight when the process is killed** may or may not have reached the tracker. The app cannot know, and queueing it again could write twice. Accepted, as on desktop.
+- **Order of two edits of one cell.** A newer edit of a cell whose earlier edit is being sent is not written by the save: it stays in memory behind the started one, so the two can never replay out of order. The cost is in the next bullet.
+- **A request in flight when the process is killed** is not written to the queue by the save (the task asks that a started request is not queued a second time). If the process dies before that request ends, the edit is lost; desktop differs, because its clean exit queues a cancelled send. A newer edit of the same cell also stays in memory until the request ends. Follow-up: `docs/self-improvement/categories/debt/2026-12-30-android-kill-loses-the-edit-being-sent.md`.
+- **Not saved at suspend**: text still inside an open inline editor, ticket-write-lane jobs that have not started, and the last moments of drafts and settings (their workers have no flush).
 - **Package visibility (Android 11+)**: `startActivity` is called without a query first; `ActivityNotFoundException` gives the failure toast.
 - **Desktop behaviour must not change**: every new branch is behind the Android host, the installed launcher, or the mobile shell; the desktop suites run unchanged.
 - Non-goals: opening attachments with other apps on Android, tablet layouts, multi-finger gestures, iOS.
@@ -116,7 +117,7 @@ N/A — nothing is extracted; the first-run page is new code in its own file.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target) and the Android `assembleDebug`.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh` green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: run before the code; the outcome is recorded below in § Deviations.
-- **Manual residue**: the look of the phone screens has no golden image; screenshots are inspected by the agent and listed as not checked by a human.
+- **Manual residue**: the look of the phone screens has no golden image; screenshots are inspected by the agent and listed as not checked by a human. The emulator checks (VC-14b, VC-14c) are run by hand; automating them is tracked in `docs/self-improvement/categories/test/2026-12-30-android-kill-and-link-checks-are-manual.md`.
 
 ## Open questions
 
@@ -124,12 +125,16 @@ None.
 
 ## Out of scope (flagged, not designed)
 
+- **An edit whose request is in flight at a background kill**, and a newer edit of the same cell: needs a queue row that is removed when the request ends, plus replay ordering. Follow-up.
+
 - Attachments opened with another Android app (`AttachmentAppUpdateService.cpp` still calls `xdg-open`) — follow-up.
 - Issue 3116 (pane rebind in the mobile layout) — taken only if it fits PR 2; otherwise it stays open.
 
 ## Implementation log
 
 ## Deviations from plan
+
+- **Plan stress-test outcome** (architect agent on Opus, 2026-12-30; autonomous mode, `pause plan-grill` grant logged; not a human sign-off). 22 findings. Taken into the plan and code: posted completions are drained before the save; the save runs without an ImGui context; one summary toast in place of one per edit; an edit of a cell whose earlier edit is being sent stays in memory (this replaces the "hold the replay and discard the row" design, which needed a queue-id channel and a replay gate under three callers); the link launcher is thread-safe and the JNI bridge holds a mutex and detaches a thread it attached; Java also catches `SecurityException`; the touch findings (exclusive finger routing, a router cancel, install after `CreateContext`, the reversal of `docs/plans/shipped/touchscreen-support.md`) and the first-run findings (shared Connect save, buffers loaded first, filter neutralised, state reset, `requestPreferencesFocus`, gate on `FirstRunMenuLocked`) are part of PR 2. Not taken: writing a queue row for a request already in flight, because the task forbids queueing it twice; listed under Risks and Out of scope.
 
 ## Verification (actual)
 

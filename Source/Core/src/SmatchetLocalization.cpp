@@ -61,6 +61,11 @@ const TranslationEntry kEntries[] = {
     {"toast.comment_posted", "Comment Posted", u8"Commentaire publié"},
     {"toast.comment_failed", "Comment Failed", u8"Échec du commentaire"},
     {"toast.queued_offline", "Queued Offline", u8"Mis en file hors ligne"},
+    {"toast.edits_kept_on_suspend", "Edits kept", u8"Modifications conservées"},
+    {"toast.edits_kept_on_suspend_detail",
+     "Edits not sent yet were saved on this device. They are sent from the offline queue.",
+     u8"Les modifications non envoyées ont été enregistrées sur cet appareil. Elles sont envoyées depuis la file "
+     u8"hors ligne."},
 
     // remove-global-project-key.md: badge for dead-letter rows whose draft
     // was missing a project after the legacy-project sweep.

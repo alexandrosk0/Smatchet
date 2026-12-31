@@ -142,6 +142,14 @@ class SharedTrackerField {
     std::shared_ptr<const TrackerField> m_field;
 };
 
+namespace smatchet {
+namespace grid {
+namespace commit {
+struct SuspendSave; // SmatchetGridFieldEditPipeline.cpp
+}
+} // namespace grid
+} // namespace smatchet
+
 struct PendingFieldEdit {
     std::string IssueId;
     SharedTrackerField Field;
@@ -1364,6 +1372,10 @@ struct UiDrawSession {
     /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
     /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
+    /// The waiting edits a save before suspend (SaveUnsentGridFieldEditsBeforeSuspend) gave to a worker that writes
+    /// them to the offline queue, until their results are applied. While set, the pump sends nothing: an edit made
+    /// after a resume must not overtake them. Null otherwise.
+    std::shared_ptr<smatchet::grid::commit::SuspendSave> suspendSave;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;
     std::string inFlightIssueTypeKeySnapshot;

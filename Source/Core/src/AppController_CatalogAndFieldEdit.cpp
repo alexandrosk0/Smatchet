@@ -1957,6 +1957,10 @@ FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditComm
     return fieldEdit_->CommitOrQueue(req);
 }
 
+FieldEditCommitOutcome AppController::QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req) {
+    return fieldEdit_->QueueWithoutSending(req);
+}
+
 std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
                                                   const std::vector<std::string>& values) const {
     return fieldEdit_->BulkChunkSize(target, field, values);
