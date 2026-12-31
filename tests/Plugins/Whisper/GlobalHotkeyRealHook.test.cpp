@@ -8,9 +8,11 @@
 #include "GlobalHotkey_Win32.h"
 #include "HotkeyParse.h"
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <string>
+#include <thread>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -72,7 +74,79 @@ struct DelayScope {
     DelayScope& operator=(const DelayScope&) = delete;
 };
 
+bool SendKey(WORD key, bool down) {
+    INPUT event;
+    ZeroMemory(&event, sizeof(event));
+    event.type = INPUT_KEYBOARD;
+    event.ki.wVk = key;
+    event.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+    return SendInput(1, &event, sizeof(INPUT)) == 1;
+}
+
+template <typename Pred> bool WaitFor(Pred pred) {
+    for (int i = 0; i < 100 && !pred(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return pred();
+}
+
+// Holds Ctrl, Alt and Shift, and lets go of them whatever the test does.
+struct HeldModifiers {
+    HeldModifiers() { Send(true); }
+    ~HeldModifiers() { Send(false); }
+    HeldModifiers(const HeldModifiers&) = delete;
+    HeldModifiers& operator=(const HeldModifiers&) = delete;
+
+    static void Send(bool down) {
+        for (const WORD key :
+             {static_cast<WORD>(VK_CONTROL), static_cast<WORD>(VK_MENU), static_cast<WORD>(VK_SHIFT)}) {
+            SendKey(key, down);
+        }
+    }
+    static bool Arrived() {
+        return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 &&
+               (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    }
+};
+
 } // namespace
+
+// The on-screen keyboard, a key remapper and a remote-control tool send keys the way this test does.
+TEST_CASE("GlobalHotkey_Win32: a combo sent by another program works like a pressed one (#3123)") {
+    std::atomic<int> presses{0};
+    std::atomic<int> releases{0};
+    GlobalHotkey_Win32 listener;
+    std::string error;
+    if (!listener.Register(UnusedCombo(), [&presses] { ++presses; }, [&releases] { ++releases; }, error)) {
+        MESSAGE("no OS hook here: " << error);
+        return;
+    }
+    {
+        const HeldModifiers held;
+        if (!WaitFor(&HeldModifiers::Arrived)) {
+            MESSAGE("this desktop takes no sent keys");
+            return;
+        }
+        CHECK(SendKey(VK_F24, true));
+        CHECK(WaitFor([&presses] { return presses.load() == 1; }));
+        CHECK(SendKey(VK_F24, false));
+        CHECK(WaitFor([&releases] { return releases.load() == 1; }));
+
+        // A key-up that got lost: the key works again on the next press, while a repeat right after the first is none.
+        CHECK(SendKey(VK_F24, true));
+        CHECK(WaitFor([&presses] { return presses.load() == 2; }));
+        CHECK(SendKey(VK_F24, true));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+        CHECK(presses.load() == 2);
+        CHECK(SendKey(VK_F24, true));
+        CHECK(WaitFor([&presses] { return presses.load() == 3; }));
+        CHECK(SendKey(VK_F24, false));
+        CHECK(WaitFor([&releases] { return releases.load() == 2; }));
+    }
+    listener.Unregister();
+    CHECK(presses.load() == 3);
+    CHECK(releases.load() == 2);
+}
 
 TEST_CASE("GlobalHotkey_Win32: the real hook registers, refuses a second one, and can be registered again") {
     GlobalHotkey_Win32 listener;

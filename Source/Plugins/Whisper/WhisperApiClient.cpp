@@ -55,19 +55,13 @@ void WhisperApiClient::ClearMockResponse() {
     LOG_INFO("WhisperApiClient: mock response cleared");
 }
 
-bool WhisperApiClient::MockResponseActive() {
-    return MockActiveAtom().load(std::memory_order_acquire);
-}
+bool WhisperApiClient::MockResponseActive() { return MockActiveAtom().load(std::memory_order_acquire); }
 
 namespace pure {
 
-const char* CloudEndpointUrl() {
-    return "https://api.openai.com/v1/audio/transcriptions";
-}
+const char* CloudEndpointUrl() { return "https://api.openai.com/v1/audio/transcriptions"; }
 
-bool ParseWhisperResponse(const std::string& jsonBody,
-                          std::string& outText,
-                          std::string& outError) {
+bool ParseWhisperResponse(const std::string& jsonBody, std::string& outText, std::string& outError) {
     outText.clear();
     outError.clear();
     if (jsonBody.empty()) {
@@ -104,18 +98,19 @@ bool ParseWhisperResponse(const std::string& jsonBody,
 WhisperApiClient::WhisperApiClient() = default;
 WhisperApiClient::~WhisperApiClient() = default;
 
-bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                                  const std::string& apiKey,
-                                  std::string& outText,
-                                  std::string& outError) {
+bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey,
+                                  std::string& outText, std::string& outError) {
     // Legacy entry point — no language hint, server-side autodetect.
     return Transcribe(wavBytes, apiKey, std::string(), outText, outError);
 }
 
-bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                                  const std::string& apiKey,
-                                  const std::string& language,
-                                  std::string& outText,
+bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey,
+                                  const std::string& language, std::string& outText, std::string& outError) {
+    return Transcribe(wavBytes, apiKey, language, StopCheck(), outText, outError);
+}
+
+bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey,
+                                  const std::string& language, const StopCheck& stop, std::string& outText,
                                   std::string& outError) {
     outText.clear();
     outError.clear();
@@ -126,8 +121,8 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     if (MockActiveAtom().load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(MockMutex());
         outText = MockTextStorage();
-        LOG_DEBUG("WhisperApiClient: returning mock response (%zu bytes, language='%s')",
-                  outText.size(), language.c_str());
+        LOG_DEBUG("WhisperApiClient: returning mock response (%zu bytes, language='%s')", outText.size(),
+                  language.c_str());
         return true;
     }
 
@@ -140,7 +135,18 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
         return false;
     }
 
-    const std::string url = pure::CloudEndpointUrl();
+    return TranscribeAt(pure::CloudEndpointUrl(), wavBytes, apiKey, language, stop, outText, outError);
+}
+
+bool WhisperApiClient::TranscribeAt(const std::string& url, const std::vector<std::uint8_t>& wavBytes,
+                                    const std::string& apiKey, const std::string& language, const StopCheck& stop,
+                                    std::string& outText, std::string& outError) {
+    outText.clear();
+    outError.clear();
+    if (StopRequested(stop)) {
+        outError = kStoppedError;
+        return false;
+    }
 
     cpr::Header headers{
         {"Authorization", std::string("Bearer ") + apiKey},
@@ -168,18 +174,28 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     // Connect timeout: short so a hung DNS / TCP handshake doesn't freeze the
     // CLI for the user. Total timeout: 60s — Whisper API quotes p99 < 30s for
     // a 30-second clip; doubling that gives slack for network jitter.
+    // libcurl calls the progress callback about once a second even when no byte moves.
+    bool stopped = false;
+    const cpr::ProgressCallback onProgress{
+        [&stop, &stopped](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) {
+            stopped = stopped || StopRequested(stop);
+            return !stopped;
+        }};
     const cpr::Response r = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
         return cpr::Post(cpr::Url{url}, headers, multipart,
                          cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false}, cpr::ConnectTimeout{5000},
-                         cpr::Timeout{60000}, writeCb);
+                         cpr::Timeout{60000}, writeCb, onProgress);
     });
 
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai,
-                                           static_cast<std::uint64_t>(wavBytes.size()), r);
+    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, static_cast<std::uint64_t>(wavBytes.size()), r);
 
+    if (stopped) {
+        outError = kStoppedError;
+        return false;
+    }
     if (r.error.code != cpr::ErrorCode::OK) {
-        LOG_ERROR("WhisperApiClient: transport error - cpr code %d, message: %s",
-                  static_cast<int>(r.error.code), r.error.message.c_str());
+        LOG_ERROR("WhisperApiClient: transport error - cpr code %d, message: %s", static_cast<int>(r.error.code),
+                  r.error.message.c_str());
         outError = std::string("transport: ") + r.error.message;
         return false;
     }
@@ -188,9 +204,8 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
         // Mirror OpenAiClient's redaction discipline: provider 401/403/429
         // bodies have historically echoed the Authorization header verbatim,
         // request bodies, and org / project identifiers.
-        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text);
-        LOG_ERROR("WhisperApiClient: HTTP %ld - body: %s",
-                  static_cast<long>(r.status_code), redactedBody.c_str());
+        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text, apiKey);
+        LOG_ERROR("WhisperApiClient: HTTP %ld - body: %s", static_cast<long>(r.status_code), redactedBody.c_str());
         outError = std::string("HTTP ") + std::to_string(r.status_code);
         if (!redactedBody.empty()) {
             outError.append(": ");

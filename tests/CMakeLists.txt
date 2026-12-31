@@ -2652,6 +2652,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        Core/HotkeyHookRules.test.cpp
         # The push-to-talk hook thread itself, not the fake. Windows only.
         Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
@@ -2659,6 +2660,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
         Core/WhisperMockSeams.test.cpp
+        Core/WhisperStopCheck.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiKeyResolve.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiClient.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"

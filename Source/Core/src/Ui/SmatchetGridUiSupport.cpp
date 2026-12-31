@@ -17,6 +17,7 @@
 #include "Ui/GridCopyPure.h"
 #include "Ui/GridPastePure.h"
 #include "Ui/GridSelectionRowsPure.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetUserInfoUi.h"
 #include "Ui/UserInfoTargetPure.h"
@@ -919,7 +920,7 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
     d.newIssueScrollDraftRowIntoViewPending = false;
     d.newIssueFocusSummaryPending = false;
     d.newIssueDraft = IssueDraft{};
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
     d.newIssueMissingFieldIds.clear();
     d.newIssueQueueFallbackVisible = false;
     d.newIssueQueueFallbackError.clear();

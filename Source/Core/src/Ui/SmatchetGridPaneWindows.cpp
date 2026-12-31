@@ -13,6 +13,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "DictationInsertionRouter.h"
 #include "GridListEdit.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ITrackerBackend.h"
@@ -32,6 +33,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -147,6 +149,14 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     // consumes next frame as a real focus switch (review HIGH-2).
     const bool hadAddRequest = !d.paneAddRequest.sourceId.empty();
     const std::string keyboardPaneId = d.lastPaneFocusReport;
+    if (hadAddRequest ||
+        std::any_of(d.gridPanes.begin(), d.gridPanes.end(), [](const GridPane& pane) { return !pane.open; })) {
+        // The panes, and with them the text of their search boxes, move in memory. A box with the caret registers again
+        // when it is drawn.
+        for (GridPane& pane : d.gridPanes) {
+            g_dictationRouter.UnregisterInputText(pane.gridSearchBuf);
+        }
+    }
     const detail::PaneRequestApplyOutcome outcome =
         detail::ApplyPaneAddAndCloseRequestsCore(d.gridPanes, d.focusedPaneId, d.paneAddRequest, viewBuckets);
     // The link gesture reads which pane its request made (empty: none was made).
