@@ -228,8 +228,8 @@ TEST_CASE("Jira site switch: offline, the pane shows the saved rows of the site 
             app.TickAllContexts();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             rows = app.GetActiveTicketsSnapshot();
-            // The rows of the site it leaves stay until its running sync has ended and the client can be replaced.
-        } while ((rows->empty() || rows->front().id != expected) && std::chrono::steady_clock::now() < end);
+            // The sync of the site before ends first, and shows that site's row until then.
+        } while ((rows->empty() || (*rows)[0].id != expected) && std::chrono::steady_clock::now() < end);
         REQUIRE(rows->size() == 1u);
         CHECK((*rows)[0].id == expected);
     }

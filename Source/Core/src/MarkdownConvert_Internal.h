@@ -209,15 +209,15 @@ inline void WriteMdTextEscapingEntities(std::ostringstream& out, const std::stri
     out << escaped;
 }
 
-/// Image alt text as the description of a Markdown image (`![...](...)`): ']' and every backslash are
-/// escaped, and so is an '&' that md4c would read as an entity reference. Every backslash is doubled, so
-/// a `\&` escape cannot pair with one.
+/// Image alt text as the description of a Markdown image (`![...](...)`): ']', a backtick (code could end the image
+/// early) and every backslash are escaped, and so is an '&' that md4c would read as an entity reference. Every
+/// backslash is doubled, so a `\&` escape cannot pair with one.
 inline std::string EscapeMdImageAlt(const std::string& alt) {
     std::string escaped;
     escaped.reserve(alt.size() + 4);
     for (std::size_t i = 0; i < alt.size(); ++i) {
         const char ch = alt[i];
-        if (ch == ']' || ch == '\\' || (ch == '&' && MdEntityReferenceLength(alt, i) != 0)) {
+        if (ch == ']' || ch == '\\' || ch == '`' || (ch == '&' && MdEntityReferenceLength(alt, i) != 0)) {
             escaped += '\\';
         }
         escaped += ch;
@@ -367,7 +367,8 @@ inline bool SkipIgnoredMdText(MD_TEXTTYPE type, MD_SIZE size, bool& loggedRawHtm
 enum class MdLinkKind : char {
     Link,       ///< an ordinary link (ADF: a pushed `link` mark; HTML: an open `<a>`)
     Mention,    ///< a mention token (`mention:` href): its text is captured, nested spans are dropped
-    Suppressed, ///< emits nothing: a link nested in a mention, or a `mention:` href that cannot be a token
+    Suppressed, ///< emits nothing: a link nested in a mention, an address in the text of a link, or a
+                ///< `mention:` href that cannot be a token
 };
 
 /// A mention token being read. While `active`, text events append to `text` and every nested span is dropped.
@@ -407,7 +408,7 @@ inline bool ConsumeNonEmittedMdText(MdEngineState& st, const char* engine, MD_TE
 /// Any other href is an ordinary link (returns false; the caller opens its mark or tag).
 inline bool BeginLinkSpan(MdEngineState& st, const std::string& href, bool isAutolink) {
     const bool mentionHref = smatchet::ui::mention::HasMentionScheme(href);
-    if (st.mention.active || (mentionHref && (isAutolink || !st.linkKinds.empty()))) {
+    if (st.mention.active || ((mentionHref || isAutolink) && !st.linkKinds.empty()) || (mentionHref && isAutolink)) {
         st.linkKinds.push_back(MdLinkKind::Suppressed);
         return true;
     }
@@ -566,8 +567,16 @@ const json& AttrsOf(const json& node);
 const json& ContentOf(const json& node);
 int IntAttr(const json& node, const char* key, int def);
 std::string DecodeHtmlEntities(const std::string& s);
-/// A web address that Markdown takes whole between the parentheses of a link.
+/// A web address that Markdown links whole when it stands alone in the text.
 bool IsWholeWebAddress(const std::string& url);
+/// An `http://` or `https://` address, whatever follows.
+bool IsWebAddress(const std::string& url);
+/// `url` as it is written between the parentheses of a link or an image, so that all of it is the address and nothing
+/// after it is. Line breaks and tabs are left out, as a browser does.
+std::string MdDestination(const std::string& url);
+/// MdDestination for a link, or "" when the link cannot be written: it has no address, or one that reads back as a
+/// mention.
+std::string MdLinkDestination(const std::string& href);
 int HtmlNumberOr1(const std::string& value);
 
 // Formatting that Markdown cannot write (defined in MarkdownLostFormatting.cpp):

@@ -413,11 +413,15 @@ void RegisterViewRefreshActiveCommand(AppController& app, Views& views, CommandR
         return RunOnUiThreadAsCommandResult(app, [&app, &views, full]() {
             const ViewDefinition* active = views.GetActiveView();
             const PaneViewRun run = full ? PaneViewRun::Full : PaneViewRun::Changed;
-            if (active != nullptr && HostMovesPaneFocus() &&
-                SmatchetGridPaneWindows::detail::OweRefreshToPendingPane(
+            if (active != nullptr && HostMovesPaneFocus()) {
+                using PendingRefresh = SmatchetGridPaneWindows::detail::PendingRefresh;
+                const PendingRefresh pending = SmatchetGridPaneWindows::detail::OweRefreshToPendingPane(
                     g_ui.gridPanes, g_ui.focusedPaneId, g_ui.paneAddRequest, g_ui.gridPaneFocusReassigned, active->Id,
-                    views.Backend(), run)) {
-                return CommandResult::Success({{"triggered", true}, {"full", full}});
+                    views.Backend(), run);
+                if (pending != PendingRefresh::NoPendingPane) {
+                    const bool owed = pending == PendingRefresh::Owed;
+                    return CommandResult::Success({{"triggered", owed}, {"full", full}});
+                }
             }
             if (active == nullptr) {
                 // No view to take a query from: re-sync with whatever the config holds.

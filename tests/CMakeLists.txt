@@ -3132,6 +3132,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PlanDocViewer.posix.test.cpp
         # History: "none" only when the tracker answered (#3225).
         Core/HistoryViewer.posix.test.cpp
+        # The answer of fields.list_available for a Jira default pane in the catalog orders that lost the synthetic
+        # History and Comments fields in 0.6.9 and 0.7.0 (#3482).
+        Core/FieldsListAvailableCatalogOrder.posix.test.cpp
     )
     # Where the contract snapshot tests find tests/contracts/ and the role-interface headers they scan.
     target_compile_definitions(SmatchetCommandsTests PRIVATE
