@@ -59,6 +59,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <string>
@@ -1030,6 +1031,46 @@ static void RegisterAddReplacesLatch(ImGuiTestEngine* engine) {
 
         g_ui.gridPanes.back().open = false; // teardown
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
+namespace {
+
+// The height of the tooltip on screen; 0 when there is none.
+float OpenTooltipHeight() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && std::strncmp(window->Name, "##Tooltip_", 10) == 0) {
+            return window->Size.y;
+        }
+    }
+    return 0.0f;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// GridPanes / AddTooltipNamesItsKeys — the hover text of "+" is the same with and without keys for `pane.new`.
+// ---------------------------------------------------------------------------
+static void RegisterAddTooltipNamesItsKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "AddTooltipNamesItsKeys");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        std::vector<Keybinding>& bindings = g_ui.cfg.Keybindings.Bindings;
+        const std::vector<Keybinding> before = bindings;
+        ctx->SetRef(kPrimary);
+        ctx->MouseMove("+##PaneAdd");
+        ctx->Yield(3);
+        const float withKeys = OpenTooltipHeight();
+        bindings.erase(std::remove_if(bindings.begin(), bindings.end(),
+                                      [](const Keybinding& row) { return row.CommandId == "pane.new"; }),
+                       bindings.end());
+        ctx->Yield(3);
+        const float withoutKeys = OpenTooltipHeight();
+        bindings = before;
+        IM_CHECK_NO_RET(withoutKeys > 0.0f);
+        IM_CHECK_NO_RET(withKeys == withoutKeys);
     };
 }
 
@@ -2489,6 +2530,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCloseAfterLog(engine);
     RegisterCloseKeepsLog(engine);
     RegisterAddReplacesLatch(engine);
+    RegisterAddTooltipNamesItsKeys(engine);
     RegisterHiddenPaneRetires(engine);
     RegisterSortReachesOtherPane(engine);
     RegisterPaneSaveAtExit(engine);
