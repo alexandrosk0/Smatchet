@@ -217,6 +217,32 @@ TEST_CASE("BackendAuditTrail: file IO surface (begin/result + failure error stri
     }
 }
 
+TEST_CASE("BackendAuditTrail: long text in an event is cut at 1000 bytes and the event reads back") {
+    const std::string mark = "... [truncated]";
+    CHECK(RedactText("project", std::string(1500, 'a')) == std::string(1000, 'a') + mark);
+    std::string accented; // 600 two-byte characters: byte 1000 is the start of one
+    std::string accentedCut;
+    for (int i = 0; i < 600; ++i) {
+        accented += u8"\u00e9";
+        if (i < 500) {
+            accentedCut += u8"\u00e9";
+        }
+    }
+    CHECK(RedactText("project", accented) == accentedCut + mark);
+
+    AuditDirGuard guard;
+    const std::string opId = MakeOperationId("long-text");
+    AppendResult("update_issue", "test", "ABC-1", opId, false, accented, nlohmann::json{{"note", accented}});
+    REQUIRE(WaitForOperationLines(opId, 1) >= 1);
+    const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
+    const auto it = std::find_if(events.begin(), events.end(), [&](const nlohmann::json& e) {
+        return e.value("operation_id", std::string()) == opId;
+    });
+    REQUIRE(it != events.end());
+    CHECK((*it)["error"].get<std::string>() == accentedCut + mark);
+    CHECK((*it)["data"]["note"].get<std::string>() == accentedCut + mark);
+}
+
 // Runtime user-data-dir change: writer re-resolves GetAuditFilePath() per event, so events
 // emitted after a SetUserDataDirectory swap land in the new directory's audit file, not the
 // previous one's. Prior to the per-event re-resolve fix, the writer cached the path on first
