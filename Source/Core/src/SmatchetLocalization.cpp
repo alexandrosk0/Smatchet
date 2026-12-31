@@ -2328,8 +2328,8 @@ const TranslationEntry kEntries[] = {
      u8"Connecter vérifie les identifiants, les enregistre sur cet appareil et charge vos tickets. Rien n'est "
      u8"modifié dans votre suivi."},
     {"mobile.first_run.skip", "Look around first (read-only)", u8"Explorer d'abord (lecture seule)"},
-    {"mobile.first_run.skip.toast_body", "Connect from Settings > Tracker when you are ready.",
-     u8"Connectez-vous depuis Paramètres > Suivi quand vous êtes prêt."},
+    {"mobile.first_run.skip.toast_body", "Open Settings and choose Tracker when you are ready.",
+     u8"Ouvrez Paramètres et choisissez Suivi quand vous êtes prêt."},
     {"window.details", "Details", u8"Détails"},
     {"mobile.grid.no_pane", "No grid pane.", u8"Aucun panneau de grille."},
     {"mobile.grid.select_ticket", "Select a ticket to see its details.",

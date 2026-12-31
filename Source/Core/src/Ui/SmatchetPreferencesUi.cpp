@@ -1728,7 +1728,7 @@ void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession&
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.tracker_setup_skipped", "Read-only until you connect"),
             SmatchetLocalization::T("mobile.first_run.skip.toast_body",
-                                    "Connect from Settings > Tracker when you are ready."),
+                                    "Open Settings and choose Tracker when you are ready."),
             ToastType::Info, 4000);
     }
     ApplyVerifiedConnectSave(ui, app, d);
