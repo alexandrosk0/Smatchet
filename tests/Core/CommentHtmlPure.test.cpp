@@ -214,14 +214,28 @@ TEST_CASE("Text in an HTML block is not Markdown, as on GitHub (#3544)") {
     };
     const std::vector<Case> cases = {
         {"<summary>__tests__/a.js</summary>", "\\_\\_tests\\_\\_/a.js\n\n"},
-        {"<table><tr><td>`a`</td><td>*b* ~~c~~</td></tr></table>", "\\`a\\`  \\*b\\* \\~\\~c\\~\\~ \n\n"},
+        {"<table><tr><td>`a`</td><td>*b* ~~c~~</td></tr></table>", " \\`a\\`  \\*b\\* \\~\\~c\\~\\~\n\n"},
         {"<div>\nC:\\_x [a](http://e.com)\n* b", "C:\\\\\\_x \\[a\\](http://e.com)\n\\* b"},
         // Up to the next blank line, also behind the end tag.
         {"<p>_a_</p>\n_b_\n\n_c_", "\\_a\\_\n\n\\_b\\_\n\n_c_"},
+        // A blank line ends it in a quote too, whether or not a list came before, and also behind a tag.
+        {"> <details>\n> <summary>_x_</summary>\n>\n> **b** [t](https://e.com)",
+         "> \n> \\_x\\_\n>\n>\n> **b** [t](https://e.com)"},
+        {"> - a\n>\n> <details>\n> _x_\n>\n> _y_", "> - a\n>\n> \n> \\_x\\_\n>\n> _y_"},
+        {"<li>\n\n**b**", "- **b**"},
+        {"<h2>\n\n**b**", "## **b**"},
+        {"<div>_a_\n<!-- x\n\n -->_b_", "\\_a\\_\n_b_"},
+        // It ends with its quote or list item.
+        {"> > <div>_x_\n> _y_", "> > \\_x\\_\n> _y_"},
+        {"> - <div>_x_\n> _y_", "> - \\_x\\_\n> _y_"},
         // Tags keep their meaning in it.
         {"<p><s>_a_</s><br>`b`", "~~\\_a\\_~~\n\\`b\\`"},
-        // A web address stays one: with a backslash in it the link would end there.
-        {"<p>https://e.com/a_b_c?d=~e _f_", "https://e.com/a_b_c?d=~e \\_f\\_"},
+        // An address is text too. A '_' within a word, and a ']' behind the address, would only break its link.
+        {"<p>https://e.com/a_b/__c__/d", "https://e.com/a_b/\\_\\_c\\_\\_/d"},
+        {"<p>[https://e.com] https://e.com)**b**", "\\[https://e.com] https://e.com)\\*\\*b\\*\\*"},
+        {"<p>https://e.com/[x](https://f.com)", "https://e.com/\\[x](https://f.com)"},
+        // In <...> a backslash would be part of the address.
+        {"<p><https://e.com/_x_> <https://e.com _y_", "<https://e.com/_x_> <https://e.com \\_y\\_"},
         // Within a word a '_' marks nothing, and a mail address with a backslash would be another one.
         {"<p>a_b@e.com www.e.com/a_b", "a_b@e.com www.e.com/a_b"},
         // Not an HTML block: the tag stands within a line, or is not a block tag.
