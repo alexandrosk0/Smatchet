@@ -50,6 +50,16 @@ inline std::string NewestToastWindow() {
     return toasts.LiveCount() == 0 ? std::string() : toasts.HitWindowName(toasts.LiveCount() - 1);
 }
 
+// A point that a toast covers whenever one is on screen: the newest one is the lowest, ends 20 px above the end of the
+// work area and is at least 28 px high (a title alone at the smallest font, 8). A toast that arrives later takes that
+// place and moves the others up, so a point higher up can end in the 10 px between two. Not measured from the display:
+// the status bar lies between its end and the work area's, and its height follows the font.
+inline ImVec2 PointUnderNewestToast() {
+    const ImGuiViewport* const viewport = ImGui::GetMainViewport();
+    return ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 180.0f,
+                  viewport->WorkPos.y + viewport->WorkSize.y - 36.0f);
+}
+
 // Ends the slide-in (0.25 s) of the toasts on screen in one long frame. Waiting it out gives toasts from elsewhere time
 // to push the oldest one out at the live cap.
 inline void FinishToastSlideIn(ImGuiTestContext* ctx) {

@@ -398,17 +398,20 @@ bool ToastButtonClicked(bool clicked, bool onClose, std::uint64_t toast, ToastPr
 // dismissal click is consumed by the toast instead of ALSO landing on whatever grid row / button /
 // scrollbar sits underneath, and hover no longer highlights widgets through the toast. The Undo button
 // is a second invisible button over the body; the body allows the overlap, so the button takes the
-// click.
+// click. With `takesMouse` false the window lets the mouse through to what is under it.
 ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin,
                       const ImVec2& closeMax, const ToastUndoButton& undo, const ToastNotification& toast,
-                      ToastPress& press) {
+                      ToastPress& press, bool takesMouse) {
     ToastHit hit;
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
-    const ImGuiWindowFlags hitFlags =
+    ImGuiWindowFlags hitFlags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking;
+    if (!takesMouse) {
+        hitFlags |= ImGuiWindowFlags_NoMouseInputs;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     if (ImGui::Begin(windowName.c_str(), nullptr, hitFlags)) {
@@ -449,7 +452,21 @@ ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const Im
 
 } // namespace
 
+bool SmatchetToastManager::TakesMouse() {
+    const bool held = ImGui::IsAnyMouseDown();
+    if (held && !m_mouseHeld) {
+        const ImGuiWindow* const hovered = GImGui->HoveredWindow;
+        m_pressElsewhere = true;
+        for (std::size_t i = 0; hovered != nullptr && m_pressElsewhere && i < m_toasts.size(); ++i) {
+            m_pressElsewhere = HitWindowName(i) != hovered->Name;
+        }
+    }
+    m_mouseHeld = held;
+    return ImGui::GetTopMostPopupModal() == nullptr && !(held && m_pressElsewhere);
+}
+
 void SmatchetToastManager::Render() {
+    const bool takesMouse = TakesMouse(); // also with no toast up: one may arrive before the button is released
     if (m_toasts.empty())
         return;
 
@@ -521,8 +538,9 @@ void SmatchetToastManager::Render() {
         ImVec2 closeMin(rectMax.x - closeSize - 6.0f, pos.y + 6.0f);
         ImVec2 closeMax(closeMin.x + closeSize, closeMin.y + closeSize);
         const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax);
-        const ToastHit hit = HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos,
-                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t, m_press);
+        const ToastHit hit =
+            HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos, ImVec2(toastWidth, toastHeight), closeMin,
+                         closeMax, undoButton, t, m_press, takesMouse);
         const bool hovered = hit.Hovered;
         const bool closeHovered = hit.CloseHovered;
         if (hit.UndoClicked) {
