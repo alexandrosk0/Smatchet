@@ -80,6 +80,8 @@
 #       says the app is still shutting down, the call waits for the app to go, at most
 #       UI_TEST_EXIT_SECS (default 120), before the driver may kill it: a sanitizer can still
 #       report. An app that stays adds a `[ui-test] the app had not exited` line to the file.
+#       With UI_TEST_HANG_SCRIPT set as well, that script runs when an app stays or a run ends without
+#       its result, before the driver ends the app, and its output becomes a hang-* file there.
 #   ui_test_capture_or_fail <timeout-secs> <cmd> [args...]
 #       ui_test_capture for a driver with nothing to salvage from a killed run:
 #       on a timeout it prints the output's tail, a FAIL line and
@@ -237,11 +239,22 @@ ui_test_isolate_home() {
     fi
 }
 
+_ui_test_keep_hang() {
+    local kept
+    [ -n "${UI_TEST_HANG_SCRIPT:-}" ] || return 0
+    kept="$(mktemp "$UI_TEST_CAPTURE_DIR/hang-XXXXXX")" || return 0
+    bash "$UI_TEST_HANG_SCRIPT" >"$kept" 2>&1 </dev/null || true
+}
+
 _ui_test_keep_capture() {
     local kept waited=0
     kept="$(mktemp "$UI_TEST_CAPTURE_DIR/capture-XXXXXX")" || return 0
     cat "$1" >"$kept" 2>/dev/null || true
     if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then cat "$UI_TEST_STDERR_FILE" >>"$kept" 2>/dev/null || true; fi
+    if ui_test_timed_out || grep -aqE '"code" *: *"timeout"' "$kept"; then
+        _ui_test_keep_hang
+        return 0
+    fi
     grep -aq 'still shutting down after' "$kept" || return 0
     if ! command -v tasklist >/dev/null 2>&1; then
         echo "[ui-test] the app had not exited when the CLI returned, and there is no tasklist to wait with" >>"$kept"
@@ -250,6 +263,7 @@ _ui_test_keep_capture() {
     while ! _ui_test_smatchet_gone; do
         if [ "$waited" -ge "${UI_TEST_EXIT_SECS:-120}" ]; then
             echo "[ui-test] the app had not exited ${waited} s after the CLI returned" >>"$kept"
+            _ui_test_keep_hang
             return 0
         fi
         sleep 1

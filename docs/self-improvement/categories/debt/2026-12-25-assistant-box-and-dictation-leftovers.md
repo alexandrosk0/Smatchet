@@ -14,10 +14,10 @@ Reviewers of the assistant and dictation work ([plan](../../../plans/active/inpu
 3. **One Esc does two things.** While a tap keeps recording, the overlay reads Esc for the whole app. With the keyboard in the Assistant panel, the same press also stops a reply that is coming in.
 4. **Dictated text that reached no field is stored.** It goes into the message box, and so into the unsent-text file `smatchet_drafts.json`, like typed text. That is intended, but the documentation does not say it.
 5. **`docs/security/attack-surface.md` does not list dictation** (the global hotkey, the microphone, the cloud transcription endpoint and its response).
-6. **A clip recorded while the key is held has no longest length.** Only a clip that a tap keeps recording is watched (`WatchLatchedClip_Worker`). When the key-up is lost (a lock screen, a window of an elevated program), the clip goes on until the next press.
+6. **With the clip length set to 0, a held clip whose key-up got lost has no end** except Esc, switching dictation off, the next press of the key or closing the app. The indicator stays up. The setting's hint promises no limit while the key is held, so a limit there needs a new hint.
 7. **Switching dictation off counts once the settings are saved.** The checks read `ConfigManager::Load()`, normally about 100 ms later. When the file cannot be written they keep the old answer.
 8. **`whisper.transcribe-once` and the end-to-end test in Preferences check consent before they record**, not again before they transcribe. Push-to-talk does both.
 
 ## Concrete next action
 
-1. Show the paste notice for dictated text too. 2. Post the same completion that a cancelled or failed stream posts, with a test for each exit. 3. Let the overlay take the Esc (`ImGui::SetKeyOwner`), with a bucket-E case. 4. and 5. Add the two paragraphs. 6. Start the watch at the press, for every clip. 7. Tell the plugin directly when the setting is switched off. 8. Read the settings again after the recording.
+1. Show the paste notice for dictated text too. 2. Post the same completion that a cancelled or failed stream posts, with a test for each exit. 3. Let the overlay take the Esc (`ImGui::SetKeyOwner`), with a bucket-E case. 4. and 5. Add the two paragraphs. 7. Tell the plugin directly when the setting is switched off. 8. Read the settings again after the recording.

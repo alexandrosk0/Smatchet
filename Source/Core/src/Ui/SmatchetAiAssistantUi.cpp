@@ -311,9 +311,35 @@ void PublishPlanCacheBytes() {
     smatchet::memtel::PlanCacheApproxBytes().store(s_planCacheBytes, std::memory_order_relaxed);
 }
 
+// Drops the oldest plans until `newPlans` more, of `newBytes` source bytes, fit under the caps.
+void EvictPlansFor(std::size_t newPlans, std::size_t newBytes) {
+    const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
+    const std::size_t maxPlans = static_cast<std::size_t>(lim.AiMaxCachedPlans);
+    const std::size_t maxPlanBytes = smatchet::limits::MiB(lim.AiPlanCacheMaxMiB);
+    std::size_t evicted = 0;
+    while (evicted < s_planCacheInsertionOrder.size() &&
+           smatchet::CacheOverCap(s_planCacheInsertionOrder.size() - evicted + newPlans, s_planCacheBytes + newBytes,
+                                  maxPlans, maxPlanBytes)) {
+        const auto victim = s_planCache.find(s_planCacheInsertionOrder[evicted]);
+        ++evicted;
+        if (victim != s_planCache.end()) {
+            s_planCacheBytes -= victim->second.contentLen;
+            s_planCache.erase(victim);
+        }
+    }
+    if (evicted > 0) {
+        s_planCacheInsertionOrder.erase(s_planCacheInsertionOrder.begin(),
+                                        s_planCacheInsertionOrder.begin() + static_cast<std::ptrdiff_t>(evicted));
+        PublishPlanCacheBytes();
+    }
+}
+
+// `keepAll`: every turn is drawn in this frame, so evicting one for another would parse them all again in each frame.
+// The cache may then pass its caps until the caller evicts.
 // `key` is the caller's already-computed HashContent(content) — RenderHistoryTurn owns the
 // per-index hash cache, so re-hashing here would pay the O(body bytes) cost twice per visible turn.
-const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::string& content, std::uint64_t key) {
+const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::string& content, std::uint64_t key,
+                                                                   bool keepAll) {
     auto it = s_planCache.find(key);
     if (it != s_planCache.end() && it->second.contentLen == content.size()) {
         return *it->second.plan;
@@ -326,19 +352,8 @@ const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::st
     entry.contentLen = content.size();
     entry.plan = MarkdownPreviewRender::MakePlan();
     MarkdownPreviewRender::BuildPlan(content, *entry.plan);
-    const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
-    const std::size_t maxPlans = static_cast<std::size_t>(lim.AiMaxCachedPlans);
-    const std::size_t maxPlanBytes = smatchet::limits::MiB(lim.AiPlanCacheMaxMiB);
-    while (!s_planCacheInsertionOrder.empty() &&
-           smatchet::CacheOverCap(s_planCacheInsertionOrder.size() + 1, s_planCacheBytes + content.size(), maxPlans,
-                                  maxPlanBytes)) {
-        const std::uint64_t evictKey = s_planCacheInsertionOrder.front();
-        s_planCacheInsertionOrder.erase(s_planCacheInsertionOrder.begin());
-        const auto victim = s_planCache.find(evictKey);
-        if (victim != s_planCache.end()) {
-            s_planCacheBytes -= victim->second.contentLen;
-            s_planCache.erase(victim);
-        }
+    if (!keepAll) {
+        EvictPlansFor(1, content.size());
     }
     const auto inserted = s_planCache.emplace(key, std::move(entry));
     s_planCacheInsertionOrder.push_back(key);
@@ -492,6 +507,7 @@ struct AiHistoryDrawCtx {
     std::vector<float>& messageYCache;
     bool faLoaded;
     std::int64_t nowMs;
+    bool wholeText; ///< every turn is drawn, seen or not (SelectableText::NeedsWholeText)
 };
 
 // Always-reserved per-turn action row (Copy / Pin / right-aligned timestamp).
@@ -602,9 +618,10 @@ void RenderTurnActionRow(AiHistoryDrawCtx& ctx, int messageIndex, AiMessage* msg
 // lambda in DrawHistoryArea — behaviour is byte-identical.
 // Off-screen culling for a finalised (cacheable) history turn with a known height. Computes the
 // body hash into outBodyKey, then — when the turn is fully off-screen — emits a Dummy of the
-// realised height and returns true (caller should early-return). Returns false otherwise.
-bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRowSlotH, std::uint64_t* hashSlot,
-                        std::uint64_t& outBodyKey) {
+// realised height and returns true (caller should early-return). Returns false otherwise, and always for `wholeText`:
+// the selection counts the text runs drawn in a frame, so leaving some out would move it to other text (#3217).
+bool TryCullHistoryTurn(const std::string& body, bool cacheable, bool wholeText, float actionRowSlotH,
+                        std::uint64_t* hashSlot, std::uint64_t& outBodyKey) {
     outBodyKey = 0;
     if (!cacheable) {
         return false;
@@ -618,6 +635,9 @@ bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRow
         if (hashSlot != nullptr) {
             *hashSlot = outBodyKey;
         }
+    }
+    if (wholeText) {
+        return false;
     }
     const auto hit = s_messageHeightCache.find(outBodyKey);
     if (hit != s_messageHeightCache.end() && hit->second > 0.0f) {
@@ -678,7 +698,7 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
         (cacheable && messageIndex >= 0 && static_cast<std::size_t>(messageIndex) < s_messageHashCache.size())
             ? &s_messageHashCache[static_cast<std::size_t>(messageIndex)]
             : nullptr;
-    if (TryCullHistoryTurn(body, cacheable, actionRowSlotH, hashSlot, bodyKey)) {
+    if (TryCullHistoryTurn(body, cacheable, ctx.wholeText, actionRowSlotH, hashSlot, bodyKey)) {
         return;
     }
 
@@ -699,7 +719,7 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
                                     labelFont, labelWidth, nullptr);
     SelectableText::EndBlock(ctx.selCtx);
     if (cacheable) {
-        const MarkdownPreviewRender::PreviewPlan& plan = GetOrBuildPlanForMessage(body, bodyKey);
+        const MarkdownPreviewRender::PreviewPlan& plan = GetOrBuildPlanForMessage(body, bodyKey, ctx.wholeText);
         MarkdownPreviewRender::RenderPlan(plan, ctx.renderOpts);
     } else {
         MarkdownPreviewRender::Render(body, ctx.renderOpts);
@@ -858,8 +878,22 @@ void DrawHistoryArea(AppController& app, UiDrawSession& d, float availY) {
         }
 
         const SmatchetThemeAiColors& aiPalette = SmatchetTheme::GetActiveAiColors();
-        AiHistoryDrawCtx ctx{
-            d, aiPalette, selCtx, renderOpts, s_messageYCache, SmatchetAreFaIconsLoaded(), smatchet::ai::NowUnixMs()};
+        const bool wholeText = SelectableText::NeedsWholeText(selCtx);
+        // What such frames keep over the plan caps goes a little later: each click needs it all again.
+        static double s_keepPlansUntil = 0.0;
+        if (wholeText) {
+            s_keepPlansUntil = ImGui::GetTime() + 5.0;
+        } else if (ImGui::GetTime() > s_keepPlansUntil) {
+            EvictPlansFor(0, 0);
+        }
+        AiHistoryDrawCtx ctx{d,
+                             aiPalette,
+                             selCtx,
+                             renderOpts,
+                             s_messageYCache,
+                             SmatchetAreFaIconsLoaded(),
+                             smatchet::ai::NowUnixMs(),
+                             wholeText};
 
         const ImVec4 userColor(aiPalette.AiUserRoleLabel[0], aiPalette.AiUserRoleLabel[1], aiPalette.AiUserRoleLabel[2],
                                aiPalette.AiUserRoleLabel[3]);

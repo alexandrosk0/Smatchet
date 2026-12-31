@@ -83,8 +83,13 @@ void DrawSelectionOverlay(Context& ctx) {
 
         const ImU32 selCol = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float clipTop = dl->GetClipRectMin().y;
+        const float clipBottom = dl->GetClipRectMax().y;
         for (int i = aSeg; i <= bSeg; ++i) {
             const Segment& s = ctx.segments[i];
+            if (s.pos.y > clipBottom || s.pos.y + s.lineH < clipTop) {
+                continue; // a run keeps its unseen lines too while they are selected
+            }
             const int segLen = static_cast<int>(s.textOwned.size());
             const detail::SegmentSpan span = detail::ComputeSegmentSpan(i, aSeg, aChar, bSeg, bChar, segLen);
             const float xFrom = s.pos.x + CharOffsetToPx(s, span.from);
