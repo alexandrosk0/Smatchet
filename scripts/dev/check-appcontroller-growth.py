@@ -60,7 +60,9 @@ TYPE_KEYWORDS = {"class", "enum", "struct", "typename", "union"}
 BUILTIN_TYPES = {"auto", "bool", "char", "char16_t", "char32_t", "decltype", "double", "float", "int", "long", "short",
                  "signed", "unsigned", "void", "wchar_t"}
 NOT_A_NAME = SPECIFIERS | TYPE_KEYWORDS | BUILTIN_TYPES | {
-    "delete", "friend", "new", "operator", "private", "protected", "public", "template", "this", "typedef", "using"}
+    "delete", "friend", "new", "operator", "private", "protected", "public", "static_assert",
+    "template", "this", "typedef", "using"}
+MAY_PRECEDE_A_WORD = SPECIFIERS | TYPE_KEYWORDS | {"new", "sizeof", "template"}
 AFTER_PARAMETERS = {"const", "final", "noexcept", "override", "throw", "try", "volatile"}
 OPEN = {"(": ")", "{": "}", "[": "]"}
 LEXEME = re.compile(
@@ -199,7 +201,7 @@ def preprocess(tokens, where):
         if len({brace_depth(body) for _, body in live}) != 1:
             raise CannotRun(f"{where}:{branches[0][0].line}: the branches of this #if open different braces")
         for head, body in live[1:]:
-            if any(t.text == ";" for t in body):
+            if any(t.text in (";", "}") for t in body):
                 raise CannotRun(f"{where}:{head.line}: a branch that opens a brace also declares something")
         return live[0][1]
 
@@ -212,6 +214,15 @@ def preprocess(tokens, where):
 
 def texts(tokens):
     return [t.text for t in tokens]
+
+
+def runs_on(previous, text):
+    """Whether the word `text` cannot follow `previous` in an expression or a type, unless one of them is a macro."""
+    if not IDENTIFIER.fullmatch(text) or text in AFTER_PARAMETERS or previous in MAY_PRECEDE_A_WORD:
+        return False
+    if previous in BUILTIN_TYPES and text in BUILTIN_TYPES:
+        return False
+    return bool(re.fullmatch(r"\w+", previous[:1])) or previous in ('""', ")", "]", "}")
 
 
 def drop_attributes(tokens, where):
@@ -307,10 +318,13 @@ class Reader:
             j = inner
             while j < len(self.tokens) and self.tokens[j].text not in ("{", ";", "(", "=", ")"):
                 j += 1
-            whole = "".join(texts(self.tokens[i + 1:j])).split("final")[0]
+            last = inner
+            while self.tokens[last + 1].text == "::":
+                last += 2
+            whole = "".join(texts(self.tokens[i + 1:last + 1]))
             if j < len(self.tokens) and self.tokens[j].text == "{" and not any(
-                    re.match(re.escape(k) + r"(?::(?!:)|$)", whole) for k in known):
-                body = self.members(j + 1, self.close(j) - 1, "private", self.tokens[j - 1].text)
+                    k == whole for k in known):
+                body = self.members(j + 1, self.close(j) - 1, "private", self.tokens[last].text)
                 out.extend(m for m in body if m.kind == SYNC)
         return out
 
@@ -356,17 +370,16 @@ class Reader:
         text = self.tokens[i].text
         if text in ("friend", "using", "static_assert"):
             after = self.skip_statement(i, end)
-            if text == "using" and access == "public" and "=" not in texts(self.tokens[i:after]):
+            if text == "using":
+                after = self.statement_end(i, end) + 1
+                self.hidden_type(i, after, out)
+            if text == "using" and access == "public" and self.tokens[i + 2].text != "=":
                 name = self.tokens[after - 2].text
                 self.add(out, METHOD, name, (name, "using"), start, after - 1)
             return after
         if text == "typedef":
             stop = self.statement_end(i, end)
-            for j in range(i, stop):
-                if self.tokens[j].text == "{":
-                    if self.tokens[i + 1].text != "enum":
-                        out.extend(m for m in self.members(j + 1, self.close(j) - 1, "private", "") if m.kind == SYNC)
-                    break
+            self.hidden_type(i, stop, out)
             return stop + 1
         specifiers = i
         while self.tokens[i].text in SPECIFIERS:
@@ -376,6 +389,17 @@ class Reader:
             if after is not None:
                 return after
         return self.function_or_data(start, specifiers, end, access, out)
+
+    def hidden_type(self, begin, stop, out):
+        """Adds the synchronisation members of the type that a typedef or an alias defines in place."""
+        for j in range(begin, stop):
+            if self.tokens[j].text == "{":
+                words = texts(self.tokens[begin:j])
+                keyword = next((k for k, word in enumerate(words) if word in ("class", "struct", "union")), None)
+                if keyword is not None:
+                    name = self.tokens[begin + keyword + 1].text
+                    out.extend(m for m in self.members(j + 1, self.close(j) - 1, "private", name) if m.kind == SYNC)
+                return
 
     def nested_type(self, start, i, end, access, out):
         """Reads a nested type. None when the keyword only names the type of a member."""
@@ -452,6 +476,8 @@ class Reader:
                 i = self.close_angle(i, name_at) or self.fail(i, "< is never closed")
                 continue
             scope = self.tokens[i - 2].text if i - 2 >= begin and self.tokens[i - 1].text == "::" else ""
+            if MACRO_NAME.fullmatch(scope):
+                self.fail(i, f"{scope} before :: looks like a macro, which can declare anything")
             joined = scope == ">" or IDENTIFIER.fullmatch(scope) and scope not in SPECIFIERS
             if IDENTIFIER.fullmatch(text) and text not in SPECIFIERS and not joined:
                 units += "b" if text in BUILTIN_TYPES else "k" if text in TYPE_KEYWORDS else "t"
@@ -563,6 +589,8 @@ class Reader:
             if text == "<":
                 i = self.close_angle(i, end) or i + 1
                 continue
+            if free and runs_on(self.tokens[i - 1].text, text):
+                self.fail(i, f"unexpected {text} in a function's declaration: a macro?")
             deleted = deleted or text == "delete"
             free = free or initialisers or text in ("->", "=")
             if IDENTIFIER.fullmatch(text) and not free and text not in AFTER_PARAMETERS:
@@ -611,6 +639,9 @@ class Reader:
         assigned = False
         while i < stop and self.tokens[i].text != ",":
             text = self.tokens[i].text
+            previous = self.tokens[i - 1].text
+            if runs_on(previous, text) or text == "(" and not assigned and previous != ")":
+                self.fail(i, f"unexpected {text} after a member's name: a macro?")
             assigned = assigned or text in ("=", ":")
             if text in OPEN:
                 i = self.close(i)

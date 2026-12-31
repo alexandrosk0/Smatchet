@@ -166,6 +166,8 @@ broken() { # <expected message>
     red PRIVATE 'typename Row::Kind extra_;' ': extra_'
     red PRIVATE '::ns::Type<int>::Inner* const extra_ = nullptr;' ': extra_'
     red PRIVATE 'const ::ns::Type extra_{};' ': extra_'
+    red PRIVATE 'const std::size_t extra_ = sizeof(int) + static_cast<std::size_t>(A::B ? 1 : 2);' ': extra_'
+    red PRIVATE 'std::function<int()> extra_ = [this]() -> int { return 1; };' ': extra_'
     red PRIVATE 'decltype(ready_) extra_ = 0;' ': extra_'
 }
 
@@ -186,8 +188,9 @@ broken() { # <expected message>
     red PRIVATE 'struct Lane { std::mutex m; };' 'synchronisation members: 2'
     red PRIVATE 'struct alignas(64) Lane { std::mutex m; };' 'synchronisation members: 2'
     red PRIVATE 'typedef struct { std::mutex m; } Lane;' 'synchronisation members: 2'
+    red PRIVATE 'using Lane = struct { std::mutex m; };' 'synchronisation members: 2'
     put PRIVATE 'struct Lane;'
-    echo 'struct AppController::Lane : Base<int, 2>, Other { std::mutex m; };' >> "$REPO_TMP/$HEADER"
+    echo 'struct AppController::Lane : Base<int, 2>, Other { Lane(); std::mutex m; };' >> "$REPO_TMP/$HEADER"
     check
     [ "$status" -eq 1 ]
     [[ "$output" == *"synchronisation members: 2 at the merge base, 3 now"* ]]
@@ -222,6 +225,7 @@ broken() { # <expected message>
     red PUBLIC 'template <typename T, bool B = sizeof(T) >= 4> void Extra(T);' ': Extra'
     red PUBLIC 'SMATCHET_NODISCARD Result Extra() noexcept(true) override;' ': Extra'
     red PUBLIC 'using IMeta::Extra;' ': Extra'
+    red PUBLIC 'using IMeta::operator=;' 'public methods: 5'
     red IMPL 'void Extra();' 'public methods: 5'
 }
 
@@ -256,6 +260,8 @@ broken() { # <expected message>
     green PUBLIC 'friend bool operator==(const Row& a, const Row& b) { return a.Count == b.Count; }'
     green PUBLIC 'using Extra = std::function<void()>;'
     green PUBLIC 'typedef struct { int a; } Extra;'
+    green PUBLIC 'typedef struct Extra { Extra(); int a; } Extra;'
+    green PRIVATE 'auto Extra_() const -> const unsigned long& override;'
     green PUBLIC 'AppController(const AppController&) = delete;'
     green PUBLIC 'static_assert(sizeof(int) == 4, "a; b(");'
     green PRIVATE '// int extra_ = 0;'
@@ -382,6 +388,13 @@ broken() { # <expected message>
 #endif
     };'
     broken "also declares something"
+    put PUBLIC '#if defined(A)
+    struct A {
+#else
+    void Extra() {} struct A {
+#endif
+    };'
+    broken "also declares something"
 }
 
 @test "the real header and Impl can be read" {
@@ -397,7 +410,11 @@ broken() { # <expected message>
         'EXTRA_STATE void A_();' 'EXTRA_STATE using A = int;' 'EXTRA_STATE struct A { int a; };' \
         'EXTRA_STATE template <typename T> void A_(T);' 'EXTRA_STATE AppController(int);' 'EXTRA_STATE public:' \
         'int a_ EXTRA_STATE;' 'int a_{0} EXTRA_STATE;' 'int a_ FLAG(b_);' 'void A_() EXTRA_STATE;' \
-        'int NAMED(a_);' 'std::string (a_);' 'void (SOME_CALL* a_)(int);' 'struct EXTRA_API A { int a; };'; do
+        'int NAMED(a_);' 'std::string (a_);' 'void (SOME_CALL* a_)(int);' \
+        'EXTRA_STATE static_assert(sizeof(int) == 4, "x");' 'EXTRA_STATE ::T a_;' 'EXTRA_STATE ::T A_();' \
+        'int a_[4] EXTRA_STATE;' 'int a_ = 0 EXTRA_STATE;' 'std::string a_ = "" EXTRA_STATE;' \
+        'int a_ = f(1) EXTRA_STATE;' 'int a_ = b EXTRA_STATE;' 'void (*a_)(int) EXTRA_STATE;' \
+        'int a_[4] FLAG(b_);' 'auto A_() -> int EXTRA_STATE;' 'AppController(int*) = delete EXTRA_STATE;' 'struct EXTRA_API A { int a; };'; do
         put PRIVATE "$code"
         check
         if [ "$status" -ne 2 ]; then
