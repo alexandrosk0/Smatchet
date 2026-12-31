@@ -1920,6 +1920,8 @@ add_executable(SmatchetTests
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
+    # An environment value reaches Core as UTF-8 (EnvUtil.h).
+    Core/EnvUtil.test.cpp
     # Wide-char argv quoting for the p4v/p4vc launcher — canonical
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
