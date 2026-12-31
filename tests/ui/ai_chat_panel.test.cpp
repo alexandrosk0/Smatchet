@@ -39,6 +39,7 @@
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
 
+#include "CodeScrollTestHelpers.h"
 #include "FontChangeTestHelpers.h"
 
 #include "imgui.h"
@@ -999,55 +1000,63 @@ void RegisterHistoryHeightsFollowTheFont(ImGuiTestEngine* engine) {
     };
 }
 
-// Which of the values that the history keeps from frame to frame are not zero.
-std::vector<ImGuiID> KeptValues(const ImGuiWindow& history) {
-    std::vector<ImGuiID> keys;
-    for (const ImGuiStoragePair& pair : history.StateStorage.Data) {
-        if (pair.val_i != 0) {
-            keys.push_back(pair.key);
-        }
-    }
-    return keys;
-}
-
-// A code block that is too wide scrolls sideways, whatever code the other messages have (#3557).
+// A code block that is too wide scrolls sideways, whatever code the other messages have, and a reply that is complete
+// stays where it was scrolled while it came in (#3557).
 void RegisterHistoryCodeScrollsAlone(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_WideCodeScrollsOnItsOwn");
+    static bool s_replyComesIn = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_replyComesIn) {
+            g_ui.assistantInFlight = true; // the panel clears it: no request runs
+        }
+    };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: app not booted");
             return;
         }
         MessageBoxCaseState saved;
+        const std::string savedBuf = g_ui.assistantStreamBuf;
         const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
+        ImGuiWindow* const h = ready ? HistoryChild() : nullptr;
+        IM_CHECK_NO_RET(h != nullptr);
+        if (h != nullptr) {
+            // The pane can be low, so each step says which part of the two texts it needs.
+            const auto show = [ctx, h](float part) {
+                ctx->Yield(5);
+                g_ui.assistantAutoScrollAtTail = false;
+                ImGui::SetScrollY(h, h->ScrollMax.y * part);
+                ctx->Yield(3);
+            };
+            // Few characters, so that the first one fits, and many lines that are the same in both.
+            const std::string sameStart = "```\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n"
+                                          "x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n";
+            const std::string wide = sameStart + std::string(600, 'x') + "\n```";
             g_ui.assistantHistory.clear();
             g_ui.assistantHistoryRowIds.clear();
-            // Short, so that both are in view.
-            for (const std::string& code : {std::string("short"), std::string(600, 'x')}) {
-                AppendTurn();
-                g_ui.assistantHistory.back().Content = "```\n" + code + "\n```";
-            }
-            ctx->Yield(5);
-            const ImGuiWindow* const h = HistoryChild();
-            IM_CHECK_NO_RET(h != nullptr);
-            if (h != nullptr) {
-                // The pane can be low: show the end of the first message and the start of the second one.
-                g_ui.assistantAutoScrollAtTail = false;
-                ImGui::SetScrollY(HistoryChild(), h->ScrollMax.y * 0.5f);
-                ctx->Yield(3);
-                const std::vector<ImGuiID> before = KeptValues(*h);
-                // Down the pane until the mouse is on a block that scrolls.
-                std::vector<ImGuiID> after = before;
-                for (float y = h->InnerRect.Min.y + 5.0f; y < h->InnerRect.Max.y && after == before; y += 12.0f) {
-                    ctx->MouseMoveToPos(ImVec2(h->InnerRect.Min.x + 40.0f, y));
-                    ctx->MouseWheelX(-3.0f);
-                    ctx->Yield(3);
-                    after = KeptValues(*h);
-                }
-                IM_CHECK_EQ_NO_RET(static_cast<int>(after.size()), static_cast<int>(before.size()) + 1);
-            }
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = sameStart + "```";
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.5f); // the end of the first one and the start of the second one
+            std::size_t before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
+
+            g_ui.assistantHistory.pop_back();
+            g_ui.assistantHistoryRowIds.pop_back();
+            g_ui.assistantStreamBuf = wide;
+            s_replyComesIn = true;
+            show(0.7f);
+            before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            s_replyComesIn = false;
+            g_ui.assistantInFlight = false;
+            g_ui.assistantStreamBuf = savedBuf;
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.7f);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
         }
         FinishMessageBoxCase(ctx, saved, ready);
     };

@@ -14,7 +14,7 @@ namespace font_change_test {
 // which ImGui keeps glyphs of its own, and those are half as wide again. Not every machine has a second font loaded.
 class ScopedOtherFont {
   public:
-    ScopedOtherFont() : font_(ImGui::GetFont()), fontId_(font_->FontId) {
+    explicit ScopedOtherFont(ImFont* font = ImGui::GetFont()) : font_(font), fontId_(font_->FontId) {
         ImFontBaked* const glyphs = UseId(fontId_ + 1000);
         for (ImWchar c = ' '; c <= '~'; ++c) {
             const float advance = glyphs->FindGlyph(c)->AdvanceX; // loads the glyph; not widened by an earlier use

@@ -114,6 +114,7 @@ struct TextWindowState {
     float fontScale = 1.0f;
     float left = 0.0f;
     float width = 0.0f;
+    float widerItem = 0.0f; // more than zero: the window scrolls sideways itself, for an item of this width
     SelectableText::Context* drawn = nullptr;
 };
 
@@ -123,7 +124,8 @@ void DrawTextWindow(ImGuiTestContext*) {
     TextWindowState& s = g_textWindow;
     ImGui::SetNextWindowSize(ImVec2(300, 500));
     if (ImGui::Begin("SmatchetTest::TextWindow", nullptr,
-                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::SetWindowFontScale(s.fontScale);
         s.left = ImGui::GetCursorScreenPos().x;
         s.width = ImGui::GetContentRegionAvail().x;
@@ -132,6 +134,9 @@ void DrawTextWindow(ImGuiTestContext*) {
         opts.existingSelCtx = s.drawn;
         MarkdownPreviewRender::RenderPlan(s.plan, opts);
         SelectableText::End(*s.drawn);
+        if (s.widerItem > 0.0f) {
+            ImGui::Dummy(ImVec2(s.widerItem, 1.0f));
+        }
         ImGui::SetWindowFontScale(1.0f);
     }
     ImGui::End();
@@ -383,6 +388,35 @@ void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// The wheel over a wide block is the block's own, and another text starts at its left edge.
+void RegisterCodeWheelVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WheelOverWideCodeStaysThere");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        TextWindowState& s = g_textWindow;
+        s.widerItem = 900.0f;
+        ShowText(ctx, "```\n" + std::string(150, 'x') + "\n```");
+        const ImGuiWindow* const window = ImGui::FindWindowByName("SmatchetTest::TextWindow");
+        IM_CHECK_GT_NO_RET(window->ScrollMax.x, 100.0f);
+        const SelectableText::Segment atStart = s.drawn->segments[0];
+        ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, atStart.pos.y + atStart.lineH * 0.5f));
+        ctx->MouseWheelX(-3.0f);
+        ctx->Yield(3);
+        const float once = s.drawn->segments[0].pos.x;
+        IM_CHECK_LT_NO_RET(once, atStart.pos.x);
+        IM_CHECK_EQ_NO_RET(window->Scroll.x, 0.0f);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->MouseWheelY(-3.0f);
+        ctx->Yield(2);
+        ctx->KeyUp(ImGuiMod_Shift);
+        IM_CHECK_LT_NO_RET(s.drawn->segments[0].pos.x, once);
+        IM_CHECK_EQ_NO_RET(window->Scroll.x, 0.0f);
+        s.widerItem = 0.0f;
+        ShowText(ctx, "```\n" + std::string(150, 'y') + "\n```");
+        IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, atStart.pos.x);
+    };
+}
+
 // ImGui rounds the width of each piece up, so a line of many pieces is wider than its text measured at once. Its end
 // can be reached too.
 void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
@@ -390,7 +424,10 @@ void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
     t->GuiFunc = DrawTextWindow;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const TextWindowState& s = g_textWindow;
-        const font_change_test::ScopedOtherFont font; // its characters are not a whole number of pixels wide
+        ShowText(ctx, "```cpp\na\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        // Its characters are not a whole number of pixels wide.
+        const font_change_test::ScopedOtherFont font(s.drawn->segments[0].font);
         std::string code;
         for (int i = 0; i < 40; ++i) {
             code += "a+";
@@ -405,6 +442,17 @@ void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
         ctx->MouseWheelX(-100.0f);
         ctx->Yield(3);
         IM_CHECK_LE_NO_RET(s.drawn->segments[0].pos.x + drawn, s.left + s.width + 1.0f);
+
+        // A line that is too wide only by that widens nothing around it, in its first frame either.
+        const int fitting = static_cast<int>(s.width / (measured / 80.0f));
+        code = std::string(static_cast<std::size_t>(fitting), '+'); // another text: nothing is known of its width yet
+        g_textWindow.plan = MarkdownPreviewRender::PreviewPlan();
+        MarkdownPreviewRender::BuildPlan("```cpp\n" + code + "\n```", g_textWindow.plan);
+        const ImGuiWindow* const window = ImGui::FindWindowByName("SmatchetTest::TextWindow");
+        for (int frame = 0; frame < 4; ++frame) {
+            ctx->Yield();
+            IM_CHECK_LE_NO_RET(window->ScrollMax.x, 0.0f);
+        }
     };
 }
 
@@ -441,6 +489,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterZoomVariant(engine);
     RegisterWholeCharactersVariant(engine);
     RegisterWideCodeVariant(engine);
+    RegisterCodeWheelVariant(engine);
     RegisterManyPiecesVariant(engine);
     RegisterCodeRowsVariant(engine);
 }
