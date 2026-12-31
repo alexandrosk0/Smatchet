@@ -141,3 +141,67 @@ EOF
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -f "$BATS_TEST_TMPDIR/real/Plugins/SmatchetImGuiPlugin/SmatchetImGuiPlugin.uplugin" ]
 }
+
+# Writes a minimal 64-bit Windows program with one section that holds a load configuration.
+# $1: file, $2: the DLL search rule, $3: size of the load configuration, $4: its address.
+_write_exe() {
+    python3 - "$@" <<'PY'
+import struct, sys
+path, flags, size, address = sys.argv[1], *(int(v, 0) for v in sys.argv[2:5])
+data = bytearray(0x400)
+data[0:2] = b"MZ"
+struct.pack_into("<I", data, 0x3C, 0x80)
+data[0x80:0x84] = b"PE\0\0"
+struct.pack_into("<HH12xH", data, 0x84, 0x8664, 1, 240)
+struct.pack_into("<H", data, 0x98, 0x20B)
+struct.pack_into("<I", data, 0x98 + 108, 16)
+struct.pack_into("<II", data, 0x98 + 112 + 80, address, size)
+struct.pack_into("<8s4I", data, 0x98 + 240, b".rdata", 0x200, 0x1000, 0x200, 0x200)
+struct.pack_into("<I", data, 0x210, size)
+struct.pack_into("<H", data, 0x210 + 0x4E, flags)
+open(path, "wb").write(data)
+PY
+}
+
+@test "a shipped exe has to load its DLLs from System32 only" {
+    check="$REPO_ROOT/scripts/publish/check-dll-search.py"
+    exe="$BATS_TEST_TMPDIR/app.exe"
+    _write_exe "$exe" 0x800 0x140 0x1010
+    run python3 "$check" "$exe"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+
+    # No rule, a wider rule, an old load configuration, none at all, one outside the file.
+    for bad in "0 0x140 0x1010" "0xa00 0x140 0x1010" "0x800 0x40 0x1010" "0x800 0x140 0" "0x800 0x140 0x9000"; do
+        # shellcheck disable=SC2086 # three arguments
+        _write_exe "$exe" $bad
+        run python3 "$check" "$exe"
+        [ "$status" -eq 1 ] || { echo "accepted: $bad"; echo "$output"; false; }
+        [[ "$output" == *"check-dll-search:"* ]] || { echo "$output"; false; }
+    done
+    # Cut inside the headers: a message, not a traceback.
+    head -c 144 "$exe" > "$exe.cut"
+    run python3 "$check" "$exe.cut"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"check-dll-search:"* ]] || { echo "$output"; false; }
+    printf 'text' > "$exe.txt"
+    run python3 "$check" "$exe.txt"
+    [ "$status" -eq 1 ]
+}
+
+@test "the System32-only rule is for the shipped exe, not for the UI-test build that runs with Mesa" {
+    rule="$(grep -B 1 -F '"/DEPENDENTLOADFLAG:0x800"' "$REPO_ROOT/Source/Standalone/CMakeLists.txt")"
+    [[ "$rule" == *"if(SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME AND NOT SMATCHET_BUILD_UI_TESTS)"* ]] \
+        || { echo "$rule"; false; }
+}
+
+@test "the release smoke test checks the DLL search of both exes before it starts them" {
+    smoke="$REPO_ROOT/scripts/publish/test-release-smoke.sh"
+    _line_of() { grep -nF -- "$1" "$smoke" | head -n 1 | cut -d: -f1; }
+    grep -q '^set -Eeuo pipefail' "$smoke" # a failed check stops the script
+    portable_checked="$(_line_of 'check-dll-search.py" "$PORTABLE_EXE"')"
+    portable_started="$(_line_of 'launch_package "$PORTABLE_EXE"')"
+    light_checked="$(_line_of 'check-dll-search.py" "$LIGHT_EXE"')"
+    light_started="$(_line_of '"$LIGHT_EXE" cmd')"
+    [ "$portable_checked" -lt "$portable_started" ]
+    [ "$light_checked" -lt "$light_started" ]
+}
