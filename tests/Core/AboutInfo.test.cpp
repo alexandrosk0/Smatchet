@@ -151,6 +151,15 @@ TEST_CASE("BuildAboutReportText — LF-only, terminated by exactly one newline")
     CHECK(text[text.size() - 2] != '\n');
 }
 
+TEST_CASE("BuildAboutReportText — the folder rows") {
+    AboutInfo info = MakeSyntheticInfo();
+    info.Runtime.UserDataDir = "C:/Users/Ann Lee/AppData/Roaming/Smatchet/";
+    info.Runtime.ConfigPath = "C:/Users/Ann Lee/AppData/Roaming/Smatchet/config.json";
+    const std::string text = BuildAboutReportText(info);
+    CHECK(text.find("C:/Users/Ann Lee/AppData/Roaming/Smatchet/\n") != std::string::npos);
+    CHECK(text.find("C:/Users/Ann Lee/AppData/Roaming/Smatchet/config.json\n") != std::string::npos);
+}
+
 TEST_CASE("BuildAboutReportText — empty fields render 'unknown', never blank") {
     AboutInfo bare;
     bare.AppName = "Smatchet";
