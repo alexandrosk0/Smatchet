@@ -161,6 +161,13 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
   (above), and the curated ImGui-free subset `SmatchetTsanTests`, built by
   `ninja-tsan-linux` (under TSan) and by `ninja-test-linux`
   (`SMATCHET_CORE_TEST_SUBSET=ON`, no sanitizer).
+- **One side of a comparison must not change what the other reads.**
+  `CHECK(rule.Filter(rows) == (rows.size() == 3))` passes with Clang and fails with MSVC,
+  because C++14 leaves the order of the two sides open. Store one side in a variable
+  first. `Mobile — POSIX core compile gate (Linux clang)` rejects it in the changed test
+  files it compiles; `tests/ui` and Windows-only tests are not checked, and the forms the
+  check does not see are listed in `scripts/dev/check-operand-order.query`. Locally:
+  `python3 scripts/dev/check-operand-order.py --base origin/develop`.
 - **Run.** `cmake --build --preset ninja-test-msvc --target SmatchetTests`, then
   `ctest --preset ninja-test-msvc` from the repo root (equivalent:
   `cd build/ninja-test-msvc && ctest --output-on-failure`, the form CI uses). In a Linux
