@@ -116,8 +116,9 @@ AboutInfo GatherAboutInfo(const std::string& appVersion, const std::string& gith
 AboutInfo GatherAboutInfo(const std::string& appVersion, const std::string& githubRepo, const TrackerConfig& cfg);
 
 /// Render the clipboard / bug-thread report. Plain `\n` line endings, terminated
-/// by exactly one `\n`. Caller is responsible for running it through
-/// privacy::RedactLogText before it leaves the machine.
+/// by exactly one `\n`. The folder paths do not carry the user's name. Caller is
+/// responsible for running it through privacy::RedactLogText before it leaves the
+/// machine.
 std::string BuildAboutReportText(const AboutInfo& info);
 
 } // namespace diagnostics

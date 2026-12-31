@@ -466,7 +466,110 @@ void RedactLongTokens(std::string& s) {
     rewriter.Finish(s);
 }
 
+bool IsPathSeparator(char c) { return c == '/' || c == '\\'; }
+
+bool IsNameChar(char c) { return IsAlnum(c) || static_cast<unsigned char>(c) >= 0x80; }
+
+// Whether s[i] ends a path component: a separator, a control character, one that no Windows file name can hold, or a
+// single quote or backtick around a path. Such a quote inside a word belongs to it ("O'Brien").
+bool EndsPathComponent(const std::string& s, std::size_t i) {
+    const char c = s[i];
+    if (c == '\'' || c == '`') {
+        return i == 0 || i + 1 >= s.size() || !IsNameChar(s[i - 1]) || !IsNameChar(s[i + 1]);
+    }
+    return IsPathSeparator(c) || static_cast<unsigned char>(c) < 0x20 || std::strchr("<>:\"|?*", c) != nullptr;
+}
+
+// End of the user's name in a profile path, for a component that starts at `begin`. A name can hold spaces only
+// when a separator or a quote follows it directly; anywhere else the first space ends it
+// ("in C:\Users\ann then /tmp").
+std::size_t ProfileNameEnd(const std::string& s, std::size_t begin) {
+    std::size_t end = begin;
+    std::size_t firstSpace = kNpos;
+    while (end < s.size() && !EndsPathComponent(s, end)) {
+        if (s[end] == ' ' && firstSpace == kNpos) {
+            firstSpace = end;
+        }
+        ++end;
+    }
+    const bool isClosed = end < s.size() && (IsPathSeparator(s[end]) || std::strchr("\"'`", s[end]) != nullptr);
+    const bool isWhole = isClosed && end > begin && s[end - 1] != ' ';
+    return (isWhole || firstSpace == kNpos) ? end : firstSpace;
+}
+
+// End of the path component at `pos` when it is `folder` (lowercase), else kNpos.
+std::size_t MatchFolder(const std::string& s, std::size_t pos, const char* folder) {
+    const std::size_t end = MatchWordNoCase(s, pos, folder);
+    return end != kNpos && (end == s.size() || s[end] == ' ' || EndsPathComponent(s, end)) ? end : kNpos;
+}
+
+std::size_t SkipSeparators(const std::string& s, std::size_t pos) {
+    const std::size_t next = s.find_first_not_of("/\\", pos);
+    return next == kNpos ? s.size() : next;
+}
+
+// True when the "://" whose ':' is at `colon` starts an http or https address.
+bool StartsWebAddress(const std::string& s, std::size_t colon) {
+    return s.compare(colon, 3, "://") == 0 && ((colon >= 4 && MatchWordNoCase(s, colon - 4, "http") == colon) ||
+                                               (colon >= 5 && MatchWordNoCase(s, colon - 5, "https") == colon));
+}
+
+// Whether s[i] ends a web address, so that a path right after it is looked at again.
+bool EndsWebAddress(const std::string& s, std::size_t i) {
+    const char c = s[i];
+    return c == ' ' || c == '\\' || c == ',' || c == ')' || c == ']' ||
+           (c != '/' && c != ':' && c != '?' && EndsPathComponent(s, i));
+}
+
 } // namespace
+
+std::string RedactUserFolders(const std::string& text) {
+    static const char kUser[] = "[user]"; // not "<user>", which a rendered issue drops as an HTML tag
+    std::string s(text);
+    SpanRewriter rewriter(s);
+    std::size_t componentBegin = kNpos; // of the component that ends at `i`, when a separator precedes it
+    bool inWebAddress = false;          // "/users/<name>" is an API route there
+    for (std::size_t i = 0; i < s.size();) {
+        if (!IsPathSeparator(s[i])) {
+            if (EndsPathComponent(s, i)) {
+                componentBegin = kNpos;
+            }
+            if (s[i] == ':' && StartsWebAddress(s, i)) {
+                inWebAddress = true;
+            } else if (EndsWebAddress(s, i)) {
+                inWebAddress = false;
+            }
+            ++i;
+            continue;
+        }
+        inWebAddress = inWebAddress && !EndsWebAddress(s, i);
+        const std::size_t next = SkipSeparators(s, i);
+        std::size_t folderEnd = MatchFolder(s, next, "users");
+        if (folderEnd == kNpos) {
+            folderEnd = MatchFolder(s, next, "home");
+        }
+        // C:\Users\<name>, /Users/<name>, /home/<name>, also below a share or a mounted drive.
+        if (!inWebAddress && folderEnd != kNpos && folderEnd < s.size() && IsPathSeparator(s[folderEnd])) {
+            const std::size_t nameBegin = SkipSeparators(s, folderEnd);
+            const std::size_t nameEnd = ProfileNameEnd(s, nameBegin);
+            if (nameEnd > nameBegin) {
+                rewriter.Replace(nameBegin, kUser, nameEnd);
+            }
+            componentBegin = kNpos; // the name is done; `AppData` after it must not replace it again
+            i = nameEnd;
+            continue;
+        }
+        // <name>\AppData and <name>/.config, wherever the profile folder is.
+        if (componentBegin != kNpos && componentBegin < i &&
+            (MatchFolder(s, next, "appdata") != kNpos || MatchFolder(s, next, ".config") != kNpos)) {
+            rewriter.Replace(componentBegin, kUser, i);
+        }
+        componentBegin = next;
+        i = next;
+    }
+    rewriter.Finish(s);
+    return s;
+}
 
 std::string RedactLogLine(const std::string& line) {
     try {
