@@ -19,6 +19,7 @@
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/SmatchetScenarioRegistry.h"
 #include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
@@ -957,4 +958,37 @@ TEST_CASE("builtins — perf.toggle_panel writes the settings file only off the 
     CHECK(stored());
     g_ui.showPerformance = openBefore;
     g_ui.cfgInitialized = initializedBefore;
+}
+
+TEST_CASE("scenarios: which callers may start the built-in scenarios") {
+    BuiltinsFixture fx;
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    const std::vector<std::string> names = fx.App.Scenarios().ListNames();
+    REQUIRE(names.size() >= 20U);
+    // A dry run answers before anything starts, so this asks only who may start each one.
+    const auto mayStart = [&fx](const std::string& name, CommandSource source, bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        ctx.DryRun = true;
+        const CommandResult r = fx.App.Scenarios().Start(name, nlohmann::json::object(), ctx);
+        if (!r.Ok) {
+            CHECK(r.Error.Code == ErrorCode::Forbidden);
+        }
+        return r.Ok;
+    };
+    std::vector<std::string> openToRemoteCallers;
+    for (const std::string& name : names) {
+        CAPTURE(name);
+        CHECK(mayStart(name, CommandSource::Cli, false));
+        CHECK(mayStart(name, CommandSource::Mcp, true)); // the instance the user's own command line started
+        const bool mcp = mayStart(name, CommandSource::Mcp, false);
+        CHECK(mayStart(name, CommandSource::Lua, false) == mcp);
+        if (mcp) {
+            openToRemoteCallers.push_back(name);
+        }
+    }
+    // Today: every scenario but the ones that say otherwise themselves.
+    CHECK(openToRemoteCallers.size() + 2U >= names.size());
+    CHECK(std::find(openToRemoteCallers.begin(), openToRemoteCallers.end(), "idle") != openToRemoteCallers.end());
 }
