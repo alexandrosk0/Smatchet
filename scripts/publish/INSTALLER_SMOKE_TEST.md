@@ -7,6 +7,8 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 - release assets exist
 - portable Windows ZIP contains the expected standalone exe
 - Windows version metadata is readable from the packaged exe
+- the portable and the light exe load the DLLs they are linked with from System32 only
+  (`check-dll-search.py`)
 - installer runs silently
 - installed `Smatchet.exe` exists and launches
 - uninstall registration is created
