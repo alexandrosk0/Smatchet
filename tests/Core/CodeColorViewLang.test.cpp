@@ -578,3 +578,22 @@ TEST_CASE("CodeColorView::TokenizeCached — every text gets tokens that cover i
     }
     ResetCacheForTest();
 }
+
+TEST_CASE("CodeColorView::TokenizeCached — texts of different length with the same content hash keep their own tokens" *
+          doctest::test_suite("[high-risk]")) {
+    struct HashRestorer {
+        ~HashRestorer() {
+            SetContentHashForTest(nullptr);
+            ResetCacheForTest();
+        }
+    } restorer; // also when a check below throws
+    ResetCacheForTest();
+    SetContentHashForTest([](const char*, std::size_t) -> std::uint64_t { return 7; });
+    const std::string longer = "x = 1; y = 2; z = 3";
+    const std::string shorter = "x = 1";
+    for (const std::string* text : {&longer, &shorter, &longer}) {
+        CHECK(EndOfTokens(*TokenizeCachedForTest(text->data(), text->size(), CodeLang::Python)) ==
+              static_cast<int>(text->size()));
+    }
+    CHECK(GetCacheRebuildCountForTest() == 2U); // the third is a hit
+}
