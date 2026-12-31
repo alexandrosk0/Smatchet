@@ -19,20 +19,23 @@ namespace privacy {
 
 /// Redact secret-shaped substrings from a single log line:
 ///  - CR / LF / ESC / ANSI CSI+OSC / C0 control bytes -> space (anti-injection)
-///  - the user's name in profile paths            -> `[user]`  (RedactUserFolders)
-///  - `Authorization: Bearer/Basic <tok>`        -> `Authorization: <redacted>`
-///  - URL params `token|api_key|access_token|password|secret=<v>` -> `=<redacted>`
+///  - `Authorization` followed by `:` or `=`      -> its quoted value, else the rest of the line, is hidden
 ///  - URL userinfo `scheme://user:pass@host`      -> `scheme://user:<redacted>@host`
+///  - a name that ends in `token`, `api_key`, `password`, `passwd`, `pwd`, `secret` or `relay_key`, then `:`, `=`,
+///    `:=` or `=>`, then a value: a quoted value, an array or an object is hidden whole; any other value up to a
+///    space, a quote or `&` (a `Bearer`, `Basic`, `Digest` or `Token` before it counts as part of it)
 ///  - emails                                      -> `<redacted-email>`
+///  - keys with a known prefix (GitHub, Linear, Plane, Atlassian, `sk-`) -> `<redacted>`
 ///  - UUID/GUID shape (8-4-4-4-12 hex)            -> `<redacted>`  (Plane tokens)
+///  - the user's name in profile paths            -> `[user]`  (RedactUserFolders)
 ///  - long opaque tokens (>=40 base64url/hex)     -> `<redacted>`
-/// The control/ANSI strip runs first so a server-controlled string cannot forge a
-/// fake log line (CR/LF) or drive terminal escapes (ANSI), and cannot hide a secret
-/// byte mid-token to evade the shape matchers. A 40-char lowercase-hex run (git
-/// SHA-1) is deliberately preserved so commit hashes survive in the report.
-/// Idempotent on already-redacted text. Does not throw: if a pass cannot
-/// finish (allocation failure), the whole line comes back as `<redacted>`
-/// rather than partly scrubbed.
+/// The control/ANSI strip runs first so a server-controlled string cannot forge a fake log line (CR/LF) or drive
+/// terminal escapes (ANSI). A 40-char lowercase-hex run (git SHA-1) is deliberately preserved so commit hashes
+/// survive in the report, unless a secret's name stands right before it.
+/// Not recognised: a secret under another name, the words after the first of an unquoted value, and JSON that is
+/// escaped more than once.
+/// Redacting an already-redacted text never shows more. Does not throw: if a pass cannot finish (allocation
+/// failure), the whole line comes back as `<redacted>` rather than partly scrubbed.
 std::string RedactLogLine(const std::string& line);
 
 /// Apply RedactLogLine to every `\n`-separated line of `text` (line endings
