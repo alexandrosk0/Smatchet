@@ -118,7 +118,8 @@ bool s_quickCreateMarkedBeforeSend = false;
 // The type was picked for another project: its name waits for that project's catalog, which gives the id
 // (ResolveCarriedType).
 bool s_quickCreateTypeCarried = false;
-// The window holds an issue that SeedOnOpen started: an open asked for now finds it there, instead of an empty window.
+// The window holds an issue that SeedOnOpen started, also while it is hidden with its panel: an open asked for now
+// finds it there, instead of an empty window.
 bool s_quickCreateHoldsIssue = false;
 // How a create that failed after the popup was closed ended, shown again when the kept draft comes back.
 std::string s_quickCreateClosedError;
@@ -664,6 +665,11 @@ void FillOpenWindow(AppController& app, UiDrawSession& d) {
     }
 }
 
+// The window is not shown: closed, which ends its issue, or hidden with its panel, which does not (#3555).
+void ForgetIssueOfClosedWindow(const UiDrawSession& d) {
+    s_quickCreateHoldsIssue = s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
+}
+
 void ResetAndClose(UiDrawSession& d) {
     s_quickCreateHoldsIssue = false;
     smatchet::ui::composer::Reset(s_quickCreateComposer);
@@ -712,6 +718,8 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
         d.showQuickCreateIssue = d.quickCreateOpenLatch; // an open asked for meanwhile still opens
         return;
     }
+    // Hidden with its panel, not closed: the next issue goes on in it (#3555).
+    const bool hidden = !d.showQuickCreateIssue && s_quickCreateHoldsIssue && d.quickCreateHiddenWithPanel;
     d.quickCreateError.clear();
     d.quickCreateQueueOffered = false;
     d.quickCreateDraft.FieldValues.clear();
@@ -735,7 +743,7 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
                                                 app.FocusedBackendSupportsMentions());
         }
         d.quickCreateDescUserEdited = false;
-        if (d.showQuickCreateIssue && !d.quickCreateOpenLatch) {
+        if ((d.showQuickCreateIssue || hidden) && !d.quickCreateOpenLatch) {
             LaunchContextPrefill(app, d);
         }
     }
@@ -743,11 +751,11 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
         TakeOverQuickCreateDraft(); // typed while the create ran: the user's text, kept from now on
     }
     SyncQuickCreateDraft(d); // here: a closed or collapsed window does not, and a waiting open seeds the fields first
-    if (!d.showQuickCreateIssue) {
+    if (!d.showQuickCreateIssue && !hidden) {
         ResetAndClose(d);
         return;
     }
-    s_focusSummaryForNextIssue = summaryCleared && descriptionCleared;
+    s_focusSummaryForNextIssue = !hidden && summaryCleared && descriptionCleared;
 }
 
 // The create failed: what is in the fields now is kept, also what was typed while it ran. A caller's text edited
@@ -1045,13 +1053,41 @@ void DrawQuickCreateDescription(AppController& app, UiDrawSession& d) {
 
 } // namespace
 
+void SmatchetQuickCreateIssueUi_SettleCreateAtShutdown(UiDrawSession& d) {
+    if (!d.quickCreateInFlight || !d.quickCreateFuture.valid()) {
+        return;
+    }
+    const IssueCreateResult r = smatchet::ui::GetFutureOr(d.quickCreateFuture, smatchet::ui::CreateResultForFailedTask);
+    d.quickCreateInFlight = false;
+    if (!r.Ok && r.QueuedOfflineId <= 0) {
+        KeepTextAfterFailedCreate(d, IsAmbiguousCreateFailure(r));
+        return;
+    }
+    EraseQuickCreateDraft();
+    if (!d.cfg.CreateAnotherIssue) {
+        return;
+    }
+    // Text for the next issue, typed while the create ran, stays: FinishSentQuickCreate without the window.
+    if (BufText(d.quickCreateSummaryBuf) == s_sentSummary) {
+        d.quickCreateSummaryBuf.clear();
+    }
+    if (!d.quickCreateDescUserEdited || BufText(d.quickCreateDescBuf) == s_sentDescription) {
+        d.quickCreateDescBuf.clear();
+    }
+    if (!BufText(d.quickCreateSummaryBuf).empty() || !BufText(d.quickCreateDescBuf).empty()) {
+        TakeOverQuickCreateDraft();
+        SyncQuickCreateDraft(d);
+    }
+}
+
 void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     PollCreateFuture(app, d);
 
     if (!d.showQuickCreateIssue) {
-        s_quickCreateHoldsIssue = false;
+        ForgetIssueOfClosedWindow(d);
         return;
     }
+    d.quickCreateHiddenWithPanel = false;
 
     if (d.quickCreateOpenLatch) {
         if (s_quickCreateHoldsIssue && !smatchet::ui::AnyModalDialogOpen()) {

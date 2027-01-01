@@ -27,6 +27,7 @@
 #include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetToast.h"
+#include "Ui/SmatchetUI.h" // the end of the UI futures at shutdown
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -1842,6 +1843,32 @@ void RegisterQuickCreateAnother(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(std::string(g_ui.quickCreateDescBuf.data()).find("Quick body") == std::string::npos);
         ctx->KeyChars("Quick two"); // the caret is in Summary, which is empty
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Quick two");
+
+        // The app closes while a create runs whose text is still in the window: it is not offered again (#3581).
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("Quick one"); // what was sent
+        ctx->Yield(2);
+        const auto keptSummary = [] {
+            smatchet::drafts::DraftEntry kept;
+            return smatchet::drafts::Get("quickcreate.summary", "popup", kept) ? kept.Text : std::string();
+        };
+        IM_CHECK_STR_EQ_NO_RET(keptSummary().c_str(), "Quick one");
+        {
+            IssueCreateResult created;
+            created.Ok = true;
+            created.IssueKey = "OFF-901";
+            std::promise<IssueCreateResult> done;
+            done.set_value(created);
+            g_ui.quickCreateFuture = done.get_future();
+            g_ui.quickCreateInFlight = true;
+        }
+        DrainUiDrawSessionFuturesBeforeAppTeardown(row.App());
+        g_ui.bulkImportCancel.Reset(); // the drain stopped imports for good
+        IM_CHECK_STR_EQ_NO_RET(keptSummary().c_str(), "");
+        ctx->Yield(2);
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("Quick two");
 
         // Not while a create runs: unticked then, its end would close the window with "Quick two" in it.
         g_ui.quickCreateInFlight = true;

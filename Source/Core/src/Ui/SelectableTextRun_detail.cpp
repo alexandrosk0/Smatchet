@@ -9,19 +9,20 @@
 namespace SelectableText {
 namespace detail {
 
+static float SeenLeft(const Segment& s) { return (std::max)(s.pos.x, s.clipMinX); }
+static float SeenRight(const Segment& s) { return (std::min)(s.pos.x + s.totalWidth, s.clipMaxX); }
+
 BoundingBox ComputeBoundingBox(const std::vector<Segment>& segments) {
     BoundingBox bb;
-    bb.min = segments[0].pos;
-    bb.max = ImVec2(bb.min.x + segments[0].totalWidth, bb.min.y + segments[0].lineH);
+    bb.min = ImVec2(SeenLeft(segments[0]), segments[0].pos.y);
+    bb.max = ImVec2(SeenRight(segments[0]), bb.min.y + segments[0].lineH);
     for (std::size_t i = 1; i < segments.size(); ++i) {
         const Segment& s = segments[i];
-        if (s.pos.x < bb.min.x) {
-            bb.min.x = s.pos.x;
-        }
+        bb.min.x = (std::min)(bb.min.x, SeenLeft(s));
         if (s.pos.y < bb.min.y) {
             bb.min.y = s.pos.y;
         }
-        const float rx = s.pos.x + s.totalWidth;
+        const float rx = SeenRight(s);
         const float ry = s.pos.y + s.lineH;
         if (rx > bb.max.x) {
             bb.max.x = rx;
@@ -35,7 +36,7 @@ BoundingBox ComputeBoundingBox(const std::vector<Segment>& segments) {
 
 bool PointInSegment(const Segment& s, float x, float y) {
     const bool yIn = (y >= s.pos.y && y <= s.pos.y + s.lineH);
-    const bool xIn = (x >= s.pos.x && x <= s.pos.x + s.totalWidth);
+    const bool xIn = (x >= SeenLeft(s) && x <= SeenRight(s));
     return yIn && xIn;
 }
 

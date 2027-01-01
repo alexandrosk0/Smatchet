@@ -34,6 +34,7 @@
 
 #include "imgui.h"
 
+#include <cfloat>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,9 @@ struct Segment {
     float fontSize = 0.0f;
     void* href = nullptr;
     float totalWidth = 0.0f;
+    // Only what is between these is seen: a wide code line scrolls sideways within its block.
+    float clipMinX = -FLT_MAX;
+    float clipMaxX = FLT_MAX;
 };
 
 struct Context {

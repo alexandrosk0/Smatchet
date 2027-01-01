@@ -660,6 +660,9 @@ bool CollapseEdgePanel(UiDrawSession& d, const EdgePanelSpec& spec) {
         captured.push_back(entry.layoutKey);
         closed.push_back(w);
         d.*(entry.showFlag) = false;
+        if (entry.showFlag == &UiDrawSession::showQuickCreateIssue) {
+            d.quickCreateHiddenWithPanel = true;
+        }
     }
     // A capture-less collapse (e.g. an idempotent view.panel.bottom "hide" while the
     // panel is already hidden) keeps the previously remembered tab set — clearing it
