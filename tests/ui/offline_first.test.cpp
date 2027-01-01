@@ -1858,14 +1858,33 @@ std::string HeaderNewIssueButton(ImGuiTestContext* ctx) {
     return std::string();
 }
 
-// The full-pane "Couldn't load issues" state, drawn in place of the table.
-bool GridErrorStateShown() {
+// The full-pane "Couldn't load issues" state, drawn in place of the table; null while it is not shown.
+const ImGuiWindow* GridErrorStateWindow() {
     for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
         if (window->WasActive && std::strstr(window->Name, "##GridErrorState") != nullptr) {
-            return true;
+            return window;
         }
     }
-    return false;
+    return nullptr;
+}
+
+bool GridErrorStateShown() { return GridErrorStateWindow() != nullptr; }
+
+// The block's width is given in desktop pixels; the phone layout's larger text gets all the width there is. The
+// window is wider than that desktop width, or both layouts would look the same.
+void CheckErrorStateFillsThePhoneWidth(ImGuiTestContext* ctx) {
+    const UiMode before = g_ui.cfg.UiMode;
+    g_ui.cfg.UiMode = UiMode::Mobile;
+    ctx->Yield(12);
+    const bool shown = YieldUntil(ctx, 60, [] { return GridErrorStateShown(); });
+    const ImGuiWindow* block = GridErrorStateWindow();
+    const float width = block != nullptr ? block->Size.x : 0.0f;
+    const float room = block != nullptr ? block->ParentWindow->WorkRect.GetWidth() : 0.0f;
+    g_ui.cfg.UiMode = before;
+    ctx->Yield(12);
+    IM_CHECK_NO_RET(shown);
+    IM_CHECK_GT_NO_RET(room, 500.0f);
+    IM_CHECK_GE_NO_RET(width, room - 1.0f);
 }
 
 void CloseNewIssueRow(AppController& app) {
@@ -1927,6 +1946,11 @@ void RegisterOfflineFirstNewIssueUnderErrorBanner(ImGuiTestEngine* engine, const
         IM_CHECK_NO_RET(bannerIsError());
         // A reload that still runs shows the loading state first.
         IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return GridErrorStateShown() == noIssues; }));
+        if (noIssues) {
+            CheckErrorStateFillsThePhoneWidth(ctx);
+            g_ui.requestActiveProjectFocus = true;
+            ctx->Yield(5);
+        }
 
         g_ui.cfg.ReadOnlyMode = true;
         ctx->Yield(3);

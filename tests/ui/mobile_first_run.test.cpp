@@ -389,7 +389,8 @@ void RegisterWelcomeBlockWidth(ImGuiTestEngine* engine) {
 } // namespace
 
 // The app was opened once before the tracker was connected: the saved mobile layout exists, and it has no
-// ticket list in it. The list and the detail pane must still come up docked, not as loose windows.
+// ticket list in it. The list must still come up docked and hold the whole page, and the detail pane must take its
+// own slot below it once a ticket is asked for, not come up as a loose window.
 void RegisterTicketPanesDockWithAnOlderLayout(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "TicketPanes_DockWhenTheSavedLayoutHasNone");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -408,20 +409,65 @@ void RegisterTicketPanesDockWithAnOlderLayout(ImGuiTestEngine* engine) {
         IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/false));
         IM_CHECK(YieldUntil(ctx, [&] {
             const ImGuiWindow* list = ImGui::FindWindowByName("Issues###MobileGridList");
-            const ImGuiWindow* detail = ImGui::FindWindowByName("Details###MobileGridDetail");
-            return list != nullptr && detail != nullptr && list->DockNode != nullptr && detail->DockNode != nullptr;
+            return list != nullptr && list->DockNode != nullptr && !g_ui.gridPanes.empty();
         }));
         ctx->Yield(2);
-        // The split is taken from the space the shell gives the panes: the list is the larger part, above the
-        // detail pane, and both end inside the shell.
+        const float aloneHeight = ImGui::FindWindowByName("Issues###MobileGridList")->DockNode->Size.y;
+        SpreadsheetState& cells = g_ui.gridPanes.front().gridState;
+        cells.SetActiveCell("UI-TEST-1", "id", 0, 0, 0);
+        g_ui.mobileDetailsRequested = true; // what a tap on the ticket's key cell leaves behind
+        const bool docked = YieldUntil(ctx, [&] {
+            const ImGuiWindow* detail = ImGui::FindWindowByName("Details###MobileGridDetail");
+            return detail != nullptr && detail->DockNode != nullptr;
+        });
+        if (!docked) {
+            cells.ClearActiveCell();
+        }
+        IM_CHECK(docked);
+        ctx->Yield(2);
+        // The split is taken from the space the shell gives the panes: the list is at least half of it, above
+        // the detail pane, and both end inside the shell.
         const ImGuiWindow* list = ImGui::FindWindowByName("Issues###MobileGridList");
         const ImGuiWindow* detail = ImGui::FindWindowByName("Details###MobileGridDetail");
         const ImGuiWindow* shell = ImGui::FindWindowByName("##MobileShell");
         IM_CHECK(list != nullptr && detail != nullptr && shell != nullptr);
         IM_CHECK(list->DockNode != nullptr && detail->DockNode != nullptr);
-        IM_CHECK_GT(list->DockNode->Size.y, detail->DockNode->Size.y);
+        IM_CHECK_LT(list->DockNode->Size.y, aloneHeight);
+        IM_CHECK_GE(list->DockNode->Size.y, detail->DockNode->Size.y);
         IM_CHECK_LT(list->DockNode->Pos.y, detail->DockNode->Pos.y);
         IM_CHECK_LE(detail->DockNode->Pos.y + detail->DockNode->Size.y, shell->Pos.y + shell->Size.y + 0.5f);
+        cells.ClearActiveCell();
+        ctx->Yield(3);
+        IM_CHECK(!g_ui.mobileDetailsOpen);
+        list = ImGui::FindWindowByName("Issues###MobileGridList");
+        IM_CHECK(list != nullptr && list->DockNode != nullptr);
+        IM_CHECK_GT(list->DockNode->Size.y, aloneHeight - 1.0f);
+    };
+}
+
+// With the keyboard over the bottom of the screen, scrolling down brings Connect above it.
+void RegisterConnectAboveTheKeyboard(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileFirstRun", "Connect_ReachableAboveTheKeyboard");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        FirstRunStateGuard guard;
+        struct KeyboardGuard {
+            ~KeyboardGuard() { SmatchetSetHostKeyboardHeight(0.0f); }
+        } keyboardGuard;
+        IM_CHECK(EnterMobileShell(ctx, /*firstRun=*/true));
+        IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/Connect"); }, 20));
+        const float screen = ImGui::GetIO().DisplaySize.y;
+        const float keyboard = screen * 0.6f;
+        SmatchetSetHostKeyboardHeight(keyboard);
+        ctx->Yield(3);
+        ImGuiWindow* page = ctx->ItemInfo("**/Connect").Window;
+        IM_CHECK(page != nullptr);
+        ImGui::SetScrollY(page, page->ScrollMax.y);
+        ctx->Yield(3);
+        IM_CHECK_LE(ctx->ItemInfo("**/Connect").RectFull.Max.y, screen - keyboard);
     };
 }
 
@@ -431,6 +477,7 @@ extern "C" void SmatchetRegisterMobileFirstRunTests(ImGuiTestEngine* engine) {
     RegisterPreferencesRequestDuringFirstRun(engine);
     RegisterPageReplacesTheShell(engine);
     RegisterConnectDisabledUntilFilled(engine);
+    RegisterConnectAboveTheKeyboard(engine);
     RegisterPageInLandscape(engine);
     RegisterOpenPreferencesGoesToSettings(engine);
     RegisterSettingsLabelsAboveFields(engine);

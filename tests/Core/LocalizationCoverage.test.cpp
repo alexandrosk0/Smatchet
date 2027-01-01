@@ -230,10 +230,11 @@ TEST_CASE("Localization coverage: the Annotate window looks its two changelist c
 TEST_CASE("Localization coverage: the grid header measures the New Issue button in the shown language") {
     const std::string source = source_literal_scan::ReadFile(fs::path(SMATCHET_TESTS_REPO_ROOT) /
                                                              "Source/Core/src/Ui/SmatchetGridHeaderUi.cpp");
-    const std::size_t start = source.find("const char* newIssueBtnVisible =");
+    const std::size_t start = source.find("const char* NewIssueButtonText()");
     REQUIRE(start != std::string::npos);
     const std::string statement = source.substr(start, source.find(';', start) - start);
     CHECK(statement.find("\"new_issue.add_button\"") != std::string::npos);
+    CHECK(source.find("CalcTextSize(NewIssueButtonText()") != std::string::npos);
 }
 
 // A cell shows the tracker's own words. Looked up as a source text, a ticket titled "Owner" would read "Propriétaire".

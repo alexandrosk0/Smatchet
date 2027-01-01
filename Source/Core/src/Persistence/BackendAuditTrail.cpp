@@ -6,7 +6,10 @@
 #include "FileIo.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Persistence/FieldEditAuditSource.h"
+#include "Privacy/TextRedaction.h"
 #include "StringUtil.h"
+#include "Utf8RepairPure.h"
 
 #include <algorithm>
 #include <atomic>
@@ -120,7 +123,16 @@ std::string TruncateAuditString(const std::string& s) {
     if (s.size() <= kMaxAuditString) {
         return s;
     }
-    return s.substr(0, kMaxAuditString) + "... [truncated]";
+    std::string cut = s.substr(0, kMaxAuditString);
+    smatchet::utf8::TrimPartialTail(cut);
+    return cut + "... [truncated]";
+}
+
+/// A string of an audit row whose key is not sensitive. A tracker's own words are in an error, so it is also scrubbed
+/// by shape; before the cut, which could split a secret.
+std::string AuditStringOf(const std::string& key, const std::string& value) {
+    const bool trackerText = key == "error" || key == "attachment_failure_summary";
+    return TruncateAuditString(trackerText ? smatchet::privacy::RedactLogLine(value) : value);
 }
 
 void TrimCache(AuditReadCache& cache, std::size_t maxEvents) {
@@ -151,7 +163,7 @@ nlohmann::json RedactJsonWithKey(const std::string& key, const nlohmann::json& v
         return out;
     }
     if (value.is_string()) {
-        return TruncateAuditString(value.get<std::string>());
+        return AuditStringOf(key, value.get<std::string>());
     }
     return value;
 }
@@ -179,7 +191,7 @@ static void WriteAuditLine(const std::string& line) {
         // same mutex around our append so the reader cannot observe a half-flushed
         // line (the reader's JSON parser silently swallows partial JSON, so the
         // race would otherwise lose audit events with zero observability).
-        std::lock_guard<std::mutex> lock(AuditMutex());
+        // The file lock comes first: a reader never waits for another instance.
         // Cross-PROCESS guard (BACKLOG_CODE_REVIEW.md C5). AuditMutex() only
         // serialises this process; a second Smatchet instance pointed at the same
         // user-data directory appends to the same file, and ofstream append is not
@@ -190,10 +202,22 @@ static void WriteAuditLine(const std::string& line) {
         // open-write-close below against other instances. Deliberately the LOCK and
         // not ConfigManager::AtomicWriteTextFile: this is an append to a growing
         // JSONL log, and whole-file atomic replace would mean re-reading and
-        // rewriting the entire audit trail for every single event. Best-effort by
-        // contract — a failed acquisition logs and proceeds, as it does for the
-        // config writers.
-        smatchet::fileio::ScopedFileLock fileLock(path);
+        // rewriting the entire audit trail for every single event. An event is never
+        // dropped for the lock: when another instance does not release it, the line
+        // is appended without it. The first event waits long,
+        // the next ones just for a holder that is appending a line itself, and after those none
+        // waits: 3 s in all, so a full queue neither overflows nor holds up the exit.
+        constexpr int kShortWaits = 30;
+        static std::atomic<int> timedOutInARow{0};
+        const int before = timedOutInARow.load();
+        const std::chrono::milliseconds wait(before == 0 ? 2000 : before <= kShortWaits ? 30 : 0);
+        const smatchet::fileio::ScopedFileLock fileLock(path, wait);
+        if (fileLock.TimedOut() && before == 0) {
+            LOG_WARN("BackendAuditTrail: another instance does not release '%s'; appending without its lock",
+                     path.c_str());
+        }
+        timedOutInARow.store(fileLock.TimedOut() ? (std::min)(before + 1, kShortWaits + 1) : 0);
+        std::lock_guard<std::mutex> lock(AuditMutex());
         std::ofstream file(path, std::ios::app | std::ios::binary);
         bool wroteToFallback = false;
         if (!file.is_open()) {
@@ -210,7 +234,7 @@ static void WriteAuditLine(const std::string& line) {
             // are still on disk for post-mortem analysis, which is the whole point.
             // Separate sidecar for the separate file. Always acquired AFTER the
             // primary's, so the two-lock order is fixed and cannot deadlock.
-            smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath);
+            const smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath, std::chrono::milliseconds(0));
             std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
             if (fb.is_open()) {
                 fb << line << '\n';
@@ -330,7 +354,7 @@ std::string RedactText(const std::string& key, const std::string& value) {
     if (LooksSensitiveKey(key)) {
         return "[redacted]";
     }
-    return TruncateAuditString(value);
+    return AuditStringOf(key, value);
 }
 
 nlohmann::json MakeFieldDiffUnknownBefore(const nlohmann::json& fields) {
@@ -381,6 +405,7 @@ void AppendEvent(const AuditEvent& event) {
         j["timestamp_local"] = NowLocalIso();
         j["action"] = event.Action;
         j["source"] = event.Source.empty() ? "app" : event.Source;
+        j["caller"] = FieldEditAuditSource::Current();
         j["issue_key"] = event.IssueKey;
         j["operation_id"] = event.OperationId.empty() ? MakeOperationId(event.Action) : event.OperationId;
         j["phase"] = event.Phase.empty() ? "result" : event.Phase;
@@ -390,7 +415,8 @@ void AppendEvent(const AuditEvent& event) {
         }
         j["data"] = RedactJson(event.Data);
         // Post serialised line to the async writer; returns immediately without touching disk.
-        Writer().Post(j.dump());
+        // A server's text can hold invalid UTF-8, which a strict dump refuses: the row would be lost.
+        Writer().Post(j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     } catch (...) {
         // catch-all-ok: audit must never block or fail backend mutations.
         LOG_DEBUG("BackendAuditTrail::Record: failed to serialize/post audit event");

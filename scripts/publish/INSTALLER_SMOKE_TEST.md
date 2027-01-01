@@ -74,7 +74,7 @@ kept), three columns of the queue tables that move with each replay tick, the or
 threads wrote to the audit log (each source's own order is compared, a change of order between
 the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
 it again at start or not; many repeats still show, and the first GitHub session, which has none,
-is compared), the permission rows the build saves for a new issue of GitHub or Plane (it makes one only if it
+is compared), the permission rows the build saves for a new issue of GitHub, Plane or Linear (it makes one only if it
 draws the issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
@@ -171,10 +171,9 @@ one entry for each intended difference:
   justified again or left out, never carried over.
 
 Known for the first release file (candidate against v0.7.0): v0.7.0 loses the History and
-Comments fields from `fields.list_available` in some runs (#3482, fixed on develop; v0.6.9 has
-the same race), so the
-three lines `history`, `comments` and `total` 5 to 7 need `old-build-defect` entries with
-`sometimes`.
+Comments fields from `fields.list_available` in some runs, on Jira and on Linear (#3482, fixed on
+develop; v0.6.9 has the same race). Each form of its answer has its own `old-build-defect` entry
+with `sometimes`: nine in all, for `history`, `comments`, `total` and the order of the fields.
 
 What the run is told about the candidate is asserted, not compared, and no entry can approve it
 away: the version (`--candidate-version`), the commit it was built from (`--candidate-commit`,

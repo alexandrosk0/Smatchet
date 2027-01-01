@@ -975,8 +975,8 @@ class AppController : public IAppThreading,
     void ClearLastTrackerTicketSyncWarning();
 
     /**
-     * Runs FetchIssues under an internal mutex (safe with concurrent UI-triggered syncs).
-     * Does not touch the SQLite cache; the result is applied by the streaming sync path.
+     * Runs the view's fetch under an internal mutex (safe with concurrent UI-triggered syncs). Closing the app stops
+     * it. Does not touch the SQLite cache; the result is applied by the streaming sync path.
      */
     TrackerIssueFetchPack FetchIssuesForActiveView(const TrackerConfig* configOverride = nullptr,
                                                    const ViewsStore* viewsOverride = nullptr) override;

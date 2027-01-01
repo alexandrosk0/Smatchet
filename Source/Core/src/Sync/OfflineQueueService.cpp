@@ -20,6 +20,7 @@
 #include "Types/BoardFieldId.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/QueuedRowDiscards.h"
+#include "Sync/ReplayPassLaunch.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -30,6 +31,7 @@
 #include "Tracker/QueuedDraftHoldPure.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
+#include "UiThreadAffinity.h"
 
 #include <algorithm>
 #include <chrono>
@@ -52,6 +54,7 @@ bool IsReplayPaused(const std::string& backendKey) {
 }
 
 using smatchet::ScopeExit;
+using smatchet::sync::LaunchReplayPass;
 using smatchet::sync::ReplaySchedule;
 using ReplayPass = ReplaySchedule::Pass;
 using smatchet::sync::ReplayGate;
@@ -431,6 +434,7 @@ bool OfflineQueueService::RunLegacyProjectSweepOn(ISyncCache& cache, const std::
         return false;
     }
 
+    const FieldEditAuditSource::ScopedOverride attribution(FieldEditAuditSource::kApp); // nobody asked for it
     LegacyProjectSweepTally tally;
     for (const PendingCreate& pc : rows) {
         SweepOneLegacyPendingCreate(cache, pc, legacyForBackend, tally);
@@ -524,6 +528,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const P
 
 std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
                                                      std::string* outError) {
+    UiThreadAffinity::WarnIfOnUiThread("OfflineQueueService::QueueCreateOffline"); // the insert can wait for seconds
     if (outError != nullptr) {
         outError->clear();
     }
@@ -542,10 +547,9 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         }
         return 0;
     }
-    // DR6: this method runs on an off-UI thread (Lua automation / MCP worker), so take ONE
-    // atomic_load snapshot of the cache and use it for the whole enqueue — the UI thread may swap
-    // the cache in StartRecreateLocalCacheDatabase between the null-check and the EnqueuePendingCreate
-    // below. Holding the shared_ptr keeps it alive across that gap. Mirrors the ADR-0012 Backend
+    // DR6: this method runs off the UI thread, so take ONE atomic_load snapshot of the cache and use it for the whole
+    // enqueue — the UI thread may swap the cache in StartRecreateLocalCacheDatabase between the null-check and the
+    // EnqueuePendingCreate below. Holding the shared_ptr keeps it alive across that gap. Mirrors the ADR-0012 Backend
     // atomic-swap latched-handle pattern.
     std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
     if (!cache) {
@@ -1184,7 +1188,7 @@ void OfflineQueueService::StartFieldEditPass(const LatchedReplayBackend& latched
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, latched, cache]() {
+        LaunchReplayPass(deps_, [this, &depsRef, pass, gate, latched, cache]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             FieldEditReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again (DR5). The view is republished
@@ -2574,7 +2578,7 @@ void OfflineQueueService::StartCreatePass(const LatchedReplayBackend& latched) {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, cache, latched]() {
+        LaunchReplayPass(deps_, [this, &depsRef, pass, gate, cache, latched]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             CreateReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again. The view is republished first,

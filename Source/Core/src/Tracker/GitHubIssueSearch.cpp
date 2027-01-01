@@ -515,14 +515,14 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             }
             isLastPage = true;
             stopLoop = true;
-        } else if (page == kGitHubMaxPages) {
+        } else if (!stopLoop && page == kGitHubMaxPages) {
             // SMATCHET_DEVIATION(rule=duplication; reason=same page walk as in LinearIssueSearch.cpp, an independent client; owner=tracker; revisit=never)
             AppendOutWarning(outWarning, std::string("GitHub fetch page cap (") + std::to_string(kGitHubMaxPages) +
                                              ") reached; further results not fetched. Narrow your view JQL to fit.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: page cap %d reached", kGitHubMaxPages);
             isLastPage = true;
             stopLoop = true;
-        } else if (parse.EndCursor.empty()) {
+        } else if (!stopLoop && parse.EndCursor.empty()) {
             AppendOutWarning(outWarning,
                              "GitHub GraphQL pageInfo.endCursor missing before the last page; stopped early.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: no endCursor on page %d; not a full sync", page);
@@ -882,15 +882,20 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
     std::string error;
     std::string warning;
     TrackerError classified;
+    // The ticket monitor's walk, which nothing else can stop: it gets the background time limit, not a view load's.
+    const search_guards::Deadline deadline = search_guards::StartProbeDeadline();
     std::vector<CachedTicket> rows = FetchIssuesViaRestApi(
         auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &complete, &error, &warning,
-        /*onPage=*/nullptr, &classified, extraSearchQualifier, /*shouldCancel=*/nullptr, keysOnly);
+        /*onPage=*/nullptr, &classified, extraSearchQualifier, [&deadline]() { return deadline.Expired(); }, keysOnly);
     if (!error.empty()) {
         TrackerError failure = classified.IsOk() ? TrackerErrorUnknown(error) : std::move(classified);
         failure.Detail = RedactHttpBodyForLog(failure.Detail);
         return ViewResult::Err(std::move(failure));
     }
     if (!complete) {
+        if (deadline.Expired()) {
+            AppendOutWarning(&warning, "time limit reached.");
+        }
         return ViewResult::Err(
             TrackerErrorUnknown("GitHub view not read to the end: " + RedactHttpBodyForLog(warning)));
     }

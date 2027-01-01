@@ -420,7 +420,9 @@ PressClass TouchInputRouter::Classify(ImGuiContext& g, Vec2 p) {
     }
     // Splitters, column / window resize borders and text fields show a resize or text cursor on
     // hover; the drag belongs to them.
-    if (IsResizeOrTextCursor(g.MouseCursor)) {
+    const bool idleText = panFromIdleTextFields_ && g.MouseCursor == ImGuiMouseCursor_TextInput &&
+                          (g.ActiveId == 0 || g.HoveredId != g.ActiveId);
+    if (!idleText && IsResizeOrTextCursor(g.MouseCursor)) {
         return PressClass::DragThrough;
     }
     const ImVec2 pt(p.x, p.y);

@@ -9,6 +9,7 @@
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender_detail.h"
 #include "SmatchetImageTextureCache.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetResult.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
@@ -782,7 +783,7 @@ void DrawLoadedIconWithLazyTooltip(const SmatchetLoadedIconTexture& icon, float 
         return;
     }
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+    ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
     ImGui::TextUnformatted(tooltip.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();

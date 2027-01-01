@@ -241,6 +241,8 @@ float g_InjectedFontSizePixels = 0.0f;
 std::vector<unsigned char> g_PendingInjectedFontBytes;
 float g_PendingInjectedFontSizePixels = 0.0f;
 bool g_HasPendingInjectedFontBytes = false;
+// Set once, before the first atlas build (SmatchetSetInjectedIconFontBytes), so the atlas may point into it for good.
+std::vector<unsigned char> g_InjectedIconFontBytes;
 
 // Set by SmatchetApplyImGuiFont after the atlas rebuild. Pointers remain valid
 // until the next SmatchetApplyImGuiFont call clears the atlas. Consumers go
@@ -356,38 +358,69 @@ ImFont* BuildRedactionFont(ImGuiIO& io, const char* path, float fontSizePixels, 
 }
 #endif
 
+// Pre-validates a blob before AddFontFromMemoryTTF. In asserts-on builds (debug + the
+// ninja-msvc-asan CI preset) ImGui's stb_truetype path IM_ASSERTs on a malformed blob and
+// aborts; a NULL return only degrades gracefully under NDEBUG. Checking the sfnt magic + a
+// sane minimum size here makes the documented fallback deterministic on every build config
+// (Pillar 3 — never crash). 100 bytes is below any real font yet above truncated garbage.
+bool IsFontBlob(const std::vector<unsigned char>& bytes) {
+    if (bytes.size() < 100) {
+        return false;
+    }
+    const unsigned int magic = (static_cast<unsigned int>(bytes[0]) << 24) |
+                               (static_cast<unsigned int>(bytes[1]) << 16) |
+                               (static_cast<unsigned int>(bytes[2]) << 8) | static_cast<unsigned int>(bytes[3]);
+    return magic == 0x00010000u || // TrueType outlines
+           magic == 0x4F54544Fu || // 'OTTO' — OpenType / CFF
+           magic == 0x74727565u || // 'true' — legacy Apple TrueType
+           magic == 0x74797031u || // 'typ1' — PostScript Type 1
+           magic == 0x74746366u;   // 'ttcf' — TrueType Collection
+}
+
+// Merges the injected icon font into `body`. The whole font, not only the icon range: it also holds the arrows and the
+// filled circle the UI draws and a phone's text font lacks. The triangles and the empty box are in neither, so they
+// are drawn with the nearest icon.
+void MergeInjectedIconFont(ImGuiIO& io, ImFont* body) {
+    g_FaIconsLoaded.store(false, std::memory_order_release);
+    if (g_InjectedIconFontBytes.empty()) {
+        return;
+    }
+    if (!IsFontBlob(g_InjectedIconFontBytes)) {
+        LOG_WARN("Injected icon font blob is not a font; falling back to text labels");
+        return;
+    }
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    cfg.PixelSnapH = true;
+    cfg.FontDataOwnedByAtlas = false;
+    cfg.GlyphOffset.y = g_InjectedFontSizePixels / 16.0f;
+    cfg.GlyphMinAdvanceX = g_InjectedFontSizePixels;
+    if (io.Fonts->AddFontFromMemoryTTF(g_InjectedIconFontBytes.data(), static_cast<int>(g_InjectedIconFontBytes.size()),
+                                       g_InjectedFontSizePixels, &cfg) == nullptr) {
+        LOG_WARN("Injected icon font failed to load; falling back to text labels");
+        return;
+    }
+    body->AddRemapChar(0x25BC, 0xF0D7); // down triangle: caret-down
+    body->AddRemapChar(0x25BE, 0xF0D7);
+    body->AddRemapChar(0x25B2, 0xF0D8); // up triangle: caret-up
+    body->AddRemapChar(0x2610, 0xF0C8); // empty ballot box: square
+    g_FaIconsLoaded.store(true, std::memory_order_release);
+}
+
 // Build the UI font from host-injected TTF bytes (#12, mobile seam). Returns true and fully
 // populates io.FontDefault + g_PreviewFonts + current-font state when injection is active and
 // the blob parses; returns false (atlas left as the caller's prior Clear left it) when no bytes
 // are injected or the TTF fails to parse, so the caller falls through to its per-platform default.
-// Body font + extended glyph_ranges only — FA / symbol / markdown-variant merges live behind
-// #if _WIN32 (system-font helpers), so they're absent here and every preview font aliases the
-// body font, exactly like the AddFontDefault fallback. FA-from-injected-blob is a follow-up.
+// Body font + extended glyph_ranges, plus the injected icon font when the host gave one. The symbol / markdown-variant
+// merges live behind #if _WIN32 (system-font helpers), so they're absent here and every preview font aliases the
+// body font, exactly like the AddFontDefault fallback.
 bool TryBuildInjectedFont(ImGuiIO& io, const ImFontConfig& main_cfg, const ImWchar* glyph_ranges) {
     if (g_InjectedFontBytes.empty() || g_InjectedFontSizePixels <= 0.0f) {
         return false;
     }
-    // Pre-validate the blob before AddFontFromMemoryTTF. In asserts-on builds (debug + the
-    // ninja-msvc-asan CI preset) ImGui's stb_truetype path IM_ASSERTs on a malformed blob and
-    // aborts; a NULL return only degrades gracefully under NDEBUG. Checking the sfnt magic + a
-    // sane minimum size here makes the documented fallback deterministic on every build config
-    // (Pillar 3 — never crash). 100 bytes is below any real font yet above truncated garbage.
-    if (g_InjectedFontBytes.size() < 100) {
-        LOG_WARN("Injected font blob too small (%d bytes); falling back to default font",
+    if (!IsFontBlob(g_InjectedFontBytes)) {
+        LOG_WARN("Injected font blob is not a font (%d bytes); falling back to default font",
                  static_cast<int>(g_InjectedFontBytes.size()));
-        return false;
-    }
-    const unsigned char* magicBytes = g_InjectedFontBytes.data();
-    const unsigned int sfntMagic =
-        (static_cast<unsigned int>(magicBytes[0]) << 24) | (static_cast<unsigned int>(magicBytes[1]) << 16) |
-        (static_cast<unsigned int>(magicBytes[2]) << 8) | static_cast<unsigned int>(magicBytes[3]);
-    const bool sfntMagicOk = sfntMagic == 0x00010000u || // TrueType outlines
-                             sfntMagic == 0x4F54544Fu || // 'OTTO' — OpenType / CFF
-                             sfntMagic == 0x74727565u || // 'true' — legacy Apple TrueType
-                             sfntMagic == 0x74797031u || // 'typ1' — PostScript Type 1
-                             sfntMagic == 0x74746366u;   // 'ttcf' — TrueType Collection
-    if (!sfntMagicOk) {
-        LOG_WARN("Injected font blob has no valid sfnt magic (0x%08X); falling back to default font", sfntMagic);
         return false;
     }
     ImFontConfig mem_cfg = main_cfg;
@@ -400,6 +433,7 @@ bool TryBuildInjectedFont(ImGuiIO& io, const ImFontConfig& main_cfg, const ImWch
                  static_cast<int>(g_InjectedFontBytes.size()));
         return false;
     }
+    MergeInjectedIconFont(io, newFont);
     g_PreviewFonts.Regular = newFont;
     g_PreviewFonts.Bold = newFont;
     g_PreviewFonts.Italic = newFont;
@@ -430,6 +464,14 @@ void SmatchetSetInjectedFontBytes(const void* data, int dataSize, float sizePixe
     g_PendingInjectedFontBytes.assign(bytes, bytes + dataSize);
     g_PendingInjectedFontSizePixels = sizePixels;
     g_HasPendingInjectedFontBytes = true;
+}
+
+void SmatchetSetInjectedIconFontBytes(const void* data, int dataSize) {
+    if (!data || dataSize <= 0 || !g_InjectedIconFontBytes.empty()) {
+        return;
+    }
+    const unsigned char* bytes = static_cast<const unsigned char*>(data);
+    g_InjectedIconFontBytes.assign(bytes, bytes + dataSize);
 }
 
 void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float fontSizePixels) {
@@ -585,6 +627,8 @@ bool SmatchetAreFaIconsLoaded() { return g_FaIconsLoaded.load(std::memory_order_
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 void SmatchetSetFaIconsLoadedForTests(bool loaded) { g_FaIconsLoaded.store(loaded, std::memory_order_release); }
+void SmatchetForgetInjectedIconFontForTests() { g_InjectedIconFontBytes.clear(); }
+std::string SmatchetAssetTtfPathForTests(const char* fileName) { return ResolveAssetTtfPath(fileName); }
 #endif
 
 void SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGuiIO& io) { SmatchetApplyImGuiFont(io, "Segoe UI", 16.0f); }

@@ -79,13 +79,19 @@ std::string ConfigManager::GetPanesPath() {
 }
 
 PersistentPanesFile ConfigManager::LoadPanesFromDisk() {
-    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() / ScopedFileLock here, the
+    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() here, the
     // mutex is non-recursive.
     return smatchet::config_detail::LoadLayoutFile<PersistentPanesFile>(GetPanesPath(), ParsePersistentPanes);
 }
 
 bool ConfigManager::SavePanesToDisk(const PersistentPanesFile& disk) {
+    static std::mutex panesMutex;
     const std::string panesPath = GetPanesPath();
+    const smatchet::config_detail::ConfigFileTransaction held(panesMutex, panesPath);
+    if (!held.Owns()) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
+        return false;
+    }
     if (!smatchet::config_detail::MayReplaceLayoutFile(panesPath, disk, ParsePersistentPanes)) {
         if (!disk.FromUnreadableFile) {
             smatchet::config_detail::NoteConfigWriteOutcome(false);

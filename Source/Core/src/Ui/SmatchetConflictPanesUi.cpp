@@ -1,6 +1,7 @@
 #include "Ui/SmatchetConflictPanesUi.h"
 
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetTheme.h"
 #include "StringUtil.h"
 #include "TextMerge.h"
@@ -115,7 +116,7 @@ void DrawMarks(PaneState& pane, const ImRect& strip, ImGuiID fieldId) {
         if (change.OriginalCount > 0 && ImGui::IsWindowHovered() &&
             ImGui::IsMouseHoveringRect(ImVec2(strip.Min.x, hoverTop), ImVec2(strip.Max.x, hoverBottom))) {
             ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+            ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 40.0f));
             ImGui::TextUnformatted(SmatchetLocalization::T("offline.conflict.original_text", "Original text:"));
             ImGui::TextUnformatted(TruncateUtf8WithEllipsis(change.Original, 600).c_str());
             ImGui::PopTextWrapPos();
@@ -137,9 +138,10 @@ bool DrawPane(PaneState& pane, const char* title, const char* fieldLabel, const 
     ImGui::TextUnformatted(title);
     ImGui::SameLine();
     const bool copy = ImGui::SmallButton(SmatchetLocalization::T("offline.conflict.copy_side", "Copy to resolved"));
-    ImGui::SetItemTooltip("%s", SmatchetLocalization::T("offline.conflict.copy_side_tip",
-                                                        "Replaces the text in the box below with this version. "
-                                                        "Nothing is saved yet."));
+    SmatchetLocalizedImGui::SetItemTooltip(
+        "%s", SmatchetLocalization::T("offline.conflict.copy_side_tip",
+                                      "Replaces the text in the box below with this version. "
+                                      "Nothing is saved yet."));
     ImGui::PopID();
 
     const float stripWidth = ImGui::CalcTextSize("+").x + ImGui::GetStyle().ItemInnerSpacing.x;
