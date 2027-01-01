@@ -10,6 +10,7 @@
 
 #include "AppController.h"
 #include "ConfigManager.h"
+#include "FieldEditAuditSource.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "IssueCreatePipeline.h"
@@ -26,6 +27,7 @@
 #include <future>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -118,6 +120,52 @@ TEST_CASE("a launch that waits for an ending worker does not block a launch from
     CHECK(firstWaits); // it is the one that joins, so the check below means something
     CHECK(returned);
     CHECK(WaitUntil([&]() { return secondRan->load(); }));
+}
+
+TEST_CASE("a background task keeps its launcher's audit source, and one that throws costs only itself") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    const auto source = std::make_shared<std::promise<std::string>>();
+    std::future<std::string> seen = source->get_future();
+    const auto thrown = std::make_shared<std::atomic<int>>(0);
+    app.LaunchBackgroundTask([thrown]() {
+        ++*thrown;
+        throw std::runtime_error("expected by the test");
+    });
+    app.LaunchBackgroundTask([thrown]() {
+        ++*thrown;
+        throw 1;
+    });
+    REQUIRE(WaitUntil([&thrown]() { return thrown->load() == 2; })); // one that shutdown overtakes is skipped
+    {
+        const FieldEditAuditSource::ScopedOverride client("test_client");
+        app.LaunchBackgroundTask([source]() { source->set_value(FieldEditAuditSource::Current()); });
+    }
+    REQUIRE(seen.wait_for(kPatience) == std::future_status::ready);
+    CHECK(seen.get() == "test_client");
+}
+
+TEST_CASE("~AppController returns only once the captures of a running task are destroyed, on the worker") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const auto running = std::make_shared<std::atomic<bool>>(false);
+    std::thread::id destroyedOn;
+    {
+        AppController app;
+        // Destroyed slowly: a join that did not wait for it would leave `destroyedOn` unset.
+        std::shared_ptr<int> capture(new int(1), [&destroyedOn](int* p) {
+            const std::unique_ptr<int> owned(p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            destroyedOn = std::this_thread::get_id();
+        });
+        app.LaunchBackgroundTask([&app, running, capture = std::move(capture)]() {
+            (void)capture;
+            running->store(true);
+            (void)WaitUntil([&app]() { return app.IsShuttingDown(); });
+        });
+        REQUIRE(WaitUntil([&running]() { return running->load(); }));
+    } // ~AppController
+    CHECK(destroyedOn != std::thread::id());
+    CHECK(destroyedOn != std::this_thread::get_id());
 }
 
 #if defined(__GLIBC__)
