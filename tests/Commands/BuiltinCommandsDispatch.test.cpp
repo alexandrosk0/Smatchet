@@ -995,6 +995,7 @@ TEST_CASE("scenarios: which callers may start the built-in scenarios") {
 }
 
 TEST_CASE("scenarios: the commands that start or cancel one refuse an MCP client and a script") {
+    smatchet_tests::TestEnvGuard env;
     BuiltinsFixture fx;
     smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
     const auto dispatch = [&fx](const std::string& command, const nlohmann::json& args, CommandSource source,

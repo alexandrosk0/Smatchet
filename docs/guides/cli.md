@@ -26,7 +26,7 @@ The Smatchet CLI exposes the full [unified Command System](docs/plans/command-sy
 ## Quick start
 
 ```bash
-# Requires a running Smatchet instance with MCP enabled (mcp_enabled: true in config).
+# Requires a running Smatchet instance with MCP enabled (mcp_enabled: true in config); the last command is different.
 
 # List all available commands
 Smatchet.exe cmd commands.list --pretty
@@ -43,7 +43,8 @@ Smatchet.exe cmd tickets.list_active --quiet | head -10
 # Preview a config change without applying it
 Smatchet.exe cmd config.set --key=logMinLevel --value=debug --dry-run
 
-# Run a perf benchmark scenario in an instance of its own; the result holds the timings
+# Run a perf benchmark scenario in an instance of its own (close any Smatchet window with MCP on first); the result
+# holds the timings
 Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=600 --yes --spawn
 ```
 
@@ -450,7 +451,8 @@ Automated multi-frame test scenarios driven inside the render loop.
 Built-in scenario: **`priority-grid-scroll`** — drives the priority grid at 8 px/frame for N frames, collecting per-scope perf timings.
 
 ```bash
-Smatchet.exe cmd scenario.list
+# Each starts an instance of its own (close any Smatchet window with MCP on first)
+Smatchet.exe cmd scenario.list --spawn
 Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes --spawn
 ```
 
