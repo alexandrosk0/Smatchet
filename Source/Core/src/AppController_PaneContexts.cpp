@@ -207,6 +207,7 @@ void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResu
     if (!smatchet::sync::HasBoardFields(incoming)) { // the board could not be read
         smatchet::sync::CarryForwardBoardFields(smatchet::sync::SnapshotBoardFields(resident), incoming);
     }
+    smatchet::sync::CarryForwardParent(resident.GetFieldValueRef("parent"), incoming);
     if (!incoming.GetFieldValueRef("updated").empty() && !resident.GetFieldValueRef("updated").empty() &&
         !smatchet::sync::IsSameRemoteVersion(incoming.GetFieldValueRef("updated"),
                                              resident.GetFieldValueRef("updated"))) {

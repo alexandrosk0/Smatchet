@@ -1,5 +1,6 @@
 #pragma once
 #include "PendingActionTypes.h"
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -33,6 +34,11 @@ struct CachedTicket {
     /// persisted in the cache.
     PendingActionTarget EditTarget;
 
+    /// The tracker names a parent that could not be read this time, so `parent` is left out: a saved one still counts
+    /// (sync::CarryForwardParent). Left out without this flag, `parent` says what it says on that tracker; on Jira that
+    /// there is none. Runtime-only: never persisted in the cache.
+    bool ParentNotRead = false;
+
     std::string GetFieldValue(const std::string& key) const {
         const auto it = fieldValues.find(key);
         return (it != fieldValues.end()) ? it->second : std::string();
@@ -54,6 +60,11 @@ struct CachedTicket {
         return (it != fieldRichValues.end()) ? it->second : std::string();
     }
 };
+
+/// True when a row of `rows` has a parent that could not be read.
+inline bool AnyParentNotRead(const std::vector<CachedTicket>& rows) {
+    return std::any_of(rows.begin(), rows.end(), [](const CachedTicket& row) { return row.ParentNotRead; });
+}
 
 /**
  * Offline-queued issue create. `Payload` is the JSON-serialized IssueDraft

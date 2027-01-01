@@ -41,14 +41,14 @@ namespace {
 // Quality Pillar 6: a synced row replaces the cached one wholesale, rich values included. Keep the
 // comment thread and tooltip blob this session already holds when the row brings none and the
 // comment count is unchanged (LazyEnrichmentCarryForwardPure.h), so the comments modal still has
-// the thread offline, and keep the project-board values when the board could not be read. Only the
+// the thread offline, and keep the project-board values and the parent when they could not be read. Only the
 // matching rows' fields are copied, under the lock; the caller's save runs after it is released.
 void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& incoming) {
     std::unordered_set<std::string> ids;
     for (const CachedTicket& t : incoming) {
         if (!t.id.empty() && (t.GetFieldValueRef("comment").empty() ||
                               t.fieldRichValues.find(kCommentThreadRichKey) == t.fieldRichValues.end() ||
-                              !smatchet::sync::HasBoardFields(t))) {
+                              !smatchet::sync::HasBoardFields(t) || t.ParentNotRead)) {
             ids.insert(t.id);
         }
     }
@@ -57,6 +57,7 @@ void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& in
     }
     std::unordered_map<std::string, smatchet::sync::LazyCommentFields> previous;
     std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> previousBoard;
+    std::unordered_map<std::string, std::string> previousParent;
     {
         std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutex());
         for (const CachedTicket& t : deps.ActiveTickets()) {
@@ -71,6 +72,10 @@ void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& in
             if (!board.empty()) {
                 previousBoard.emplace(t.id, std::move(board));
             }
+            const std::string& parent = t.GetFieldValueRef("parent");
+            if (!parent.empty()) {
+                previousParent.emplace(t.id, parent);
+            }
         }
     }
     for (CachedTicket& t : incoming) {
@@ -81,6 +86,10 @@ void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& in
         const auto boardIt = previousBoard.find(t.id);
         if (boardIt != previousBoard.end()) {
             smatchet::sync::CarryForwardBoardFields(boardIt->second, t);
+        }
+        const auto parentIt = previousParent.find(t.id);
+        if (parentIt != previousParent.end()) {
+            smatchet::sync::CarryForwardParent(parentIt->second, t);
         }
     }
 }
@@ -1600,6 +1609,19 @@ void NoteRefusedKeys(TrackerIssueFetchSummary& summary, const std::vector<std::s
     LOG_WARN("TicketSyncService: %s", warning.c_str());
 }
 
+/// The walk cannot follow a parent that was not read, so nothing may leave the pane on its strength. Said once per
+/// sync, however many levels have such a row.
+void NoteParentsNotRead(TrackerIssueFetchSummary& summary, const std::vector<CachedTicket>& rows) {
+    static const char* const kWarning = "the parent of some issue(s) could not be read; cached issues were kept";
+    if (!AnyParentNotRead(rows)) {
+        return;
+    }
+    if (summary.Warning.find(kWarning) == std::string::npos) {
+        MarkHierarchyWalkIncomplete(summary, kWarning);
+    }
+    summary.FullSyncCompleted = false;
+}
+
 /// True when `keys` names a ticket this sync has not loaded: the hop cap then cut the walk short.
 bool AnyKeyNotLoaded(const std::vector<std::string>& keys, const std::unordered_set<std::string>& loaded) {
     for (const std::string& key : keys) {
@@ -1666,6 +1688,7 @@ void TicketSyncService::FetchMissingParentsIntoQueue(std::uint64_t reqId, const 
         }
         HopRows hopRows = std::move(fetched.value());
         NoteRefusedKeys(summary, hopRows.Refused, "parent issue(s)");
+        NoteParentsNotRead(summary, hopRows.Changed);
         if (hopRows.Incomplete) {
             MarkHierarchyWalkIncomplete(summary, "some parent issue(s) listed by the tracker were not returned");
         }
@@ -2070,6 +2093,9 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
     summary.AppendWarning(work.Roster.Warning);
     if (listedButMissing > 0) {
         summary.AppendWarning(std::to_string(listedButMissing) + " issue(s) listed by the tracker were not returned");
+    }
+    if (cfgCopy.LoadParentIssues) {
+        NoteParentsNotRead(summary, work.Changed);
     }
 
     smatchet::sync::SyncSessionStats partial;

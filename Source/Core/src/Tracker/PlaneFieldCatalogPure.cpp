@@ -150,6 +150,7 @@ TrackerField MakePriorityField() {
 
 void UpgradeSavedPlaneField(TrackerField& field) {
     if (field.IsCustom) {
+        field.ReadOnly = true; // as MapPlanePropertyToField says it
         return;
     }
     if (field.Id == "assignee" && field.Family == TrackerFieldFamily::UserSingle) {

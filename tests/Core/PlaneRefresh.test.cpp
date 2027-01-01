@@ -431,6 +431,9 @@ TEST_CASE("Plane refresh: the parent of an issue") {
     CHECK((!named || grid.Rows[1].GetFieldValue("parent") == expected));
     CHECK(grid.Rows[2].fieldValues.count("parent") == 1);
     CHECK(grid.Rows[2].GetFieldValue("parent").empty());
+    for (const CachedTicket& row : grid.Rows) {
+        CHECK_FALSE(row.ParentNotRead); // all was read, also when the parent cannot be named
+    }
     CHECK(grid.Full);
     CHECK(plane.Fixture.RequestCount(kProjects) == projectReads);
 }
@@ -444,7 +447,9 @@ TEST_CASE("Plane refresh: projects that cannot be listed keep the list from bein
     plane.Items[0]["parent"] = parent;
     plane.BeforePage = [&plane](std::size_t) { plane.Fixture.ScriptStatus(kProjects, 401); };
     const PlaneSite::Grid grid = plane.Load();
-    CHECK(grid.Rows.size() == 2);
+    REQUIRE(grid.Rows.size() == 2);
+    CHECK(grid.Rows[0].ParentNotRead);
+    CHECK_FALSE(grid.Rows[1].ParentNotRead);
     CHECK_FALSE(grid.Full); // a sync would drop the cached parent, which no row names
     CHECK(grid.Warning.find("project of a parent") != std::string::npos);
 }
@@ -498,7 +503,9 @@ TEST_CASE("Plane refresh: issues read by key") {
         plane.Fixture.ScriptStatus(kProjects, 401);
         const auto rows = read({"SMT-1"});
         REQUIRE(rows.has_value());
+        REQUIRE(rows.value().size() == 1);
         CHECK(rows.value()[0].fieldValues.count("parent") == 0);
+        CHECK(rows.value()[0].ParentNotRead);
     }
     SUBCASE("from a list that changes under it") {
         plane.Items.pop_back(); // SMT-1 is never served
@@ -733,6 +740,8 @@ TEST_CASE("Plane refresh: an older list of projects names some parents, but a ga
     const PlaneSite::Grid grid = plane.Load();
     REQUIRE(grid.Rows.size() == 3);
     CHECK(grid.Rows[0].GetFieldValue("parent") == "OPS-7");
+    CHECK_FALSE(grid.Rows[0].ParentNotRead);
+    CHECK(grid.Rows[1].ParentNotRead == !complete);
     CHECK(grid.Full == complete);
     CHECK(grid.Warning.empty() == complete);
 }

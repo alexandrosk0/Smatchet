@@ -8,7 +8,7 @@
 // over only while the comment count is unchanged, so a saved thread never hides a new comment.
 // The values of a project board come from a request of their own too. A row that holds none of them says
 // that the request failed (a backend that read the board sets every board field, empty or not), so the
-// cached ones stay.
+// cached ones stay. A parent that could not be read stays too, but only when the tracker says so (ParentNotRead).
 // Pure: no I/O, no Logger.h.
 
 #include "CachedTicketTypes.h"
@@ -48,6 +48,14 @@ inline void CarryForwardBoardFields(const std::vector<std::pair<std::string, std
     }
     for (const auto& field : prev) {
         incoming.fieldValues[field.first] = field.second;
+    }
+}
+
+/// Gives `incoming` the saved parent when its own could not be read. No saved one leaves the field out, because empty
+/// would say that there is none.
+inline void CarryForwardParent(const std::string& saved, CachedTicket& incoming) {
+    if (incoming.ParentNotRead && !saved.empty()) {
+        incoming.fieldValues.emplace("parent", saved); // never replaces a value
     }
 }
 

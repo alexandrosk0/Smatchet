@@ -348,6 +348,7 @@ struct PlanePageLoopResult {
     bool EndedCleanly = false;
     int PageCount = 0;
     size_t TotalFetchedBytes = 0; // cumulative response size (bytes) across all pages
+    bool ParentNotRead = false;   // a row has a parent that could not be named
 };
 
 // A guard that stopped the page loop leaves the result cut short: a soft warning on the summary (the
@@ -484,6 +485,7 @@ RunPlanePageLoop(const std::string& planeApi, const std::string& workspaceSlug, 
         }
 
         size_t added = pageIssues.size();
+        result.ParentNotRead = result.ParentNotRead || AnyParentNotRead(pageIssues);
         rowsSkipped =
             rowsSkipped || added != results.size() || (query.KeysOnly && smatchet::plane::AnyWithoutNumber(pageIssues));
         summary.FetchedCount += added;
@@ -636,7 +638,6 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
     }
     const std::string& planeProjectId = target.Id;
     std::unordered_map<std::string, std::string> localKeyToId;
-    bool projectsFailed = false;
 
     try {
         // Phase 3: fetch states for display value mapping. A 200 + parseable body commits even when
@@ -658,8 +659,7 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
         // mapper's opaque (AccountId, DisplayName) pairs once, ahead of the page loop.
         const std::vector<smatchet::plane::UserDisplayLookup> userLookup = BuildPlaneUserLookups(localCachedUsers);
 
-        const smatchet::plane::ProjectIdentifierLookup identifierOf =
-            IdentifierLookup(cfg, target, shouldCancel, projectsFailed);
+        const smatchet::plane::ProjectIdentifierLookup identifierOf = IdentifierLookup(cfg, target, shouldCancel);
 
         // Phases 4-6: drive the cursor-paginated work-items fetch/map/stream loop.
         PlanePageLoopResult loop =
@@ -671,7 +671,7 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
         if (loop.HardFailed) {
             return summary;
         }
-        if (projectsFailed && loop.EndedCleanly) {
+        if (loop.ParentNotRead && loop.EndedCleanly) {
             loop.EndedCleanly = false; // the sync drops a cached parent that no row names
             AppendPlaneTruncationWarning(summary, "The project of a parent issue could not be read; cached issues were "
                                                   "kept.");
@@ -816,11 +816,9 @@ Result<CachedTicket, TrackerError> PlaneClient::FetchRowByKey(const TrackerConfi
         users = cachedUsers_;
     }
     const std::string identifier = smatchet::plane::PlaneProjectIdentifierOfKey(issueKey);
-    bool projectsFailed = false; // the row then has no parent field, which is no change
     std::vector<CachedTicket> rows = smatchet::plane::MapPlaneWorkItemsArrayToCachedTickets(
         nlohmann::json::array({item.value()}), identifier, BuildPlaneUserLookups(users), nullptr,
-        IdentifierLookup(cfg, ProjectRef{smatchet::plane::PlaneProjectIdOf(item.value()), identifier}, shouldCancel,
-                         projectsFailed));
+        IdentifierLookup(cfg, ProjectRef{smatchet::plane::PlaneProjectIdOf(item.value()), identifier}, shouldCancel));
     if (rows.size() != 1 || rows.front().id != issueKey) {
         return RowResult::Err(TrackerErrorParse("Plane's answer for " + issueKey + " is not that issue."));
     }
@@ -1012,41 +1010,35 @@ Result<std::vector<std::string>, TrackerError> PlaneClient::FetchIssueKeysForVie
     return smatchet::tracker::KeysOfRows(FetchWholeList(cfg, views, query, "key list"));
 }
 
-std::function<std::string(const std::string&)> PlaneClient::IdentifierLookup(const TrackerConfig& cfg,
-                                                                             const ProjectRef& own,
-                                                                             const CancelCallback& shouldCancel,
-                                                                             bool& outFailed) {
+smatchet::plane::ProjectIdentifierLookup PlaneClient::IdentifierLookup(const TrackerConfig& cfg, const ProjectRef& own,
+                                                                       const CancelCallback& shouldCancel) {
     // The projects are listed at most once in a walk, and only when a parent of another project is met.
     const auto known = std::make_shared<std::unordered_map<std::string, std::string>>();
     (*known)[own.Id] = own.Identifier;
     const auto listed = std::make_shared<bool>(false);
     const auto listFailed = std::make_shared<bool>(false);
-    return [this, &cfg, &shouldCancel, &outFailed, known, listed, listFailed](const std::string& projectId) {
-        const auto found = known->find(projectId);
-        if (found != known->end()) {
-            return found->second;
+    return [this, &cfg, &shouldCancel, known, listed, listFailed](const std::string& projectId,
+                                                                  std::string& outIdentifier) {
+        auto found = known->find(projectId);
+        if (found == known->end() && !*listed) {
+            *listed = true;
+            const ProjectListResult projects = ListProjectsFor(cfg, shouldCancel);
+            std::vector<RemoteProject> rows;
+            if (projects) {
+                rows = projects.value();
+            } else {
+                LOG_WARN("PlaneClient: parents of other projects may be missing: %s", projects.error().Detail.c_str());
+                std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+                rows = cachedProjects_; // an older list still names the projects
+                *listFailed = true;
+            }
+            for (const RemoteProject& project : rows) {
+                known->emplace(project.id, project.key);
+            }
+            found = known->find(projectId);
         }
-        if (*listed) {
-            outFailed = outFailed || *listFailed; // the older list named an earlier project, but not this one
-            return std::string();
-        }
-        *listed = true;
-        const ProjectListResult projects = ListProjectsFor(cfg, shouldCancel);
-        std::vector<RemoteProject> rows;
-        if (projects) {
-            rows = projects.value();
-        } else {
-            LOG_WARN("PlaneClient: parents of other projects may be missing: %s", projects.error().Detail.c_str());
-            std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-            rows = cachedProjects_; // an older list still names the projects
-            *listFailed = true;
-        }
-        for (const RemoteProject& project : rows) {
-            known->emplace(project.id, project.key);
-        }
-        const auto now = known->find(projectId);
-        outFailed = outFailed || (*listFailed && now == known->end());
-        return now != known->end() ? now->second : std::string();
+        outIdentifier = found != known->end() ? found->second : std::string();
+        return found != known->end() || !*listFailed;
     };
 }
 

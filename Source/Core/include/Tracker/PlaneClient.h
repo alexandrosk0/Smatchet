@@ -10,6 +10,7 @@
 #include "Tracker/ActivityCancelCounter.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "ConfigManager.h"
+#include "PlaneIssueMappingPure.h"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -333,11 +334,9 @@ class PlaneClient : public ITrackerBackend,
     Result<std::vector<CachedTicket>, TrackerError> FetchWholeList(const TrackerConfig& cfg, const ViewsStore& views,
                                                                    const smatchet::plane::ListQuery& query,
                                                                    const char* what);
-    /// Project id -> its identifier ("SMT"), empty when unknown. `outFailed` becomes true when that is because the
-    /// projects could not be listed. For one read: it keeps references to every argument but `own`.
-    std::function<std::string(const std::string&)> IdentifierLookup(const TrackerConfig& cfg, const ProjectRef& own,
-                                                                    const CancelCallback& shouldCancel,
-                                                                    bool& outFailed);
+    /// The lookup for the parents of one read: it keeps references to every argument but `own`.
+    smatchet::plane::ProjectIdentifierLookup IdentifierLookup(const TrackerConfig& cfg, const ProjectRef& own,
+                                                              const CancelCallback& shouldCancel);
     /// The row of the work item with this visual key, asked for by its own address.
     Result<CachedTicket, TrackerError> FetchRowByKey(const TrackerConfig& cfg, const std::string& issueKey,
                                                      const CancelCallback& shouldCancel);

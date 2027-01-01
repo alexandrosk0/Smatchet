@@ -466,6 +466,29 @@ TEST_CASE("FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assig
     CHECK(nlohmann::json(LoadedFromV070(file, key, fields)) == nlohmann::json(expected)); // JSON: a failure prints it
 }
 
+TEST_CASE("FieldCatalogCache: a custom field of a Plane snapshot saved by 0.7.0 loads read-only (#3619)") {
+    // 0.7.0 saved it as one that can be edited, but the write path has no way to send it.
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    nlohmann::json custom = smatchet_tests::v070::Field("7c1e", "Severity", "string", 1, false);
+    custom["is_custom"] = true;
+    const nlohmann::json fields =
+        nlohmann::json::array({custom, smatchet_tests::v070::Field("summary", "Name", "string", 1, false)});
+    const auto readOnlyAfterLoad = [&](const std::string& key) {
+        WriteCacheFile(file, smatchet_tests::v070::CacheFile(key, "x", "y", fields));
+        std::vector<TrackerField> loaded;
+        std::vector<TrackerComponent> components;
+        std::vector<TrackerIssueTypeCreateMeta> meta;
+        std::string err;
+        REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, loaded, components, meta, err));
+        REQUIRE(loaded.size() == 2);
+        CHECK_FALSE(loaded[1].ReadOnly); // a built-in field
+        return loaded[0].ReadOnly;
+    };
+    CHECK(readOnlyAfterLoad("Plane|https://api.plane.so|ws|"));
+    CHECK_FALSE(readOnlyAfterLoad("Jira|https://acme.atlassian.net|PROJ")); // Jira's custom fields can be written
+}
+
 TEST_CASE("FieldCatalogCache: fields of that shape under another tracker's key load as saved (#3608)") {
     // Jira and Linear have one assignee, and a GitHub list of people is not Plane's.
     smatchet_tests::TestEnvGuard env;

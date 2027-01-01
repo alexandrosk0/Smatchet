@@ -159,6 +159,27 @@ std::vector<std::pair<std::string, std::string>> LocalCacheManager::readBoardFie
     return out;
 }
 
+bool LocalCacheManager::withStoredValues_(const ConnGuard& guard, const std::string& backendKey,
+                                          const CachedTicket& incoming, CachedTicket& out) {
+    std::vector<std::pair<std::string, std::string>> board;
+    if (!smatchet::sync::HasBoardFields(incoming)) { // the board was not read
+        board = readBoardFields_(guard, backendKey, incoming.id);
+    }
+    std::string parent;
+    CachedTicket stored;
+    if (incoming.ParentNotRead && incoming.fieldValues.count("parent") == 0 &&
+        readTicketRows_(guard, backendKey, incoming.id, stored)) {
+        parent = stored.GetFieldValue("parent");
+    }
+    if (board.empty() && parent.empty()) {
+        return false;
+    }
+    out = incoming;
+    smatchet::sync::CarryForwardBoardFields(board, out);
+    smatchet::sync::CarryForwardParent(parent, out);
+    return true;
+}
+
 bool LocalCacheManager::readTicketRows_(const ConnGuard& guard, const std::string& backendKey,
                                         const std::string& ticketId, CachedTicket& out) {
     out = CachedTicket{};
@@ -470,18 +491,10 @@ void LocalCacheManager::SaveTicketsWithSyncMeta(const std::string& backendKey, c
     const std::int64_t nowMs = TimeNowPure::NowUnixMs();
     RunTxn_("SaveTicketsWithSyncMeta", [&](const ConnGuard& guard, SQLite::Database&) {
         for (std::size_t i = 0; i < tickets.size(); ++i) {
-            // A row without board fields says that the board was not read: keep the stored values. Here and not only
-            // in the callers, because a row may be in the cache alone.
-            std::vector<std::pair<std::string, std::string>> storedBoard;
-            if (!smatchet::sync::HasBoardFields(tickets[i])) {
-                storedBoard = readBoardFields_(guard, backendKey, tickets[i].id);
-            }
+            // Here and not only in the callers, because a row may be in the cache alone.
             CachedTicket carried;
-            if (!storedBoard.empty()) {
-                carried = tickets[i];
-                smatchet::sync::CarryForwardBoardFields(storedBoard, carried);
-            }
-            const CachedTicket& ticket = storedBoard.empty() ? tickets[i] : carried;
+            const CachedTicket& ticket =
+                withStoredValues_(guard, backendKey, tickets[i], carried) ? carried : tickets[i];
             TicketSyncMeta meta = i < metas.size() ? metas[i] : TicketSyncMeta();
             if (meta.RemoteUpdated.empty()) {
                 writeTicketRows_(guard, backendKey, ticket); // unknown version: no meta, and drop a stale one
