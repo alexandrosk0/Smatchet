@@ -38,6 +38,12 @@ REPORT_ONLY_ON_CL = {
     "subproc_helper_sleep",
 }
 
+# Not a warning flag, but checked here because this runs on every pull request that changes code: without it cl.exe
+# stops at 65,279 sections per object file (C1128), and the Release build for ARM64, which runs after the merge only,
+# got there first.
+# clang-cl changes to the larger format by itself.
+BIG_OBJECTS_ON_CL = {"SmatchetTests"}
+
 # Switches that turn off a check, or its error, whatever comes before them. A /wd for another code is
 # allowed when it is one token; "/wd 4127" is refused, because the code is not read.
 CL_CODES = "|".join(flag[3:] for flag in CL_AND_CLANG_CL if flag.startswith("/we"))
@@ -145,6 +151,8 @@ def problems_in(tokens, target, repo, build_dir):
         expected += GCC_AND_CLANG
     if family == "gnu":
         expected += GNU_DRIVER_ONLY
+    if family == "cl" and target in BIG_OBJECTS_ON_CL:
+        expected.append("/bigobj")
     if family != "cl" or target not in REPORT_ONLY_ON_CL:
         expected.append("-Werror" if family == "gnu" else "/WX")
 
