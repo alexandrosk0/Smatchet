@@ -17,6 +17,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -78,7 +79,7 @@ nlohmann::json StoredSite(const nlohmann::json& settings, const std::string& dom
     const auto rows = settings.find("jira_backends");
     if (rows != settings.end()) {
         for (const nlohmann::json& row : *rows) {
-            if (row.value("domain", "") == domain) {
+            if (row.is_object() && row.value("domain", "") == domain) {
                 return row;
             }
         }
@@ -166,8 +167,10 @@ TEST_CASE("an extra Jira site another instance added survives a change of anothe
         live.JiraBackends.resize(1);
         tokenOfB.clear();
     }
-    live.ShowLogWindow = !live.ShowLogWindow;
-    ConfigManager::Save(live);
+    for (int save = 0; save < 2; ++save) { // the second one no longer changes a site
+        live.ShowLogWindow = !live.ShowLogWindow;
+        ConfigManager::Save(live);
+    }
     const nlohmann::json stored = StoredSettings();
     const nlohmann::json added = StoredSite(stored, "c.example.com");
     REQUIRE(added.is_object());
@@ -300,4 +303,471 @@ TEST_CASE("settings saved into another folder replace what is there, as before")
     ConfigManager::Save(live);
     ConfigManager::InvalidateCache();
     CHECK(ConfigManager::Load().MaxUserChanges == 50);
+}
+
+TEST_CASE("a command's value survives the next saves after another instance changed the same setting (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith([](TrackerConfig& cfg) {
+        cfg.McpPort = 41000;
+        cfg.MaxUserChanges = 50;
+    });
+    OtherInstanceChanges([](nlohmann::json& j) {
+        j["mcp_port"] = 43000;
+        j["max_user_changes"] = 77;
+    });
+    SUBCASE("this one saved in between") { ConfigManager::Save(live); }
+    SUBCASE("it did not") {}
+    REQUIRE(ConfigManager::SetConfigKey("mcp_port", 44000, ConfigManager::KeyEffect::Restart));
+    ConfigManager::KeyWrite write;
+    REQUIRE(ConfigManager::SetConfigKey("max_user_changes", 65, ConfigManager::KeyEffect::Live, &write));
+    ConfigManager::Save(live); // before the UI thread applied the live one
+    CHECK(ConfigManager::ApplyKeyWrite(write, &live) == ConfigManager::KeyApply::Applied);
+    ConfigManager::Save(live);
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::Load().McpPort == 41000); // what runs until the restart
+    CHECK(StoredSettings().value("mcp_port", 0) == 44000);
+    CHECK(StoredSettings().value("max_user_changes", 0) == 65);
+}
+
+TEST_CASE("a choice in Preferences wins over another instance's change, also when it is what runs (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith([](TrackerConfig& cfg) { cfg.McpPort = 41000; });
+    REQUIRE(ConfigManager::SetConfigKey("mcp_port", 44000, ConfigManager::KeyEffect::Restart));
+    OtherInstanceChanges([](nlohmann::json& j) { j["mcp_port"] = 43000; });
+    ConfigManager::ChooseConfigKeys(live, {"mcp_port"});
+    ConfigManager::Save(live);
+    CHECK(StoredSettings().value("mcp_port", 0) == 41000);
+}
+
+TEST_CASE("a Jira site another instance made the first one is not lost to a new token of the old first (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        j["domain"] = "b.example.com";
+        j["active_jira_domain"] = "b.example.com";
+        j["token_site"] = "https://b.example.com";
+        PutSecret(j, "token", "token-b");
+        j.erase("jira_backends");
+    });
+    live.ApiToken = "token-a2";
+    live.JiraBackends[0].ApiToken = "token-a2";
+    ConfigManager::Save(live);
+    const nlohmann::json stored = StoredSettings();
+    CHECK(stored.value("domain", "") == "b.example.com");
+    CHECK(stored.value("token_site", "") == "https://b.example.com");
+    CHECK(StoredSecret(stored, "token") == "token-b");
+    const nlohmann::json a = StoredSite(stored, "a.example.com");
+    REQUIRE(a.is_object());
+    CHECK(StoredSecret(a, "token") == "token-a2");
+}
+
+TEST_CASE("a Jira site never gets the first token that another instance entered for another site (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        j["jira_backends"].push_back({{"domain", "c.example.com"}}); // uses the token of a.example.com
+    });
+    live.Domain = live.ActiveJiraDomain = "z.example.com";
+    live.ApiToken = "token-z";
+    live.JiraBackends[0].Domain = live.Domain;
+    live.JiraBackends[0].ApiToken = live.ApiToken;
+    for (int save = 0; save < 2; ++save) {
+        live.ShowLogWindow = !live.ShowLogWindow;
+        ConfigManager::Save(live);
+        CHECK(StoredSite(StoredSettings(), "c.example.com").is_null());
+        CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
+    }
+}
+
+// The other instance makes `domain` its first site, with a token for it.
+void PutFirstSite(nlohmann::json& j, const std::string& domain, const std::string& token) {
+    j["domain"] = domain;
+    j["active_jira_domain"] = domain;
+    j["token_site"] = "https://" + domain;
+    PutSecret(j, "token", token);
+}
+
+JiraBackendInstance SiteWithoutToken(const std::string& domain) {
+    JiraBackendInstance site;
+    site.Domain = domain;
+    return site;
+}
+
+TEST_CASE("another instance's first Jira site survives a new token of an extra one (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        PutFirstSite(j, "n.example.com", "token-n");
+        j["jira_backends"].push_back({{"domain", "c.example.com"}}); // uses the token of n.example.com
+    });
+    ConfigManager::Save(live);
+    live.JiraBackends[1].ApiToken = "token-b2";
+    for (int save = 0; save < 2; ++save) {
+        ConfigManager::Save(live);
+        const nlohmann::json stored = StoredSettings();
+        CHECK(stored.value("domain", "") == "n.example.com");
+        CHECK(StoredSecret(stored, "token") == "token-n");
+        CHECK(StoredSecret(StoredSite(stored, "b.example.com"), "token") == "token-b2");
+        CHECK(StoredSite(stored, "c.example.com").is_object());
+    }
+}
+
+TEST_CASE("a renewed token of the first Jira site and a site that uses it go together (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    SUBCASE("the other instance renewed it, this one added the site") {
+        OtherInstanceChanges([](nlohmann::json& j) { PutSecret(j, "token", "token-a2"); });
+        live.JiraBackends.push_back(SiteWithoutToken("c.example.com"));
+    }
+    SUBCASE("the other way round") {
+        OtherInstanceChanges([](nlohmann::json& j) { j["jira_backends"].push_back({{"domain", "c.example.com"}}); });
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-a2";
+    }
+    ConfigManager::Save(live);
+    CHECK(StoredSecret(StoredSettings(), "token") == "token-a2");
+    CHECK(StoredSite(StoredSettings(), "c.example.com").is_object());
+}
+
+TEST_CASE("a Jira site whose own token was removed does not get the token of another first site (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    SUBCASE("this instance removed it") {
+        OtherInstanceChanges([](nlohmann::json& j) { PutFirstSite(j, "n.example.com", "token-n"); });
+        live.JiraBackends[1].ApiToken.clear();
+    }
+    SUBCASE("the other one did") {
+        OtherInstanceChanges([](nlohmann::json& j) { j["jira_backends"] = {{{"domain", "b.example.com"}}}; });
+        live.Domain = live.ActiveJiraDomain = live.JiraBackends[0].Domain = "n.example.com";
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-n";
+    }
+    ConfigManager::Save(live);
+    CHECK(StoredSecret(StoredSettings(), "token") == "token-n");
+    CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
+}
+
+TEST_CASE("a Jira site that uses the first token keeps doing so when this instance replaces the first one (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith([](TrackerConfig& cfg) {
+        StoreTwoSites(cfg);
+        cfg.JiraBackends[1].ApiToken.clear();
+    });
+    OtherInstanceChanges([](nlohmann::json& j) {
+        nlohmann::json row = {{"domain", "c.example.com"}};
+        PutSecret(row, "token", "token-c");
+        j["jira_backends"].push_back(row);
+    });
+    live.Domain = live.ActiveJiraDomain = live.JiraBackends[0].Domain = "n.example.com";
+    live.ApiToken = live.JiraBackends[0].ApiToken = "token-n";
+    ConfigManager::Save(live);
+    CHECK(StoredSettings().value("domain", "") == "n.example.com");
+    CHECK(StoredSite(StoredSettings(), "b.example.com").is_object());
+    CHECK(StoredSite(StoredSettings(), "c.example.com").is_object());
+    CHECK(StoredSite(StoredSettings(), "a.example.com").is_null()); // replaced, not added
+}
+
+TEST_CASE("a renewed token of an extra Jira site survives this instance making it the first one (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) { PutSecret(j["jira_backends"][0], "token", "token-b2"); });
+    std::swap(live.JiraBackends[0], live.JiraBackends[1]);
+    live.Domain = live.ActiveJiraDomain = live.JiraBackends[0].Domain;
+    live.Email = live.JiraBackends[0].Email;
+    live.ApiToken = live.JiraBackends[0].ApiToken;
+    ConfigManager::Save(live);
+    const nlohmann::json stored = StoredSettings();
+    CHECK(stored.value("domain", "") == "b.example.com");
+    CHECK(stored.value("token_site", "") == "https://b.example.com");
+    CHECK(StoredSecret(stored, "token") == "token-b2");
+    CHECK(StoredSecret(StoredSite(stored, "a.example.com"), "token") == "token-a");
+}
+
+TEST_CASE("a Jira site that uses the first token does not follow it to another port of the same host (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        PutFirstSite(j, "a.example.com:9443", "token-9443");
+        j["jira_backends"].push_back({{"domain", "c.example.com"}});
+    });
+    live.Domain = live.ActiveJiraDomain = live.JiraBackends[0].Domain = "a.example.com:8443";
+    live.ApiToken = live.JiraBackends[0].ApiToken = "token-8443";
+    ConfigManager::Save(live);
+    CHECK(StoredSettings().value("domain", "") == "a.example.com:8443");
+    CHECK(StoredSecret(StoredSettings(), "token") == "token-8443");
+    CHECK(StoredSite(StoredSettings(), "c.example.com").is_null());
+}
+
+TEST_CASE("an address chosen in Preferences wins over a command's with another port of the same host (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    REQUIRE(ConfigManager::SetConfigKey("domain", "a.example.com:8443", ConfigManager::KeyEffect::Restart));
+    OtherInstanceChanges([](nlohmann::json& j) { PutSecret(j["jira_backends"][0], "token", "token-b2"); });
+    ConfigManager::ChooseConfigKeys(live, {"domain"});
+    ConfigManager::Save(live);
+    const nlohmann::json stored = StoredSettings();
+    CHECK(stored.value("domain", "") == "a.example.com");
+    CHECK(StoredSecret(stored, "token") == "token-a");
+    CHECK(StoredSecret(StoredSite(stored, "b.example.com"), "token") == "token-b2");
+}
+
+TEST_CASE("a first Jira token this instance cleared stays stored as cleared (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) { PutSecret(j["jira_backends"][0], "token", "token-b2"); });
+    live.ApiToken.clear();
+    live.JiraBackends[0].ApiToken.clear();
+    ConfigManager::Save(live);
+    const nlohmann::json stored = StoredSettings();
+    CHECK((stored.contains("token") || stored.contains("token_enc"))); // else a token of the default file applies
+    CHECK(StoredSecret(stored, "token").empty());
+    CHECK(StoredSecret(StoredSite(stored, "b.example.com"), "token") == "token-b2");
+}
+
+TEST_CASE("Jira sites of two instances, one with its address from the environment (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update(StoreTwoSites);
+    smatchet_tests::ScopedEnvVars vars;
+    vars.Set("SMATCHET_TRACKER_BASE_URL", "z.example.com");
+    ConfigManager::InvalidateCache();
+    TrackerConfig live = ConfigManager::Load();
+    REQUIRE(live.Domain == "z.example.com");
+    SUBCASE("a token entered for that address is stored for it") {
+        OtherInstanceChanges([](nlohmann::json& j) {
+            nlohmann::json row = {{"domain", "c.example.com"}};
+            PutSecret(row, "token", "token-c");
+            j["jira_backends"].push_back(row);
+        });
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-z";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "a.example.com");
+        CHECK(StoredSettings().value("token_site", "") == "https://z.example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-z");
+        CHECK(StoredSite(StoredSettings(), "c.example.com").is_object());
+    }
+    SUBCASE("a site whose token was removed does not get that of the other instance's new first site") {
+        OtherInstanceChanges([](nlohmann::json& j) { PutFirstSite(j, "d.example.com", "token-d"); });
+        live.JiraBackends[1].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-d");
+        CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
+    }
+    SUBCASE("a new token of a site that the other instance made the first one is stored with it") {
+        OtherInstanceChanges([](nlohmann::json& j) {
+            PutFirstSite(j, "b.example.com", "token-b2");
+            j.erase("jira_backends");
+        });
+        live.JiraBackends[1].ApiToken = "token-b3";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "b.example.com");
+        CHECK(StoredSettings().value("token_site", "") == "https://b.example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-b3");
+    }
+    SUBCASE("a site that the other instance made the first one is not lost when it is removed here") {
+        OtherInstanceChanges([](nlohmann::json& j) {
+            PutFirstSite(j, "b.example.com", "token-b2");
+            j.erase("jira_backends");
+        });
+        live.JiraBackends.resize(1);
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "b.example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-b2");
+    }
+    SUBCASE("it is removed when the first site is still the same") {
+        OtherInstanceChanges([](nlohmann::json& j) { j["jira_backends"].push_back({{"domain", "c.example.com"}}); });
+        live.JiraBackends[1].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token").empty());
+    }
+}
+
+TEST_CASE("a Plane key entered in Preferences does not undo another instance's Jira token (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        PutSecret(j, "token", "token-a2");
+        j["email"] = "new@example.com";
+    });
+    live.PlaneApiKey = "plane-key";
+    ConfigManager::ChooseConfigKeys(live, {"domain", "email", "tracker_type", "plane_url"}); // as its Save does
+    ConfigManager::Save(live);
+    CHECK(StoredSecret(StoredSettings(), "token") == "token-a2");
+    CHECK(StoredSettings().value("email", "") == "new@example.com");
+    CHECK(StoredSecret(StoredSettings(), "plane_api_key") == "plane-key");
+}
+
+TEST_CASE("an address from the environment that is also a stored Jira site changes nothing stored for it (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update(StoreTwoSites);
+    smatchet_tests::ScopedEnvVars vars;
+    const auto start = [&vars](const char* address) {
+        vars.Set("SMATCHET_TRACKER_BASE_URL", address);
+        ConfigManager::InvalidateCache();
+        TrackerConfig live = ConfigManager::Load();
+        OtherInstanceChanges([](nlohmann::json& j) {
+            nlohmann::json row = {{"domain", "c.example.com"}};
+            PutSecret(row, "token", "token-c");
+            j["jira_backends"].push_back(row);
+        });
+        return live;
+    };
+    SUBCASE("an extra site keeps its own token when the account changes") {
+        TrackerConfig live = start("b.example.com");
+        live.Email = live.JiraBackends[0].Email = "new@example.com";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("email", "") == "new@example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-a");
+        CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
+    }
+    SUBCASE("a first site that the other instance stored keeps its account") {
+        TrackerConfig live = start("z.example.com");
+        OtherInstanceChanges([](nlohmann::json& j) {
+            PutFirstSite(j, "d.example.com", "token-d");
+            j["email"] = "d@example.com";
+        });
+        live.Email = live.JiraBackends[0].Email = "new@example.com";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "d.example.com");
+        CHECK(StoredSettings().value("email", "") == "d@example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-d");
+    }
+    SUBCASE("the first site keeps its address when a token is entered for another port") {
+        TrackerConfig live = start("a.example.com:8443");
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-8443";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "a.example.com");
+        CHECK(StoredSettings().value("token_site", "") == "https://a.example.com:8443");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-8443");
+    }
+}
+
+TEST_CASE("an AI key is not stored beside an address of another instance (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith([](TrackerConfig&) {});
+    OtherInstanceChanges([](nlohmann::json& j) {
+        j["ai_base_url"] = "https://proxy.example.com/v1";
+        j["ai_allow_custom_endpoint_openai"] = true;
+    });
+    SUBCASE("this one entered a key") {
+        live.AiApiKey = "own-key";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("ai_base_url", "") != "https://proxy.example.com/v1");
+        CHECK_FALSE(StoredSettings().value("ai_allow_custom_endpoint_openai", false));
+        CHECK(StoredSecret(StoredSettings(), "ai_api_key") == "own-key");
+    }
+    SUBCASE("it changed something else") {
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("ai_base_url", "") == "https://proxy.example.com/v1");
+        CHECK(StoredSettings().value("ai_allow_custom_endpoint_openai", false));
+    }
+}
+
+TEST_CASE("a file that another instance started anew does not take the rest of the settings away") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    WriteText(R"({"max_user_changes": 77})"); // the file was deleted, and then a command of the other one ran
+    live.UserActivityDayWindow = 9;
+    ConfigManager::Save(live);
+    CHECK(StoredSettings().value("domain", "") == "a.example.com");
+    CHECK(StoredSecret(StoredSettings(), "token") == "token-a");
+    CHECK(StoredSite(StoredSettings(), "b.example.com").is_object());
+}
+
+TEST_CASE("settings another instance stores after this one found no file survive its first save (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    std::remove(ConfigManager::GetConfigPath().c_str());
+    ConfigManager::InvalidateCache();
+    TrackerConfig live = ConfigManager::Load();
+    WriteText(R"({"github_pat": "their-key", "max_user_changes": 77})");
+    live.ShowLogWindow = !live.ShowLogWindow;
+    ConfigManager::Save(live);
+    CHECK(StoredSecret(StoredSettings(), "github_pat") == "their-key");
+    CHECK(StoredSettings().value("max_user_changes", 0) == 77);
+}
+
+TEST_CASE("tokens another instance stored as plain text are kept, in the form of this platform (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        PutSecret(j, "token", "token-new");
+        PutSecret(j["jira_backends"][0], "token", "token-b2");
+    });
+    for (int save = 0; save < 2; ++save) {
+        live.ShowLogWindow = !live.ShowLogWindow;
+        ConfigManager::Save(live);
+        const nlohmann::json stored = StoredSettings();
+        const nlohmann::json b = StoredSite(stored, "b.example.com");
+        CHECK(StoredSecret(stored, "token") == "token-new");
+        CHECK(StoredSecret(b, "token") == "token-b2");
+        const bool isPlain =
+            smatchet::config_detail::PlatformSecretStorage() == smatchet::config_detail::SecretStorage::Plain;
+        CHECK(stored.contains("token") == isPlain);
+        CHECK(b.contains("token") == isPlain);
+    }
+}
+
+TEST_CASE("a damaged row of the Jira site list does not cost the sites after it") {
+    const smatchet_tests::TestEnvGuard env;
+    StartWith(StoreTwoSites);
+    OtherInstanceChanges([](nlohmann::json& j) {
+        nlohmann::json rows = {{{"domain", "c.example.com"}, {"email", 5}}, 7};
+        rows.push_back(j["jira_backends"][0]);
+        j["jira_backends"] = rows;
+    });
+    ConfigManager::InvalidateCache();
+    TrackerConfig live = ConfigManager::Load();
+    CHECK(live.JiraBackends.size() == 3);
+    ConfigManager::Save(live);
+    CHECK(StoredSite(StoredSettings(), "b.example.com").is_object());
+}
+
+TEST_CASE("what is remembered of the settings holds no secret, and still tells two secrets apart") {
+    namespace detail = smatchet::config_detail;
+    TrackerConfig cfg;
+    StoreTwoSites(cfg);
+    cfg.GitHubPat = "secret-1";
+    cfg.AiApiKey = "secret-2";
+    cfg.McpAuthToken = "secret-3";
+    cfg.BugReportRelayKey = "secret-4";
+    cfg.JiraBackends[0].ApiToken = cfg.ApiToken = "secret-5";
+    cfg.JiraBackends[1].ApiToken = "secret-6";
+    const nlohmann::json remembered = detail::ComparableSettings(cfg);
+    CHECK(remembered.dump().find("secret-") == std::string::npos);
+    for (std::string TrackerConfig::*const secret :
+         {&TrackerConfig::GitHubPat, &TrackerConfig::AiApiKey, &TrackerConfig::McpAuthToken,
+          &TrackerConfig::BugReportRelayKey, &TrackerConfig::ApiToken}) {
+        TrackerConfig other = cfg;
+        other.*secret = "secret-7";
+        CHECK((detail::ComparableSettings(other) != remembered));
+    }
+    TrackerConfig other = cfg;
+    other.JiraBackends[1].ApiToken = "secret-7";
+    CHECK((detail::ComparableSettings(other) != remembered));
+
+    nlohmann::json file = {{"token", "secret-1"},
+                           {"whisper_api_key", "secret-6"}, // also in a build without it
+                           {"github_pat_enc", "secret-2"},
+                           {"bugreport_relay_key", "secret-3"},
+                           {"jira_backends", {{{"domain", "b"}, {"token", "secret-4"}, {"token_enc", "secret-5"}}}}};
+    CHECK(detail::WithoutSecrets(file).dump().find("secret-") == std::string::npos);
+}
+
+TEST_CASE("settings that only make sense together are kept or written together") {
+    using smatchet::config_detail::SettingGroupOf;
+    CHECK(SettingGroupOf("github_pat_enc") == SettingGroupOf("github_base_url"));
+    CHECK(SettingGroupOf("linear_api_key_enc") == SettingGroupOf("linear_base_url"));
+    CHECK(SettingGroupOf("plane_api_key_enc") == SettingGroupOf("plane_url"));
+    CHECK(SettingGroupOf("bugreport_github_pat_enc") == SettingGroupOf("bugreport_github_base_url"));
+    for (const char* const key :
+         {"ai_api_key", "ai_api_key_enc", "ai_anthropic_api_key_enc", "ai_deepseek_api_key_enc", "ai_provider_kind"}) {
+        CHECK(SettingGroupOf(key) == SettingGroupOf("ai_base_url"));
+    }
+    CHECK(SettingGroupOf("max_user_changes") == "max_user_changes");
+    // A new migration flag needs a group: kept alone it would claim a change that the kept settings do not have.
+    const nlohmann::json saved = smatchet::config_detail::ComparableSettings(TrackerConfig());
+    for (auto it = saved.begin(); it != saved.end(); ++it) {
+        if (it.key().find("migrated_") != std::string::npos) {
+            INFO(it.key());
+            CHECK((SettingGroupOf(it.key()) == SettingGroupOf("keybindings") ||
+                   SettingGroupOf(it.key()) == SettingGroupOf("new_issue_inherit_field_ids")));
+        }
+    }
 }

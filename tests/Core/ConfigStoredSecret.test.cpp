@@ -245,7 +245,14 @@ TEST_CASE("an extra Jira site survives a run whose environment names it as the f
     CHECK(saved.value("domain", "") == "f.example.com");
     CHECK(saved.value("active_jira_domain", "") == "x.example.com");
     REQUIRE(saved.contains("jira_backends"));
-    CHECK(saved["jira_backends"] == file["jira_backends"]);
+    REQUIRE(saved["jira_backends"].size() == 1);
+    const nlohmann::json& kept = saved["jira_backends"][0];
+    CHECK(kept.value("domain", "") == "x.example.com");
+    namespace detail = smatchet::config_detail;
+    const SecretCodec codec{detail::ProtectSecretForConfig, detail::UnprotectSecretFieldFromConfig};
+    const LoadedSecret token = ReadStoredSecret(kept, "token", "token_enc", detail::PlatformSecretStorage(), codec);
+    CHECK(token.Value == "stored-x");
+    CHECK_FALSE(token.PlainTextFound); // old plain text is encrypted where the platform does that
 }
 
 TEST_CASE("an extra Jira site whose own token cannot be decrypted goes without one") {

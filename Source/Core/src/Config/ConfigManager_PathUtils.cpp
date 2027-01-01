@@ -1020,6 +1020,7 @@ bool LoadConfigWriteBase(nlohmann::json& out) {
         NoteConfigWriteOutcome(false);
         return false;
     }
+    NoteSettingsBeforeWrite(user.Json);
     out = MergeOverDefaultSettings(user.Json);
     return true;
 }
@@ -1148,6 +1149,9 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
         LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
     } else if (settlesLuaConsent) {
         LuaConsentInitializedPathRef().clear(); // the file holds it now
+    }
+    if (ok) {
+        smatchet::config_detail::NoteSettingsWritten(sanitized);
     }
     smatchet::config_detail::NoteConfigWriteOutcome(ok);
     return ok;

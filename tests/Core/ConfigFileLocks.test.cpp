@@ -26,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 using smatchet::fileio::ScopedFileLock;
 
 namespace {
@@ -38,8 +42,18 @@ std::string ReadText(const std::string& path) {
     return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// Reads without the lock, so that it also works while a test holds it. On Windows the file cannot be opened for the
+// moment in which a write replaces it: that is "not yet", so it asks again. What stays unreadable is returned as it is,
+// and fails the case: a discarded value has no `value()`.
 nlohmann::json StoredSettings() {
-    return nlohmann::json::parse(ReadText(ConfigManager::GetConfigPath()), nullptr, false);
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
+    for (;;) {
+        nlohmann::json j = nlohmann::json::parse(ReadText(ConfigManager::GetConfigPath()), nullptr, false);
+        if (j.is_object() || std::chrono::steady_clock::now() >= deadline) {
+            return j;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
 }
 
 // Another instance that asks for the lock of a path once. Declare it after the TestEnvGuard: it may still wait for the
@@ -158,6 +172,7 @@ TEST_CASE("the audit trail keeps an event while another instance does not releas
 
 namespace {
 
+using smatchet::config_detail::ConfigFileState;
 using Clock = std::chrono::steady_clock;
 
 long long MsSince(Clock::time_point start) {
@@ -418,6 +433,82 @@ TEST_CASE("the panes file is not written while another instance uses it") {
     CHECK(ConfigManager::SavePanesToDisk(panes));
     CHECK(ReadText(ConfigManager::GetPanesPath()) != before);
 }
+
+TEST_CASE("a file that another instance is replacing is never taken for a missing or damaged one") {
+    const smatchet_tests::TestEnvGuard env;
+    ConfigManager::Save(TrackerConfig());
+    const std::string path = ConfigManager::GetConfigPath();
+    const std::string text = ReadText(path);
+    UiThreadAffinity::SetUiThread(); // a UI thread reads without the lock when a writer has it
+    // A save of this process would keep its own reads out. This write shares nothing with them but the file.
+    std::future<void> other = std::async(std::launch::async, [&path, &text] {
+        for (int i = 0; i < 200; ++i) {
+            const ScopedFileLock lock(path);
+            ConfigManager::AtomicWriteTextFile(path, text);
+        }
+    });
+    int loaded = 0;
+    int wrong = 0;
+    do {
+        const ConfigFileState state = smatchet::config_detail::ReadConfigFile(path).State;
+        loaded += state == ConfigFileState::Loaded ? 1 : 0;
+        // "Unreadable" is an honest answer: nothing is written over such a file.
+        wrong += state == ConfigFileState::Missing || state == ConfigFileState::Damaged ? 1 : 0;
+    } while (other.wait_for(std::chrono::seconds(0)) != std::future_status::ready);
+    other.get();
+    CHECK(loaded > 0);
+    CHECK(wrong == 0);
+}
+
+#if defined(_WIN32)
+struct HandleCloser {
+    using pointer = HANDLE;
+    void operator()(HANDLE handle) const { ::CloseHandle(handle); }
+};
+using HeldFile = std::unique_ptr<HANDLE, HandleCloser>;
+
+// A program, such as a virus scanner, that lets nobody else open the file.
+HeldFile OpenExclusively(const std::string& path) {
+    const HANDLE handle = ::CreateFileW(smatchet::fileio::Utf8ToWide(path).c_str(), GENERIC_READ, 0, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    return HeldFile(handle);
+}
+
+// Whether `use` succeeds while another program has the file for the first 15 ms. The retries go on for 50 ms or more; a
+// round can fail on a machine so busy that the other program keeps the file longer, hence more than one.
+bool SucceedsOnceReleased(const std::string& path, const std::function<bool()>& use) {
+    for (int round = 0; round < 10; ++round) {
+        HeldFile file = OpenExclusively(path);
+        std::future<void> released = std::async(std::launch::async, [&file] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            file.reset();
+        });
+        const bool ok = use();
+        released.get();
+        if (ok) {
+            return true;
+        }
+    }
+    return false;
+}
+
+TEST_CASE("the settings are read and written although another program has the file open for a moment") {
+    const smatchet_tests::TestEnvGuard env;
+    ConfigManager::Save(TrackerConfig());
+    const std::string path = ConfigManager::GetConfigPath();
+    {
+        const HeldFile file = OpenExclusively(path);
+        CHECK(smatchet::config_detail::ReadConfigFile(path).State == ConfigFileState::Unreadable);
+    }
+    CHECK(SucceedsOnceReleased(
+        path, [&] { return smatchet::config_detail::ReadConfigFile(path).State == ConfigFileState::Loaded; }));
+    CHECK(SucceedsOnceReleased(path, [&] {
+        std::string error;
+        return smatchet::fileio::WriteFileAtomically(path, "{}", 2, smatchet::fileio::AtomicWriteOptions(), error);
+    }));
+}
+#endif
 
 TEST_CASE("encrypting old plain-text keys waits for a reader of the file") {
     const smatchet_tests::TestEnvGuard env;
