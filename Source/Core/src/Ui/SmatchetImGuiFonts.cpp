@@ -646,7 +646,14 @@ bool SmatchetAreFaIconsLoaded() { return g_FaIconsLoaded.load(std::memory_order_
 #if defined(SMATCHET_BUILD_UI_TESTS)
 void SmatchetSetFaIconsLoadedForTests(bool loaded) { g_FaIconsLoaded.store(loaded, std::memory_order_release); }
 void SmatchetForgetInjectedIconFontForTests() { g_InjectedIconFontBytes.clear(); }
-std::string SmatchetAssetTtfPathForTests(const char* fileName) { return ResolveAssetTtfPath(fileName); }
+std::string SmatchetAssetTtfPathForTests(const char* fileName) {
+#if defined(_WIN32)
+    return ResolveAssetTtfPath(fileName);
+#else
+    (void)fileName; // no font files are looked up here
+    return std::string();
+#endif
+}
 #endif
 
 void SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGuiIO& io) { SmatchetApplyImGuiFont(io, "Segoe UI", 16.0f); }
