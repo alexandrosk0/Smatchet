@@ -4,6 +4,7 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
+#include "JsonParseUtil.h"
 
 #include "Logger.h"
 #include "UiThreadAffinity.h"
@@ -1429,7 +1430,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
     smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
     if (!unreadable) {
-        cfg.Baseline = smatchet::config_detail::MakeBaseline(cfg);
+        cfg.Baseline = smatchet::config_detail::MakeBaseline(cfg, JsonStringFieldOr(j, "domain"));
     }
 
     if (canUseCache) {

@@ -510,8 +510,9 @@ void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config);
 // secrets. Every copy of the config shares it: read and changed only under GetConfigRmwMutexRef().
 struct ConfigBaseline {
     nlohmann::json Settings;
+    std::string FileDomain; // the first Jira site the file had at the load, also where the environment overrides it
 };
-std::shared_ptr<ConfigBaseline> MakeBaseline(const TrackerConfig& loaded);
+std::shared_ptr<ConfigBaseline> MakeBaseline(const TrackerConfig& loaded, const std::string& fileDomain);
 
 // The settings a save of `persisted` (after jira_backends::PrepareForPersist) writes, whatever the file holds, with a
 // fingerprint in place of each secret. Two of them differ where the config does.
@@ -560,13 +561,13 @@ bool IsJiraSiteKey(const std::string& key);
 nlohmann::json JiraSiteSettings(const nlohmann::json& settings);
 
 struct JiraSiteMerge {
-    const nlohmann::json& File; // the settings on disk
-    const nlohmann::json& Ours; // what the config alone would write
-    const nlohmann::json& Then; // ConfigBaseline::Settings
-    const nlohmann::json& Now;  // ComparableSettings of the config
-    bool IsFirstSiteChosen;     // in Preferences, over a command's value
-    bool IsDomainOverridden;    // by the environment or the command line
-    bool IsDomainChangedElsewhere;
+    const nlohmann::json& File;    // the settings on disk
+    const nlohmann::json& Ours;    // what the config alone would write
+    const nlohmann::json& Then;    // ConfigBaseline::Settings
+    const nlohmann::json& Now;     // ComparableSettings of the config
+    bool IsFirstSiteChosen;        // in Preferences, over a command's value
+    bool IsDomainOverridden;       // by the environment or the command line
+    bool IsDomainChangedElsewhere; // since the config was loaded
 };
 // Writes the merged sites to `j`: a site the config changed since its baseline as the config has it, any other one as
 // the file has it.

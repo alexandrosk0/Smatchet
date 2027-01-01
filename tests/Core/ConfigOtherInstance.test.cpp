@@ -629,6 +629,92 @@ TEST_CASE("an address from the environment that is also a stored Jira site chang
         CHECK(StoredSettings().value("email", "") == "d@example.com");
         CHECK(StoredSecret(StoredSettings(), "token") == "token-d");
     }
+    SUBCASE("a cleared token stays cleared when the other instance changed another site") {
+        std::string address = "z.example.com";
+        SUBCASE("another address") {}
+        SUBCASE("the stored one") { address = "a.example.com"; }
+        TrackerConfig live = start(address.c_str()); // the other instance adds a site after this load
+        REQUIRE(live.ApiToken == "token-a");
+        live.ApiToken.clear();
+        live.JiraBackends[0].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSecret(StoredSettings(), "token").empty());
+        CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
+    }
+    SUBCASE("a token stored for the environment's address is cleared") {
+        TrackerConfig live = start("z.example.com");
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-z";
+        ConfigManager::Save(live);
+        REQUIRE(StoredSettings().value("token_site", "") == "https://z.example.com");
+        live = start("z.example.com");
+        live.ApiToken.clear();
+        live.JiraBackends[0].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSecret(StoredSettings(), "token").empty());
+    }
+    SUBCASE("a change of the other instance from before does not bring a cleared token back") {
+        std::string site = "a.example.com";
+        bool isLoadedSince = false; // else this one stores its own token over it
+        SUBCASE("the same first site, own token") {}
+        SUBCASE("the same first site, loaded") { isLoadedSince = true; }
+        SUBCASE("another first site, own token") { site = "d.example.com"; }
+        SUBCASE("another first site, loaded") {
+            site = "d.example.com";
+            isLoadedSince = true;
+        }
+        TrackerConfig live = start(site.c_str());
+        OtherInstanceChanges([&site](nlohmann::json& j) { PutFirstSite(j, site, "token-other"); });
+        if (isLoadedSince) {
+            live.ShowLogWindow = !live.ShowLogWindow;
+        } else {
+            live.ApiToken = live.JiraBackends[0].ApiToken = "token-mine";
+        }
+        ConfigManager::Save(live); // sees the change
+        if (isLoadedSince) {
+            ConfigManager::InvalidateCache();
+            live = ConfigManager::Load();
+        }
+        const std::string seen = isLoadedSince ? "token-other" : "token-mine";
+        REQUIRE(live.ApiToken == seen);
+        REQUIRE(StoredSecret(StoredSettings(), "token") == seen);
+        live.ApiToken.clear();
+        live.JiraBackends[0].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == site);
+        CHECK(StoredSecret(StoredSettings(), "token").empty());
+    }
+    SUBCASE("an account entered after the other instance's first site was loaded is stored") {
+        std::string address = "d.example.com";
+        SUBCASE("the address is that site's") {}
+        SUBCASE("it is another one") { address = "z.example.com"; }
+        TrackerConfig live = start(address.c_str());
+        OtherInstanceChanges([](nlohmann::json& j) { PutFirstSite(j, "d.example.com", "token-d"); });
+        live.ShowLogWindow = !live.ShowLogWindow;
+        ConfigManager::Save(live); // sees the change
+        ConfigManager::InvalidateCache();
+        live = ConfigManager::Load();
+        live.Email = live.JiraBackends[0].Email = "new@example.com";
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == "d.example.com");
+        CHECK(StoredSettings().value("email", "") == "new@example.com");
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-d");
+    }
+    SUBCASE("a token cleared for the environment's address is not the other instance's") {
+        TrackerConfig live = start("z.example.com");
+        live.ApiToken = live.JiraBackends[0].ApiToken = "token-z";
+        ConfigManager::Save(live);
+        live = start("z.example.com");
+        REQUIRE(live.ApiToken == "token-z");
+        std::string site = "d.example.com";
+        SUBCASE("another first site") {}
+        SUBCASE("a new token for the same first site") { site = "a.example.com"; }
+        OtherInstanceChanges([&site](nlohmann::json& j) { PutFirstSite(j, site, "token-d"); });
+        live.ApiToken.clear();
+        live.JiraBackends[0].ApiToken.clear();
+        ConfigManager::Save(live);
+        CHECK(StoredSettings().value("domain", "") == site);
+        CHECK(StoredSecret(StoredSettings(), "token") == "token-d");
+    }
     SUBCASE("the first site keeps its address when a token is entered for another port") {
         TrackerConfig live = start("a.example.com:8443");
         live.ApiToken = live.JiraBackends[0].ApiToken = "token-8443";

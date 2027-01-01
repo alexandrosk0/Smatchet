@@ -204,11 +204,12 @@ nlohmann::json ComparableSettings(const TrackerConfig& persisted) {
     return WithoutSecrets(std::move(j));
 }
 
-std::shared_ptr<ConfigBaseline> MakeBaseline(const TrackerConfig& loaded) {
+std::shared_ptr<ConfigBaseline> MakeBaseline(const TrackerConfig& loaded, const std::string& fileDomain) {
     TrackerConfig persisted = loaded;
     jira_backends::PrepareForPersist(persisted);
     auto baseline = std::make_shared<ConfigBaseline>();
     baseline->Settings = ComparableSettings(persisted);
+    baseline->FileDomain = fileDomain;
     return baseline;
 }
 

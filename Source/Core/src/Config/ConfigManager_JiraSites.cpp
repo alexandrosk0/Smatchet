@@ -158,8 +158,9 @@ class SiteMerge {
             StoreFirstSite(first, j);
         }
         if (merge_.IsDomainOverridden) { // what the user entered beside the overriding address
-            const bool isTokenEntered = IsOtherFirst("token_enc");
-            if (isTokenEntered) {
+            const bool isTokenEntered = IsOtherFirst("token_enc") && HasOwnToken(now_[0]);
+            const bool isTokenCleared = IsOtherFirst("token_enc") && !HasOwnToken(now_[0]);
+            if (isTokenEntered || (isTokenCleared && !HasNewToken(theirs_[0]))) { // only what the user saw is cleared
                 CopyKeys(merge_.Ours, FirstTokenKeys(), j);
             }
             // Without its token an account belongs to the first site it was entered beside, not to another instance's.
@@ -178,6 +179,17 @@ class SiteMerge {
   private:
     bool IsOtherFirst(const char* key) const {
         return JsonStringFieldOr(then_[0].Row, key) != JsonStringFieldOr(now_[0].Row, key);
+    }
+    // Whether the file's first site has a token that is not the one this config had.
+    bool HasNewToken(const Site& stored) const {
+        if (!HasOwnToken(stored)) {
+            return false;
+        }
+        const detail::SecretCodec codec{detail::ProtectSecretForConfig, detail::UnprotectSecretFieldFromConfig};
+        const std::string token = TrimCopyAsciiWhitespace(
+            detail::ReadStoredSecret(stored.Row, "token", "token_enc", detail::PlatformSecretStorage(), codec).Value);
+        const nlohmann::json now = detail::WithoutSecrets({{"token_enc", token}});
+        return JsonStringFieldOr(now, "token_enc") != JsonStringFieldOr(then_[0].Row, "token_enc");
     }
     const Sites& Lead() const { return isFirstOurs_ ? ours_ : theirs_; }
     const Sites& SideOf(const std::string& domain) const { return IsChanged(then_, now_, domain) ? ours_ : theirs_; }

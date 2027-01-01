@@ -4,6 +4,7 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
+#include "JsonParseUtil.h"
 
 #include "Config/TrackerConfigSaveQueue.h"
 #include "Config/TrackerConfigSaveRepair.h"
@@ -630,6 +631,11 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     // After the pending keys: a value another instance wrote over a command's is the newer one.
     smatchet::config_detail::KeepOtherInstanceChanges(file, others, j);
     if (others.HasJiraSites) {
+        // A mark alone may be older than the load.
+        const bool isDomainTheirs =
+            others.UnchangedKeys.count("domain") != 0 &&
+            !smatchet::config_detail::SameSetting("domain", nlohmann::json(config.Baseline->FileDomain),
+                                                  nlohmann::json(JsonStringFieldOr(file, "domain")));
         const smatchet::config_detail::JiraSiteMerge merge{
             file,
             ownSites,
@@ -637,7 +643,7 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
             settled->Now,
             chosenKeys.count("domain") != 0,
             smatchet::config_detail::IsSettingOverridden(config, "domain", config.Domain),
-            others.UnchangedKeys.count("domain") != 0};
+            isDomainTheirs};
         smatchet::config_detail::MergeJiraSites(merge, j);
     }
     return true;
