@@ -713,6 +713,10 @@ TEST_CASE("builtins — debug.grid.edit-burst leaves an edit that is waiting in 
     const CommandResult fromWorker =
         DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 5}}, fx.Ctx);
     CHECK_FALSE(fromWorker.Ok);
+    // Nor is it taken for the command's own when the command is given the same issue: it has no pane yet.
+    const CommandResult sameIssue =
+        fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 5}, {"issue", "PROJ-7"}}, fx.Ctx);
+    CHECK_FALSE(sameIssue.Ok);
     REQUIRE(g_ui.queuedFieldEdits.size() == 1U);
     CHECK(g_ui.queuedFieldEdits.front().IssueId == "PROJ-7");
 }

@@ -275,9 +275,11 @@ std::chrono::microseconds EditBurstBudget(std::int64_t defaultUs) {
     return std::chrono::microseconds(overrideUs >= 0 ? (std::min)(overrideUs, defaultUs) : defaultUs); // only shorter
 }
 
-// True for an edit this command put in the pipeline: its own issue, and no tracker to go to.
+// True for an edit this command put in the pipeline: its own issue, a pane, and no tracker to go to. An edit without a
+// pane is never its own: the pipeline would bind that one to the focused tracker.
 bool IsBurstEdit(const PendingFieldEdit& edit, const GridEditBurstRequest& request) {
-    return edit.IssueId == request.IssueId && !edit.Target.Backend && edit.Target.BackendKey.empty();
+    return edit.IssueId == request.IssueId && !edit.Target.PaneId.empty() && !edit.Target.Backend &&
+           edit.Target.BackendKey.empty();
 }
 
 // One UI-thread pass: runs edits until `request.Count` are timed or `budget` is spent, and always at least one.
