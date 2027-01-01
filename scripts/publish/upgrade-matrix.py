@@ -26,8 +26,10 @@ The script never builds. The caller hands it the candidate installer; the old in
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
 tracker is a recording stand-in on 127.0.0.1 (lib/recording_jira.py): no real tracker, token
-or user data is involved. The first build of a row is handed the stand-in's token and saves it; every
-later build must find it in the settings file, and the stand-in refuses a request without it.
+or user data is involved. A release up to 0.7.0 saves the token it is handed in SMATCHET_TRACKER_TOKEN. A later
+build uses it for that run only (#3600), so the script writes it in plain into that build's settings file, and the
+build must encrypt it (saves_variable_token, store_token). Every build after that must find it in the settings
+file, and the stand-in refuses a request without it.
 
 It installs to the per-user install location and uses the default user-data directory, on
 purpose: SMATCHET_USER_DATA would switch off the import of an old build's cache, which is one
@@ -179,6 +181,16 @@ RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
 # (#3421, ADR-0028). A newer build cannot know whose it is and holds it. One of them as the candidate holds nothing.
 RELEASES_WITHOUT_LINEAR_ACCOUNT = ("v0.6.9", "v0.7.0")
 
+# A release up to this one saves the token of SMATCHET_TRACKER_TOKEN with its settings. Every later build uses it for
+# that run only (#3600). Said by version, not read from what a build did: an old release that lost the token, and a
+# new build that stores the variable's again, must both fail.
+VARIABLE_TOKEN_SAVED_UP_TO = (0, 7, 0)
+# tracker type -> how the settings file holds its token: in plain (read by every release), encrypted, and its name.
+STORED_TOKENS = {
+    "Jira": {"plain": "token", "encrypted": "token_enc", "name": "tracker token", "short": "token"},
+    "Linear": {"plain": "linear_api_key", "encrypted": "linear_api_key_enc", "name": "Linear API key", "short": "API key"},
+}
+
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
 # The check name is the part after the row's "<from> -> <to>: " label.
@@ -209,6 +221,14 @@ def known_exit_defect(options, tag, is_candidate):
     return KNOWN_EXIT_DEFECTS.get(tag)
 
 
+def saves_variable_token(options, tag, is_candidate):
+    """Whether the build of `tag` saves the token of SMATCHET_TRACKER_TOKEN. A candidate does not, unless the caller
+    declared that it is itself a published release."""
+    if is_candidate and not options.candidate_is_published:
+        return False
+    return _version_tuple(tag) <= VARIABLE_TOKEN_SAVED_UP_TO
+
+
 def removes_logged_scripts(options):
     """True when the candidate is a published release whose uninstaller has #3449. Never for a new candidate."""
     return options.candidate_is_published and options.candidate_tag in UNINSTALLER_REMOVES_LOGGED_SCRIPTS
@@ -232,8 +252,8 @@ class Row:
         self.checks = []
         self.finished = False
         self.tracker = None  # the row's stand-in tracker
-        # Set by check_token_saved to the tracker's mark at that moment: from then on no build of the row is given
-        # the token.
+        # Set by store_token or check_token_saved to the tracker's mark at that moment: from then on no build of the
+        # row is given the token.
         self.token_saved_at = None
         self.started = time.time()
         self.seconds = 0.0
@@ -469,8 +489,8 @@ class Session:
         })
         if row.token_saved_at is None:
             # The only secret a build needs, and it is not one: the stand-in accepts this literal. The first build
-            # of a row gets it this way (no command sets a token) and saves it with its settings. Every later
-            # build must find it there: the stand-in refuses a request without it.
+            # of a row gets it this way (no command sets a token) until the settings file holds it. From then on
+            # every build must find it there: the stand-in refuses a request without it.
             env["SMATCHET_TRACKER_TOKEN"] = FIXTURE_TOKEN
         if renderer:
             env["SMATCHET_RENDERER"] = renderer
@@ -794,8 +814,9 @@ def install_build(row, machine, installer, label, expect_version, expect_sha256=
                   entry.get("DisplayVersion") == expect_version, "it names %r" % entry.get("DisplayVersion"))
 
 
-def setup_session(row, machine, label, backend, renderer, expect_version, needs_drafts=False):
-    """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits."""
+def setup_session(row, machine, label, backend, renderer, expect_version, saves_token, needs_drafts=False):
+    """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits.
+    `saves_token`: see saves_variable_token. A build that does not save it is given a stored one here."""
     with session(row, machine, label + " setup", renderer) as current:
         version = str((current.call("app.version") or {}).get("version", ""))
         if expect_version:
@@ -817,6 +838,12 @@ def setup_session(row, machine, label, backend, renderer, expect_version, needs_
             if key in listed:
                 current.call("config.set", {"key": key, "value": value}, confirm=True)
         current.quit()
+    if not saves_token:
+        settings = _read_settings(machine)
+        row.require("%s keeps the token it was handed for one run out of its settings file" % label,
+                    bool(settings) and not _has_token(settings),
+                    "%s %s" % (SETTINGS_FILE, "has a token" if settings else "is missing or not readable"))
+        store_token(row, machine, backend)
     return version
 
 
@@ -919,25 +946,45 @@ def split_edits(writes, value):
     return edits, others
 
 
-def _has_token(settings):
-    """Encrypted on Windows; plain where a platform has nothing to encrypt with (WriteStoredSecret)."""
-    return any(settings.get(key) for key in ("token_enc", "token"))
+def _has_token(settings, tracker="Jira"):
+    """Whether the settings hold a token, encrypted or in plain."""
+    return any(settings.get(STORED_TOKENS[tracker][form]) for form in ("encrypted", "plain"))
 
 
-def check_token_saved(row, machine, label, backend):
-    """The build that made the data must have saved its tracker token, for the site it is used with. No later build
-    of the row is given the token, so what they send shows whether they still have it. The value is never printed."""
+def _read_settings(machine):
+    """The settings file of the build; empty when it is missing or not a JSON object."""
     try:
-        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+        return capture.read_json_object(os.path.join(machine.user_data, SETTINGS_FILE))
     except (OSError, ValueError):
-        settings = None
-    settings = settings if isinstance(settings, dict) else {}
-    row.require("%s saved the tracker token with its settings" % label, _has_token(settings),
-                "%s has no token; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
-    # Builds after 0.7.0 note the site a token was saved for, and do not use it for another.
-    row.require("%s saved the token for the site in use" % label, settings.get("token_site", backend.url) == backend.url,
-                "it is saved for %r and the site is %s" % (settings.get("token_site"), backend.url))
+        return {}
+
+
+def store_token(row, machine, backend, tracker="Jira"):
+    """Gives a build that does not save the variable's token a stored one: in plain, the form every release reads and
+    encrypts when it saves its settings. The other settings in the file stay. No build of the row is handed the
+    token after this."""
+    settings = dict(_read_settings(machine), **{STORED_TOKENS[tracker]["plain"]: FIXTURE_TOKEN})
+    capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), settings)
     row.token_saved_at = backend.mark()
+
+
+def check_token_saved(row, machine, label, backend, tracker="Jira"):
+    """The build that made the data must have saved its tracker token itself, for the site it is used with. No later
+    build of the row is given the token, so what they send shows whether they still have it. The value is never
+    printed."""
+    stored, settings = STORED_TOKENS[tracker], _read_settings(machine)
+    row.require("%s saved the %s with its settings" % (label, stored["name"]), _has_token(settings, tracker),
+                "%s has no %s; the rest of the row could not show that an upgrade keeps it" % (SETTINGS_FILE, stored["short"]))
+    # Also what shows that the build saved the token store_token wrote: until then it is there in plain.
+    row.require("%s saved the %s encrypted only" % (label, stored["name"]),
+                bool(settings.get(stored["encrypted"])) and not settings.get(stored["plain"]),
+                "%s holds it in plain" % SETTINGS_FILE)
+    if tracker == "Jira":  # builds after 0.7.0 note the site a token was saved for, and do not use it for another
+        row.require("%s saved the token for the site in use" % label,
+                    settings.get("token_site", backend.url) == backend.url,
+                    "it is saved for %r and the site is %s" % (settings.get("token_site"), backend.url))
+    if row.token_saved_at is None:
+        row.token_saved_at = backend.mark()
 
 
 def check_token_kept(row, backend):
@@ -960,6 +1007,7 @@ def create_data(row, machine, label, backend, renderer):
         backend.down()
         queue_create(current, CONTROL_SUMMARY)
         current.quit()
+    check_token_saved(row, machine, label, backend)
     # 2. A build replays its queue right after it starts. The control create is the only row, so the request
     #    recorded here is what THIS build sends for a queued create: the reference for the replay check.
     backend.up()
@@ -1009,7 +1057,7 @@ def create_data(row, machine, label, backend, renderer):
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
         current.quit()
-    check_token_saved(row, machine, label, backend)
+    check_token_saved(row, machine, label + " data", backend)
     row.require("%s lists the queued creates" % label,
                 sorted(_summary_of(payload) for payload in state["pending_creates"].values()) == sorted(PENDING_SUMMARIES),
                 "it lists %s" % _short(state["pending_creates"]))
@@ -1482,7 +1530,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         logged_scripts = (set(name for name in installer_files if LUA_SCRIPT.match(name))
                           if _version_tuple(old_tag) <= INSTALLER_OWNS_SCRIPTS_UP_TO else set())
         old_exe = capture.sha256_file(machine.exe)
-        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version,
+                      saves_variable_token(options, old_tag, False))
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
         options.settings_of[old_tag] = frozenset(before["config"])
         hooks = edit_hooks_script(row, machine, old_tag)
@@ -1569,6 +1618,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
         setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                      saves_variable_token(options, options.candidate_tag, True),
                       needs_drafts=not options.candidate_is_published)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
         hooks = edit_hooks_script(row, machine, options.candidate_tag, "the candidate")
@@ -1697,7 +1747,8 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, old_installer, old_tag, old_version)
-        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version,
+                      saves_variable_token(options, old_tag, False))
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
@@ -1775,7 +1826,8 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, old_installer, old_tag, old_version)
-        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version,
+                      saves_variable_token(options, old_tag, False))
         with session(row, machine, old_tag + " sync", options.renderer) as current:
             wait_synced(current, backend)
             current.quit()
@@ -1883,9 +1935,14 @@ def linear_row(row, machine, options, old_tag, old_installer):
         install_build(row, machine, old_installer, old_tag, old_version)
         # config.set takes no Linear key, so the build starts with a settings file that holds them.
         os.makedirs(machine.user_data, exist_ok=True)
-        capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), {
-            "read_only_mode": False, "tracker_type": "Linear", "linear_base_url": backend.address,
-            "linear_team_key": team["key"], "linear_team_id": team["id"], "log_min_level": "debug"})
+        settings = {"read_only_mode": False, "tracker_type": "Linear", "linear_base_url": backend.address,
+                    "linear_team_key": team["key"], "linear_team_id": team["id"], "log_min_level": "debug"}
+        saves_key = saves_variable_token(options, old_tag, False)
+        if not saves_key:  # a later release takes a key without this list for one an older version had saved
+            settings["linear_accounts"] = []
+        capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), settings)
+        if not saves_key:
+            store_token(row, machine, backend, "Linear")
         with session(row, machine, old_tag + " Linear", options.renderer) as current:
             _require_version(row, current, old_tag, old_version)
             wait_synced(current, backend)
@@ -1900,11 +1957,7 @@ def linear_row(row, machine, options, old_tag, old_installer):
         row.require("%s lists the creates it queued for Linear" % old_tag,
                     sorted(_summary_of(payload) for payload in before["pending_creates"].values())
                     == sorted(PENDING_SUMMARIES), "it lists %s" % _short(before["pending_creates"]))
-        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
-        row.require("%s saved the Linear API key with its settings" % old_tag,
-                    any(settings.get(key) for key in ("linear_api_key_enc", "linear_api_key")),
-                    "%s has no API key; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
-        row.token_saved_at = backend.mark()
+        check_token_saved(row, machine, old_tag, backend, "Linear")
         queued = pending_identity(queue_database(snapshot_disk(row, machine, old_tag)))
 
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
