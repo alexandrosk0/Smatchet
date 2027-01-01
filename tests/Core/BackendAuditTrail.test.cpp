@@ -26,6 +26,10 @@
 #include <system_error>
 #include <thread>
 
+#if defined(__linux__)
+#include <unistd.h>
+#endif
+
 using namespace BackendAuditTrail;
 
 namespace {
@@ -249,10 +253,10 @@ TEST_CASE("BackendAuditTrail: long text in an event is cut at 1000 bytes and the
 TEST_CASE("BackendAuditTrail: text cut inside a character, or not valid UTF-8, still gives a readable event") {
     const std::string mark = "... [truncated]";
     // Byte 1000 falls inside the three-byte character: the cut backs off to its start.
-    const std::string euroAtLimit = std::string(999, 'a') + u8"\u20ac" + std::string(500, 'a');
-    CHECK(RedactText("project", euroAtLimit) == std::string(999, 'a') + mark);
-    const std::string fourByteAtLimit = std::string(997, 'a') + u8"\U0001F600" + std::string(500, 'a');
-    CHECK(RedactText("project", fourByteAtLimit) == std::string(997, 'a') + mark);
+    const std::string euroAtLimit = std::string(999, '.') + u8"\u20ac" + std::string(500, '.');
+    CHECK(RedactText("project", euroAtLimit) == std::string(999, '.') + mark);
+    const std::string fourByteAtLimit = std::string(997, '.') + u8"\U0001F600" + std::string(500, '.');
+    CHECK(RedactText("project", fourByteAtLimit) == std::string(997, '.') + mark);
     const std::string broken = std::string("half a character: \xC3") + " and the rest";
 
     AuditDirGuard guard;
@@ -268,8 +272,8 @@ TEST_CASE("BackendAuditTrail: text cut inside a character, or not valid UTF-8, s
         }
         ++seen;
         if (e.value("issue_key", std::string()) == "ABC-1") {
-            CHECK(e["error"].get<std::string>() == std::string(999, 'a') + mark);
-            CHECK(e["data"]["note"].get<std::string>() == std::string(999, 'a') + mark);
+            CHECK(e["error"].get<std::string>() == std::string(999, '.') + mark);
+            CHECK(e["data"]["note"].get<std::string>() == std::string(999, '.') + mark);
         } else {
             const std::string shown = std::string("half a character: ") + u8"\ufffd" + " and the rest";
             CHECK(e["error"].get<std::string>() == shown);
@@ -360,6 +364,57 @@ TEST_CASE("BackendAuditTrail: a dropped-event count that could not be written is
     CHECK(dropped > 0U); // the flood's count outlived the writes that failed
     CHECK(dropped < posted);
 }
+
+TEST_CASE("BackendAuditTrail: an event written after a line that was cut short still reads back") {
+    AuditDirGuard guard;
+    {
+        std::ofstream file(GetAuditFilePath(), std::ios::binary | std::ios::trunc);
+        file << "{\"action\":\"update_issue\",\"operation_id\":\"cut"; // the disk was full, or the process died
+        REQUIRE(file.good());
+    }
+    const std::string opId = MakeOperationId("after-cut");
+    AppendResult("update_issue", "test", "ABC-1", opId, true, "");
+    AppendResult("update_issue", "test", "ABC-2", opId, true, "");
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
+    CHECK(std::count_if(events.begin(), events.end(),
+                        [&](const nlohmann::json& e) { return e.value("operation_id", std::string()) == opId; }) == 2);
+    std::ifstream file(GetAuditFilePath(), std::ios::binary);
+    std::string line;
+    int lines = 0;
+    while (std::getline(file, line)) {
+        ++lines;
+        CHECK_FALSE(line.empty()); // only the line after the cut one starts with a line break
+    }
+    CHECK(lines == 3);
+}
+
+#if defined(__linux__)
+TEST_CASE("BackendAuditTrail: a write that fails on a full disk is seen, and the dropped-event count is kept") {
+    AuditDirGuard guard;
+    const std::string path = GetAuditFilePath();
+    REQUIRE(::symlink("/dev/full", path.c_str()) == 0); // opens, and every write fails with ENOSPC
+    {
+        smatchet::fileio::ScopedFileLock stall(path);
+        REQUIRE(stall.Held());
+        for (int i = 0; i < 700; ++i) { // more than the queue holds
+            AppendResult("update_issue", "test", "ABC-1", "flood", true, "");
+        }
+    }
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    REQUIRE(::unlink(path.c_str()) == 0);
+
+    AppendResult("update_issue", "test", "ABC-2", "after", true, "");
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    std::size_t dropped = 0;
+    for (const nlohmann::json& e : ReadRecentEvents(2000).value_or({})) {
+        if (e.value("action", std::string()) == "audit_events_dropped") {
+            dropped += e["data"]["count"].get<std::size_t>();
+        }
+    }
+    CHECK(dropped > 0U);
+}
+#endif
 
 TEST_CASE("AuditDropLedger: one record when the queue empties or every few lines, and a failed one is kept") {
     AuditDropLedger ledger(4);

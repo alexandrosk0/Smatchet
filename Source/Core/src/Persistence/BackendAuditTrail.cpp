@@ -174,6 +174,24 @@ std::string GetAuditFilePath() { return ConfigManager::GetUserDataDirectory() + 
 // are not stalled by slow storage (§4.4). Bounded queue drops oldest on overflow.
 static constexpr std::size_t kWriterQueueMax = 512;
 
+// Whether the file at `path` ends inside a line: a write was cut short, by a full disk or a process that died.
+static bool EndsInsideLine(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    char last = '\n';
+    return file.is_open() && file.seekg(-1, std::ios::end) && file.get(last) && last != '\n';
+}
+
+// Appends `line` to `out`, which is open for append on `path`; false when it was not written whole. After a line that
+// was cut short this one starts on a line of its own, or a reader would skip both. The caller holds the file's lock.
+static bool AppendWholeLine(std::ofstream& out, const std::string& path, const std::string& line) {
+    if (EndsInsideLine(path)) {
+        out << '\n';
+    }
+    out << line << '\n';
+    out.flush(); // a short line sits in the buffer until then, and a full disk shows only here
+    return out.good();
+}
+
 // Appends one serialised line to the audit file (or its fallback). Runs on the writer thread only.
 // False when the line reached neither file.
 static bool WriteAuditLine(const std::string& line) {
@@ -237,11 +255,9 @@ static bool WriteAuditLine(const std::string& line) {
             const smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath, std::chrono::milliseconds(0));
             std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
             if (fb.is_open()) {
-                fb << line << '\n';
-                fb.flush(); // a short line sits in the buffer until then, and a full disk shows only here
                 wroteToFallback = true;
-                if (!fb.good()) {
-                    wroteOk = false;
+                wroteOk = AppendWholeLine(fb, fallbackPath, line);
+                if (!wroteOk) {
                     static std::atomic<bool> warnedFallbackWrite{false};
                     if (!warnedFallbackWrite.exchange(true)) {
                         LOG_ERROR("BackendAuditTrail: write failed for audit fallback "
@@ -256,7 +272,7 @@ static bool WriteAuditLine(const std::string& line) {
                 static std::atomic<std::uint64_t> droppedSincePrimaryFailed{0};
                 const std::uint64_t n = droppedSincePrimaryFailed.fetch_add(1) + 1;
                 if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000) {
-                    LOG_ERROR("BackendAuditTrail: %llu audit event(s) dropped — neither "
+                    LOG_ERROR("BackendAuditTrail: %llu audit line(s) not written — neither "
                               "primary ('%s') nor fallback ('%s') could be opened",
                               static_cast<unsigned long long>(n), path.c_str(), fallbackPath.c_str());
                 }
@@ -264,10 +280,8 @@ static bool WriteAuditLine(const std::string& line) {
             }
         }
         if (!wroteToFallback) {
-            file << line << '\n';
-            file.flush(); // as for the fallback: the result below must be the write's, not the buffer's
-            if (!file.good()) {
-                wroteOk = false;
+            wroteOk = AppendWholeLine(file, path, line);
+            if (!wroteOk) {
                 static std::atomic<bool> warnedAuditFileWrite{false};
                 if (!warnedAuditFileWrite.exchange(true)) {
                     LOG_ERROR("BackendAuditTrail: write failed for audit line (path '%s')", path.c_str());
@@ -281,7 +295,8 @@ static bool WriteAuditLine(const std::string& line) {
     }
 }
 
-// Writes the record for `count` events that left the queue unwritten. False when it did not reach a file; the
+// Writes the record for `count` events that a full queue pushed out. An event whose own write failed is not counted;
+// the log reports those. False when it did not reach a file; the
 // caller then keeps the count for a later try, so the gap is not lost with it.
 static bool WriteDroppedEventsRecord(std::size_t count) {
     try {
