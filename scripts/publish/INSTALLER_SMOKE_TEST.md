@@ -25,7 +25,8 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 
 `.github/workflows/release.yml` runs all of this on the signed packages before a release becomes
 public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs it on every
-`develop` commit, both through `scripts/publish/verify-shipped-binaries.sh`.
+`develop` commit, without the checks of the light app, both through
+`scripts/publish/verify-shipped-binaries.sh`.
 
 Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
 installs each of the newest published releases, creates data with that build, installs the new
