@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace smatchet_tests::github;
@@ -163,6 +164,80 @@ TEST_CASE("GitHub refresh: a view that was not read to the end is refused") {
     github.Answer = [page](const nlohmann::json&) { return page; };
     CHECK_FALSE(Changed(github).has_value());
     CHECK_FALSE(KeysOfView(github).has_value());
+}
+
+TEST_CASE("GitHub refresh: a view loads the 1,000 issues GitHub's search serves, as v0.7.0 did") {
+    GitHubSite github;
+    github.Config.JqlQuery = "is:open";
+    int matches = 1000;
+    bool moreAfterTheLastPage = false;
+    std::string expected;
+    SUBCASE("a view of exactly that size is complete") {}
+    SUBCASE("GitHub ends the list while more issues match") {
+        matches = 1100;
+        expected = "1000";
+    }
+    SUBCASE("GitHub offers one more page: one warning") {
+        matches = 1100;
+        moreAfterTheLastPage = true;
+        expected = "result count reached 1000";
+    }
+    github.Answer = [matches, moreAfterTheLastPage](const nlohmann::json& request) {
+        const nlohmann::json& after = request["variables"]["after"];
+        const int page = after.is_null() ? 0 : std::stoi(after.get<std::string>());
+        std::vector<nlohmann::json> nodes;
+        for (int number = page * 100 + 1; number <= (page + 1) * 100; ++number) {
+            nodes.push_back(Node("r", number, "Issue"));
+        }
+        nlohmann::json answer = SearchPage(nodes);
+        answer["data"]["search"]["issueCount"] = matches;
+        answer["data"]["search"]["pageInfo"]["hasNextPage"] = page < 9 || moreAfterTheLastPage;
+        answer["data"]["search"]["pageInfo"]["endCursor"] = std::to_string(page + 1);
+        return answer;
+    };
+    bool complete = false;
+    std::string error;
+    std::string warning;
+    const std::vector<CachedTicket> rows =
+        github.Client.FetchIssues(&complete, &github.Config, nullptr, &error, &warning, nullptr);
+    CHECK(error.empty());
+    CHECK(rows.size() == 1000);
+    CHECK(github.Fixture.RequestCount(kGraphQlPath) == 10);
+    CHECK(complete == expected.empty());
+    CHECK(warning.empty() == expected.empty());
+    CHECK(warning.find(expected) != std::string::npos);
+    CHECK(warning.find("page cap") == std::string::npos);
+}
+
+TEST_CASE("GitHub refresh: the background time limit ends a walk of the ticket monitor, not a view load") {
+    // The first page takes longer than a background read may take.
+    const smatchet_tests::ScopedLimits limits(
+        [](smatchet::limits::LimitsConfig& l) { l.MembershipProbeMaxTotalSeconds = 1; });
+    GitHubSite github;
+    github.Config.JqlQuery = "is:issue is:open";
+    github.Answer = [](const nlohmann::json& request) {
+        const bool first = request["variables"]["after"].is_null();
+        if (first) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
+        nlohmann::json page = SearchPage({Node("r", first ? 1 : 2, "Issue")});
+        page["data"]["search"]["issueCount"] = 2;
+        page["data"]["search"]["pageInfo"]["hasNextPage"] = first;
+        page["data"]["search"]["pageInfo"]["endCursor"] = "c1";
+        return page;
+    };
+    SUBCASE("the keys of the view") {
+        const auto keys = KeysOfView(github);
+        REQUIRE_FALSE(keys.has_value());
+        CHECK(keys.error().Detail.find("time limit reached") != std::string::npos);
+        CHECK(github.Fixture.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("a view load") {
+        std::string error;
+        bool complete = false;
+        CHECK(github.View(error, complete).size() == 2);
+        CHECK(complete);
+    }
 }
 
 TEST_CASE("GitHub refresh: the keys of a view include pull requests only when the view does") {

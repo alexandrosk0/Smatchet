@@ -16,8 +16,8 @@
 namespace smatchet {
 namespace tracker {
 
-/// Runs a streamed fetch to its end, never cancelling it, and returns every ticket it emitted, in order.
-/// `runFetch(onBatch, shouldCancel)` starts the fetch and keeps its summary or loop result itself.
+/// Runs a streamed fetch to its end and returns every ticket it emitted, in order. `runFetch(onBatch, neverCancel)`
+/// starts the fetch and keeps its summary or loop result itself; it may hand the fetch a cancel callback of its own.
 template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(RunFetch&& runFetch) {
     std::vector<CachedTicket> tickets;
     const ITrackerIssueReader::BatchCallback onBatch = [&tickets](std::vector<CachedTicket>&& batch) {
@@ -28,15 +28,17 @@ template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(Ru
     return tickets;
 }
 
-/// ITrackerIssueReader::FetchIssues by way of `reader`'s own stream, run to its end.
+/// ITrackerIssueReader::FetchIssues by way of `reader`'s own stream, run to its end or until `shouldCancel`.
 inline std::vector<CachedTicket> FetchThroughStream(ITrackerIssueReader& reader, bool* outFullSyncCompleted,
                                                     const TrackerConfig* configOverride,
                                                     const ViewsStore* viewsOverride, std::string* outFetchError,
-                                                    std::string* outWarning, TrackerError* outFetchErrorStructured) {
+                                                    std::string* outWarning, TrackerError* outFetchErrorStructured,
+                                                    const ITrackerIssueReader::CancelCallback& shouldCancel = nullptr) {
     TrackerIssueFetchSummary summary;
     std::vector<CachedTicket> tickets = CollectStreamedTickets(
         [&](const ITrackerIssueReader::BatchCallback& onBatch, const ITrackerIssueReader::CancelCallback& neverCancel) {
-            summary = reader.FetchIssuesStreamed(onBatch, neverCancel, configOverride, viewsOverride);
+            summary = reader.FetchIssuesStreamed(onBatch, shouldCancel ? shouldCancel : neverCancel, configOverride,
+                                                 viewsOverride);
         });
     if (outFullSyncCompleted) {
         *outFullSyncCompleted = summary.FullSyncCompleted;
