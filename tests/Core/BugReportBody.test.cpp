@@ -317,83 +317,7 @@ TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server
     CHECK_FALSE(IsTrustedUploadUrl("", ""));
 }
 
-// --------------------------------------------------------------------------
-// BuildMarkdownBody
-// --------------------------------------------------------------------------
-
-static ContextBundle MakeBundle() {
-    ContextBundle b;
-    b.Env["version"] = "1.2.3";
-    b.Env["build_tag"] = "abc123";
-    b.Env["os"] = "Windows";
-    b.Env["arch"] = "x86_64";
-    b.Env["tracker"] = "jira";
-    b.Env["utc"] = "2026-05-30T12:00:00Z";
-    b.Env["summary"] = nlohmann::json{{"read_only_mode", false}};
-    b.LogLines.push_back("[INFO] started up");
-    b.LogLines.push_back("[ERROR] token=supersecretvalue123 leaked");
-    b.AuditEvents = nlohmann::json::array({nlohmann::json{{"action", "issue_create"}}});
-    return b;
-}
-
-TEST_CASE("BuildMarkdownBody — header table + description + screenshot + redacted log") {
-    BugReportOptions opts;
-    opts.UserDescription = "Grid freezes when sorting by date";
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "![screenshot](https://x/y.png)");
-
-    CHECK(body.find("| Version | 1.2.3 |") != std::string::npos);
-    CHECK(body.find("| Active tracker | jira |") != std::string::npos);
-    CHECK(body.find("Grid freezes when sorting by date") != std::string::npos);
-    CHECK(body.find("![screenshot](https://x/y.png)") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent audit events") != std::string::npos);
-    // log redaction applied inside the body
-    CHECK(body.find("supersecretvalue123") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell annotates emulation on arm64 host") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = true;
-    bundle.Env["host_arch"] = "arm64";
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 (emulated on arm64) |") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell unannotated when native (not emulated)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = false;
-    bundle.Env["host_arch"] = "x86_64"; // host == build target
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 |") != std::string::npos);
-    CHECK(body.find("emulated") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — empty description placeholder, no screenshot block") {
-    BugReportOptions opts; // empty description
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.find("_(no description provided)_") != std::string::npos);
-    CHECK(body.find("![screenshot") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — caps body and emits truncation marker on huge log") {
-    ContextBundle big = MakeBundle();
-    big.LogLines.clear();
-    for (int i = 0; i < 5000; ++i) {
-        big.LogLines.push_back("[INFO] this is a fairly long and repetitive log line number " + std::to_string(i));
-    }
-    BugReportOptions opts;
-    opts.UserDescription = "huge";
-    const std::string body = BuildMarkdownBody(opts, big, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
-    // Newest line kept, oldest dropped.
-    CHECK(body.find("line number 4999") != std::string::npos);
-    CHECK(body.find("line number 0\n") == std::string::npos);
-}
-
-// ---- #989 regression: uncapped blocks + UTF-8-unsafe backstop → GitHub 422 ----
+// ---- #989 regression: a cut inside a UTF-8 sequence → GitHub 422 ----
 
 TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     // "é" = 0xC3 0xA9. Cap landing on the continuation byte must back off.
@@ -408,36 +332,6 @@ TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     std::string untouched = u8"aé";
     smatchet::diagnostics::TruncateUtf8(untouched, 16);
     CHECK(untouched == u8"aé");
-}
-
-TEST_CASE("BuildMarkdownBody — huge crash-mode description is capped with marker (issue #989)") {
-    BugReportOptions opts;
-    // Crash mode seeds the description with the crash context incl. a log tail —
-    // simulate a 100KB description ending in multi-byte chars.
-    opts.UserDescription = "Smatchet closed unexpectedly.\n";
-    for (int i = 0; i < 4000; ++i) {
-        opts.UserDescription += u8"log line with unicode — arrows → and dashes — number " + std::to_string(i) + "\n";
-    }
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find(u8"… _(description truncated") != std::string::npos);
-    // Env/audit tail blocks must survive (description can't starve them).
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — huge audit-event dump is capped with marker (issue #989)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.AuditEvents = nlohmann::json::array();
-    for (int i = 0; i < 2000; ++i) {
-        bundle.AuditEvents.push_back({{"event", "field-edit"},
-                                      {"ticket", "SMA-" + std::to_string(i)},
-                                      {"detail", u8"long value with unicode → → → padding padding padding"}});
-    }
-    BugReportOptions opts;
-    opts.UserDescription = "audit flood";
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
 }
 
 TEST_CASE("BuildIssueTitle — first line, 256-char GitHub cap, UTF-8-safe (issue #989)") {

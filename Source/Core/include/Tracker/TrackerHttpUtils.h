@@ -93,6 +93,9 @@ cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url,
                                  const std::string& body, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerDeleteLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                   const std::function<bool()>& cancelled = nullptr);
+/// TrackerDeleteLogged for an endpoint that wants a body (GitHub's Contents API: the file's sha). Empty: none is sent.
+cpr::Response TrackerDeleteWithBodyLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                          const std::string& body, const std::function<bool()>& cancelled = nullptr);
 void LogTrackerHttpResult(const char* clientName, const char* method, const std::string& url,
                           const cpr::Response& response);
 
