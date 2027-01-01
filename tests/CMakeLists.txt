@@ -2665,6 +2665,8 @@ target_include_directories(SmatchetTests PRIVATE _helpers)
 target_include_directories(SmatchetTests PRIVATE monkey)
 target_include_directories(SmatchetTests PRIVATE
     "${CMAKE_SOURCE_DIR}/Source/Plugins/LuaConsole")
+# The updater's launch step with a supplied verdict (AppUpdateInternal.h) exists in this program only.
+target_compile_definitions(SmatchetTests PRIVATE SMATCHET_UPDATER_TEST_SEAM=1)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
 
