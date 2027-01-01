@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-ui-bulk-field-edit.sh — bucket-E driver for the grid's "Set <Field> for N rows..." bulk edit
-# (tests/ui/bulk_field_edit.test.cpp, docs/plans/active/bulk-edit-rows.md P1). Generates a 12-issue Jira fixture with a
+# (tests/ui/bulk_field_edit.test.cpp, docs/plans/bulk-edit-rows.md P1). Generates a 12-issue Jira fixture with a
 # priority catalog into the throwaway profile, runs `ui_test.run --name=BulkFieldEdit` against an ephemeral spawn
 # and parses the JSON envelope.
 #

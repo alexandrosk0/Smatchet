@@ -41,7 +41,7 @@ long-text editor and the command palette search.
 setup helpers it needs), so the notes above about them are history. The grid inline edit (#36) is done too: it edits a
 `std::string` of any length, and its bullet is gone. No open PR edits the file of the suggestion popup (#10).
 
-2026-12-26, after part C of `docs/plans/active/input-ux-leftover-30.md`: these are a growing `std::string` now: the
+2026-12-26, after part C of `docs/plans/input-ux-leftover-30.md`: these are a growing `std::string` now: the
 four lists of inherited fields, the Git commit repositories, the name of a view, the production keyword, the
 Preferences search box and the command palette's arguments. The conflict resolver takes a long text whole (#112), so
 its bullet is gone.
