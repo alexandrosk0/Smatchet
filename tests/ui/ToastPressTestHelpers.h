@@ -112,4 +112,30 @@ inline bool PressToast(ImGuiTestContext* ctx, const std::string& window, const c
     return false;
 }
 
+// The hit window of the newest toast on screen that has an Undo button. A plain toast from elsewhere can be newer.
+// Empty when there is none.
+inline std::string NewestUndoToastWindow(ImGuiTestContext* ctx) {
+    const SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    for (std::size_t i = toasts.LiveCount(); i > 0; --i) {
+        if (i > toasts.LiveCount()) {
+            continue; // a toast ended while the last one was looked up
+        }
+        const std::string window = toasts.HitWindowName(i - 1);
+        if (ctx->ItemInfo(("//" + window + "/**/undo").c_str(), ImGuiTestOpFlags_NoError).ID != 0) {
+            return window;
+        }
+    }
+    return std::string();
+}
+
+// Clicks `item` of that toast. False when there is none or it did not take the press.
+inline bool ClickNewestUndoToast(ImGuiTestContext* ctx, const char* item) {
+    const std::string window = NewestUndoToastWindow(ctx);
+    if (window.empty() || !PressToast(ctx, window, item)) {
+        return false;
+    }
+    ctx->MouseUp();
+    return true;
+}
+
 } // namespace toast_ui_test

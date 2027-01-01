@@ -80,7 +80,9 @@
 UiDrawSession g_ui;
 static SmatchetPerfUi g_perfUi;
 
+#if defined(_WIN32)
 static bool g_openFilePathsHandlerInstalled = false;
+#endif
 
 // Forward decls for helpers shared with SmatchetUI_Layout.cpp / SmatchetUI_MainMenu.cpp.
 // Declarations duplicated here (and in SmatchetUI_Internal.h) so this TU can keep using

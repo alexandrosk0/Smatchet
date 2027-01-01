@@ -371,6 +371,8 @@ endif()
 # SET TO C++14 FOR MAXIMUM ENGINE COMPATIBILITY
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# -std=c++14, not gnu++14: a GNU extension that MSVC refuses must not compile on Linux.
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(SMATCHET_UNREAL_THIRDPARTY_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet"
@@ -378,7 +380,7 @@ set(SMATCHET_UNREAL_THIRDPARTY_DIR
 
 # Stronger warnings on first-party targets only (FetchContent deps keep their own flags).
 option(SMATCHET_ENABLE_STRICT_WARNINGS
-    "Apply /W4 or -Wall -Wextra -Wunused-* to Smatchet libraries and standalone (not ImGui/GLFW)"
+    "Apply /W4 or -Wall -Wextra and the stage S0 flags to first-party targets (not to third-party ones)"
     ON)
 # Default OFF for external/raw-cmake/Unreal consumers; force-ON via the
 # _smatchet-msvc-base / _smatchet-clang-base presets so every first-party dev +
@@ -473,10 +475,69 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     list(APPEND SMATCHET_FORMAT_CHECK_FLAGS -Wformat -Werror=format -Werror=format-nonliteral)
 endif()
 function(smatchet_apply_format_checks _target)
-    target_compile_options("${_target}" PRIVATE ${SMATCHET_FORMAT_CHECK_FLAGS})
+    target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${SMATCHET_FORMAT_CHECK_FLAGS}>")
 endfunction()
 
+# Warning stage S0 (plan first-party-quality-campaign, slice 0-B): conformance switches, and warnings that find real defects
+# and that the tree is clean of. scripts/dev/check-warning-flags.py holds a second copy of this list and checks it for each
+# target. Every option is limited to C++, because rc.exe refuses the ones it does not know.
+#   C4263, C4264: a function hides a virtual one instead of overriding it.  C4265: virtual functions and a
+#   non-trivial destructor that is not virtual (documented; a class marked final is not reported).
+#   C4287, C4296: an unsigned value compared with what it can never be.  C4311, C4826: a pointer cut or sign-extended.
+#   C4555: an expression without effect.   C4905, C4906: a wide string literal cast to a narrow pointer, or the reverse.
+#   C4928: more than one user conversion.  C5038: members initialized in another order than declared.
+set(SMATCHET_S0_FLAGS "")
+if(MSVC)
+    list(APPEND SMATCHET_S0_FLAGS /utf-8 /permissive- /Zc:__cplusplus /Zc:inline)
+    # Most of these are off by default. /we turns one on as an error, /w1 as a warning.
+    foreach(_code 4263 4264 4265 4287 4296 4311 4555 4826 4905 4906 4928 5038)
+        if(SMATCHET_WARNINGS_AS_ERRORS)
+            list(APPEND SMATCHET_S0_FLAGS "/we${_code}")
+        else()
+            list(APPEND SMATCHET_S0_FLAGS "/w1${_code}")
+        endif()
+    endforeach()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        # clang-cl reports these as unused arguments; it treats the SDK and standard library as system headers by itself.
+        list(APPEND SMATCHET_S0_FLAGS /Zc:throwingNew /external:W0 /external:anglebrackets)
+    endif()
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND SMATCHET_S0_FLAGS
+        -Wformat=2 -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wvla)
+endif()
+
+# Lists the third-party include directories as system ones; the list is filled at the end of this file. CMake passes a
+# directory as a system directory when any linked target lists it as one, whichever target it came from. So linking this
+# is enough, and an include list elsewhere does not have to say SYSTEM.
+add_library(SmatchetSystemIncludes INTERFACE)
+
+# Checks the flags in compile_commands.json before any target that carries them is compiled, so one target without them
+# fails the build of all others. Building only a target that never called the function below does not run it. It cannot
+# run without that file, and is off without /WX or -Werror, which it asserts too.
+if(SMATCHET_ENABLE_STRICT_WARNINGS AND SMATCHET_WARNINGS_AS_ERRORS AND CMAKE_EXPORT_COMPILE_COMMANDS
+        AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        set(_smatchet_flag_stamp "${CMAKE_BINARY_DIR}/warning-flags.stamp")
+        set(_smatchet_flag_checker "${CMAKE_CURRENT_SOURCE_DIR}/scripts/dev/check-warning-flags.py")
+        add_custom_command(OUTPUT "${_smatchet_flag_stamp}"
+            COMMAND "${Python3_EXECUTABLE}" "${_smatchet_flag_checker}" "${CMAKE_BINARY_DIR}/compile_commands.json"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${_smatchet_flag_stamp}"
+            DEPENDS "${_smatchet_flag_checker}" "${CMAKE_BINARY_DIR}/compile_commands.json"
+            COMMENT "Checking the warning flags of every first-party target"
+            VERBATIM)
+        add_custom_target(SmatchetWarningFlagCheck DEPENDS "${_smatchet_flag_stamp}")
+    else()
+        message(WARNING "Warning flags: Python 3 not found, so the flags per target are not checked in this build.")
+    endif()
+endif()
+
+# smatchet_apply_strict_warnings(<target> [CL_REPORT_ONLY])
+#   Every target that compiles first-party C++ calls this. CL_REPORT_ONLY: cl.exe reports warnings but does not fail on
+#   them (S0 and the format checks still fail); the other compilers are not affected.
 function(smatchet_apply_strict_warnings _target)
+    cmake_parse_arguments(PARSE_ARGV 1 _warn "CL_REPORT_ONLY" "" "")
     if(NOT SMATCHET_ENABLE_STRICT_WARNINGS)
         return()
     endif()
@@ -493,27 +554,36 @@ function(smatchet_apply_strict_warnings _target)
         # Raw UTF-8 characters in literals and numeric escapes in plain
         # literals are unaffected. tests/Core/U8HexEscapeGuard.test.cpp catches
         # the same mistake on the non-MSVC rigs.
-        target_compile_options("${_target}" PRIVATE /W4)
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        # Omit -Wunused-parameter: callback-heavy UI code (ImGui, etc.) is very noisy.
-        target_compile_options(
-            "${_target}"
-            PRIVATE
-            -Wall
-            -Wextra
-            -Wunused-function
-            -Wunused-variable
-            $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-Wunused-but-set-variable>
-        )
-    endif()
-    if(SMATCHET_WARNINGS_AS_ERRORS)
-        if(MSVC)
-            target_compile_options("${_target}" PRIVATE /WX)
-        elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options("${_target}" PRIVATE -Werror)
+        # Not -Wall as well: clang-cl reads that as -Weverything. Its /W4 is -Wall -Wextra.
+        set(_flags /W4)
+        set(_error_flag /WX)
+        if(_warn_CL_REPORT_ONLY AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            set(_error_flag "")
         endif()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set(_flags -Wall -Wextra)
+        set(_error_flag -Werror)
     endif()
+    list(APPEND _flags ${SMATCHET_S0_FLAGS})
+    if(SMATCHET_WARNINGS_AS_ERRORS)
+        list(APPEND _flags ${_error_flag})
+    endif()
+    # First, so that the -Wformat=2 of S0 comes after its -Wformat: GCC uses the last level it is given.
     smatchet_apply_format_checks("${_target}")
+    target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${_flags}>")
+    target_link_libraries("${_target}" PRIVATE SmatchetSystemIncludes)
+    if(TARGET SmatchetWarningFlagCheck)
+        add_dependencies("${_target}" SmatchetWarningFlagCheck)
+    endif()
+endfunction()
+
+# For a target that holds tests only: cl.exe reports the /W4 warnings of these and does not fail on them.
+# The test sources call getenv, fopen and sscanf, which MSVC marks deprecated.
+function(smatchet_apply_test_warnings _target)
+    smatchet_apply_strict_warnings("${_target}" CL_REPORT_ONLY)
+    if(MSVC)
+        target_compile_definitions("${_target}" PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
 endfunction()
 
 # ==============================================================================
@@ -1406,6 +1476,33 @@ if(SMATCHET_LTO_TESTS)
         endif()
     endforeach()
 endif()
+
+# The third-party include directories (see SmatchetSystemIncludes above), after every dependency has been declared.
+# ImGuiLib is not in the list of targets: its include directories hold Source/Core/include too, and a compiler reports
+# nothing for a header in a system directory.
+foreach(_smatchet_dep nlohmann_json md4c SQLiteCpp sqlite3 cpr ghc_filesystem glfw Smatchet_Lua_Internal whisper
+        native_app_glue doctest)
+    if(TARGET ${_smatchet_dep})
+        set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+            "$<TARGET_PROPERTY:${_smatchet_dep},INTERFACE_INCLUDE_DIRECTORIES>")
+    endif()
+endforeach()
+if(imgui_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+endif()
+if(imgui_test_engine_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${imgui_test_engine_SOURCE_DIR}" "${imgui_test_engine_SOURCE_DIR}/imgui_test_engine")
+endif()
+if(glfw_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${glfw_SOURCE_DIR}/include")
+endif()
+set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty/IconsFontAwesome6"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit")
 
 # ---------------------------------------------------------------------------
 # SmatchetBuildInfoGen ordering edges. Deliberately at the very end of the file,

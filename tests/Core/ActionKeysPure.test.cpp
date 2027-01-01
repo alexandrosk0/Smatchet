@@ -140,6 +140,8 @@ TEST_CASE("a button tooltip names every key bound to its command, and none for a
     CHECK(WithKeyLine("Lead.", "Keys: ", keys) == "Lead.\nKeys: F5 / Ctrl+R");
     CHECK(WithKeyLine("Lead.", "Keys: ", BoundHotkeyDisplayAll(cfg.Bindings, "issue.new_draft", "{}")) ==
           "Lead.\nKeys: Ctrl+N");
+    CHECK(WithKeyLine("Lead.", "Keys: ", BoundHotkeyDisplayAll(cfg.Bindings, "pane.new", "{}")) ==
+          "Lead.\nKeys: Ctrl+T");
     const int row = cfg.FindBindingIndex("issue.new_draft", "{}");
     REQUIRE(row >= 0);
     cfg.Bindings[static_cast<std::size_t>(row)].Hotkeys.clear();
