@@ -28,6 +28,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -229,11 +230,15 @@ class App:
             write(os.path.join(INSTALL_DIR, HOOKS), "-- hooks\n")
         self.config_path = os.path.join(USER_DATA, "smatchet_config.json")
         self.config = read_json(self.config_path, {})
-        # The environment wins over the saved token, and is saved in its place, as in a real build.
+        # The environment wins over the saved token. Up to 0.7.0 it is saved in its place; a later build keeps what the
+        # file has (#3600). A token written into the file as plain text is encrypted at the next full save.
         given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
         self.kind = self.config.get("tracker_type", "Jira")
         self.secret = "linear_api_key_enc" if self.kind == "Linear" else "token_enc"
-        self.tracker_token = given or unsealed(self.config.get(self.secret, ""))
+        saved = unsealed(self.config.get(self.secret, "")) or self.config.get(self.secret[:-len("_enc")], "")
+        self.config.pop(self.secret[:-len("_enc")], None)
+        self.tracker_token = given or saved
+        self.unsaved = saved if given and self.current else None  # what a save writes instead of the token in use
         self.token_site = None if given else self.config.get("token_site")  # None: the site in use
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
@@ -273,6 +278,8 @@ class App:
 
     def log(self, text):
         if self.log_path and not (FAULT == "no-log" and self.current):
+            if self.current:  # no build up to 0.7.0 leaves the name of a profile folder out of its log (#3612)
+                text = re.sub(r"(/home/)[^/]+", r"\1[user]", text)
             with open(self.log_path, "a", encoding="utf-8") as handle:
                 handle.write(text + "\n")
 
@@ -352,11 +359,10 @@ class App:
 
     def apply_faults_on_start(self):
         # A build that cannot read the token another version saved. (Only a candidate's own data has a drafts file.)
-        if not os.environ.get("SMATCHET_TRACKER_TOKEN") and (
-                FAULT == "token-lost" and self.current
+        if (FAULT == "token-lost" and self.current
                 or FAULT == "old-loses-token" and not self.current and os.path.exists(self.drafts_path)):
             self.tracker_token = ""
-        if FAULT == "token-garbled" and self.current and not os.environ.get("SMATCHET_TRACKER_TOKEN"):
+        if FAULT == "token-garbled" and self.current:
             self.tracker_token = "garbled"
         if not self.current:
             if FAULT == "old-empties-drafts" and os.path.exists(self.drafts_path):
@@ -435,7 +441,7 @@ class App:
 
     def with_token(self, config):
         """`config` as it is written: with the token, encrypted anew."""
-        written = dict(config, **{self.secret: sealed(self.tracker_token)})
+        written = dict(config, **{self.secret: sealed(self.tracker_token if self.unsaved is None else self.unsaved)})
         if self.current and self.kind == "Jira":  # no build up to 0.7.0 notes the site
             written["token_site"] = ("http://other.invalid" if FAULT == "token-of-other-site"
                                      else self.token_site or config.get("domain", ""))
@@ -705,8 +711,10 @@ class App:
             if self.current:
                 keys["bareDurationIsHours"] = "bare_duration_is_hours"
             value = args["value"]
-            self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
-            self.save()
+            value = {"true": True, "false": False}.get(value, value)
+            self.config[keys[args["key"]]] = value
+            # As a real build: only this key changes in the file. A token there as plain text stays as it is.
+            write(self.config_path, json.dumps(dict(read_json(self.config_path, {}), **{keys[args["key"]]: value}), indent=1))
             return {"written": True}
         if name == "tickets.list_active":
             return self.tickets()

@@ -24,8 +24,8 @@ setup() {
     STUB="$REPO_ROOT/tests/support/upgrade_matrix_stub.py"
     PY="$(command -v python3 || command -v python)"
     W="$BATS_TEST_TMPDIR"
-    export LOCALAPPDATA="$W/profile/Local" APPDATA="$W/profile/Roaming"
-    export UPGRADE_MATRIX_REGISTRY_FILE="$W/profile/registry.json"
+    export LOCALAPPDATA="$W/home/Ann Lee/Local" APPDATA="$W/home/Ann Lee/Roaming"
+    export UPGRADE_MATRIX_REGISTRY_FILE="$W/home/registry.json"
     export UPGRADE_MATRIX_SETTLE=0.02
     # As on a runner: a credential in the environment (the stub refuses to start if it is handed one), and
     # a console that cannot encode the ticket text the matrix prints.
@@ -293,6 +293,26 @@ PY
     _fails_with delivered-v0.7.0 older-edit-stays "the old build's online session writes nothing to the tracker but what was queued -- "
 }
 
+@test "the older cache file is recognised in a log with and without the profile folder's name, and no other file is" {
+    "$PY" - "$MATRIX" <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("upgrade_matrix", sys.argv[1])
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
+def named(path, line):
+    return any(name in matrix._comparable(line) for name in matrix.names_in_log(path))
+cache = r"C:\Users\Ann Lee\AppData\Local\Programs\Smatchet\Smatchet_LocalCache.sqlite"
+assert named(cache, "the older cache '%s' holds 3" % cache)
+assert named(cache, "the older cache '%s' holds 3" % cache.replace("Ann Lee", "[user]"))
+assert named(cache, "the older cache '%s' holds 3" % cache.replace("Ann Lee", "[user]").replace("\\", "/"))
+assert not named(cache, "the older cache '%s' holds 3" % cache.replace("Ann Lee", "[user]").replace("Programs\\", ""))
+assert not named(cache, "the older cache '%s' holds 3" % cache.replace("Ann Lee", "Bob"))
+assert named("D:/smatchet/a.sqlite", "the older cache 'D:/smatchet/a.sqlite' holds 3")
+assert not named("D:/smatchet/a.sqlite", "the older cache 'D:/[user]/a.sqlite' holds 3")
+PY
+}
+
 @test "a candidate that leaves the queued field edit out of its report of the older cache fails" {
     _fails_with queued-v0.7.0 older-edit-not-counted "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
 }
@@ -393,7 +413,7 @@ PY
     _fails_with upgrade-v0.7.0 pane-never-follows "the new pane shows the new view and \`main\` keeps another view -- not within"
 }
 
-@test "a candidate that cannot read the saved tracker token fails: only the first build of a row is handed one" {
+@test "a candidate that cannot read the saved tracker token fails: no build is handed one" {
     _fails_with upgrade-v0.7.0 token-lost "it answered 0 request(s) of this session, and refused 0 without the user's token"
     [[ "$output" == *"[upgrade from v0.7.0] FAIL: candidate replay: the tracker receives 2 queued create(s)"* ]] || { echo "$output"; false; }
 }
@@ -426,6 +446,21 @@ PY
 @test "a row whose first build saves no tracker token fails: it could not show that one is kept" {
     _fails_with every token-not-saved "v0.7.0 saved the tracker token with its settings -- smatchet_config.json has no token"
     [[ "$output" != *"PASS  "* ]]
+}
+
+@test "a token counts as saved on Windows only when it is encrypted and no plain-text copy is left" {
+    "$PY" - "$MATRIX" <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("upgrade_matrix", sys.argv[1])
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
+for key in ("token", "linear_api_key"):
+    sealed, plain = {key + "_enc": "x"}, {key: "x"}
+    both = dict(sealed, **plain)
+    saved = [matrix._has_token(settings, key, encrypts) for encrypts in (True, False) for settings in (sealed, plain, both, {})]
+    assert saved == [True, False, False, False, True, True, True, False], saved
+PY
 }
 
 @test "a candidate that saves the token for another site than the one in use fails" {
