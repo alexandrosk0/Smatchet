@@ -58,8 +58,6 @@ struct AssistantPrefsBuffers {
     char agentsMdGlobalBuf[1024] = {};
     char projectAgentsMdBuf[1024] = {};
     bool agentsBufsSeeded = false;
-    char openAiKeyBuf[1024] = {};
-    char anthropicKeyBuf[1024] = {};
     char openAiModelBuf[256] = {};
     char anthropicModelBuf[256] = {};
     char ollamaModelBuf[256] = {};
@@ -69,7 +67,6 @@ struct AssistantPrefsBuffers {
     // Sized matching the existing key / model / URL buffers (1024 / 256 / 1024
     // respectively — the URL buffer doubles the others to accommodate path
     // suffixes some operators add to their endpoint).
-    char deepseekKeyBuf[1024] = {};
     char deepseekBaseUrlBuf[1024] = {};
     char deepseekModelBuf[256] = {};
     bool aiBufsSeeded = false;
@@ -97,14 +94,11 @@ void SeedAssistantBuffers(AssistantPrefsBuffers& b, UiDrawSession& d, const Trac
         // Discard reverts the agents.md buffers too (they otherwise seed once).
         std::snprintf(b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf), "%s", w.AgentsMdGlobalPath.c_str());
         std::snprintf(b.projectAgentsMdBuf, sizeof(b.projectAgentsMdBuf), "%s", w.ProjectAgentsMdPath.c_str());
-        std::snprintf(b.openAiKeyBuf, sizeof(b.openAiKeyBuf), "%s", w.AiApiKey.c_str());
-        std::snprintf(b.anthropicKeyBuf, sizeof(b.anthropicKeyBuf), "%s", w.AiAnthropicApiKey.c_str());
         std::snprintf(b.openAiModelBuf, sizeof(b.openAiModelBuf), "%s", w.AiModelOpenAi.c_str());
         std::snprintf(b.anthropicModelBuf, sizeof(b.anthropicModelBuf), "%s", w.AiModelAnthropic.c_str());
         std::snprintf(b.ollamaModelBuf, sizeof(b.ollamaModelBuf), "%s", w.AiModelOllama.c_str());
         std::snprintf(b.baseUrlBuf, sizeof(b.baseUrlBuf), "%s", w.AiBaseUrl.c_str());
         std::snprintf(b.ollamaBaseUrlBuf, sizeof(b.ollamaBaseUrlBuf), "%s", w.AiOllamaBaseUrl.c_str());
-        std::snprintf(b.deepseekKeyBuf, sizeof(b.deepseekKeyBuf), "%s", w.AiDeepSeekApiKey.c_str());
         std::snprintf(b.deepseekBaseUrlBuf, sizeof(b.deepseekBaseUrlBuf), "%s", w.AiDeepSeekBaseUrl.c_str());
         std::snprintf(b.deepseekModelBuf, sizeof(b.deepseekModelBuf), "%s", w.AiModelDeepSeek.c_str());
     }
@@ -474,8 +468,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         const bool isLocalCompat = (selectedKind == AiProvider::OllamaOpenAiCompat);
         const char* keyLabel = isLocalCompat ? "API key (optional for local)" : "OpenAI API key";
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.openai_api_key") &&
-            SmatchetSecretInputText(keyLabel, b.openAiKeyBuf, sizeof(b.openAiKeyBuf))) {
-            work.AiApiKey = b.openAiKeyBuf;
+            SmatchetSecretInputText(keyLabel, work.AiApiKey)) {
             ClearStaleTestResult(d);
         }
         // A local server names its own models, so its catalog is empty and the picker is a
@@ -499,8 +492,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         }
     } else if (selectedKind == AiProvider::Anthropic) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.anthropic_api_key") &&
-            SmatchetSecretInputText("Anthropic API key", b.anthropicKeyBuf, sizeof(b.anthropicKeyBuf))) {
-            work.AiAnthropicApiKey = b.anthropicKeyBuf;
+            SmatchetSecretInputText("Anthropic API key", work.AiAnthropicApiKey)) {
             ClearStaleTestResult(d);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_anthropic")) {
@@ -530,8 +522,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         }
     } else if (selectedKind == AiProvider::DeepSeek) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.deepseek_api_key") &&
-            SmatchetSecretInputText("DeepSeek API key", b.deepseekKeyBuf, sizeof(b.deepseekKeyBuf))) {
-            work.AiDeepSeekApiKey = b.deepseekKeyBuf;
+            SmatchetSecretInputText("DeepSeek API key", work.AiDeepSeekApiKey)) {
             ClearStaleTestResult(d);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_deepseek")) {

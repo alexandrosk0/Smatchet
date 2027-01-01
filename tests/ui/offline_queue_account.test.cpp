@@ -895,7 +895,7 @@ void RegisterSaveKeepsItsOwnNotices(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(prefs_test::OpenPreferences(ctx));
         const std::string before = "ENG-72 changed for the first user";
         SmatchetToastManager::Instance().Push("Issue changed", before);
-        std::snprintf(g_ui.linearApiKeyBuf, sizeof(g_ui.linearApiKeyBuf), "%s", "uitest-other");
+        g_ui.linearApiKeyBuf = "uitest-other";
         ctx->Yield(2);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.cfg.LinearApiKey == "uitest-other"; }));

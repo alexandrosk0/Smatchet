@@ -637,7 +637,31 @@ bool CopyTableKey(const FieldDesc<T> (&fields)[N], const std::string& jsonKey, c
     return false;
 }
 
+// Sets `value` when `jsonKey` is in `fields`.
+template <typename T, std::size_t N>
+void ReadTableKey(const FieldDesc<T> (&fields)[N], const std::string& jsonKey, const TrackerConfig& config,
+                  nlohmann::json& value) {
+    for (const FieldDesc<T>& field : fields) {
+        if (jsonKey == field.key) {
+            value = config.*(field.member);
+            return;
+        }
+    }
+}
+
 } // namespace
+
+nlohmann::json ConfigManager::ConfigKeyValue(const std::string& jsonKey, const TrackerConfig& config) {
+    nlohmann::json value;
+    if (jsonKey == "log_tracker_http_bodies") {
+        value = config.LogTrackerHttpBodies; // outside the table, as in IsBoolConfigKey
+        return value;
+    }
+    ReadTableKey(kStringFields, jsonKey, config, value);
+    ReadTableKey(kBoolFields, jsonKey, config, value);
+    ReadTableKey(kIntFields, jsonKey, config, value);
+    return value;
+}
 
 bool ConfigManager::CopyConfigKey(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to) {
     if (jsonKey == "log_tracker_http_bodies") {

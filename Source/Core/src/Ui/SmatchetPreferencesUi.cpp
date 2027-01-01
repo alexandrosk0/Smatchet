@@ -13,6 +13,7 @@
 
 #include "SmatchetUI.h"
 #include "SmatchetPreferencesUi_detail.h"
+#include "TrackerCredentialDraft.h"
 
 #if defined(SMATCHET_WITH_AI)
 #include "AiAssistantController.h"
@@ -31,6 +32,7 @@
 #include "EmailMaskForLog.h"
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "SecureClear.h"
 #include "SecureRandom.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -76,6 +78,8 @@
 
 #include "PluginHost.h" // plugin preferences pages (DrawPreferencesPages) in every build
 
+using namespace SmatchetPreferencesUiDetail;
+
 namespace {
 
 std::string JoinCsv(const std::vector<std::string>& values) {
@@ -120,31 +124,10 @@ std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool
 // even one typed back; never a comparison with `d.cfg`, whose tracker type a pane switch moves. An edit of another
 // tracker's fields (a GitHub token, an extra Jira site) leaves these alone.
 
-// The connection fields as one string.
-std::string TrackerConnectionBuffers(const UiDrawSession& d) {
-    std::string out;
-    for (const char* buf : {d.domainBuf, d.emailBuf, d.tokenBuf, d.trackerTypeBuf, d.planeUrlBuf, d.planeWorkspaceBuf,
-                            d.planeApiKeyBuf}) {
-        out += buf;
-        out += '\x1f';
-    }
-    return out;
-}
-
 const std::vector<std::string>& TrackerRestartConfigKeys() {
     static const std::vector<std::string> keys = {"domain", "email", "tracker_type", "plane_url",
                                                   "plane_workspace_slug"};
     return keys;
-}
-
-template <size_t N> void CopyStringToBuffer(char (&dst)[N], const std::string& str) {
-    static_assert(N > 0, "CopyStringToBuffer requires a non-empty char array");
-    std::memset(dst, 0, N);
-    const size_t cap = N - 1;
-    const size_t n = (std::min)(str.size(), cap);
-    if (n > 0) {
-        std::memcpy(dst, str.data(), n);
-    }
 }
 
 std::vector<std::string> ParseCsv(const std::string& csv) {
@@ -200,9 +183,15 @@ struct PrefsOpenFocus {
     // This frame: the settings search box takes the keyboard.
     bool searchBox = false;
     // This frame: the credential field editing this buffer takes the keyboard.
-    const char* credentialBuf = nullptr;
+    const std::string* credentialBuf = nullptr;
 };
 PrefsOpenFocus s_prefsOpenFocus;
+
+// LiveCredentialConfig's result, rebuilt whenever it is asked for. UI thread only.
+TrackerConfig& LiveCredentialScratch() {
+    static TrackerConfig scratch;
+    return scratch;
+}
 
 // The `preferences.search.focus` request (Ui/SmatchetPrefsSearchFocus.h): the ImGui frame it was made on,
 // or -1 for none. It waits while a popup holds the keyboard and expires after kPrefsSearchFocusFrames, so a
@@ -269,6 +258,10 @@ int PrefsSearchFirstMatchFocusCountForTest() { return s_prefsFirstMatchFocusCoun
 } // namespace smatchet
 
 void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
+    if (d.preferencesBuffersLoaded) { // runs in every frame the window is closed
+        WipeCredentialDrafts(d);
+        WipeSecrets(LiveCredentialScratch());
+    }
     d.preferencesBuffersLoaded = false;
     s_prefsOpenFocus = PrefsOpenFocus{};
     // A query is about one visit: the next open starts on the full settings, not a stale filtered pane.
@@ -362,41 +355,8 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     if (d.preferencesBuffersLoaded) {
         return;
     }
-    // Prefs Domain/Email/Token always edit instance 0, not the live extra overlay.
-    const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
-    const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
-    const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
     d.prefsReadOnlyToggled = false;
-    CopyStringToBuffer(d.domainBuf, firstDomain);
-    CopyStringToBuffer(d.emailBuf, firstEmail);
-    CopyStringToBuffer(d.tokenBuf, firstToken);
-    d.extraJiraRows.clear();
-    for (std::size_t i = 1; i < d.cfg.JiraBackends.size(); ++i) {
-        UiDrawSession::JiraBackendEditRow row;
-        CopyStringToBuffer(row.domain, d.cfg.JiraBackends[i].Domain);
-        CopyStringToBuffer(row.email, d.cfg.JiraBackends[i].Email);
-        CopyStringToBuffer(row.token, d.cfg.JiraBackends[i].ApiToken);
-        row.originalDomain = d.cfg.JiraBackends[i].Domain;
-        d.extraJiraRows.push_back(row);
-    }
-    d.extraJiraAddDomainBuf[0] = '\0';
-    // No projectKeyBuf / planeProjectBuf — see SmatchetUiSession.h.
-    CopyStringToBuffer(d.trackerTypeBuf, d.cfg.TrackerType);
-    CopyStringToBuffer(d.planeUrlBuf, d.cfg.PlaneUrl);
-    CopyStringToBuffer(d.planeWorkspaceBuf, d.cfg.PlaneWorkspaceSlug);
-    CopyStringToBuffer(d.planeApiKeyBuf, d.cfg.PlaneApiKey);
-    CopyStringToBuffer(d.githubBaseUrlBuf,
-                       d.cfg.GitHubBaseUrl.empty() ? std::string("https://api.github.com") : d.cfg.GitHubBaseUrl);
-    CopyStringToBuffer(d.githubPatBuf, d.cfg.GitHubPat);
-    CopyStringToBuffer(d.githubOwnerBuf, d.cfg.GitHubOwner);
-    CopyStringToBuffer(d.githubRepoBuf, d.cfg.GitHubRepo);
-    d.githubProjectNumber = d.cfg.GitHubProjectNumber;
-    CopyStringToBuffer(d.linearApiKeyBuf, d.cfg.LinearApiKey);
-    CopyStringToBuffer(d.linearBaseUrlBuf, d.cfg.LinearBaseUrl.empty() ? std::string("https://api.linear.app/graphql")
-                                                                       : d.cfg.LinearBaseUrl);
-    CopyStringToBuffer(d.linearTeamKeyBuf, d.cfg.LinearTeamKey);
-    CopyStringToBuffer(d.linearTeamIdBuf, d.cfg.LinearTeamId);
-    CopyStringToBuffer(d.linearWorkspaceUrlBuf, d.cfg.LinearWorkspaceUrl);
+    LoadTrackerCredentialDraft(d);
     d.newIssueInheritFieldsBuf = JoinCsv(d.cfg.NewIssueInheritFieldIds);
     d.newIssueInheritFieldsPlaneBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane);
     d.newIssueInheritFieldsGitHubBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub);
@@ -411,12 +371,9 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     d.mcpPort = d.cfg.McpPort;
     d.mcpAllowRemote = d.cfg.McpAllowRemote;
     d.mcpAllowLuaExecution = d.cfg.McpAllowLuaExecution;
-    CopyStringToBuffer(d.mcpAuthTokenBuf, d.cfg.McpAuthToken);
+    smatchet::SecureAssign(d.mcpAuthTokenBuf, d.cfg.McpAuthToken);
 #endif
     d.preferencesBuffersLoaded = true;
-    d.trackerConnectionTouched = false;
-    d.trackerConnectionLoaded = TrackerConnectionBuffers(d);
-    d.trackerConnectionLastFrame = d.trackerConnectionLoaded;
 }
 
 namespace {
@@ -433,12 +390,12 @@ int TrackerBackendIndexFromBuf(const UiDrawSession& d) {
     // the local copy listed two spellings per backend ("GitHub" || "github"), so
     // "Github" fell through to the Jira default and drew the WRONG backend's
     // credential rows while the factory built a GitHubClient from the same value.
-    return smatchet::tracker::BackendIndexFromType(std::string(d.trackerTypeBuf));
+    return smatchet::tracker::BackendIndexFromType(d.trackerTypeBuf);
 }
 
-const char* FirstBlankOf(std::initializer_list<const char*> bufs) {
-    for (const char* buf : bufs) {
-        if (buf[0] == '\0') {
+const std::string* FirstBlankOf(std::initializer_list<const std::string*> bufs) {
+    for (const std::string* buf : bufs) {
+        if (buf->empty()) {
             return buf;
         }
     }
@@ -448,18 +405,18 @@ const char* FirstBlankOf(std::initializer_list<const char*> bufs) {
 // First still-blank credential buffer of the selected backend, in draw order, or nullptr when
 // every field a connection needs is filled. Optional rows (Linear team id, the base URLs that
 // load with a default, the inherit lists) are never a target.
-const char* FirstBlankCredentialBuf(const UiDrawSession& d) {
+const std::string* FirstBlankCredentialBuf(const UiDrawSession& d) {
     const int backend = TrackerBackendIndexFromBuf(d);
     if (backend == smatchet::tracker::kBackendPlane) {
-        return FirstBlankOf({d.planeUrlBuf, d.planeWorkspaceBuf, d.planeApiKeyBuf});
+        return FirstBlankOf({&d.planeUrlBuf, &d.planeWorkspaceBuf, &d.planeApiKeyBuf});
     }
     if (backend == smatchet::tracker::kBackendGitHub) {
-        return FirstBlankOf({d.githubPatBuf, d.githubOwnerBuf, d.githubRepoBuf});
+        return FirstBlankOf({&d.githubPatBuf, &d.githubOwnerBuf, &d.githubRepoBuf});
     }
     if (backend == smatchet::tracker::kBackendLinear) {
-        return FirstBlankOf({d.linearApiKeyBuf, d.linearTeamKeyBuf});
+        return FirstBlankOf({&d.linearApiKeyBuf, &d.linearTeamKeyBuf});
     }
-    return FirstBlankOf({d.domainBuf, d.emailBuf, d.tokenBuf});
+    return FirstBlankOf({&d.domainBuf, &d.emailBuf, &d.tokenBuf});
 }
 
 // Records that this open of the window was asked for: by the user (the menus, the default Ctrl+,
@@ -527,8 +484,8 @@ std::string PhoneFieldLabel(const char* label, float trailingWidth) {
 }
 
 // Gives the keyboard to the widget submitted next when it edits this open's focus target.
-void FocusNextItemIfOpenTarget(const char* buf) {
-    if (s_prefsOpenFocus.credentialBuf == buf) {
+void FocusNextItemIfOpenTarget(const std::string& buf) {
+    if (s_prefsOpenFocus.credentialBuf == &buf) {
         ImGui::SetKeyboardFocusHere();
         s_prefsOpenFocus.credentialBuf = nullptr;
     }
@@ -539,7 +496,7 @@ void FocusNextItemIfOpenTarget(const char* buf) {
 // Tracker page runs Test connection). A click selects the value, so a pasted domain or URL replaces
 // it, and edge whitespace is dropped as the edit ends, before Test connection reads the buffer.
 // `hint` is an example value shown in the empty field: data, so it is not translated.
-bool CredentialInputText(const char* label, char* buf, std::size_t bufSize, ImGuiInputTextFlags flags = 0,
+bool CredentialInputText(const char* label, std::string& buf, ImGuiInputTextFlags flags = 0,
                          const char* hint = nullptr) {
     const std::string fieldLabel = PhoneFieldLabel(label, 0.0f);
     label = fieldLabel.c_str();
@@ -549,21 +506,21 @@ bool CredentialInputText(const char* label, char* buf, std::size_t bufSize, ImGu
     opts.selectAllOnFocus = true;
     opts.trimOnCommit = true;
     opts.flags = flags;
-    return SmatchetInput::TextBuf(label, buf, bufSize, opts).enterCommitted;
+    return SmatchetInput::Text(label, buf, opts).enterCommitted;
 }
 
 // What the last pasted site URL was turned into, for the dim "Using ..." line under that field.
 struct SiteRewriteNote {
-    const char* Buf = nullptr;
+    const std::string* Buf = nullptr;
     std::string Text;
 };
 SiteRewriteNote g_siteRewriteNote;
 
-// Copies `value` into `buf` when `buf` is empty and the value fits: a URL that carries an owner, a repo or a
+// Copies `value` into `buf` when `buf` is empty: a URL that carries an owner, a repo or a
 // workspace fills the field for it, never overwrites one the user has already set.
-void FillIfEmpty(char* buf, std::size_t bufSize, const std::string& value) {
-    if (buf[0] == '\0' && !value.empty() && value.size() < bufSize) {
-        std::memcpy(buf, value.c_str(), value.size() + 1);
+void FillIfEmpty(std::string& buf, const std::string& value) {
+    if (buf.empty()) {
+        buf = value;
     }
 }
 
@@ -571,29 +528,29 @@ void FillIfEmpty(char* buf, std::size_t bufSize, const std::string& value) {
 // saying what it is now using; text that cannot be a site gets the reason under it. `outRewrite` reports what a
 // rewrite found (owner, repo, workspace) so the caller can fill its neighbours. `hint` is the example value shown
 // in the empty field.
-bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInputNormalise::SiteField kind,
-                   const char* hint, TrackerInputNormalise::SiteUrlParse* outRewrite = nullptr) {
-    const bool enterPressed = CredentialInputText(label, buf, bufSize, ImGuiInputTextFlags_CharsNoBlank, hint);
+bool SiteInputText(const char* label, std::string& buf, TrackerInputNormalise::SiteField kind, const char* hint,
+                   TrackerInputNormalise::SiteUrlParse* outRewrite = nullptr) {
+    const bool enterPressed = CredentialInputText(label, buf, ImGuiInputTextFlags_CharsNoBlank, hint);
     // The error or "Using ..." line drawn below must not become the last item: the caller's SetItemTooltip
     // right after this call means the field.
     const ImGuiLastItemData field = GImGui->LastItemData;
     const bool leftAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
     const bool active = ImGui::IsItemActive();
     const TrackerInputNormalise::SiteUrlParse parse = TrackerInputNormalise::NormaliseSiteField(buf, kind);
-    if (leftAfterEdit && parse.Ok && parse.Rewritten && parse.Value.size() < bufSize) {
-        std::memcpy(buf, parse.Value.c_str(), parse.Value.size() + 1);
-        g_siteRewriteNote.Buf = buf;
+    if (leftAfterEdit && parse.Ok && parse.Rewritten) {
+        buf = parse.Value;
+        g_siteRewriteNote.Buf = &buf;
         g_siteRewriteNote.Text = parse.Value;
         if (outRewrite != nullptr) {
             *outRewrite = parse;
         }
     }
-    if (active && g_siteRewriteNote.Buf == buf) {
+    if (active && g_siteRewriteNote.Buf == &buf) {
         g_siteRewriteNote = SiteRewriteNote();
     }
-    if (!parse.Ok && buf[0] != '\0') {
+    if (!parse.Ok && !buf.empty()) {
         smatchet::ui::DrawInlineParseError(parse.Message);
-    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty() && g_siteRewriteNote.Text == buf) {
+    } else if (g_siteRewriteNote.Buf == &buf && !g_siteRewriteNote.Text.empty() && g_siteRewriteNote.Text == buf) {
         ImGui::TextDisabled(
             "%s", SmatchetLocalization::Format("prefs.site.using", "Using %s", g_siteRewriteNote.Text.c_str()));
     }
@@ -602,7 +559,7 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
 }
 
 // The masked variant of CredentialInputText.
-bool CredentialSecretInput(const char* label, char* buf, std::size_t bufSize) {
+bool CredentialSecretInput(const char* label, std::string& buf) {
     // Room for what the masked field draws after itself: the Show button and the character count.
     const ImGuiStyle& style = ImGui::GetStyle();
     const float trailing = ImGui::CalcTextSize("Show").x + style.FramePadding.x * 2.0f +
@@ -611,7 +568,7 @@ bool CredentialSecretInput(const char* label, char* buf, std::size_t bufSize) {
     label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     bool enterPressed = false;
-    SmatchetSecretInputText(label, buf, bufSize, nullptr, &enterPressed);
+    SmatchetSecretInputText(label, buf, nullptr, &enterPressed);
     return enterPressed;
 }
 
@@ -668,11 +625,11 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
             const bool selected = (i == currentItem);
             if (ImGui::Selectable(items[i], selected) && i != currentItem) {
                 currentItem = i;
-                CopyStringToBuffer(d.trackerTypeBuf, items[i]);
+                d.trackerTypeBuf = items[i];
             }
         }
     } else if (ImGui::Combo("Tracker Backend", &currentItem, items, IM_ARRAYSIZE(items))) {
-        CopyStringToBuffer(d.trackerTypeBuf, items[currentItem]);
+        d.trackerTypeBuf = items[currentItem];
     }
     if (!d.prefsFilter.Active()) {
         ImGui::Spacing();
@@ -680,20 +637,6 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
         ImGui::Spacing();
     }
     return currentItem;
-}
-
-// The site a Jira domain field names, read like the first site's: a pasted board URL gives its host. Text that is no
-// site gives "": stored as typed, "a.atlassian.net@other.example" would send the first site's token to the other
-// host.
-std::string JiraSiteFromField(const char* text) {
-    TrackerInputNormalise::SiteUrlParse site =
-        TrackerInputNormalise::NormaliseSiteField(text, TrackerInputNormalise::SiteField::JiraDomain);
-    return site.Ok ? std::move(site.Value) : std::string();
-}
-
-// True when an extra site's Domain field holds text that JiraSiteFromField refuses.
-bool JiraSiteRefused(const UiDrawSession::JiraBackendEditRow& row) {
-    return row.domain[0] != '\0' && JiraSiteFromField(row.domain).empty();
 }
 
 void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
@@ -709,15 +652,15 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            SiteInputText("Domain", row.domain, sizeof(row.domain), TrackerInputNormalise::SiteField::JiraDomain,
-                          "other.atlassian.net");
-            SmatchetInput::TextBuf("Email", row.email, sizeof(row.email),
-                                   SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
-                                       "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
-            SmatchetSecretInputText("API Token", row.token, sizeof(row.token));
+            SiteInputText("Domain", row.domain, TrackerInputNormalise::SiteField::JiraDomain, "other.atlassian.net");
+            SmatchetInput::Text("Email", row.email,
+                                SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
+                                    "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
+            SmatchetSecretInputText("API Token", row.token);
             ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.tracker.jira_extras.token_hint",
                                                                 "optional — defaults to first site"));
             if (ImGui::SmallButton(SmatchetLocalization::T("prefs.tracker.jira_extras.remove", "Remove"))) {
+                smatchet::SecureClear(row.token);
                 d.extraJiraRows.erase(d.extraJiraRows.begin() + static_cast<std::ptrdiff_t>(i));
                 ImGui::PopID();
                 break;
@@ -733,9 +676,7 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
         addOpts.trimOnCommit = true;
         addOpts.refocusAfterEnter = true;
         addOpts.flags = ImGuiInputTextFlags_CharsNoBlank;
-        const bool enterAdds =
-            SmatchetInput::TextBuf("##JiraAddDomain", d.extraJiraAddDomainBuf, sizeof(d.extraJiraAddDomainBuf), addOpts)
-                .enterCommitted;
+        const bool enterAdds = SmatchetInput::Text("##JiraAddDomain", d.extraJiraAddDomainBuf, addOpts).enterCommitted;
         ImGui::SameLine();
         if (ImGui::Button(SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site")) || enterAdds) {
             const std::string typed = JiraSiteFromField(d.extraJiraAddDomainBuf);
@@ -748,15 +689,15 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             }
             if (!dup) {
                 UiDrawSession::JiraBackendEditRow row;
-                CopyStringToBuffer(row.domain, typed);
-                d.extraJiraRows.push_back(row);
-                d.extraJiraAddDomainBuf[0] = '\0';
+                row.domain = typed;
+                d.extraJiraRows.push_back(std::move(row));
+                d.extraJiraAddDomainBuf.clear();
             }
         }
         // The reason a text is no site, while it is in the field.
         const TrackerInputNormalise::SiteUrlParse addSite = TrackerInputNormalise::NormaliseSiteField(
             d.extraJiraAddDomainBuf, TrackerInputNormalise::SiteField::JiraDomain);
-        if (!addSite.Ok && d.extraJiraAddDomainBuf[0] != '\0') {
+        if (!addSite.Ok && !d.extraJiraAddDomainBuf.empty()) {
             smatchet::ui::DrawInlineParseError(addSite.Message);
         }
     }
@@ -773,19 +714,18 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
         ImGui::TextUnformatted("Jira Configuration (Atlassian Cloud)");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_domain")) {
-        enterPressed = SiteInputText("Domain", d.domainBuf, sizeof(d.domainBuf),
-                                     TrackerInputNormalise::SiteField::JiraDomain, "companyname.atlassian.net") ||
+        enterPressed = SiteInputText("Domain", d.domainBuf, TrackerInputNormalise::SiteField::JiraDomain,
+                                     "companyname.atlassian.net") ||
                        enterPressed;
         if (ConsumePreferencesRevealRow(d, d.domainBuf)) {
             ImGui::SetScrollHereY(0.25f);
         }
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_email")) {
-        enterPressed =
-            CredentialInputText("Email", d.emailBuf, sizeof(d.emailBuf), 0, "name@company.com") || enterPressed;
+        enterPressed = CredentialInputText("Email", d.emailBuf, 0, "name@company.com") || enterPressed;
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_api_token")) {
-        enterPressed = CredentialSecretInput("API Token", d.tokenBuf, sizeof(d.tokenBuf)) || enterPressed;
+        enterPressed = CredentialSecretInput("API Token", d.tokenBuf) || enterPressed;
     }
     if (!s_firstRunCompact) {
         DrawTrackerJiraExtraBackends(d);
@@ -816,19 +756,18 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_url")) {
         TrackerInputNormalise::SiteUrlParse found;
-        enterPressed = SiteInputText("URL", d.planeUrlBuf, sizeof(d.planeUrlBuf),
-                                     TrackerInputNormalise::SiteField::PlaneUrl, "https://api.plane.so", &found) ||
+        enterPressed = SiteInputText("URL", d.planeUrlBuf, TrackerInputNormalise::SiteField::PlaneUrl,
+                                     "https://api.plane.so", &found) ||
                        enterPressed;
-        FillIfEmpty(d.planeWorkspaceBuf, sizeof(d.planeWorkspaceBuf), found.WorkspaceSlug);
+        FillIfEmpty(d.planeWorkspaceBuf, found.WorkspaceSlug);
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_workspace")) {
-        enterPressed = CredentialInputText("Workspace Slug", d.planeWorkspaceBuf, sizeof(d.planeWorkspaceBuf),
-                                           ImGuiInputTextFlags_CharsNoBlank) ||
+        enterPressed = CredentialInputText("Workspace Slug", d.planeWorkspaceBuf, ImGuiInputTextFlags_CharsNoBlank) ||
                        enterPressed;
     }
     // No "Project ID (UUID)" preference row. See Jira note above.
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_api_key")) {
-        enterPressed = CredentialSecretInput("API Key", d.planeApiKeyBuf, sizeof(d.planeApiKeyBuf)) || enterPressed;
+        enterPressed = CredentialSecretInput("API Key", d.planeApiKeyBuf) || enterPressed;
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
@@ -850,31 +789,27 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_base_url")) {
         TrackerInputNormalise::SiteUrlParse found;
-        enterPressed =
-            SiteInputText("Base URL", d.githubBaseUrlBuf, sizeof(d.githubBaseUrlBuf),
-                          TrackerInputNormalise::SiteField::GitHubBaseUrl, "https://api.github.com", &found) ||
-            enterPressed;
-        FillIfEmpty(d.githubOwnerBuf, sizeof(d.githubOwnerBuf), found.Owner);
-        FillIfEmpty(d.githubRepoBuf, sizeof(d.githubRepoBuf), found.Repo);
+        enterPressed = SiteInputText("Base URL", d.githubBaseUrlBuf, TrackerInputNormalise::SiteField::GitHubBaseUrl,
+                                     "https://api.github.com", &found) ||
+                       enterPressed;
+        FillIfEmpty(d.githubOwnerBuf, found.Owner);
+        FillIfEmpty(d.githubRepoBuf, found.Repo);
         ImGui::SetItemTooltip("e.g. https://api.github.com or https://github.your-corp.com/api/v3");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_pat")) {
-        enterPressed =
-            CredentialSecretInput("Personal Access Token", d.githubPatBuf, sizeof(d.githubPatBuf)) || enterPressed;
+        enterPressed = CredentialSecretInput("Personal Access Token", d.githubPatBuf) || enterPressed;
         ImGui::SetItemTooltip("Fine-grained PAT with repo + issues + projects (read/write) scope.");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_owner")) {
         TrackerInputNormalise::SiteUrlParse found;
-        enterPressed = SiteInputText("Owner", d.githubOwnerBuf, sizeof(d.githubOwnerBuf),
-                                     TrackerInputNormalise::SiteField::GitHubOwner, nullptr, &found) ||
-                       enterPressed;
-        FillIfEmpty(d.githubRepoBuf, sizeof(d.githubRepoBuf), found.Repo);
+        enterPressed =
+            SiteInputText("Owner", d.githubOwnerBuf, TrackerInputNormalise::SiteField::GitHubOwner, nullptr, &found) ||
+            enterPressed;
+        FillIfEmpty(d.githubRepoBuf, found.Repo);
         ImGui::SetItemTooltip("GitHub user or organization, e.g. \"alexandrosk0\".");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_repo")) {
-        enterPressed =
-            CredentialInputText("Repo", d.githubRepoBuf, sizeof(d.githubRepoBuf), ImGuiInputTextFlags_CharsNoBlank) ||
-            enterPressed;
+        enterPressed = CredentialInputText("Repo", d.githubRepoBuf, ImGuiInputTextFlags_CharsNoBlank) || enterPressed;
         ImGui::SetItemTooltip("Repository name, e.g. \"Smatchet\".");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.github_repo.help",
@@ -916,29 +851,26 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
         ImGui::TextUnformatted("Linear Configuration (linear.app)");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_api_key")) {
-        enterPressed = CredentialSecretInput("API Key", d.linearApiKeyBuf, sizeof(d.linearApiKeyBuf)) || enterPressed;
+        enterPressed = CredentialSecretInput("API Key", d.linearApiKeyBuf) || enterPressed;
         ImGui::SetItemTooltip("Personal API Key from Linear Settings -> API.");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_team_key")) {
-        enterPressed = CredentialInputText("Team Key", d.linearTeamKeyBuf, sizeof(d.linearTeamKeyBuf),
-                                           ImGuiInputTextFlags_CharsNoBlank) ||
-                       enterPressed;
+        enterPressed =
+            CredentialInputText("Team Key", d.linearTeamKeyBuf, ImGuiInputTextFlags_CharsNoBlank) || enterPressed;
         ImGui::SetItemTooltip("Team key, e.g. \"ENG\" (the TEAM-123 issue prefix).");
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_team")) {
-        enterPressed = CredentialInputText("Team", d.linearTeamIdBuf, sizeof(d.linearTeamIdBuf),
-                                           ImGuiInputTextFlags_CharsNoBlank) ||
-                       enterPressed;
+        enterPressed = CredentialInputText("Team", d.linearTeamIdBuf, ImGuiInputTextFlags_CharsNoBlank) || enterPressed;
         ImGui::SetItemTooltip("Linear team UUID. Optional — resolved from Team Key when empty.");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_base_url")) {
-        enterPressed = CredentialInputText("Base URL", d.linearBaseUrlBuf, sizeof(d.linearBaseUrlBuf),
-                                           ImGuiInputTextFlags_CharsNoBlank, "https://api.linear.app/graphql") ||
+        enterPressed = CredentialInputText("Base URL", d.linearBaseUrlBuf, ImGuiInputTextFlags_CharsNoBlank,
+                                           "https://api.linear.app/graphql") ||
                        enterPressed;
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
-        SmatchetInput::TextBuf("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
-                               SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
+        SmatchetInput::Text("Workspace URL", d.linearWorkspaceUrlBuf,
+                            SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
         ImGui::SetItemTooltip("Optional workspace URL / display hint.");
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
@@ -983,11 +915,10 @@ bool DrawTrackerBackendConfig(UiDrawSession& d, int currentItem) {
     } else {
         enterPressed = DrawTrackerLinearConfig(d, chrome);
     }
-    const std::string connection = TrackerConnectionBuffers(d); // an edit typed back is still the user's choice
-    if (connection != d.trackerConnectionLastFrame) {
-        d.trackerConnectionTouched = true;
+    if (TrackerConnectionDiffers(d, d.trackerConnectionLastFrame)) {
+        d.trackerConnectionTouched = true; // an edit typed back is still the user's choice
+        NoteTrackerConnection(d, d.trackerConnectionLastFrame);
     }
-    d.trackerConnectionLastFrame = connection;
     if (chrome) {
         ImGui::Spacing();
     }
@@ -1133,85 +1064,6 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     ImGui::Spacing();
 }
 
-// The credential half of CopyTrackerBuffersToConfig: every field the fingerprint and the
-// required-field check read, trimmed and normalised exactly as a save would, without the extra
-// Jira sites. Cheap enough to run each frame the Tracker page draws (the #76 Connect gate and the
-// "Credentials changed since last test" cue), which the full copy is not.
-void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
-    using namespace SmatchetPreferencesUiDetail;
-    const bool hasOverrides = d.cfg.Overrides != nullptr;
-    const TrackerAddresses loaded = hasOverrides ? LoadedAddresses(d.cfg) : TrackerAddresses(); // `cfg` may be `d.cfg`
-    cfg.Domain = d.domainBuf;
-    cfg.Email = d.emailBuf;
-    cfg.ApiToken = d.tokenBuf;
-    // No ProjectKey / PlaneProjectId writebacks — project is per-operation.
-    cfg.TrackerType = ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf));
-    cfg.PlaneUrl = d.planeUrlBuf;
-    cfg.PlaneWorkspaceSlug = d.planeWorkspaceBuf;
-    cfg.PlaneApiKey = d.planeApiKeyBuf;
-    cfg.GitHubBaseUrl = d.githubBaseUrlBuf;
-    cfg.GitHubPat = d.githubPatBuf;
-    cfg.GitHubOwner = d.githubOwnerBuf;
-    cfg.GitHubRepo = d.githubRepoBuf;
-    cfg.GitHubProjectNumber = d.githubProjectNumber < 0 ? 0 : d.githubProjectNumber;
-    cfg.LinearApiKey = d.linearApiKeyBuf;
-    cfg.LinearBaseUrl = d.linearBaseUrlBuf;
-    cfg.LinearTeamKey = d.linearTeamKeyBuf;
-    cfg.LinearTeamId = d.linearTeamIdBuf;
-    cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
-    TrimTrackerCredentialFields(cfg);
-    if (hasOverrides) {
-        NormaliseTouchedSiteFields(loaded, {d.domainBuf, d.planeUrlBuf, d.githubBaseUrlBuf, d.linearBaseUrlBuf}, cfg);
-    } else {
-        NormaliseTrackerSiteFields(cfg);
-    }
-    ForgetWithheldTokensReplaced(cfg);
-    if (cfg.GitHubBaseUrl.empty()) {
-        cfg.GitHubBaseUrl = "https://api.github.com";
-    }
-    if (cfg.LinearBaseUrl.empty()) {
-        cfg.LinearBaseUrl = "https://api.linear.app/graphql";
-    }
-}
-
-// Buffer -> config copy for every credential/identity field the Tracker tab edits.
-// Shared by Save & Sync (writes d.cfg) and the "Test connection" probe (writes a
-// throwaway copy - P2-M12). Canonicalizes TrackerType (issue #820), trims whitespace
-// BEFORE the base-URL empty-defaults (issue #979: a trailing space in the Jira email
-// made Atlassian 401 every request; a whitespace-only base URL still gets the default).
-void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
-    CopyTrackerCredentialBuffers(d, cfg);
-    smatchet::jira_backends::EnsureHydrated(cfg);
-    cfg.JiraBackends[0].Domain = cfg.Domain;
-    cfg.JiraBackends[0].Email = cfg.Email;
-    cfg.JiraBackends[0].ApiToken = cfg.ApiToken;
-    std::vector<JiraBackendInstance> extras;
-    std::vector<std::string> previousHosts;
-    extras.reserve(d.extraJiraRows.size());
-    previousHosts.reserve(d.extraJiraRows.size());
-    for (std::size_t i = 0; i < d.extraJiraRows.size(); ++i) {
-        JiraBackendInstance inst;
-        inst.Domain = JiraSiteFromField(d.extraJiraRows[i].domain);
-        inst.Email = d.extraJiraRows[i].email;
-        inst.ApiToken = d.extraJiraRows[i].token;
-        if (JiraSiteRefused(d.extraJiraRows[i])) {
-            // A saved site keeps what it has, a new token included in the refusal; a new row is dropped, and so is
-            // a saved one whose own text is no site (stored before this check existed).
-            const std::string& saved = d.extraJiraRows[i].originalDomain;
-            const auto it =
-                std::find_if(cfg.JiraBackends.begin(), cfg.JiraBackends.end(), [&saved](const JiraBackendInstance& b) {
-                    return b.Domain == saved && !JiraSiteFromField(b.Domain.c_str()).empty();
-                });
-            if (it != cfg.JiraBackends.end()) {
-                inst = *it;
-            }
-        }
-        extras.push_back(std::move(inst));
-        previousHosts.push_back(d.extraJiraRows[i].originalDomain);
-    }
-    smatchet::jira_backends::ReplaceExtras(cfg, extras, &previousHosts);
-}
-
 // On-screen label of a TrackerSetupPure::FirstMissingCredentialField id, for the disabled
 // Connect / Test connection tooltip. The labels are the row labels the Tracker page draws.
 const char* CredentialFieldLabel(const std::string& fieldId) {
@@ -1246,16 +1098,16 @@ const char* CredentialFieldLabel(const std::string& fieldId) {
 // config (UI thread only): a fresh TrackerConfig builds the default keybinding table, and a copy
 // of d.cfg drags every list along, neither of which belongs in a per-frame path.
 const TrackerConfig& LiveCredentialConfig(const UiDrawSession& d) {
-    static TrackerConfig s_scratch;
-    CopyTrackerCredentialBuffers(d, s_scratch);
-    return s_scratch;
+    TrackerConfig& scratch = LiveCredentialScratch();
+    WipeSecrets(scratch); // before the assignments give a block back
+    CopyTrackerCredentialDraft(d, scratch);
+    return scratch;
 }
 
 // Starts the worker probe of the current buffers. `connect` = started by the first-run Connect
 // button: a green verdict for this same generation also asks for the save (#76).
 void StartTrackerProbe(AppController& app, UiDrawSession& d, bool connect) {
-    TrackerConfig probeCfg = d.cfg;
-    CopyTrackerBuffersToConfig(d, probeCfg);
+    const auto candidate = std::make_shared<const CandidateConfig>(d);
     d.trackerPrefsTestInFlight = true;
     d.trackerPrefsTestResult.clear();
     d.trackerPrefsTestResultKind = 0;
@@ -1266,10 +1118,10 @@ void StartTrackerProbe(AppController& app, UiDrawSession& d, bool connect) {
     // Digest the exact values being probed, on the UI thread while the buffers are stable.
     // Save & Sync only clears first-run read-only when the live buffers still digest to
     // this, so probing green then editing the token cannot unlock on an unverified value.
-    const std::string probeFingerprint = TrackerSetupPure::CredentialFingerprint(probeCfg);
+    const std::string probeFingerprint = TrackerSetupPure::CredentialFingerprint(candidate->Config);
     AppController* appPtr = &app;
-    app.LaunchBackgroundTask([appPtr, probeCfg, probeGen, probeFingerprint]() {
-        const TrackerReachabilityProbeResult probe = appPtr->ProbeTrackerCredentials(probeCfg);
+    app.LaunchBackgroundTask([appPtr, candidate, probeGen, probeFingerprint]() {
+        const TrackerReachabilityProbeResult probe = appPtr->ProbeTrackerCredentials(candidate->Config);
         appPtr->PostCompletionToMainThread([probe, probeGen, probeFingerprint]() {
             if (g_ui.trackerPrefsTestGen != probeGen) {
                 return; // superseded by a newer probe or a window close — drop silently
@@ -1404,45 +1256,6 @@ void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterR
     DrawTrackerProbeVerdict(d, live);
 }
 
-// True when any field the Tracker tab edits differs between its stack buffer and the
-// saved cfg value (P2-H3 — the Assistant tab's AssistantAiFieldsDiffer pattern). Drives
-// the `Tracker *` dirty-tab marker and the close guard in drawPreferencesWindow. The
-// base-URL compares mirror loadPreferencesBuffers' seeded defaults and the backend key
-// compares normalized, so an untouched window always reads clean.
-bool TrackerPrefsFieldsDiffer(const UiDrawSession& d) {
-    using SmatchetPreferencesUiDetail::JiraDomainTextDiffers;
-    const std::string githubBaseSaved =
-        d.cfg.GitHubBaseUrl.empty() ? std::string("https://api.github.com") : d.cfg.GitHubBaseUrl;
-    const std::string linearBaseSaved =
-        d.cfg.LinearBaseUrl.empty() ? std::string("https://api.linear.app/graphql") : d.cfg.LinearBaseUrl;
-    const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
-    const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
-    const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
-    if (JiraDomainTextDiffers(firstDomain, d.domainBuf) || firstEmail != d.emailBuf || firstToken != d.tokenBuf) {
-        return true;
-    }
-    const std::size_t extraCount = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
-    if (d.extraJiraRows.size() != extraCount) {
-        return true;
-    }
-    for (std::size_t i = 0; i < extraCount; ++i) {
-        const JiraBackendInstance& saved = d.cfg.JiraBackends[i + 1];
-        const UiDrawSession::JiraBackendEditRow& row = d.extraJiraRows[i];
-        if (JiraDomainTextDiffers(saved.Domain, row.domain) || saved.Email != row.email ||
-            saved.ApiToken != row.token) {
-            return true;
-        }
-    }
-    return ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf)) != d.cfg.TrackerType ||
-           d.cfg.PlaneUrl != d.planeUrlBuf || d.cfg.PlaneWorkspaceSlug != d.planeWorkspaceBuf ||
-           d.cfg.PlaneApiKey != d.planeApiKeyBuf || githubBaseSaved != d.githubBaseUrlBuf ||
-           d.cfg.GitHubPat != d.githubPatBuf || d.cfg.GitHubOwner != d.githubOwnerBuf ||
-           d.cfg.GitHubRepo != d.githubRepoBuf || d.cfg.GitHubProjectNumber != d.githubProjectNumber ||
-           d.cfg.LinearApiKey != d.linearApiKeyBuf || linearBaseSaved != d.linearBaseUrlBuf ||
-           d.cfg.LinearTeamKey != d.linearTeamKeyBuf || d.cfg.LinearTeamId != d.linearTeamIdBuf ||
-           d.cfg.LinearWorkspaceUrl != d.linearWorkspaceUrlBuf;
-}
-
 // Per-domain dirtiness for the close gate (#2133). The Tracker tab is buffer-staged by design.
 // The MCP section autosaves, but a typed field that still holds focus when its section stops
 // drawing (collapsed, or filtered out by the settings search) never reaches its commit block,
@@ -1452,8 +1265,8 @@ bool TrackerPrefsFieldsDiffer(const UiDrawSession& d) {
 // them all.
 bool McpPrefsDirty(const UiDrawSession& d) {
 #if defined(SMATCHET_WITH_MCP)
-    return SmatchetPreferencesUiDetail::McpPrefsFieldsDiffer(
-        d.mcpEnabled, d.mcpPort, d.mcpAllowRemote, d.mcpAllowLuaExecution, std::string(d.mcpAuthTokenBuf), d.cfg);
+    return SmatchetPreferencesUiDetail::McpPrefsFieldsDiffer(d.mcpEnabled, d.mcpPort, d.mcpAllowRemote,
+                                                             d.mcpAllowLuaExecution, d.mcpAuthTokenBuf, d.cfg);
 #else
     (void)d;
     return false;
@@ -1568,9 +1381,8 @@ void ApplyVerifiedConnectSave(SmatchetUI& ui, AppController& app, UiDrawSession&
     d.trackerPrefsConnectSavePending = false;
     const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
     if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
-        TrackerConfig toSave = d.cfg;
-        CopyTrackerBuffersToConfig(d, toSave);
-        if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
+        const CandidateConfig toSave(d);
+        if (TrackerSetupPure::CredentialFingerprint(toSave.Config) == d.trackerPrefsTestVerifiedFingerprint) {
             SavePrefsStagedEdits(ui, app, d);
         }
     }
@@ -1634,9 +1446,8 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
     // the same one Test connection pinned. With an active extra Jira site the save rewrites a few
     // fields first, which can only leave the button on for a save that then unlocks nothing. Reached only in
     // first-run read-only mode with a pin, so the copy is not a steady-state per-frame cost.
-    TrackerConfig saved = d.cfg;
-    CopyTrackerBuffersToConfig(d, saved);
-    return TrackerSetupPure::WouldApplyVerifiedSaveUnlock(saved, d.trackerPrefsTestVerifiedFingerprint);
+    const CandidateConfig saved(d);
+    return TrackerSetupPure::WouldApplyVerifiedSaveUnlock(saved.Config, d.trackerPrefsTestVerifiedFingerprint);
 }
 
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
@@ -1668,7 +1479,7 @@ int DrawFirstRunBackendButtons(UiDrawSession& d) {
         }
         if (clicked && !selected) {
             currentItem = i;
-            CopyStringToBuffer(d.trackerTypeBuf, items[i]);
+            d.trackerTypeBuf = items[i];
         }
     }
     return currentItem;
@@ -1778,9 +1589,9 @@ namespace {
 
 // Offers a random token while the field is empty, and says when the typed one does not open the LAN bind.
 void DrawMcpTokenAdvice(UiDrawSession& d, bool tokenEditing) {
-    if (d.mcpAuthTokenBuf[0] == '\0') {
+    if (d.mcpAuthTokenBuf.empty()) {
         if (ImGui::Button("Generate")) {
-            std::snprintf(d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf), "%s", smatchet::SecureRandomHex(32).c_str());
+            d.mcpAuthTokenBuf = smatchet::SecureRandomHex(32);
         }
         ImGui::SetItemTooltip(
             "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.");
@@ -1831,8 +1642,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("connections.mcp.auth_token")) {
         // Reported by the widget, not sampled here: it is compound, so the last submitted item
         // at this point is its Show/Hide button or char-count label, not the input.
-        SmatchetSecretInputText("MCP auth token (optional)", d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf),
-                                &tokenEditing);
+        SmatchetSecretInputText("MCP auth token (optional)", d.mcpAuthTokenBuf, &tokenEditing);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.integrations.mcp_token.help",
                                    "Clients must send this value in the X-Smatchet-Token header. Without a token the "
@@ -1852,13 +1662,12 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
         // Checkboxes are one event per change and need no gate. Both the comparison AND the
         // assignment are gated per typed field — gating only the comparison would still flush a
         // half-typed token into the config the moment some other field tripped the diff.
-        const std::string tokenBufStr(d.mcpAuthTokenBuf);
         const bool portCommittable = !portEditing;
         const bool tokenCommittable = !tokenEditing;
         const bool dirty = (d.mcpEnabled != d.cfg.McpEnabled) || (portCommittable && d.mcpPort != d.cfg.McpPort) ||
                            (tokenCommittable && d.mcpAllowRemote != d.cfg.McpAllowRemote) ||
                            (d.mcpAllowLuaExecution != d.cfg.McpAllowLuaExecution) ||
-                           (tokenCommittable && tokenBufStr != d.cfg.McpAuthToken);
+                           (tokenCommittable && d.mcpAuthTokenBuf != d.cfg.McpAuthToken);
         if (dirty) {
             const std::vector<std::string> edited = EditedMcpRestartConfigKeys(d, portCommittable, tokenCommittable);
             d.cfg.McpEnabled = d.mcpEnabled;
@@ -1868,7 +1677,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
             d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
             if (tokenCommittable) { // the bind and its token change together
                 d.cfg.McpAllowRemote = d.mcpAllowRemote;
-                d.cfg.McpAuthToken = tokenBufStr;
+                d.cfg.McpAuthToken = d.mcpAuthTokenBuf;
             }
             ConfigManager::ChooseConfigKeys(d.cfg, edited);
             MarkPrefsDirty(d);
@@ -1933,40 +1742,25 @@ void ApplyInheritFieldsBuf(std::string& buf, std::vector<std::string>& out) {
 } // namespace
 
 void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) {
+    if (!d.preferencesBuffersLoaded) {
+        return; // the fields are empty while Preferences is closed: a save would erase every stored login
+    }
     // Read before the buffers are copied over cfg: afterwards the two always match. Only a tracker
     // change (or the first-run unlock below) needs the catalog refetch and the backend re-sync; a
     // save that only touched MCP, the Assistant or the inherit lists writes the config and stops.
     const bool trackerChanged = TrackerPrefsFieldsDiffer(d);
-    const bool connectionEdited =
-        d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
+    const bool connectionEdited = d.trackerConnectionTouched || TrackerConnectionDiffers(d, d.trackerConnectionLoaded);
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const bool extraRefused = std::any_of(d.extraJiraRows.begin(), d.extraJiraRows.end(), JiraSiteRefused);
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     const std::string previousLinearSiteKey = smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
-    CopyTrackerBuffersToConfig(d, d.cfg);
+    CopyTrackerDraftToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
     FollowLinearUser(app, d); // before the notices below, which are for the new user
     const bool siteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey ||
                              smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear") != previousLinearSiteKey;
     const std::size_t acceptedExtras = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
-    const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
-    const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
-    const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
-    CopyStringToBuffer(d.domainBuf, firstDomain);
-    CopyStringToBuffer(d.emailBuf, firstEmail);
-    CopyStringToBuffer(d.tokenBuf, firstToken);
-    d.trackerConnectionTouched = false; // the saved connection is the new baseline
-    d.trackerConnectionLoaded = TrackerConnectionBuffers(d);
-    d.trackerConnectionLastFrame = d.trackerConnectionLoaded;
-    d.extraJiraRows.clear();
-    for (std::size_t i = 1; i < d.cfg.JiraBackends.size(); ++i) {
-        UiDrawSession::JiraBackendEditRow row;
-        CopyStringToBuffer(row.domain, d.cfg.JiraBackends[i].Domain);
-        CopyStringToBuffer(row.email, d.cfg.JiraBackends[i].Email);
-        CopyStringToBuffer(row.token, d.cfg.JiraBackends[i].ApiToken);
-        row.originalDomain = d.cfg.JiraBackends[i].Domain;
-        d.extraJiraRows.push_back(row);
-    }
+    LoadJiraCredentialDraft(d); // the saved connection is the new baseline
     if (extraRefused || acceptedExtras < submittedExtras) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.jira_extra_rejected", "Jira site not saved"),

@@ -53,6 +53,7 @@
 
 #include "imgui.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -507,6 +508,9 @@ struct EdgePanelDragState {
     unsigned collapseSeq = 0;
 };
 
+/// The text of the tracker connection fields: domain, email, token, tracker type, Plane URL, workspace and key.
+using TrackerConnectionText = std::array<std::string, 7>;
+
 struct UiDrawSession {
     bool cfgInitialized = false;
     TrackerConfig cfg;
@@ -887,40 +891,40 @@ struct UiDrawSession {
 
     /// Read-only mode was toggled since Preferences opened: its row says the change is already saved (#2849).
     bool prefsReadOnlyToggled = false;
-    char domainBuf[128]{};
-    char emailBuf[128]{};
-    char tokenBuf[512]{};
+    std::string domainBuf;
+    std::string emailBuf;
+    std::string tokenBuf;
     /// Extra Jira origins edited in Preferences (JiraBackends[1+]). Empty email/token
     /// inherit from the first site at resolve time.
     struct JiraBackendEditRow {
-        char domain[128]{};
-        char email[128]{};
-        char token[512]{};
+        std::string domain;
+        std::string email;
+        std::string token;
         /// The saved host this row was loaded from ("" for a row added in this edit), so a save
         /// can tell a renamed row from a removed one (jira_backends::ReplaceExtras).
         std::string originalDomain;
     };
     std::vector<JiraBackendEditRow> extraJiraRows;
-    char extraJiraAddDomainBuf[128]{};
+    std::string extraJiraAddDomainBuf;
     // No projectKeyBuf / planeProjectBuf — project is per-operation, not a saved
     // preference. The Preferences "Recently used projects" listbox reads
     // FieldCatalogCache::ListCachedProjects() directly (no edit buffer needed).
-    char trackerTypeBuf[32]{};
-    char planeUrlBuf[256]{};
-    char planeWorkspaceBuf[128]{};
-    char planeApiKeyBuf[512]{};
-    char githubBaseUrlBuf[256]{};
-    char githubPatBuf[512]{};
-    char githubOwnerBuf[128]{};
-    char githubRepoBuf[128]{};
+    std::string trackerTypeBuf;
+    std::string planeUrlBuf;
+    std::string planeWorkspaceBuf;
+    std::string planeApiKeyBuf;
+    std::string githubBaseUrlBuf;
+    std::string githubPatBuf;
+    std::string githubOwnerBuf;
+    std::string githubRepoBuf;
     // Projects v2 board number under Owner; 0 = no board
     // (docs/plans/shipped/github-projects-v2-fields.md).
     int githubProjectNumber = 0;
-    char linearApiKeyBuf[512]{};
-    char linearBaseUrlBuf[256]{};
-    char linearTeamKeyBuf[128]{};
-    char linearTeamIdBuf[128]{};
-    char linearWorkspaceUrlBuf[256]{};
+    std::string linearApiKeyBuf;
+    std::string linearBaseUrlBuf;
+    std::string linearTeamKeyBuf;
+    std::string linearTeamIdBuf;
+    std::string linearWorkspaceUrlBuf;
     std::string newIssueInheritFieldsBuf;
     std::string newIssueInheritFieldsPlaneBuf;
     std::string newIssueInheritFieldsGitHubBuf;
@@ -936,14 +940,14 @@ struct UiDrawSession {
     int mcpPort = SmatchetDefaults::Mcp::kDefaultPort;
     bool mcpAllowRemote = false;
     bool mcpAllowLuaExecution = false;
-    char mcpAuthTokenBuf[512]{};
+    std::string mcpAuthTokenBuf;
     bool preferencesBuffersLoaded = false;
     /** A tracker connection field (site, login, type) was edited since the buffers loaded, even if typed back. */
     bool trackerConnectionTouched = false;
     /** Those fields as the buffers loaded them, or as the last Save & Sync wrote them. */
-    std::string trackerConnectionLoaded;
+    TrackerConnectionText trackerConnectionLoaded;
     /** Those fields as the last frame drew them. */
-    std::string trackerConnectionLastFrame;
+    TrackerConnectionText trackerConnectionLastFrame;
     /** Integrations tab: brief "saved" line after MCP fields persist. */
     std::chrono::steady_clock::time_point mcpPrefsSavedHintUntil{};
 

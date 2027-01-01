@@ -58,7 +58,7 @@ namespace {
 // --- Variant 1: the real widget reports its own editing state -------------
 
 struct SecretInputState {
-    char buf[128];
+    std::string buf;
     bool reportedEditing;   // what SmatchetSecretInputText's out-param says
     bool naiveCallerActive; // what a caller's own IsItemActive() would have said
 };
@@ -66,7 +66,7 @@ struct SecretInputState {
 SecretInputState g_secretState;
 
 void ResetSecretState() {
-    std::memset(g_secretState.buf, 0, sizeof(g_secretState.buf));
+    g_secretState.buf.clear();
     g_secretState.reportedEditing = false;
     g_secretState.naiveCallerActive = false;
 }
@@ -81,7 +81,7 @@ void RegisterSecretInputEditingStateVariant(ImGuiTestEngine* engine) {
         if (ImGui::Begin("SmatchetTest::McpSecretInput", nullptr,
                          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
             s->reportedEditing = false;
-            SmatchetSecretInputText("##McpTokenProbe", s->buf, sizeof(s->buf), &s->reportedEditing);
+            SmatchetSecretInputText("##McpTokenProbe", s->buf, &s->reportedEditing);
             // Sampled exactly where DrawMcpSectionBody would sample it if the widget did
             // not report its own state. The last submitted item here is the Show/Hide
             // SmallButton or the char-count TextDisabled — never the inner InputText.
@@ -104,7 +104,7 @@ void RegisterSecretInputEditingStateVariant(ImGuiTestEngine* engine) {
         ctx->Yield();
 
         // The buffer now holds a half-typed PREFIX, and the widget says so.
-        IM_CHECK_STR_EQ(s->buf, "abc");
+        IM_CHECK_STR_EQ(s->buf.c_str(), "abc");
         IM_CHECK(s->reportedEditing);
         // ...while the naive call-site sample does NOT. This is the whole reason the
         // out-param exists (#2110): a caller gating on its own IsItemActive() here
@@ -114,7 +114,7 @@ void RegisterSecretInputEditingStateVariant(ImGuiTestEngine* engine) {
         ctx->ItemClick("Sink##McpSecretInput");
         ctx->Yield();
         IM_CHECK(!s->reportedEditing);
-        IM_CHECK_STR_EQ(s->buf, "abc"); // deactivation keeps the typed value
+        IM_CHECK_STR_EQ(s->buf.c_str(), "abc"); // deactivation keeps the typed value
     };
 }
 
@@ -122,7 +122,7 @@ void RegisterSecretInputEditingStateVariant(ImGuiTestEngine* engine) {
 
 struct CommitGateState {
     // Widget buffers — mirror UiDrawSession's mcpAuthTokenBuf / mcpEnabled.
-    char tokenBuf[128];
+    std::string tokenBuf;
     bool enabled;
     // Committed config — mirrors d.cfg.McpAuthToken / d.cfg.McpEnabled.
     std::string cfgToken;
@@ -136,7 +136,7 @@ struct CommitGateState {
 CommitGateState g_gateState;
 
 void ResetCommitGateState() {
-    std::memset(g_gateState.tokenBuf, 0, sizeof(g_gateState.tokenBuf));
+    g_gateState.tokenBuf.clear();
     g_gateState.enabled = false;
     g_gateState.cfgToken.clear();
     g_gateState.cfgEnabled = false;
@@ -148,13 +148,12 @@ void ResetCommitGateState() {
 // change and stay ungated; the token field gates BOTH the comparison and the
 // assignment on !editing.
 void ApplyCommitGateReplica(CommitGateState& s) {
-    const std::string tokenBufStr(s.tokenBuf);
     const bool tokenCommittable = !s.tokenEditing;
-    const bool dirty = (s.enabled != s.cfgEnabled) || (tokenCommittable && tokenBufStr != s.cfgToken);
+    const bool dirty = (s.enabled != s.cfgEnabled) || (tokenCommittable && s.tokenBuf != s.cfgToken);
     if (dirty) {
         s.cfgEnabled = s.enabled;
         if (tokenCommittable) {
-            s.cfgToken = tokenBufStr;
+            s.cfgToken = s.tokenBuf;
         }
         ++s.syncCalls;
     }
@@ -171,7 +170,7 @@ void RegisterCommitGateOneSyncPerBurstVariant(ImGuiTestEngine* engine) {
                          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
             ImGui::Checkbox("Enable MCP server##McpGate", &s->enabled);
             s->tokenEditing = false;
-            SmatchetSecretInputText("##McpGateToken", s->tokenBuf, sizeof(s->tokenBuf), &s->tokenEditing);
+            SmatchetSecretInputText("##McpGateToken", s->tokenBuf, &s->tokenEditing);
             ImGui::Button("Sink##McpCommitGate");
             ApplyCommitGateReplica(*s);
         }

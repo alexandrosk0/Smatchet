@@ -1108,6 +1108,33 @@ class ConfigManager {
     /// a new site). A later `SetConfigKey` of a key replaces its choice. For the `KeyEffect::Restart` keys, which the
     /// live config holds at their running value until a restart: what Preferences shows is what the user chose.
     static void ChooseConfigKeys(const TrackerConfig& live, const std::vector<std::string>& jsonKeys);
+    /// The settings file as it is now, for `config.reload`.
+    struct FileReload {
+        TrackerConfig Running;            ///< What `Load` gives.
+        TrackerConfig Image;              ///< What the next start loads.
+        std::uint64_t ReadAt = 0;         ///< `ChangeCount` before the read.
+        std::vector<std::string> Changed; ///< The keys the running window has another value of. One that already waits
+                                          ///< for a restart (`SetConfigKey`) is left out.
+    };
+    /// Blocking. False when the file is missing, damaged or unreadable: its settings are unknown then, not defaults.
+    static bool ReadForReload(FileReload& out);
+    /// True for a key that says where, or as whom, this process talks to a tracker, or that is a secret. The running
+    /// process must not take only part of such a change.
+    static bool IsConnectionKey(const std::string& jsonKey);
+    /// Let `Load` give the value `reload` read for each of `keys`, and for no other key. May wait for a save in
+    /// progress. False when the settings changed since that read: read again. The next save lets `Load` give the whole
+    /// file again.
+    static bool PublishReload(FileReload& reload, const std::vector<std::string>& keys);
+    /// UI thread. Give `live`, and a save of it that is still queued, the file's value of each of `keys` (plain string
+    /// / bool / int tables) that `isAllowed` accepts. Left alone: a key with a change that is not saved yet, one the
+    /// environment or the command line sets, one with a command's write still to come, and one that got another value
+    /// in the file since the read. `applied` gets the keys that changed. Never waits. `Busy`: nothing changed, try
+    /// again in a later frame.
+    static KeyApply ApplyReload(const FileReload& reload, const std::vector<std::string>& keys,
+                                const std::function<bool(const std::string&, const nlohmann::json&)>& isAllowed,
+                                TrackerConfig& live, std::vector<std::string>& applied);
+    /// The value behind `jsonKey` (plain string / bool / int tables); null for a key that is in none of them.
+    static nlohmann::json ConfigKeyValue(const std::string& jsonKey, const TrackerConfig& config);
     /// Copy the one field behind `jsonKey` (plain string / bool / int tables) from `from` to `to`. Returns true when
     /// that changed `to`.
     static bool CopyConfigKey(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to);

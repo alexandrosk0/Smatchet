@@ -408,9 +408,9 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 | Command | Params | Notes |
 |---|---|---|
-| `config.get` | `key?` | One key or all safe keys. Never exposes credentials. |
+| `config.get` | `key?` | One key or all safe keys: every key `config.set` takes, and `dbPath`. Never exposes credentials. |
 | `config.set` | `key`, `value` *(both required)* | Persist to `smatchet_config.json`. See [Config overrides](#config-overrides). |
-| `config.reload` | — | Invalidate cache; next `Load()` re-reads from disk. |
+| `config.reload` | — | Take what was edited into the settings file while Smatchet runs. The window shows it in its next frame. From the palette it runs in the background and a toast gives the result. Answers `{triggered, changed, notApplied?}`. `notApplied` names changed settings that keep their running value: restart to use them. Nothing at all is applied, and the command fails, when the file is not valid JSON, when a tracker site or login or another restart-only setting changed, or when the caller may not make one of the changes with `config.set`. A change that is not saved yet, or a value the environment sets, is kept. |
 | `config.path` | — | `{userData, runtimeAssets, imGuiSettings, env:{observed:[...]}}` |
 
 ---

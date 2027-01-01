@@ -898,10 +898,10 @@ void CaseOpenPreferencesNoPrefill(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.showPreferences; }, 60));
     IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Tracker);
     ctx->Yield(10);
-    IM_CHECK_NO_RET(g_ui.extraJiraAddDomainBuf[0] == '\0');
+    IM_CHECK_NO_RET(g_ui.extraJiraAddDomainBuf.empty());
     IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.extraJiraRows.size()), static_cast<int>(rowsBefore));
     for (const auto& row : g_ui.extraJiraRows) {
-        IM_CHECK_NO_RET(std::strstr(row.domain, kNewHost) == nullptr);
+        IM_CHECK_NO_RET(row.domain.find(kNewHost) == std::string::npos);
     }
     IM_CHECK_NO_RET(SiteDomains() == sb.SitesAtBegin());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());

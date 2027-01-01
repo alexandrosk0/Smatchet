@@ -2206,6 +2206,8 @@ const TranslationEntry kEntries[] = {
     {"cmdpalette.preview_title", "Attachment preview", u8"Aperçu de la pièce jointe"},
     {"cmdpalette.preview_done", "Downloaded %s", u8"%s téléchargé"},
     {"cmdpalette.fields_refreshed", "%d fields loaded.", u8"%d champs chargés."},
+    {"cmdpalette.reload_waiting", "Restart Smatchet to use the changed: %s",
+     u8"Redémarrez Smatchet pour utiliser les réglages modifiés : %s"},
     {"cmdpalette.update_available", "Version %s is available.", u8"La version %s est disponible."},
     {"cmdpalette.update_none", "No newer version.", u8"Aucune version plus récente."},
     {"cmdpalette.ai_title", "AI provider", u8"Fournisseur d'IA"},

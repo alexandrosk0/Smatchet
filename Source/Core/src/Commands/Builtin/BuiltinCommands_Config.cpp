@@ -4,14 +4,18 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/IMainThreadPoster.h"
 #include "Commands/TicketsMonitorCommandPure.h"
 
 #include "ConfigManager.h"
 #include "Logger.h"
+#include "SmatchetLocalization.h"
 #include "VsyncControl.h"
 
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -21,10 +25,13 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::BlockingCommand;
 using builtin_detail::LiveConfig;
 using builtin_detail::MakeCommand;
 using builtin_detail::ObservedSmatchetEnv;
 using builtin_detail::PString;
+using builtin_detail::ReadOutcomeToast;
+using builtin_detail::RunOffUiThread;
 using builtin_detail::WriteLiveConfigKey;
 
 namespace {
@@ -42,60 +49,6 @@ void RegisterConfigPathCommand(CommandRegistry& reg) {
                                     out["env"] = std::move(envObj);
                                     return CommandResult::Success(std::move(out));
                                 });
-        reg.Register(std::move(c));
-    }
-}
-
-void RegisterConfigGetCommand(CommandRegistry& reg) {
-    {
-        Command c = MakeCommand("config.get", "Get one or all keys from the loaded config.",
-                                [](const nlohmann::json& args, const CommandContext&) {
-                                    // What config.set wrote, also for a key that waits for a restart.
-                                    const TrackerConfig cfg = ConfigManager::LoadSaved();
-                                    const std::string key = args.value("key", std::string());
-                                    // Build a full projection of commonly-queried fields.
-                                    nlohmann::json all;
-                                    all["trackerType"] = cfg.TrackerType;
-                                    all["domain"] = cfg.Domain;
-                                    all["email"] = cfg.Email;
-                                    all["jqlQuery"] = cfg.JqlQuery;
-                                    all["mcpEnabled"] = cfg.McpEnabled;
-                                    all["mcpPort"] = cfg.McpPort;
-                                    all["mcpAllowRemote"] = cfg.McpAllowRemote;
-                                    all["mcpAllowLuaExecution"] = cfg.McpAllowLuaExecution;
-                                    all["readOnlyMode"] = cfg.ReadOnlyMode;
-                                    all["vsync"] = cfg.VsyncEnabled;
-                                    all["defaultLongTextEditorPreview"] = cfg.DefaultLongTextEditorPreview;
-                                    all["bareDurationIsHours"] = cfg.BareDurationIsHours;
-                                    all["logMinLevel"] = cfg.LogMinLevel;
-                                    all["logTrackerHttpBodies"] = cfg.LogTrackerHttpBodies;
-                                    all["dbPath"] = cfg.DbPath;
-                                    all["planeUrl"] = cfg.PlaneUrl;
-                                    all["planeWorkspaceSlug"] = cfg.PlaneWorkspaceSlug;
-                                    // Never expose token/password in output.
-                                    if (!key.empty()) {
-                                        if (all.contains(key)) {
-                                            return CommandResult::Success({{key, all[key]}});
-                                        }
-                                        return CommandResult::Failure(
-                                            ErrorCode::NotFound, "Config key '" + key + "' not found or not exposed.");
-                                    }
-                                    return CommandResult::Success(std::move(all));
-                                });
-        c.Params = {PString("key", "Config key name (omit for all safe keys).")};
-        c.ResultIsAnswer = true;
-        reg.Register(std::move(c));
-    }
-}
-
-void RegisterConfigReloadCommand(CommandRegistry& reg) {
-    {
-        Command c =
-            MakeCommand("config.reload", "Reload config from disk (picks up manual edits to smatchet_config.json).",
-                        [](const nlohmann::json&, const CommandContext&) {
-                            ConfigManager::Load(); // no-op cache flush in current impl; triggers disk read
-                            return CommandResult::Success({{"triggered", true}});
-                        });
         reg.Register(std::move(c));
     }
 }
@@ -183,6 +136,34 @@ const CfgKey* ConfigSetKeyTable() {
         {nullptr, nullptr, nullptr, kLive},
     };
     return kKeys;
+}
+
+void RegisterConfigGetCommand(CommandRegistry& reg) {
+    {
+        Command c = MakeCommand("config.get", "Get one or all keys from the loaded config.",
+                                [](const nlohmann::json& args, const CommandContext&) {
+                                    // What config.set wrote, also for a key that waits for a restart.
+                                    const TrackerConfig cfg = ConfigManager::LoadSaved();
+                                    const std::string key = args.value("key", std::string());
+                                    nlohmann::json all;
+                                    for (const CfgKey* k = ConfigSetKeyTable(); k->cmd != nullptr; ++k) {
+                                        all[k->cmd] = ConfigManager::ConfigKeyValue(k->json, cfg);
+                                    }
+                                    all["dbPath"] = cfg.DbPath;
+                                    // Never expose token/password in output.
+                                    if (!key.empty()) {
+                                        if (all.contains(key)) {
+                                            return CommandResult::Success({{key, all[key]}});
+                                        }
+                                        return CommandResult::Failure(
+                                            ErrorCode::NotFound, "Config key '" + key + "' not found or not exposed.");
+                                    }
+                                    return CommandResult::Success(std::move(all));
+                                });
+        c.Params = {PString("key", "Config key name (omit for all safe keys).")};
+        c.ResultIsAnswer = true;
+        reg.Register(std::move(c));
+    }
 }
 
 // A boolean setting takes a boolean (on/off/1/0 spellings accepted) and a string setting takes text: a value of
@@ -412,6 +393,166 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     return CommandResult::Success(std::move(out));
 }
 
+// What a reload may give the running window, seen by the caller who asked for it.
+struct ReloadCaller {
+    CommandContext Context;
+
+    // The same rules as config.set: a reload must not make effective what the caller may not set.
+    CommandResult Check(const CfgKey& key, const nlohmann::json& value) const {
+        const CommandResult allowed = RefuseLocalUserOnlyChange(key.cmd, value, Context);
+        return allowed.Ok ? RequireConfirmFromAutomation(key.cmd, value, Context) : allowed;
+    }
+};
+
+const CfgKey* FindKeyByJson(const std::string& jsonKey) {
+    for (const CfgKey* k = ConfigSetKeyTable(); k->cmd != nullptr; ++k) {
+        if (jsonKey == k->json) {
+            return k;
+        }
+    }
+    return nullptr;
+}
+
+using SharedReload = std::shared_ptr<const ConfigManager::FileReload>;
+
+// UI thread. Gives the live config the file's values; see ConfigManager::ApplyReload.
+void ApplyReloadToLiveConfig(const LiveConfig& live, const SharedReload& reload, const ReloadCaller& caller) {
+    if (!live.Loaded) {
+        return; // its first load reads the file
+    }
+    std::vector<std::string> keys;
+    for (const CfgKey* k = ConfigSetKeyTable(); k->cmd != nullptr; ++k) {
+        if (k->effect == ConfigManager::KeyEffect::Live) {
+            keys.push_back(k->json);
+        }
+    }
+    const auto isAllowed = [&caller](const std::string& jsonKey, const nlohmann::json& value) {
+        const CfgKey* key = FindKeyByJson(jsonKey);
+        return key != nullptr && caller.Check(*key, value).Ok;
+    };
+    std::vector<std::string> applied;
+    const ConfigManager::KeyApply result = ConfigManager::ApplyReload(*reload, keys, isAllowed, live.Config, applied);
+    if (result == ConfigManager::KeyApply::Busy) {
+        live.Poster.PostCompletionToMainThread(
+            [live, reload, caller]() { ApplyReloadToLiveConfig(live, reload, caller); });
+        return;
+    }
+    for (const std::string& jsonKey : applied) {
+        LOG_INFO("config.reload: '%s' taken from the settings file", jsonKey.c_str());
+        if (jsonKey == "vsync_enabled") {
+            smatchet::vsync::SetEnabled(live.Config.VsyncEnabled);
+        }
+        if (live.OnKeyApplied) {
+            live.OnKeyApplied(jsonKey);
+        }
+    }
+}
+
+std::string JoinNames(const std::vector<std::string>& names) {
+    std::string out;
+    for (const std::string& name : names) {
+        out += (out.empty() ? "" : ", ") + name;
+    }
+    return out;
+}
+
+// What changed in the file, by what a reload can do with it.
+struct ReloadPlan {
+    std::vector<std::string> Live;       // the running application takes them
+    std::vector<std::string> LiveJson;   // the same in the file's names
+    std::vector<std::string> Restart;    // where and as whom it talks to a tracker, and the like: none is applied
+    std::vector<std::string> NotApplied; // they keep their running value
+};
+
+CommandResult PlanReload(const ConfigManager::FileReload& reload, const ReloadCaller& caller, ReloadPlan& plan) {
+    CommandResult refused = CommandResult::Success(nlohmann::json::object());
+    for (const std::string& jsonKey : reload.Changed) {
+        const CfgKey* key = FindKeyByJson(jsonKey);
+        if (ConfigManager::IsConnectionKey(jsonKey) ||
+            (key != nullptr && key->effect == ConfigManager::KeyEffect::Restart)) {
+            plan.Restart.push_back(key != nullptr ? key->cmd : jsonKey);
+        } else if (key == nullptr || key->effect == ConfigManager::KeyEffect::FileOnly) {
+            plan.NotApplied.push_back(key != nullptr ? key->cmd : jsonKey);
+        } else {
+            plan.Live.push_back(key->cmd);
+            plan.LiveJson.push_back(jsonKey);
+            const CommandResult allowed = caller.Check(*key, ConfigManager::ConfigKeyValue(jsonKey, reload.Image));
+            if (!allowed.Ok && refused.Ok) {
+                refused = allowed;
+            }
+        }
+    }
+    if (!plan.Restart.empty()) {
+        // `Load` would give tracker calls the new site while the window still shows the old one.
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "config.reload: nothing was applied. These changed settings need a restart: " +
+                                          JoinNames(plan.Restart) + ".",
+                                      "Restart Smatchet to use the edited file.");
+    }
+    return refused;
+}
+
+// Any thread but one that draws: it reads the file and may wait for a save in progress.
+CommandResult ReloadConfigFile(const LiveConfig& live, const ReloadCaller& caller) {
+    constexpr int kMaxReads = 5;
+    for (int i = 0; i < kMaxReads; ++i) {
+        const auto reload = std::make_shared<ConfigManager::FileReload>();
+        if (!ConfigManager::ReadForReload(*reload)) {
+            return CommandResult::Failure(ErrorCode::HandlerError,
+                                          "config.reload: nothing was applied. The settings file is missing or is not "
+                                          "valid JSON (see the log).");
+        }
+        ReloadPlan plan;
+        const CommandResult planned = PlanReload(*reload, caller, plan);
+        if (!planned.Ok) {
+            return planned;
+        }
+        if (!ConfigManager::PublishReload(*reload, plan.LiveJson)) {
+            continue; // settings were saved meanwhile
+        }
+        if (live.Poster.IsOnUiThread()) {
+            ApplyReloadToLiveConfig(live, reload, caller);
+        } else {
+            live.Poster.PostCompletionToMainThread(
+                [live, reload, caller]() { ApplyReloadToLiveConfig(live, reload, caller); });
+        }
+        nlohmann::json out;
+        out["triggered"] = true;
+        out["changed"] = plan.Live;
+        if (!plan.NotApplied.empty()) {
+            out["notApplied"] = plan.NotApplied;
+        }
+        return CommandResult::Success(std::move(out));
+    }
+    return CommandResult::Failure(ErrorCode::HandlerError,
+                                  "config.reload: nothing was applied. The settings are being saved; try again.");
+}
+
+CommandResult RunConfigReload(const LiveConfig& live, const CommandContext& ctx) {
+    const ReloadCaller caller{ctx};
+    BlockingCommand command;
+    command.Name = "config.reload";
+    command.Title = SmatchetLocalization::T("toast.settings", "Settings");
+    command.Work = [live, caller]() { return ReloadConfigFile(live, caller); };
+    command.Describe = [title = command.Title](const nlohmann::json& data) {
+        const auto waiting = data.find("notApplied");
+        const std::string message =
+            waiting == data.end()
+                ? SmatchetLocalization::Format("cmdpalette.run_done", "Done: %s", "config.reload")
+                : SmatchetLocalization::Format("cmdpalette.reload_waiting", "Restart Smatchet to use the changed: %s",
+                                               JoinNames(waiting->get<std::vector<std::string>>()).c_str());
+        return ReadOutcomeToast(title, data, message);
+    };
+    return RunOffUiThread(ctx, std::move(command));
+}
+
+void RegisterConfigReloadCommand(CommandRegistry& reg, const LiveConfig& live) {
+    Command c =
+        MakeCommand("config.reload", "Reload config from disk (picks up manual edits to smatchet_config.json).",
+                    [live](const nlohmann::json&, const CommandContext& ctx) { return RunConfigReload(live, ctx); });
+    reg.Register(std::move(c));
+}
+
 void RegisterConfigSetCommand(CommandRegistry& reg, const LiveConfig& live) {
     {
         Command c = MakeCommand(
@@ -504,7 +645,7 @@ void RegisterTicketsMonitorCommand(CommandRegistry& reg, const LiveConfig& live)
 void RegisterConfigCommands(CommandRegistry& reg, const LiveConfig& live) {
     RegisterConfigPathCommand(reg);
     RegisterConfigGetCommand(reg);
-    RegisterConfigReloadCommand(reg);
+    RegisterConfigReloadCommand(reg, live);
     RegisterConfigSetCommand(reg, live);
     RegisterTicketsMonitorCommand(reg, live);
 }

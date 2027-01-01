@@ -440,7 +440,7 @@ void DrawEditingPreferencesTab(UiDrawSession& d, SmatchetPreferencesUiTemplateFl
 void OpenPreferencesAtJiraSite(UiDrawSession& d, const std::string& authority);
 /// True once, for the row whose configured domain reduces to the requested authority; the request is then
 /// cleared and the caller scrolls that row into view.
-bool ConsumePreferencesRevealRow(UiDrawSession& d, const char* rowDomain);
+bool ConsumePreferencesRevealRow(UiDrawSession& d, const std::string& rowDomain);
 /// A site the link gesture added to the configuration: when the Preferences buffers are loaded, appends its row
 /// (domain only, empty e-mail and token) so a later Save keeps it.
 void PreferencesNoteJiraSiteAdded(UiDrawSession& d, const std::string& authority);

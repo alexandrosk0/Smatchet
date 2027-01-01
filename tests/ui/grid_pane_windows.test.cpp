@@ -1932,7 +1932,7 @@ bool SaveTrackerInPreferences(ImGuiTestContext* ctx, AppController* app, const c
         return false;
     }
     ctx->Yield(3);
-    std::snprintf(g_ui.trackerTypeBuf, sizeof(g_ui.trackerTypeBuf), "%s", tracker);
+    g_ui.trackerTypeBuf = tracker;
     ctx->Yield();
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
     const bool saved = YieldUntil(ctx, [&] { return g_ui.cfg.TrackerType == tracker; }, 60);

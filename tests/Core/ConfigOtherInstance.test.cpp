@@ -857,3 +857,15 @@ TEST_CASE("settings that only make sense together are kept or written together")
         }
     }
 }
+
+TEST_CASE("a reload of the settings file that a save overtook is not given out") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = ConfigManager::Load();
+    ConfigManager::Save(live);
+    ConfigManager::FileReload reload;
+    REQUIRE(ConfigManager::ReadForReload(reload));
+    ConfigManager::Save(live);
+    CHECK_FALSE(ConfigManager::PublishReload(reload, {"max_user_changes"}));
+    REQUIRE(ConfigManager::ReadForReload(reload));
+    CHECK(ConfigManager::PublishReload(reload, {"max_user_changes"}));
+}

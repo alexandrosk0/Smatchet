@@ -38,6 +38,9 @@ struct FileWatch {
     bool Known = false;
     nlohmann::json Last;
     std::set<std::string> Foreign;
+    // The settings of the running window as of its load, its own saves and what a command gave it since, in the form of
+    // ComparableSettings. Null before the first load.
+    nlohmann::json Window;
 };
 
 FileWatch& WatchRef() {
@@ -52,6 +55,7 @@ void UsePathLocked(FileWatch& watch, const std::string& path) {
         watch.Known = false;
         watch.Last = nullptr;
         watch.Foreign.clear();
+        watch.Window = nullptr;
     }
 }
 
@@ -247,6 +251,14 @@ void NoteSettingsBeforeWrite(const nlohmann::json& userSettings) {
     }
 }
 
+nlohmann::json RememberedSetting(const std::string& key) {
+    FileWatch& watch = WatchRef();
+    const std::string path = ConfigManager::GetConfigPath();
+    std::lock_guard<std::mutex> lock(watch.Mutex);
+    UsePathLocked(watch, path);
+    return ValueOrNull(watch.Last, key);
+}
+
 void NoteSettingsWritten(const nlohmann::json& written) {
     FileWatch& watch = WatchRef();
     try {
@@ -261,6 +273,49 @@ void NoteSettingsWritten(const nlohmann::json& written) {
         std::lock_guard<std::mutex> lock(watch.Mutex);
         watch.Known = false; // else this write would look like another instance's
     }
+}
+
+void NoteWindowLoaded(const nlohmann::json& settings) {
+    FileWatch& watch = WatchRef();
+    const std::string path = ConfigManager::GetConfigPath();
+    std::lock_guard<std::mutex> lock(watch.Mutex);
+    UsePathLocked(watch, path);
+    if (watch.Window.is_null()) { // later loads are for one request each, and the window keeps its own copy
+        watch.Window = settings;
+    }
+}
+
+void NoteWindowSetting(const std::string& key, const nlohmann::json& value) {
+    FileWatch& watch = WatchRef();
+    const std::string path = ConfigManager::GetConfigPath();
+    std::lock_guard<std::mutex> lock(watch.Mutex);
+    UsePathLocked(watch, path);
+    if (watch.Window.is_object()) {
+        watch.Window[key] = value;
+    }
+}
+
+void NoteWindowSaves(const nlohmann::json& then, const nlohmann::json& now) {
+    for (const std::string& key : ChangedKeys(then, now)) {
+        NoteWindowSetting(key, ValueOrNull(now, key));
+    }
+}
+
+std::set<std::string> SettingsNotInWindow(const nlohmann::json& file) {
+    FileWatch& watch = WatchRef();
+    const std::string path = ConfigManager::GetConfigPath();
+    std::set<std::string> found;
+    std::lock_guard<std::mutex> lock(watch.Mutex);
+    UsePathLocked(watch, path);
+    if (watch.Window.is_object()) {
+        for (const std::string& key : ChangedKeys(watch.Window, file)) {
+            if (!IsWrittenByOtherMeans(key) &&
+                !SameSetting(key, ValueOrNull(watch.Window, key), ValueOrNull(file, key))) {
+                found.insert(key);
+            }
+        }
+    }
+    return found;
 }
 
 OtherInstanceChanges FindOtherInstanceChanges(const TrackerConfig& config, const nlohmann::json& now,

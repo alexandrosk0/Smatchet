@@ -328,8 +328,8 @@ void OpenPreferencesAtJiraSite(UiDrawSession& d, const std::string& authority) {
     d.preferencesRevealJiraHost = authority;
 }
 
-bool ConsumePreferencesRevealRow(UiDrawSession& d, const char* rowDomain) {
-    if (d.preferencesRevealJiraHost.empty() || rowDomain == nullptr) {
+bool ConsumePreferencesRevealRow(UiDrawSession& d, const std::string& rowDomain) {
+    if (d.preferencesRevealJiraHost.empty()) {
         return false;
     }
     if (smatchet::jira_links::ConfiguredSiteAuthority(rowDomain) != d.preferencesRevealJiraHost) {
@@ -344,12 +344,7 @@ void PreferencesNoteJiraSiteAdded(UiDrawSession& d, const std::string& authority
         return;
     }
     UiDrawSession::JiraBackendEditRow row;
-    // A cut domain would be another host, saved with the first site's account on the next Save.
-    if (authority.size() >= sizeof(row.domain)) {
-        LOG_WARN("preferences: a Jira site of %zu byte(s) was added but does not fit an edit row", authority.size());
-        return;
-    }
-    std::snprintf(row.domain, sizeof(row.domain), "%s", authority.c_str());
+    row.domain = authority;
     row.originalDomain = authority;
-    d.extraJiraRows.push_back(row);
+    d.extraJiraRows.push_back(std::move(row));
 }

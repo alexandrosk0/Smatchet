@@ -75,10 +75,6 @@ struct WhisperPrefsTabState {
     char hotkeyDisplay[64] = {0};
     bool hotkeyDisplaySeeded = false;
 
-    // API key input buffer.
-    char keyBuf[512] = {0};
-    bool keyBufSeeded = false;
-
     // Test-connection probe.
     std::atomic<bool> testInFlight{false};
     std::string testResult; // empty | success | failure
@@ -383,7 +379,7 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
     }
 }
 
-void DrawWhisperApiKey(UiDrawSession& d, WhisperPrefsTabState& state) {
+void DrawWhisperApiKey(UiDrawSession& d) {
     // API key — passworded input, with fallback hint when empty + AiProvider=openai.
     // The heading is this row's only visible label (the input id is hidden), so it
     // lives inside the gate rather than being treated as section chrome.
@@ -392,12 +388,7 @@ void DrawWhisperApiKey(UiDrawSession& d, WhisperPrefsTabState& state) {
     }
     ImGui::Separator();
     ImGui::TextUnformatted(SmatchetLocalization::T("whisper.preferences.apiKey", "OpenAI API key (cloud mode)"));
-    if (!state.keyBufSeeded) {
-        std::snprintf(state.keyBuf, sizeof(state.keyBuf), "%s", d.cfg.WhisperApiKey.c_str());
-        state.keyBufSeeded = true;
-    }
-    if (SmatchetSecretInputText("##WhisperApiKey", state.keyBuf, sizeof(state.keyBuf))) {
-        d.cfg.WhisperApiKey = state.keyBuf;
+    if (SmatchetSecretInputText("##WhisperApiKey", d.cfg.WhisperApiKey)) {
         MarkPrefsDirty(d);
     }
     if (d.cfg.WhisperApiKey.empty() && d.cfg.AiProviderKind == 0) {
@@ -998,7 +989,7 @@ void DrawPage(WhisperPlugin& plugin, IAppThreading& app, UiDrawSession& d) {
         DrawWhisperEnableAndMode(d);
         DrawWhisperModelPicker(app, d);
         DrawWhisperHotkey(plugin, d, s_state);
-        DrawWhisperApiKey(d, s_state);
+        DrawWhisperApiKey(d);
         DrawWhisperAdvancedRows(d);
         DrawWhisperPrivacyAndRerun(d);
     });

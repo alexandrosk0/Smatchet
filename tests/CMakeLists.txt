@@ -476,6 +476,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Reload.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/SavedViewsSession.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
@@ -2104,6 +2105,7 @@ add_executable(SmatchetTests
     # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Reload.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/SavedViewsSession.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
@@ -3094,6 +3096,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
+        # The credential fields of Preferences in the real UI session: settings to fields and back, and the wipe.
+        Commands/TrackerCredentialDraft.posix.test.cpp
         # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
         Commands/ScenarioPinnedConfig.posix.test.cpp
         # draft.save / draft.list through the registry into the running draft store and its file.

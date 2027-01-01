@@ -156,7 +156,7 @@ void CloseAndRestore(ImGuiTestContext* ctx, const TrackerConfig& cfgBackup, Pref
     ImGui::ClearActiveID();
     ctx->Yield();
     g_ui.prefsSearch.clear();
-    std::snprintf(g_ui.domainBuf, sizeof(g_ui.domainBuf), "%s", g_ui.cfg.Domain.c_str());
+    g_ui.domainBuf = g_ui.cfg.Domain;
     // A buffer left differing from cfg would raise the unsaved-changes modal here instead of
     // closing, and leave it up for every test that follows.
     const bool closedClean = ClosePreferences(ctx);
@@ -388,14 +388,14 @@ static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
         if (domainFocused) {
             ctx->KeyChars("zq");
             ctx->Yield();
-            IM_CHECK_NO_RET(std::strcmp(g_ui.domainBuf, "zq") == 0); // typed keys land in the field
+            IM_CHECK_NO_RET(g_ui.domainBuf == "zq"); // typed keys land in the field
 
             // Blank it again: with a required field empty, Enter runs no probe (audit #76: a probe
             // of a blank field only fails with a transport message that does not name the field).
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
             ctx->KeyPress(ImGuiKey_Delete);
             ctx->Yield();
-            IM_CHECK_NO_RET(g_ui.domainBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.domainBuf.empty());
             const int genBlank = g_ui.trackerPrefsTestGen;
             ctx->KeyPress(ImGuiKey_Enter);
             ctx->Yield(5);
@@ -406,7 +406,7 @@ static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
             ctx->Yield();
             ctx->KeyChars("probe.invalid");
             ctx->Yield();
-            IM_CHECK_NO_RET(std::strcmp(g_ui.domainBuf, "probe.invalid") == 0);
+            IM_CHECK_NO_RET(g_ui.domainBuf == "probe.invalid");
             const int genBefore = g_ui.trackerPrefsTestGen;
             ctx->KeyPress(ImGuiKey_Enter);
             YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
@@ -533,7 +533,7 @@ namespace {
 
 struct EnterProbeState {
     char plain[64];
-    char secret[64];
+    std::string secret;
     int plainEnters;
     int secretEnters;
 };
@@ -553,8 +553,7 @@ static void RegisterCredentialEnterCommit(ImGuiTestEngine* engine) {
                 ++g_enterProbe.plainEnters;
             }
             bool secretEnter = false;
-            SmatchetSecretInputText("##SecretProbe", g_enterProbe.secret, sizeof(g_enterProbe.secret), nullptr,
-                                    &secretEnter);
+            SmatchetSecretInputText("##SecretProbe", g_enterProbe.secret, nullptr, &secretEnter);
             if (secretEnter) {
                 ++g_enterProbe.secretEnters;
             }
@@ -572,8 +571,8 @@ static void RegisterCredentialEnterCommit(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Enter);
         ctx->Yield();
         IM_CHECK_EQ(g_enterProbe.secretEnters, 1);
-        IM_CHECK_STR_EQ(g_enterProbe.secret, "abc"); // the commit keeps the typed value
-        IM_CHECK_EQ(g_enterProbe.plainEnters, 0);    // reported for the field that was committed only
+        IM_CHECK_STR_EQ(g_enterProbe.secret.c_str(), "abc"); // the commit keeps the typed value
+        IM_CHECK_EQ(g_enterProbe.plainEnters, 0);            // reported for the field that was committed only
 
         ctx->ItemClick("##SecretProbe");
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
@@ -665,10 +664,10 @@ static void RegisterPreferencesEmailEscReverts(ImGuiTestEngine* engine) {
         if (OpenPreferencesAtEmail(ctx)) {
             ctx->KeyChars("zz");
             ctx->Yield();
-            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "zz") == 0);
+            IM_CHECK_NO_RET(g_ui.emailBuf == "zz");
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(2);
-            IM_CHECK_NO_RET(g_ui.emailBuf[0] == '\0'); // back to what the field held when it was activated
+            IM_CHECK_NO_RET(g_ui.emailBuf.empty()); // back to what the field held when it was activated
         }
         CloseAndRestore(ctx, cfgBackup, categoryBackup);
     });
@@ -692,14 +691,14 @@ static void RegisterPreferencesEmailEnterTrims(ImGuiTestEngine* engine) {
         if (OpenPreferencesAtEmail(ctx)) {
             ctx->KeyChars("  me@x.io  ");
             ctx->Yield();
-            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "  me@x.io  ") == 0); // untouched while typing
+            IM_CHECK_NO_RET(g_ui.emailBuf == "  me@x.io  "); // untouched while typing
             const int genBefore = g_ui.trackerPrefsTestGen;
             ctx->KeyPress(ImGuiKey_Enter);
             YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
-            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "me@x.io") == 0); // trimmed as the edit ended
-            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBefore + 1);  // and Enter ran one probe
+            IM_CHECK_NO_RET(g_ui.emailBuf == "me@x.io");                // trimmed as the edit ended
+            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBefore + 1); // and Enter ran one probe
             YieldUntil(ctx, [] { return !g_ui.trackerPrefsTestInFlight; }, 600);
-            g_ui.emailBuf[0] = '\0'; // match the blank cfg so closing raises no unsaved-changes modal
+            g_ui.emailBuf.clear(); // match the blank cfg so closing raises no unsaved-changes modal
         }
         CloseAndRestore(ctx, cfgBackup, categoryBackup);
     });
@@ -751,7 +750,7 @@ static void RegisterUndoneEditStagesNothing(ImGuiTestEngine* engine) {
             ctx->KeyPress(ImGuiKey_Backspace);
             ctx->ItemClick(PrefsSearchBoxId()); // leave the field
             ctx->Yield(2);
-            IM_CHECK_STR_EQ_NO_RET(g_ui.domainBuf, "probe.invalid");
+            IM_CHECK_STR_EQ_NO_RET(g_ui.domainBuf.c_str(), "probe.invalid");
             IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
 
             const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
@@ -930,7 +929,7 @@ static void RegisterConnectWaitsForFields(ImGuiTestEngine* engine) {
                 ctx->ItemInfo(ImGuiTestRef(TrackerTestConnectionButtonId()), ImGuiTestOpFlags_NoError);
             IM_CHECK_NO_RET((testInfo.ItemFlags & ImGuiItemFlags_Disabled) != 0);
 
-            std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "ui-test-token");
+            g_ui.tokenBuf = "ui-test-token";
             ctx->Yield(2);
             const ImGuiTestItemInfo filledInfo = ctx->ItemInfo(ImGuiTestRef(connectId), ImGuiTestOpFlags_NoError);
             IM_CHECK_NO_RET((filledInfo.ItemFlags & ImGuiItemFlags_Disabled) == 0);
@@ -952,7 +951,7 @@ static void RegisterConnectWaitsForFields(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending); // so nothing is saved
             IM_CHECK_NO_RET(g_ui.cfg.ApiToken.empty());            // the staged token stayed staged
         }
-        g_ui.tokenBuf[0] = '\0'; // match cfg so the close raises no unsaved-changes modal
+        g_ui.tokenBuf.clear(); // match cfg so the close raises no unsaved-changes modal
         CloseAndRestore(ctx, cfgBackup, categoryBackup);
     };
 }
@@ -1149,7 +1148,7 @@ void CheckDryRunThenEditedTokenStaysLocked(ImGuiTestContext* ctx, ImGuiID testId
     ctx->Yield(5);
     IM_CHECK_NO_RET(g_ui.cfg.ReadOnlyMode); // a dry run saves nothing
 
-    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "edited-after-green");
+    g_ui.tokenBuf = "edited-after-green";
     ctx->Yield(2);
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
     IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.cfg.ApiToken == "edited-after-green"; }, 60));
@@ -1181,7 +1180,7 @@ template <typename Body> static void RunOnFixtureTracker(ImGuiTestContext* ctx, 
 }
 
 static void CheckConnectSavesAndUnlocks(ImGuiTestContext* ctx, ImGuiID connectId) {
-    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "verified-by-connect");
+    g_ui.tokenBuf = "verified-by-connect";
     ActivatePrefsButton(ctx, connectId);
     IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.cfg.ReadOnlyMode; }));
     IM_CHECK_NO_RET(g_ui.cfg.BackendHasBeenReachable);
@@ -1208,7 +1207,7 @@ static void RegisterGreenProbeUnlocks(ImGuiTestEngine* engine) {
                     } else if (ready) {
                         CheckConnectSavesAndUnlocks(ctx, connectId);
                     }
-                    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", g_ui.cfg.ApiToken.c_str());
+                    g_ui.tokenBuf = g_ui.cfg.ApiToken;
                     CloseAndRestore(ctx, cfgBackup, categoryBackup);
                     ctx->Yield(3);
                 }
@@ -1260,9 +1259,8 @@ static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
     // A board URL pasted into a site's Domain field is stored as its host, also when Save runs from the field.
     typeSite("https://second.invalid/jira/software/projects/X/boards/1");
     IM_CHECK_EQ(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
-    IM_CHECK_STR_EQ_NO_RET(g_ui.extraJiraRows[0].domain, "second.invalid");
-    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s",
-                  "https://third.invalid/jira/software/projects/X/boards/1");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.extraJiraRows[0].domain.c_str(), "second.invalid");
+    g_ui.extraJiraRows[0].domain = "https://third.invalid/jira/software/projects/X/boards/1";
     IM_CHECK_NO_RET(save(2));
     const std::vector<JiraBackendInstance> pasted = ConfigManager::Load().JiraBackends;
     IM_CHECK(pasted.size() == 2);
@@ -1272,13 +1270,11 @@ static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
     // site's token never goes there.
     typeSite("https://second.invalid@evil.invalid/");
     IM_CHECK_EQ_NO_RET(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
-    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s",
-                  "third.invalid@evil.invalid");
-    std::snprintf(g_ui.extraJiraRows[0].email, sizeof(g_ui.extraJiraRows[0].email), "%s", "new@evil.invalid");
+    g_ui.extraJiraRows[0].domain = "third.invalid@evil.invalid";
+    g_ui.extraJiraRows[0].email = "new@evil.invalid";
     IM_CHECK_NO_RET(save(2));
     IM_CHECK_NO_RET(YieldUntil(
-        ctx, [] { return !g_ui.extraJiraRows.empty() && std::string(g_ui.extraJiraRows[0].domain) == "third.invalid"; },
-        600));
+        ctx, [] { return !g_ui.extraJiraRows.empty() && g_ui.extraJiraRows[0].domain == "third.invalid"; }, 600));
     const std::vector<JiraBackendInstance> kept = ConfigManager::Load().JiraBackends;
     IM_CHECK(kept.size() == 2);
     IM_CHECK_STR_EQ_NO_RET(kept[1].Domain.c_str(), "third.invalid");
@@ -1289,8 +1285,8 @@ static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
     const std::string stored = "third.invalid@evil.invalid";
     g_ui.cfg.JiraBackends[1].Domain = stored;
     g_ui.extraJiraRows[0].originalDomain = stored;
-    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s", stored.c_str());
-    std::snprintf(g_ui.extraJiraRows[0].email, sizeof(g_ui.extraJiraRows[0].email), "%s", "changed@third.invalid");
+    g_ui.extraJiraRows[0].domain = stored;
+    g_ui.extraJiraRows[0].email = "changed@third.invalid";
     IM_CHECK_NO_RET(save(1));
     IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.extraJiraRows.empty(); }, 600));
     g_ui.extraJiraRows.clear();
@@ -1309,7 +1305,7 @@ static void RegisterExtraJiraSite(ImGuiTestEngine* engine) {
                     CheckExtraJiraSiteRows(ctx);
                 }
                 g_ui.extraJiraRows.clear();
-                g_ui.extraJiraAddDomainBuf[0] = '\0';
+                g_ui.extraJiraAddDomainBuf.clear();
                 g_ui.cfg.JiraBackends.resize((std::min)(g_ui.cfg.JiraBackends.size(), static_cast<std::size_t>(1)));
                 CloseAndRestore(ctx, cfgBackup, categoryBackup);
             });

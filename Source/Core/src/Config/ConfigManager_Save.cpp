@@ -458,6 +458,7 @@ void KeepPendingKeysLocked(nlohmann::json& j, Settled& settled, const std::set<s
 // values and the choices stay too.
 void CommitSettledLocked(const Settled& settled) {
     if (settled.Baseline) {
+        smatchet::config_detail::NoteWindowSaves(settled.Baseline->Settings, settled.Now);
         settled.Baseline->Settings = settled.Now;
     }
     std::map<std::string, PendingKey>& keys = PendingKeysLocked();
@@ -571,13 +572,24 @@ bool TakeWritablePendingLocked(TrackerConfig& out) {
     return true;
 }
 
-// What a save of `live` stores. Puts back any field a capture scenario has temporarily pinned, see RepairedForSave
-// (#2047).
+} // namespace
+
+namespace smatchet {
+namespace config_detail {
+
+// Puts back any field a capture scenario has temporarily pinned, see RepairedForSave (#2047).
 TrackerConfig PersistedImage(const TrackerConfig& live) {
     TrackerConfig persisted = RepairedForSave(live);
-    smatchet::jira_backends::PrepareForPersist(persisted);
+    jira_backends::PrepareForPersist(persisted);
     return persisted;
 }
+
+} // namespace config_detail
+} // namespace smatchet
+
+namespace {
+
+using smatchet::config_detail::PersistedImage;
 
 void LayImageOver(const TrackerConfig& config, ConsentSource consent, nlohmann::json& j);
 
@@ -1053,6 +1065,9 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
         entry.target = value;
         entry.number = number;
         entry.sticky = effect == KeyEffect::FileOnly;
+        if (entry.sticky) { // the window will not take it, and need not
+            smatchet::config_detail::NoteWindowSetting(jsonKey, value);
+        }
     }
     if (outWrite != nullptr) {
         if (KeyWrittenHookRef()) {
@@ -1139,7 +1154,10 @@ void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vecto
     }
 }
 
-namespace {
+namespace smatchet {
+namespace config_detail {
+
+bool IsKeyWritePendingLocked(const std::string& jsonKey) { return PendingKeysLocked().count(jsonKey) != 0; }
 
 // The file has the key as `config` has it now, so it is no change of that config's own. Caller holds the RMW mutex.
 void SettleKeyInBaseline(const std::string& jsonKey, const TrackerConfig& config) {
@@ -1147,14 +1165,15 @@ void SettleKeyInBaseline(const std::string& jsonKey, const TrackerConfig& config
         return;
     }
     nlohmann::json now = nlohmann::json::object();
-    smatchet::config_detail::SaveScalarFields(now, PersistedImage(config)); // a key command writes only these
+    SavePlainFields(now, PersistedImage(config)); // the keys a command writes are among these
     const auto value = now.find(jsonKey);
     if (value != now.end()) {
         config.Baseline->Settings[jsonKey] = *value;
     }
 }
 
-} // namespace
+} // namespace config_detail
+} // namespace smatchet
 
 ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live) {
     // One critical section for the live copy, the queued snapshot and the table: a key written in between would
@@ -1175,13 +1194,14 @@ ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, Trac
         if (live->Overrides) { // the value copied may be the environment's again; the file has the one just written
             live->Overrides->ForgetChanged(write.JsonKey);
         }
-        SettleKeyInBaseline(write.JsonKey, *live);
+        smatchet::config_detail::SettleKeyInBaseline(write.JsonKey, *live);
+        smatchet::config_detail::NoteWindowSetting(write.JsonKey, ConfigKeyValue(write.JsonKey, *live));
         smatchet::config_save_queue::PatchPending([&write](TrackerConfig& queued) {
             CopyConfigKey(write.JsonKey, write.Image, queued);
             if (!queued.Overrides) { // an image of `Update`: the value copied may be the environment's
                 queued.Overrides = write.Image.Overrides;
             }
-            SettleKeyInBaseline(write.JsonKey, queued);
+            smatchet::config_detail::SettleKeyInBaseline(write.JsonKey, queued);
         });
     }
     return KeyApply::Applied;

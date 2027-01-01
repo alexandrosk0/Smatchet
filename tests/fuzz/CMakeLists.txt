@@ -248,6 +248,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Config/ConfigManager_Overrides.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_PathUtils.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Views.cpp"
+    "${_fuzz_core}/src/Config/ConfigManager_Reload.cpp"
     "${_fuzz_core}/src/Config/SavedViewsSession.cpp"
     "${_fuzz_core}/src/Config/JiraBackendInstancesPure.cpp"
     "${_fuzz_core}/src/Config/CacheBackendKeyPure.cpp"

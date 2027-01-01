@@ -159,7 +159,7 @@ void RegisterPageReplacesTheShell(ImGuiTestEngine* engine) {
         // Choosing a tracker swaps the sign-in rows; the labels sit above the fields, so a field's id is "##label".
         IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Linear"));
         ctx->ItemClick("**/Linear");
-        IM_CHECK(YieldUntil(ctx, [&] { return std::strcmp(g_ui.trackerTypeBuf, "Linear") == 0; }));
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.trackerTypeBuf == "Linear"; }));
         IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/##Team Key"); }, 20));
         IM_CHECK(!ShowOnPage(ctx, "**/##Domain"));
         IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Jira"));
@@ -191,7 +191,7 @@ void RegisterConnectDisabledUntilFilled(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(ShowOnPage(ctx, "**/Linear"));
         ctx->ItemClick("**/Linear");
         IM_CHECK(YieldUntil(ctx, [&] { return ShowOnPage(ctx, "**/##Team Key"); }, 20));
-        g_ui.linearApiKeyBuf[0] = '\0';
+        g_ui.linearApiKeyBuf.clear();
         ctx->Yield(2);
         IM_CHECK(ShowOnPage(ctx, "**/Connect"));
         IM_CHECK((ctx->ItemInfo("**/Connect").ItemFlags & ImGuiItemFlags_Disabled) != 0);
@@ -317,7 +317,7 @@ void RegisterSettingsLabelsAboveFields(ImGuiTestEngine* engine) {
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
         g_ui.mobilePage = MobilePage::Settings;
         IM_CHECK(YieldUntil(ctx, [&] { return g_ui.preferencesBuffersLoaded; }));
-        std::snprintf(g_ui.trackerTypeBuf, sizeof(g_ui.trackerTypeBuf), "%s", "Jira");
+        g_ui.trackerTypeBuf = "Jira";
         IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/##Domain"); }));
         IM_CHECK(!ctx->ItemExists("**/Domain"));
     };

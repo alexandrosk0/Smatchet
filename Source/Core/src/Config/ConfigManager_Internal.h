@@ -363,6 +363,13 @@ void SetKeyWrittenHookForTest(std::function<void()> hook);
 nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
+// For a reload of the file (ConfigManager_Reload.cpp). What a save of `live` stores.
+TrackerConfig PersistedImage(const TrackerConfig& live);
+// The caller holds GetConfigRmwMutexRef(). True while a value `SetConfigKey` wrote waits for `ApplyKeyWrite` or for the
+// restart.
+bool IsKeyWritePendingLocked(const std::string& jsonKey);
+// `config` now holds the file's value of `jsonKey`: a later save takes it for unchanged.
+void SettleKeyInBaseline(const std::string& jsonKey, const TrackerConfig& config);
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader
 // — e.g. the BackendAuditTrail writer thread re-resolving its path per event, or the config-save
 // worker — never observes a torn/realloc'd std::string while a UI/test thread reassigns it via
@@ -422,7 +429,8 @@ struct SecretMigrationFlags {
 // the secrets the migration would have. Defined in ConfigManager_Load.cpp beside Load itself.
 TrackerConfig LoadTrackerConfigForUpdate();
 // What the next start loads: the file as it is now with the environment overrides. No cache, no migration.
-TrackerConfig LoadTrackerConfigOfNextStart();
+// `outState`, when given, tells whether that came from the file or is the defaults of a missing or damaged one.
+TrackerConfig LoadTrackerConfigOfNextStart(ConfigFileState* outState = nullptr);
 
 // -------- environment and command-line overrides (ConfigManager_Overrides.cpp) ----------
 
@@ -529,6 +537,15 @@ std::string SettingGroupOf(const std::string& key);
 void NoteSettingsRead(const ConfigFileRead& user);
 void NoteSettingsBeforeWrite(const nlohmann::json& userSettings);
 void NoteSettingsWritten(const nlohmann::json& written);
+// The value of `key` in the file as this process last read it for a write, or wrote it; null when it had none.
+nlohmann::json RememberedSetting(const std::string& key);
+// What the running window has, in the form of ComparableSettings: all of its first load, then each setting that a save
+// of it changed (`then`: its baseline) or that a command gave it.
+void NoteWindowLoaded(const nlohmann::json& settings);
+void NoteWindowSaves(const nlohmann::json& then, const nlohmann::json& now);
+void NoteWindowSetting(const std::string& key, const nlohmann::json& value);
+// The keys whose value in `file` (ComparableSettings) the running window does not have, whether `Load` gives it or not.
+std::set<std::string> SettingsNotInWindow(const nlohmann::json& file);
 
 struct OtherInstanceChanges {
     std::set<std::string> KeptGroups;    // SettingGroupOf: these stay as they are in the file

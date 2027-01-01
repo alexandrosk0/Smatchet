@@ -1228,7 +1228,7 @@ namespace {
 // config file write; a read that finds one open waits for it to close. `skipRunningValues` (a read for a write, or of
 // the file alone): nothing is laid over the file, so there is nothing to pair.
 nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues,
-                                     bool& unreadable) {
+                                     smatchet::config_detail::ConfigFileState& state) {
     // A window still open after this is a stuck writer: read as things stand rather than stall the caller.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
@@ -1237,7 +1237,7 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
             skipRunningValues ? 0 : smatchet::config_detail::WaitForSettledRunningValues(deadline, settled);
         const smatchet::config_detail::ConfigFileRead user =
             smatchet::config_detail::ReadConfigFile(ConfigManager::GetConfigPath());
-        unreadable = user.State == smatchet::config_detail::ConfigFileState::Unreadable;
+        state = user.State;
         hasSetupConfig = !user.Json.empty();
         smatchet::config_detail::NoteSettingsRead(user);
         nlohmann::json j = smatchet::config_detail::MergeOverDefaultSettings(user.Json);
@@ -1344,7 +1344,8 @@ enum class LoadFor {
 /// without the Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
 /// of the non-recursive RMW mutex, i.e. a deadlock). See ConfigManager_Internal.h for why dropping
 /// that re-save loses nothing.
-TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) {
+TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose,
+                       smatchet::config_detail::ConfigFileState* outState = nullptr) {
     const bool forWriteLock = purpose != LoadFor::Use;
     bool canUseCache = !forWriteLock && CliOverridesAllowCache(cli);
     std::uint64_t cacheGeneration = 0;
@@ -1363,8 +1364,12 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     // and would otherwise reach the new site while the grid still shows the old one.
     bool hasSetupConfig = false;
     bool hasRunningValues = false;
-    bool unreadable = false;
-    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues, unreadable);
+    smatchet::config_detail::ConfigFileState state = smatchet::config_detail::ConfigFileState::Missing;
+    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues, state);
+    if (outState != nullptr) {
+        *outState = state;
+    }
+    const bool unreadable = state == smatchet::config_detail::ConfigFileState::Unreadable;
     TrackerConfig cfg;
     cfg.FromUnreadableFile = unreadable;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
@@ -1421,7 +1426,9 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     }
     // Publish the tunable caps / timeouts so call sites without a config handle (pure helpers,
     // worker threads) read the same values via smatchet::limits::Get().
-    smatchet::limits::Set(cfg.Limits);
+    if (purpose != LoadFor::NextStart) {
+        smatchet::limits::Set(cfg.Limits);
+    }
     if (!cfg.JiraBackends.empty()) {
         cfg.JiraBackends[0].Domain = cfg.Domain;
         cfg.JiraBackends[0].Email = cfg.Email;
@@ -1431,6 +1438,9 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
     if (!unreadable) {
         cfg.Baseline = smatchet::config_detail::MakeBaseline(cfg, JsonStringFieldOr(j, "domain"));
+        if (purpose == LoadFor::Use && CliOverridesAllowCache(cli)) { // else the image has the command line's values
+            smatchet::config_detail::NoteWindowLoaded(cfg.Baseline->Settings);
+        }
     }
 
     if (canUseCache) {
@@ -1454,7 +1464,9 @@ namespace config_detail {
 
 TrackerConfig LoadTrackerConfigForUpdate() { return LoadImpl(ConfigManager::CliOverrides(), LoadFor::Write); }
 
-TrackerConfig LoadTrackerConfigOfNextStart() { return LoadImpl(ConfigManager::CliOverrides(), LoadFor::NextStart); }
+TrackerConfig LoadTrackerConfigOfNextStart(ConfigFileState* outState) {
+    return LoadImpl(ConfigManager::CliOverrides(), LoadFor::NextStart, outState);
+}
 
 } // namespace config_detail
 } // namespace smatchet
