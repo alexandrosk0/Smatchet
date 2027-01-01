@@ -1507,10 +1507,13 @@ def run(options):
             records[build.role]["meta"]["failures"] = list(driver.failures) + differential.floor_problems(
                 records[build.role], script.SCREENSHOT_SCENARIOS, script.SCREENSHOT_CAPTURES)
             capture.write_json(os.path.join(driver.work, differential.RECORD_FILE), records[build.role])
+            say("differential-run: %s driven in %.0f s" % (build.tag, time.time() - begun))
         if options.repeat_candidate:
             # 4. The candidate again. What goes wrong here fails the run, and must not lose the comparison of the two builds.
             try:
+                begun = time.time()
                 again = drive_again(Driver(options, machine, new_build, ports, os.path.join(work, AGAIN)), common)
+                say("differential-run: %s driven again in %.0f s" % (new_build.tag, time.time() - begun))
             except DRIVE_FAILURES as error:
                 again_error = "%s: %s" % (type(error).__name__, error)
     except DRIVE_FAILURES as error:
@@ -1596,7 +1599,8 @@ def _snapshot_names(path, kinds):
 
 def main(argv):
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        # A log line is written when it happens: a CI log stamps it with the time it arrives.
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="mode")
     commands.required = True
