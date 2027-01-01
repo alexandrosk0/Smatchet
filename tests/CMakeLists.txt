@@ -3159,6 +3159,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/ColdStartTimeline.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
+        # The pool while the app runs: when a launch waits, and what the caller of one that starts nothing learns.
+        Core/AppControllerBackgroundTasks.posix.test.cpp
         # ticket.set_field_bulk at quit: BeginClosing queues an MCP call's unsent rows (#2698), and a palette job whose
         # task the quit destroyed unrun has its rows queued after the worker join (#2700).
         Core/AppControllerBulkEditShutdown.posix.test.cpp
