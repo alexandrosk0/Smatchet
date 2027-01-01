@@ -12,6 +12,7 @@
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
 #include "Sync/QueuedRowDiscards.h"
+#include "Sync/ReplayPassLaunch.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerIssueMutations.h"
@@ -37,6 +38,7 @@
 namespace {
 
 using smatchet::ScopeExit;
+using smatchet::sync::LaunchReplayPass;
 namespace pendingaction = smatchet::pendingaction;
 
 // The field-edit queue's cadence: the next pass 5 s after one that made progress (or had nothing
@@ -608,7 +610,7 @@ void PendingActionQueueService::StartReplayPass(const std::shared_ptr<ISyncCache
         return;
     }
     try {
-        deps_.LaunchBackgroundTask([this, pass, gate, cache, latched]() {
+        LaunchReplayPass(deps_, [this, pass, gate, cache, latched]() {
             ScopeExit endPass([pass]() { pass->End(); }); // on every exit, a throw included
             if (gate == smatchet::sync::ReplayGate::CheckFirst && !deps_.CheckTargetAnswers(latched)) {
                 pass->NextIn(std::chrono::seconds(0)); // the gate says when to ask again

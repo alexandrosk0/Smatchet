@@ -750,7 +750,8 @@ void LayImageOver(const TrackerConfig& config, ConsentSource consent, nlohmann::
     SaveJiraBackendExtras(j, config);
 }
 
-bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource consent = ConsentSource::Disk) {
+// Writes the image and leaves the cache alone: the caller decides whether the settings changed.
+bool WriteTrackerImageLocked(const TrackerConfig& configIn, ConsentSource consent) {
     Settled settled;
     nlohmann::json j;
     bool ok = false;
@@ -761,7 +762,11 @@ bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource conse
             window.Commit(settled);
         }
     }
+    return ok;
+}
 
+bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource consent = ConsentSource::Disk) {
+    const bool ok = WriteTrackerImageLocked(configIn, consent);
     // Invalidate the cache only after the new file has been written, still under the
     // read-modify-write lock. Clearing the flag before the write left a window in which a racing
     // Load could re-populate the cache from the pre-save file and leave that stale entry marked
@@ -838,6 +843,24 @@ void SavePlainFields(nlohmann::json& j, const TrackerConfig& config) {
     SaveComposedFields(j, config);
 }
 
+namespace {
+
+// The cache after a migration write. One that changed nothing is no change of the settings: while the file cannot be
+// written, or a secret cannot be protected, the migration runs at every load, and a reader that waits for a steady
+// change count would never be done. Cached defaults go in any case: the file was read now.
+void SettleCacheAfterMigration(bool fileChanged) {
+    bool holdsDefaults = false;
+    {
+        std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+        holdsDefaults = GetHasCachedConfigRef() && GetCachedConfigRef().FromUnreadableFile;
+    }
+    if (fileChanged || holdsDefaults) {
+        ConfigManager::InvalidateCache();
+    }
+}
+
+} // namespace
+
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom) {
     // Long enough for a reader, which has the lock for a moment, but a load does not wait for a busy instance.
     constexpr std::chrono::milliseconds kReaderWait{50};
@@ -849,7 +872,9 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
     }
     TrackerConfig pending;
     if (TakeWritablePendingLocked(pending)) {
-        if (!WriteTrackerConfigLocked(pending)) {
+        const bool written = WriteTrackerImageLocked(pending, ConsentSource::Disk);
+        SettleCacheAfterMigration(written);
+        if (!written) {
             smatchet::config_save_queue::RequeueFailed(pending,
                                                        /*newChange=*/false); // #2641: keep the user's change queued
         }
@@ -861,11 +886,13 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
         return false;
     }
     // `migrated` was read from the file, so it says nothing about what the live config holds: the pending keys stay.
-    // A failed write leaves the file as it was, so the migration is not done: it runs again next load.
+    // A failed write leaves the file as it was, so the migration is not done: it runs again next load. So does one
+    // that could protect no secret just now: its image is what the file has, and writing that again changes nothing.
     nlohmann::json j;
-    const bool ok = ImageToJsonLocked(migrated, ConsentSource::Disk, j) && ConfigManager::WriteConfigJson(j);
-    ConfigManager::InvalidateCache();
-    return ok;
+    const bool built = ImageToJsonLocked(migrated, ConsentSource::Disk, j);
+    const bool written = built && j != readFrom && ConfigManager::WriteConfigJson(j);
+    SettleCacheAfterMigration(written);
+    return written;
 }
 
 bool ApplyRunningValues(nlohmann::json& j, std::uint64_t* seq) {

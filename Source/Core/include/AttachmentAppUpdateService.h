@@ -87,8 +87,8 @@ class AttachmentAppUpdateService {
     AppUpdateInfo CheckForAppUpdate(bool includePrerelease = false) const;
 
     /// Download the installer to the temp dir, verify its Authenticode signature (WinVerifyTrust —
-    /// an unverified installer is deleted and refused; SMATCHET_UPDATE_ALLOW_UNSIGNED=1 forgives
-    /// everything except a bad digest, see smatchet::app_update::ShouldLaunchDownloadedInstaller),
+    /// an unverified installer is deleted and refused, with no override; see
+    /// smatchet::app_update::ShouldLaunchDownloadedInstaller),
     /// then launch it via ShellExecute and request app quit. Blocking — callers dispatch this on a
     /// worker thread. The optional cancelFlag is polled inside the cpr write callback; when set the
     /// download aborts cleanly, the partial file is removed, and the method returns
@@ -326,22 +326,29 @@ inline bool IsTrustedInstallerFinalUrl(const std::string& finalUrl) {
 
 // Decide whether the downloaded installer may be launched given its Authenticode verification
 // status. GitHub HTTPS authenticates the transport, not the artifact, so anything other than a
-// signature chaining to a trusted root fails closed. allowUnsignedOverride (the
-// SMATCHET_UPDATE_ALLOW_UNSIGNED env hatch for local release-pipeline validation with self-signed
-// certificates) forgives every failure EXCEPT a bad digest: a signature that is present but does
-// not match the file bytes is unambiguous tampering and never launches. On refusal, outError
-// carries the user-facing reason.
-inline bool ShouldLaunchDownloadedInstaller(long trustStatus, bool allowUnsignedOverride, std::string& outError) {
+// signature chaining to a trusted root fails closed. There is no override: a release pipeline that
+// signs with a test certificate trusts that certificate's root on its own machine instead. On
+// refusal, outError carries the user-facing reason.
+inline bool ShouldLaunchDownloadedInstaller(long trustStatus, std::string& outError) {
     outError.clear();
     if (trustStatus == kInstallerTrustOk) {
-        return true;
-    }
-    if (trustStatus != kInstallerTrustBadDigest && allowUnsignedOverride) {
         return true;
     }
     outError = "Update was not applied: " + DescribeInstallerTrustStatus(trustStatus) +
                ". The downloaded installer was discarded.";
     return false;
+}
+
+/// The whole verdict on a downloaded installer: empty when it may run, otherwise the user-facing
+/// reason. Both checks must pass, the signature first and then the publisher, and no argument forgives
+/// either.
+inline std::string InstallerRefusal(long trustStatus, const std::string& installerSignerSubject, bool runningAppSigned,
+                                    const std::string& runningAppSignerSubject) {
+    std::string refusal;
+    if (ShouldLaunchDownloadedInstaller(trustStatus, refusal)) {
+        InstallerPublisherAccepted(installerSignerSubject, runningAppSigned, runningAppSignerSubject, refusal);
+    }
+    return refusal;
 }
 
 } // namespace app_update

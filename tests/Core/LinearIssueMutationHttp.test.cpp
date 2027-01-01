@@ -17,6 +17,7 @@
 #include "JiraCatalogHttpFixture.h"
 #include "LinearAccount.h"
 #include "LinearClient.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldPayloadPure.h"
 #include "TrackerFieldSchema.h"
@@ -1194,4 +1195,42 @@ TEST_CASE("Linear update (#3421): a client without a team does not send with ano
     const TrackerError err = client.UpdateIssueFields("ENG-123", nlohmann::json{{"title", "x"}});
     CHECK(err.RequestNotSent);
     CHECK(static_cast<int>(fx.RequestCount(kGraphQlPath)) == sent);
+}
+
+TEST_CASE("Linear audit — a comment and a create each leave a pair of rows that names who asked") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::vector<std::string> sent = {"begin linear_client mcp", "result linear_client mcp"};
+    const std::vector<std::string> refused = {"begin linear_client mcp", "result linear_client mcp failed"};
+    LinearGraphQlScript script;
+    script.Install(fx);
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        script.MutationResponse = MutationOk("commentCreate");
+        CHECK(client.AddIssueCommentPlain(cfg, "ENG-123", "a private remark").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == sent);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        script.MutationResponse = nlohmann::json{{"errors", {{{"message", "comment: forbidden"}}}}};
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, "ENG-123", "a private remark").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit; // refused before a request
+        TrackerConfig noKey = cfg;
+        noKey.LinearApiKey.clear();
+        CHECK_FALSE(client.AddIssueCommentPlain(noKey, "ENG-123", "text").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+    }
+    const smatchet_tests::AuditEventWindow audit;
+    script.MutationResponse = MutationOk("issueCreate", nlohmann::json{{"id", kIssueUuid}, {"identifier", "ENG-42"}});
+    CHECK(client.CreateIssue(nlohmann::json{{"teamId", "team-uuid"}, {"title", "new issue"}}).has_value());
+    CHECK(audit.Attributions("issue_create") == sent);
 }

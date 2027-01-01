@@ -8,41 +8,25 @@
 #include <nlohmann/json.hpp>
 
 #include "ConfigManager.h"
+#include "Diagnostics/ReportDocument.h"
+#include "Diagnostics/ReportSender.h"
 
 // BugReportService — captures runtime context and files a bug report as a new
 // GitHub issue on a FIXED, configured dev repo (never the active tracker).
-// Layered so the pure pieces (target/PAT resolution, markdown body) are
-// unit-testable without network, and the heavy pieces (context gather, HTTP
-// submit, screenshot upload) live in a separate TU that the doctest rig skips.
+// The text of a report is ReportDocument's, sending it is ReportSender's.
 //
 // docs/plans/shipped/log-a-bug-github.md.
 
-struct IssueCreateResult;
 class IAppMeta; // narrow AppController facet — the service reads only the app version
 
 namespace smatchet {
 namespace diagnostics {
 
-struct BugReportOptions {
-    std::string UserDescription;
-    std::string ScreenshotAbsPath; // filled by the standalone UI; empty otherwise (no live frame in CLI/MCP)
-    std::string DumpAbsPath;       // phase-2 crash: minidump to upload as a GitHub Release asset
-    // When non-empty, this exact text is the issue body (the user-edited egress
-    // preview — WYSIWYG consent). When empty, the body is built via BuildMarkdownBody.
-    std::string BodyOverride;
-    bool IncludeScreenshot = true;
-    bool Censored = false;
-    std::size_t MaxLogLines = 200;
-    std::size_t MaxAuditEvents = 50;
-};
-
-// Volatile context snapshot, gathered once on the worker thread. BuildMarkdownBody
-// is a pure function of (options, bundle) so it can be unit-tested with a
-// hand-built bundle.
+// What the app knows at one moment, gathered on a worker. MakeReportParts turns it into the parts of a report.
 struct ContextBundle {
-    nlohmann::json Env = nlohmann::json::object();        // version/build/os/arch/tracker/utc + redacted env summary
-    std::vector<std::string> LogLines;                    // newest-last, already trimmed to MaxLogLines
-    nlohmann::json AuditEvents = nlohmann::json::array(); // already redacted by BackendAuditTrail::RedactJson
+    nlohmann::json Env = nlohmann::json::object();        // version, build, system, tracker kind and state, time
+    std::vector<std::string> LogLines;                    // newest last, not redacted yet
+    nlohmann::json AuditEvents = nlohmann::json::array(); // newest last; secret fields already taken out by their name
 };
 
 // Resolved dev-repo destination + assets target + PAT. Produced by the pure
@@ -56,14 +40,6 @@ struct ResolvedBugTarget {
     std::string RelayUrl, RelayKey;
     std::string Owner, Repo, BaseUrl, Pat;
     std::string AssetsOwner, AssetsRepo; // screenshot upload target (defaults to the issue repo)
-};
-
-struct SubmitResult {
-    bool Ok = false;
-    std::string IssueKey; // owner/repo#N
-    std::string Url;      // browse URL
-    std::string Error;
-    std::string LocalStageDir; // set when a screenshot degraded to local save
 };
 
 // ---- pure (BugReportBody.cpp — linked into the doctest rig) ----
@@ -83,14 +59,6 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
 /// Where a crash dump and the GitHub token may be uploaded: `uploadUrl` (from the release answer) must be on
 /// GitHub's own upload host over https, or, for GitHub Enterprise, on the server of the configured base URL. Pure.
 bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl);
-
-/// Build the GitHub-flavored markdown issue body from a gathered bundle. Pure;
-/// applies log redaction and takes the user's name out of folder paths; emits a header table + <details> log/audit/env
-/// blocks; hard-caps total length at ~60KB (GitHub body limit is 65536) and truncates the log slice with a "…
-/// (truncated)" marker. `screenshotMarkdown`, when non-empty, is inserted verbatim (e.g. `![screenshot](url)` or a
-/// local-path note).
-std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle& bundle,
-                              const std::string& screenshotMarkdown);
 
 /// Build the "[Bug] <first description line>" issue title, capped UTF-8-safely
 /// under GitHub's 256-char title limit (a longer title 422s the create — #989).
@@ -123,26 +91,25 @@ bool RepoResponseSaysPrivate(long statusCode, const std::string& responseBody);
 
 /// Build the issue-body markdown for a crash minidump. Pure. `dumpName` must be the
 /// FILE NAME only, never the absolute path: the path runs through the user's home
-/// directory (`C:\Users\<name>\...`), and this markdown is appended after the egress
-/// preview, so the user never sees it to redact it. `url` empty (upload skipped or
+/// directory (`C:\Users\<name>\...`), and this markdown is appended after the text
+/// the dialog shows, so the user never sees it to redact it. `url` empty (upload skipped or
 /// failed) yields a local-only note that still names no path.
 std::string BuildCrashDumpMarkdown(const std::string& dumpName, const std::string& url);
 
-// ---- heavy (BugReportService.cpp — linked into SmatchetCommandsTests only) ----
+// ---- needs the running app (BugReportService.cpp — linked into SmatchetCommandsTests only) ----
 
-/// Gather runtime context: app version, build tag, OS/arch, active tracker, UTC,
-/// the recent log tail (trimmed), and recent audit events (redacted).
-ContextBundle GatherContext(const IAppMeta& app, const BugReportOptions& opts);
+/// The newest log lines and change history, the version and the system. Reads files: worker thread only.
+ContextBundle GatherContext(const IAppMeta& app);
 
-/// Create the report's issue in `target`'s repository, with `target`'s own server and token, never the tracker's
-/// (#3451). `target` is taken as resolved: its address is not checked here. Blocks on HTTP.
-IssueCreateResult CreateBugReportIssue(const ResolvedBugTarget& target, const std::string& title,
-                                       const std::string& body);
+/// The parts Smatchet adds to `doc`, redacted, and short enough to fit beside its own text. Reads files: worker only.
+std::vector<ReportPart> GatherReportParts(const IAppMeta& app, const ReportDocument& doc);
 
-/// Blocking submit — construct a dedicated GitHubClient against the dev repo and
-/// run IssueCreatePipeline. Worker-thread only (blocks on HTTP). Uploads the
-/// screenshot (if any) via the Contents API, degrading to local stage on failure.
-SubmitResult SubmitBugReport(IAppMeta& app, const BugReportOptions& opts);
+/// ResolveBugReportTarget with the token of this process's environment.
+ResolvedBugTarget CurrentBugReportTarget(const TrackerConfig& cfg);
+
+/// Sends `doc` as it is shown. Parts that were never shown are gathered first. Blocks on HTTP: worker thread only.
+/// Whatever goes wrong comes back as a result: the caller's "sending" state always ends.
+SubmitResult SubmitBugReport(const IAppMeta& app, ReportDocument doc, const ReportFiles& files);
 
 } // namespace diagnostics
 } // namespace smatchet

@@ -3,12 +3,16 @@
 #include "AppController.h"
 #include "CappedBodyAccumulator.h"
 #include "ConfigManager.h"
+#include "FieldIconPathConfine.h"
 #include "LaunchClaim.h"
 #include "Logger.h"
+#include "LuaImagePathPolicyPure.h"
+#include "LuaScriptsRootPure.h"
 #include "TunableLimits.h"
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender_detail.h"
 #include "SmatchetImageTextureCache.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetResult.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
@@ -20,13 +24,16 @@
 #include <algorithm>
 
 #include <cpr/cpr.h>
+#include <ghc/filesystem.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -45,25 +52,11 @@ using SmatchetFieldIconRender::detail::SlugIsKnown;
 
 std::mutex g_jiraDomainForPriorityIconsMutex;
 std::string g_jiraDomainForPriorityIconsCache;
+bool g_jiraDomainForPriorityIconsLoaded = false;      ///< The cache holds an answer, which may be "no site".
+std::uint64_t g_jiraDomainForPriorityIconsConfig = 0; ///< ConfigManager::ChangeCount() just before it was read.
 std::chrono::steady_clock::time_point g_jiraDomainForPriorityIconsCacheAt{};
-std::string g_jiraDomainForPriorityIconsOverride; ///< Test seam; empty = use the saved configuration.
-
-/** Priority icon path resolution only needs domain; avoid ConfigManager::Load on every grid cell. */
-std::string GetCachedJiraDomainForPriorityIcons() {
-    constexpr auto kTtl = std::chrono::seconds(60);
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
-    if (!g_jiraDomainForPriorityIconsOverride.empty()) {
-        return g_jiraDomainForPriorityIconsOverride;
-    }
-    if (!g_jiraDomainForPriorityIconsCache.empty() && now - g_jiraDomainForPriorityIconsCacheAt < kTtl) {
-        return g_jiraDomainForPriorityIconsCache;
-    }
-    const TrackerConfig cfg = ConfigManager::Load();
-    g_jiraDomainForPriorityIconsCache = TrimCopyAsciiWhitespace(cfg.Domain);
-    g_jiraDomainForPriorityIconsCacheAt = now;
-    return g_jiraDomainForPriorityIconsCache;
-}
+long long g_jiraDomainForPriorityIconsRetryAtMs = 0; ///< NowMs() before which a failed read is not tried again.
+std::string g_jiraDomainForPriorityIconsOverride;    ///< Test seam; empty = use the saved configuration.
 
 /** Shipped under repo `Scripts/art/priority/<slug>.png` (copied next to exe with Scripts/). The path is only
  *  built here, never stat'ed: this runs on the UI thread, and a missing file fails on the worker that reads it. */
@@ -486,6 +479,140 @@ void LaunchIconResolve(AppController& app, const std::string& key, IconResolveFn
     }
 }
 
+/// The site whose icons may be fetched. While `Settled` is false it is the one from before the last settings change (or
+/// empty at the start of the session): nothing may be fetched for it and no answer remembered.
+struct IconSite {
+    std::string Url;
+    bool Settled = false;
+};
+
+/// A read of the site failed. No priority icon is chosen without one, so the next try comes after seconds, not after
+/// the five minutes a failed icon waits.
+void DelayIconSiteRetry() {
+    constexpr long long kRetryMs = 5000;
+    const long long retryAt = NowMs() + kRetryMs;
+    std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    g_jiraDomainForPriorityIconsRetryAtMs = retryAt;
+}
+
+/// Reads the configured site on a worker: after a save the settings come from the disk again, and cells are drawn while
+/// they are read. UI thread only.
+void LaunchIconSiteLoad(AppController& app) {
+    static const std::string key = "site";
+    if (!MarkIconInFlight(key)) {
+        return;
+    }
+    std::shared_ptr<smatchet::LaunchClaim> claim;
+    try {
+        claim = MakeInFlightClaim(key);
+        LaunchIconTask(app, [claim]() {
+            if (!claim->TakeForRun()) {
+                return;
+            }
+            const InFlightReleaseGuard release(key);
+            try {
+                /* PILLAR2_WORKER_ONLY */ // est-latency: ~1ms, more on a slow disk — reads the settings file.
+                const std::uint64_t config = ConfigManager::ChangeCount();
+                std::string site = TrimCopyAsciiWhitespace(ConfigManager::Load().Domain);
+                std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+                g_jiraDomainForPriorityIconsCache = std::move(site);
+                g_jiraDomainForPriorityIconsCacheAt = std::chrono::steady_clock::now();
+                g_jiraDomainForPriorityIconsConfig = config;
+                g_jiraDomainForPriorityIconsLoaded = true;
+            } catch (const std::exception& ex) {
+                LOG_WARN("FieldIcon: could not read the configured site: %s", ex.what());
+                DelayIconSiteRetry();
+            }
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("FieldIcon: could not start reading the configured site: %s", ex.what());
+        DelayIconSiteRetry();
+        if (claim) {
+            claim->ReleaseIfUntaken();
+        } else {
+            ClearIconInFlight(key);
+        }
+    }
+}
+
+/// UI thread, called while cells are drawn. No file access. Fills `site` in place: a caller that keeps the object
+/// does not allocate on every frame.
+void ReadIconSite(AppController& app, IconSite& site) {
+    constexpr auto kTtl = std::chrono::seconds(60);
+    const long long now = NowMs();
+    bool mayLoad = false;
+    {
+        std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+        if (!g_jiraDomainForPriorityIconsOverride.empty()) {
+            site.Url = g_jiraDomainForPriorityIconsOverride;
+            site.Settled = true;
+            return;
+        }
+        site.Url = g_jiraDomainForPriorityIconsCache;
+        site.Settled =
+            g_jiraDomainForPriorityIconsLoaded && g_jiraDomainForPriorityIconsConfig == ConfigManager::ChangeCount();
+        // Read again now and then: a settings file that could not be read may have become readable since.
+        const bool isFresh =
+            site.Settled && std::chrono::steady_clock::now() - g_jiraDomainForPriorityIconsCacheAt < kTtl;
+        mayLoad = !isFresh && now >= g_jiraDomainForPriorityIconsRetryAtMs;
+    }
+    if (mayLoad) {
+        LaunchIconSiteLoad(app);
+    }
+}
+
+/** Logs a refused icon URL. The caller remembers its answers, so this runs once per URL, not once per frame. */
+void WarnIconUrlRefused(const std::string& url) {
+    constexpr int kMaxWarnings = 64;
+    static int warnings = 0;
+    if (warnings >= kMaxWarnings) {
+        return;
+    }
+    ++warnings;
+    LOG_WARN("FieldIcon: refused '%s', which a script named: an icon is a file under Scripts/ or a URL on the "
+             "configured Jira site.%s",
+             SmatchetFieldIconDiskCache::UrlForLog(url).c_str(),
+             warnings == kMaxWarnings ? " Further refusals are not logged." : "");
+}
+
+/** What the loader may open for an icon that a script named: a local file inside the allowed folders, or a URL
+ *  on the tracker's own site (the rule tracker-supplied icon URLs follow). Empty when it is refused.
+ *  UI thread only: grid cells ask every frame, so the answers for the current site are remembered. */
+std::string ResolveScriptIconTarget(const AppController& app, const std::string& pathOrUrl) {
+    if (pathOrUrl.size() > smatchet::icon_path::kMaxLength) {
+        return std::string(); // not remembered either: a script chooses the length
+    }
+    if (!LuaImagePathPolicyPure::IsHttpUrl(pathOrUrl.c_str())) {
+        return app.ResolveFieldIconAssetPath(pathOrUrl);
+    }
+    static std::string site;
+    static std::unordered_map<std::string, std::string> answers;
+    // The const_cast is LoadTextureForResolvedPath's: launching a task needs a non-const AppController.
+    static IconSite siteNow;
+    ReadIconSite(const_cast<AppController&>(app), siteNow);
+    if (!siteNow.Settled) {
+        // The site may just have changed. An icon that is already loaded stays on screen, and nothing is requested.
+        const std::string url = ResolveJiraIconUrlReference(pathOrUrl, siteNow.Url);
+        SmatchetLoadedIconTexture loaded;
+        return !url.empty() && SmatchetImageTextureCache::TryGetCached("url:" + url, loaded) ? url : std::string();
+    }
+    if (site != siteNow.Url ||
+        answers.size() >= static_cast<std::size_t>(smatchet::limits::Get().FieldIconPathCacheMax)) {
+        answers.clear();
+        site = siteNow.Url;
+    }
+    const auto known = answers.find(pathOrUrl);
+    if (known != answers.end()) {
+        return known->second;
+    }
+    const std::string url = ResolveJiraIconUrlReference(pathOrUrl, site);
+    if (url.empty()) {
+        WarnIconUrlRefused(pathOrUrl);
+    }
+    answers.emplace(pathOrUrl, url);
+    return url;
+}
+
 /// Loads the URL-keyed icon texture. Returns:
 ///   - `true` + populated `out` when the texture is already resident.
 ///   - `false` + `outDeferred=true` when a worker was started (or one is already running) to read the
@@ -547,6 +674,17 @@ bool LoadOrFetchUrlImage(AppController& app, const std::string& url, SmatchetLoa
     return false;
 }
 
+/// Where a path that AppController::ResolveFieldIconAssetPath accepted really is once its links are followed; empty
+/// when that is outside the asset folder and the scripts folder in it. Does file I/O: worker only.
+std::string RealIconPath(const std::string& path, const std::string& assets) {
+    const std::string scripts = smatchet::lua_scripts::ResolveScriptsRoot(std::string(), assets);
+    return smatchet::icon_path::RealPathInside(path, scripts, assets, [](const std::string& existing) {
+        std::error_code ec;
+        const ghc::filesystem::path real = ghc::filesystem::weakly_canonical(ghc::filesystem::path(existing), ec);
+        return ec ? std::string() : real.string();
+    });
+}
+
 bool LoadTextureForResolvedPath(AppController& app, const std::string& resolved, SmatchetLoadedIconTexture& out,
                                 std::string& outError, bool& outDeferred) {
     out = {};
@@ -575,10 +713,16 @@ bool LoadTextureForResolvedPath(AppController& app, const std::string& resolved,
         return false;
     }
     const std::string capturedResolved = resolved;
-    LaunchIconResolve(app, cacheKey, [capturedResolved]() {
-        /* PILLAR2_WORKER_ONLY */ // est-latency: ~10ms — bounded read + decode of a small icon file.
-        return SmatchetFieldIconDiskCache::ResolveFileIcon(capturedResolved,
-                                                           &SmatchetImageTextureCache::DecodeIconBytesAnyThread);
+    const std::string assets = ConfigManager::GetRuntimeAssetDirectory();
+    LaunchIconResolve(app, cacheKey, [capturedResolved, assets]() {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: ~10ms — link check, bounded read + decode of a small icon file.
+        const std::string real = RealIconPath(capturedResolved, assets);
+        if (real.empty()) {
+            SmatchetFieldIconDiskCache::IconResolveOutcome refused;
+            refused.Error = "The file is outside the scripts and asset folders, or its links could not be followed.";
+            return refused;
+        }
+        return SmatchetFieldIconDiskCache::ResolveFileIcon(real, &SmatchetImageTextureCache::DecodeIconBytesAnyThread);
     });
     outDeferred = true;
     return false;
@@ -717,7 +861,13 @@ bool LoadPriorityIconWithFallbacks(AppController& app, const std::string& iconUr
     outLastError.clear();
     outResolvedCacheKey.clear();
     outAnyDeferred = false;
-    const std::string domain = GetCachedJiraDomainForPriorityIcons();
+    IconSite site;
+    ReadIconSite(app, site);
+    if (!site.Settled) {
+        outAnyDeferred = true; // an icon chosen for the wrong site would be remembered
+        return false;
+    }
+    const std::string& domain = site.Url;
     std::vector<std::string> candidates;
     auto pushUnique = [&](const std::string& s) {
         if (s.empty()) {
@@ -782,7 +932,7 @@ void DrawLoadedIconWithLazyTooltip(const SmatchetLoadedIconTexture& icon, float 
         return;
     }
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+    ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
     ImGui::TextUnformatted(tooltip.c_str());
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
@@ -795,6 +945,7 @@ namespace SmatchetFieldIconRender {
 void SetPriorityIconDomainForTest(const std::string& domain) {
     std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
     g_jiraDomainForPriorityIconsOverride = TrimCopyAsciiWhitespace(domain);
+    g_jiraDomainForPriorityIconsRetryAtMs = 0;
 }
 
 Result<SmatchetFieldIconDiskCache::IconBytes> ProductionFetchForTest(const std::string& url) {
@@ -824,7 +975,7 @@ std::size_t PurgeDiskCache() {
 }
 
 bool DrawImagePathOrUrl(AppController& app, const std::string& pathOrUrl, float width, float height) {
-    const std::string resolved = app.ResolveFieldIconAssetPath(pathOrUrl);
+    const std::string resolved = ResolveScriptIconTarget(app, pathOrUrl);
     if (resolved.empty()) {
         return false;
     }
@@ -862,7 +1013,7 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
     if (app.TryGetFieldIconMapTarget(field.Id, &field, rawValue, mapPath)) {
         // An empty result is a refusal (a path outside the scripts folder, or one that does not
         // resolve): the raw path is never loaded in its place.
-        const std::string resolved = app.ResolveFieldIconAssetPath(mapPath);
+        const std::string resolved = ResolveScriptIconTarget(app, mapPath);
         if (resolved.empty()) {
             outError = "Icon path is not an allowed asset path.";
             return false;
@@ -932,7 +1083,7 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
     // Icon maps replace the whole cell; never steal focus from editable SingleSelect / other editors.
     if (!allowCellEdits && app.TryGetFieldIconMapTarget(fieldId, field, rawValue, pathOrUrl)) {
         // An empty result is a refusal: the raw path is never loaded in its place, the cell keeps its text.
-        const std::string resolved = app.ResolveFieldIconAssetPath(pathOrUrl);
+        const std::string resolved = ResolveScriptIconTarget(app, pathOrUrl);
         std::string err;
         SmatchetLoadedIconTexture icon;
         if (!resolved.empty() && LoadTextureForResolvedPath(app, resolved, icon, err)) {

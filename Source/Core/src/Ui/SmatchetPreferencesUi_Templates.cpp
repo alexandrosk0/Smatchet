@@ -29,6 +29,60 @@
 
 namespace {
 
+// The list rows' up / down / delete buttons sit at fixed distances from the right edge on the desktop. A phone's
+// buttons are finger-sized, so there the distances come from the buttons themselves.
+float RowButtonX(int buttonsToTheRight) {
+    const float avail = ImGui::GetContentRegionAvail().x;
+    if (!SmatchetPreferencesUiDetail::PhoneFieldLayout()) {
+        return avail - (buttonsToTheRight == 3 ? 82.0f : (buttonsToTheRight == 2 ? 56.0f : 30.0f));
+    }
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float padding = style.FramePadding.x * 2.0f;
+    // The delete button is last and turns into the wider "sure?" form.
+    float x = avail - (ImGui::CalcTextSize("✔?").x + padding);
+    if (buttonsToTheRight >= 2) {
+        x -= ImGui::CalcTextSize("▼").x + padding + style.ItemSpacing.x;
+    }
+    if (buttonsToTheRight >= 3) {
+        x -= ImGui::CalcTextSize("▲").x + padding + style.ItemSpacing.x;
+    }
+    return x;
+}
+
+// 0 = the whole row, under the buttons; on the phone the name ends before them.
+float RowTextWidth() {
+    return SmatchetPreferencesUiDetail::PhoneFieldLayout() ? RowButtonX(3) - ImGui::GetStyle().ItemSpacing.x : 0.0f;
+}
+
+// A row's text. On the phone it wraps before the buttons, so a long template can be read whole.
+void RowText(const char* text) {
+    ImGui::PushTextWrapPos(SmatchetPreferencesUiDetail::PhoneFieldLayout() ? RowTextWidth() : -1.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+}
+
+float ListHeight(float desktopHeight) {
+    return SmatchetPreferencesUiDetail::PhoneFieldLayout() ? ImGui::GetFrameHeightWithSpacing() * 4.0f : desktopHeight;
+}
+
+// 0 = as wide as the label, which the fixed desktop widths would cut at a phone's text size.
+float ButtonWidth(float desktopWidth) { return SmatchetPreferencesUiDetail::PhoneFieldLayout() ? 0.0f : desktopWidth; }
+
+// A name field's label: beside the field at fixed positions on the desktop, above it on the phone.
+void NameFieldLabel(const char* label, float labelX, float fieldX, float fieldWidth) {
+    const bool phone = SmatchetPreferencesUiDetail::PhoneFieldLayout();
+    if (!phone && labelX > 0.0f) {
+        ImGui::SameLine(labelX);
+    }
+    ImGui::TextUnformatted(label);
+    if (phone) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        return;
+    }
+    ImGui::SameLine(fieldX);
+    ImGui::SetNextItemWidth(fieldWidth);
+}
+
 // An "add another" field: Enter adds the entry and the caret stays in the field for the next one.
 // The add handler trims what it stores, so the Add button (which can run without the field ending
 // its edit, from the keyboard) and Enter store the same value.
@@ -107,7 +161,9 @@ void DrawGridSectionBody(UiDrawSession& d) {
     }
     if (d.prefsFilter.ShowSetting("editing.grid.wheel_ticks")) {
         int gridWheelSwallowTicks = d.cfg.GridEndWheelSwallowsBeforeHorizontal;
-        if (ImGui::InputInt("Wheel ticks before horizontal scroll", &gridWheelSwallowTicks)) {
+        if (ImGui::InputInt(
+                SmatchetPreferencesUiDetail::PhoneFieldLabel("Wheel ticks before horizontal scroll").c_str(),
+                &gridWheelSwallowTicks)) {
             if (gridWheelSwallowTicks < 0) {
                 gridWheelSwallowTicks = 0;
             }
@@ -130,7 +186,8 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
         const char* const units[] = {SmatchetLocalization::T("prefs.bare_duration.minutes", "Minutes"),
                                      SmatchetLocalization::T("prefs.bare_duration.hours", "Hours")};
         int unit = d.cfg.BareDurationIsHours ? 1 : 0;
-        if (ImGui::Combo("A number without a unit means", &unit, units, IM_ARRAYSIZE(units))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("A number without a unit means").c_str(), &unit,
+                         units, IM_ARRAYSIZE(units))) {
             d.cfg.BareDurationIsHours = unit == 1;
             MarkPrefsDirty(d);
         }
@@ -165,15 +222,15 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
 
     // Render list of current suggestions in a premium boxed child frame
     ImGui::Text("Current Suggestions:");
-    ImGui::BeginChild("SuggestionsListChild", ImVec2(0.0f, 160.0f), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("SuggestionsListChild", ImVec2(0.0f, ListHeight(160.0f)), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_AlwaysVerticalScrollbar);
     for (size_t i = 0; i < s_suggestionsList.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
 
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(s_suggestionsList[i].c_str());
+        RowText(s_suggestionsList[i].c_str());
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 82.0f);
+        ImGui::SameLine(RowButtonX(3));
         if (i > 0) {
             if (ImGui::Button("▲")) {
                 std::swap(s_suggestionsList[i], s_suggestionsList[i - 1]);
@@ -186,7 +243,7 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 56.0f);
+        ImGui::SameLine(RowButtonX(2));
         if (i < s_suggestionsList.size() - 1) {
             if (ImGui::Button("▼")) {
                 std::swap(s_suggestionsList[i], s_suggestionsList[i + 1]);
@@ -199,7 +256,7 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
+        ImGui::SameLine(RowButtonX(1));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
         if (ImGui::Button("✖")) {
             s_suggestionsList.erase(s_suggestionsList.begin() + i);
@@ -220,13 +277,13 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
     // Inline add controls
     static std::string s_prefNewSuggestion;
     ImGui::Text("Add Custom Suggestion");
-    ImGui::SetNextItemWidth(140.0f);
+    SmatchetPreferencesUiDetail::NextFieldBesideButton("Add Option", 140.0f);
     // Enter in the field adds, like the button (P2-L10), and the caret stays for the next entry
     // (INPUT_UX_AUDIT.md #4). std::string storage: the old 16-byte buffer clipped longer entries.
     const bool suggestionEntered =
         SmatchetInput::Text("##PrefNewSuggestion", s_prefNewSuggestion, AddAnotherFieldOptions()).enterCommitted;
     ImGui::SameLine();
-    if (ImGui::Button("Add Option", ImVec2(90.0f, 0.0f)) || suggestionEntered) {
+    if (ImGui::Button("Add Option", ImVec2(ButtonWidth(90.0f), 0.0f)) || suggestionEntered) {
         const std::string newVal = TrimCopyAsciiWhitespace(s_prefNewSuggestion);
         if (!newVal.empty()) {
             if (std::find(s_suggestionsList.begin(), s_suggestionsList.end(), newVal) == s_suggestionsList.end()) {
@@ -259,15 +316,15 @@ void DrawWorkLogTemplatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemp
 
     // Render list of current comment templates in a premium boxed child frame
     ImGui::Text("Current Comment Templates:");
-    ImGui::BeginChild("TemplatesListChild", ImVec2(0.0f, 160.0f), ImGuiChildFlags_Borders,
+    ImGui::BeginChild("TemplatesListChild", ImVec2(0.0f, ListHeight(160.0f)), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_AlwaysVerticalScrollbar);
     for (size_t i = 0; i < s_templatesList.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
 
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(s_templatesList[i].c_str());
+        RowText(s_templatesList[i].c_str());
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 82.0f);
+        ImGui::SameLine(RowButtonX(3));
         if (i > 0) {
             if (ImGui::Button("▲")) {
                 std::swap(s_templatesList[i], s_templatesList[i - 1]);
@@ -280,7 +337,7 @@ void DrawWorkLogTemplatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemp
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 56.0f);
+        ImGui::SameLine(RowButtonX(2));
         if (i < s_templatesList.size() - 1) {
             if (ImGui::Button("▼")) {
                 std::swap(s_templatesList[i], s_templatesList[i + 1]);
@@ -293,7 +350,7 @@ void DrawWorkLogTemplatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemp
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
+        ImGui::SameLine(RowButtonX(1));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
         if (ImGui::Button("✖")) {
             s_templatesList.erase(s_templatesList.begin() + i);
@@ -314,12 +371,12 @@ void DrawWorkLogTemplatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemp
     // Inline add controls for templates
     static std::string s_prefNewTemplate;
     ImGui::Text("Add Comment Template");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 110.0f);
+    SmatchetPreferencesUiDetail::NextFieldBesideButton("Add Template", ImGui::GetContentRegionAvail().x - 110.0f);
     // Enter adds (P2-L10) and keeps the caret (#4); no 128-byte clip.
     const bool templateEntered =
         SmatchetInput::Text("##PrefNewTemplate", s_prefNewTemplate, AddAnotherFieldOptions()).enterCommitted;
     ImGui::SameLine();
-    if (ImGui::Button("Add Template", ImVec2(100.0f, 0.0f)) || templateEntered) {
+    if (ImGui::Button("Add Template", ImVec2(ButtonWidth(100.0f), 0.0f)) || templateEntered) {
         const std::string newVal = TrimCopyAsciiWhitespace(s_prefNewTemplate);
         if (!newVal.empty()) {
             if (std::find(s_templatesList.begin(), s_templatesList.end(), newVal) == s_templatesList.end()) {
@@ -352,7 +409,8 @@ struct CommentTemplateSubTabState {
 void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<CommentTemplate>& cfgField,
                              CommentTemplateSubTabState& st) {
     // Render list of current comment templates on top
-    ImGui::BeginChild(childId, ImVec2(0.0f, 120.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+    ImGui::BeginChild(childId, ImVec2(0.0f, ListHeight(120.0f)), ImGuiChildFlags_Borders,
+                      ImGuiWindowFlags_AlwaysVerticalScrollbar);
     for (size_t i = 0; i < st.workingList.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
         ImGui::AlignTextToFramePadding();
@@ -360,11 +418,11 @@ void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<
         // The row spans the child, and the buttons below are drawn on top of it: without AllowOverlap it keeps the
         // hover and they never see a click.
         if (ImGui::Selectable(displayName.c_str(), st.selectedIdx == static_cast<int>(i),
-                              ImGuiSelectableFlags_AllowOverlap)) {
+                              ImGuiSelectableFlags_AllowOverlap, ImVec2(RowTextWidth(), 0.0f))) {
             st.selectedIdx = static_cast<int>(i);
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 82.0f);
+        ImGui::SameLine(RowButtonX(3));
         if (i > 0) {
             if (ImGui::Button("▲")) {
                 st.armedDeleteIdx = -1; // positions shift — never carry an armed delete across
@@ -382,7 +440,7 @@ void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 56.0f);
+        ImGui::SameLine(RowButtonX(2));
         if (i < st.workingList.size() - 1) {
             if (ImGui::Button("▼")) {
                 st.armedDeleteIdx = -1;
@@ -400,7 +458,7 @@ void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<
             ImGui::EndDisabled();
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 30.0f);
+        ImGui::SameLine(RowButtonX(1));
         // P2-L9: two-step delete — this tab autosaves, so an instant ✖ permanently
         // destroys a hand-authored template on one stray click. First click arms; the
         // second (now "✔?") confirms. A click anywhere else disarms.
@@ -459,32 +517,27 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
         nameOpts.selectAllOnFocus = true;
         nameOpts.trimOnCommit = true;
 
-        ImGui::TextUnformatted("Title:");
-        ImGui::SameLine(60.0f);
-        ImGui::SetNextItemWidth(200.0f);
+        NameFieldLabel("Title:", 0.0f, 60.0f, 200.0f);
         if (SmatchetInput::Text(titleWidgetId, t.Title, nameOpts).edited) {
             cfgField = st.workingList;
             MarkPrefsDirty(d);
         }
 
-        ImGui::SameLine(280.0f);
-        ImGui::TextUnformatted("ID:");
-        ImGui::SameLine(310.0f);
-        ImGui::SetNextItemWidth(150.0f);
+        NameFieldLabel("ID:", 280.0f, 310.0f, 150.0f);
         if (SmatchetInput::Text(idWidgetId, t.Id, nameOpts).edited) {
             cfgField = st.workingList;
             MarkPrefsDirty(d);
         }
 
         if (extras.projectKeyWidgetId != nullptr) {
-            ImGui::TextUnformatted("Project:");
-            ImGui::SameLine(60.0f);
-            ImGui::SetNextItemWidth(200.0f);
+            NameFieldLabel("Project:", 0.0f, 60.0f, 200.0f);
             if (SmatchetInput::Text(extras.projectKeyWidgetId, t.ProjectKey, nameOpts).edited) {
                 cfgField = st.workingList;
                 MarkPrefsDirty(d);
             }
-            ImGui::SameLine();
+            if (!SmatchetPreferencesUiDetail::PhoneFieldLayout()) {
+                ImGui::SameLine();
+            }
             ImGui::TextDisabled("(project key; empty = every project)");
         }
 
@@ -502,7 +555,7 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (ImGui::Button("+ Add New Template", ImVec2(160.0f, 0.0f))) {
+    if (ImGui::Button("+ Add New Template", ImVec2(ButtonWidth(160.0f), 0.0f))) {
         CommentTemplate t;
         t.Title = "New Template";
         t.Id = CommentTemplateListPure::NextNewTemplateId(st.workingList);

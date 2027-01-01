@@ -3,7 +3,9 @@
 // The bulk half of the grid commit pipeline (SmatchetGridFieldEditPipeline.cpp): a run of waiting rows of one bulk job
 // that get the same value is sent as one batch. Private to the two files.
 
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,6 +19,8 @@ struct UiDrawSession;
 namespace smatchet {
 namespace grid {
 namespace commit {
+
+class KeptEditRows; // Ui/KeptEditRows.h
 
 /// Takes the rows at the front of the queue that can go out together: the same bulk job and values, no undo or redo.
 /// They are contiguous, so the order of edits is kept. Empty when the next edit goes alone.
@@ -51,6 +55,13 @@ void SetSavingBadge(UiDrawSession& d, const PendingFieldEdit& edit);
 /// Closes the in-flight gate and runs `body` on a worker; `body` posts the completion that opens the gate. False when
 /// no worker could be started: the gate is open again and the caller reports its edits (ReportCommitNotStarted).
 bool LaunchCommitWorker(AppController& app, UiDrawSession& d, std::function<void()> body);
+
+/// Worker, right after edit `i` of `rows` got its result: the row that keeps it in case of a kill is not needed any
+/// more. After a failure it stays until the user is shown it (SettleShownFailure).
+void SettleCommitted(AppController& app, KeptEditRows& rows, std::size_t i, const FieldEditCommitResult& result);
+/// UI thread, as the result of edit `i` is applied: removes the row of a failed one, on a worker.
+void SettleShownFailure(AppController& app, const std::shared_ptr<KeptEditRows>& rows, std::size_t i,
+                        const FieldEditCommitResult& result);
 
 /// No worker could be started for `edit`: it is reported as not saved.
 void ReportCommitNotStarted(UiDrawSession& d, const PendingFieldEdit& edit);

@@ -312,9 +312,10 @@ struct AndroidHostState {
     bool hasFocus = true;                           // item 13: APP_CMD_GAINED_FOCUS/LOST_FOCUS — false ⇒ pause render
     bool paused = false;                            // item 13: APP_CMD_PAUSE/RESUME — true ⇒ backgrounded, pause render
     smatchet::mobile::touchroute::State touchRoute; // which finger the touch router has, if any
-    float keyboardPan = 0.0f; // pixels the frame is drawn upwards so the caret clears the soft keyboard
-    uint32_t resumeCount = 0; // item 14: bumped on each restore from a process-death save-state
-    BootPanelGl bootPanel;    // item 7: raw-GLES boot/error renderer (used only when Core fails)
+    float keyboardPan = 0.0f;  // pixels the frame is drawn upwards so the caret clears the soft keyboard
+    bool backConsumed = false; // the Back press that is down was used by the app, so its key-up is the app's too
+    uint32_t resumeCount = 0;  // item 14: bumped on each restore from a process-death save-state
+    BootPanelGl bootPanel;     // item 7: raw-GLES boot/error renderer (used only when Core fails)
 };
 
 std::string NormalizeDir(const char* raw) {
@@ -576,6 +577,9 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     if (!s.fontBlob.empty()) {
         SmatchetSetInjectedFontBytes(s.fontBlob.data(), static_cast<int>(s.fontBlob.size()), fontPx);
     }
+    const std::vector<unsigned char> icons =
+        smatchet::mobile::ReadApkAsset(app->activity->assetManager, "fonts/fa-solid-900.ttf");
+    SmatchetSetInjectedIconFontBytes(icons.data(), static_cast<int>(icons.size()));
     SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(io);
     SmatchetTheme::ApplyUiDensityScale(s.densityScale);
 
@@ -590,6 +594,7 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
         if (smatchet::ui::touch::TouchInputRouter* router =
                 smatchet::ui::touch::TouchInputRouter::ForContext(ImGui::GetCurrentContext())) {
             router->AssumeTouchFromStart();
+            router->SetPanFromIdleTextFields(true);
         }
     }
     SLOG("Chromebook (ARC) host detected: %s", onChromeOS ? "yes (UI defaults to Desktop)" : "no");
@@ -712,6 +717,8 @@ void RenderOneFrame(android_app* app, AndroidHostState& s) {
     // (Source/Core/src/Ui/SmatchetImGuiTextureGuard.cpp).
     ImDrawData* drawData = ImGui::GetDrawData();
     smatchet::ui::GuardImGuiDynamicTextures(drawData);
+    const float keyboardInset = static_cast<float>(s.ime.PollKeyboardInset());
+    SmatchetSetHostKeyboardHeight(keyboardInset);
     // The soft keyboard covers the bottom of the surface. Draw the frame higher by what keeps the caret's line
     // above it; OnInputEvent adds the same amount to every pointer position. The amount is held while a pointer
     // is down (KeyboardPanMayChange).
@@ -719,8 +726,8 @@ void RenderOneFrame(android_app* app, AndroidHostState& s) {
         const ImGuiContext& g = *ImGui::GetCurrentContext();
         const bool typing = g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID && g.PlatformImeData.WantVisible;
         s.keyboardPan = smatchet::mobile::touchroute::KeyboardPan(
-            typing, g.PlatformImeData.InputPos.y + g.PlatformImeData.InputLineHeight, io.DisplaySize.y,
-            static_cast<float>(s.ime.PollKeyboardInset()), g.Style.ItemSpacing.y * 2.0f);
+            typing, g.PlatformImeData.InputPos.y + g.PlatformImeData.InputLineHeight, io.DisplaySize.y, keyboardInset,
+            g.Style.ItemSpacing.y * 2.0f);
     }
     drawData->DisplayPos.y += s.keyboardPan;
     ImGui_ImplOpenGL3_RenderDrawData(drawData);
@@ -1058,6 +1065,15 @@ int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     }
     if (RouteTouchEvent(s, event)) {
         return 1;
+    }
+    if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK &&
+        s.mainWindow) {
+        // One decision per press, taken on key-down; the key-up and any repeats follow it, so the system never sees
+        // half of a key the app used.
+        if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(event) == 0) {
+            s.backConsumed = s.mainWindow->HandleBack();
+        }
+        return s.backConsumed ? 1 : 0;
     }
     // The backend queues the pointer's surface position. While the frame is drawn higher for the soft keyboard,
     // what the user points at lies that much lower in the layout: move the positions it just queued.

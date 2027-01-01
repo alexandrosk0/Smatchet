@@ -18,6 +18,12 @@ void SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGuiIO& io);
 // Desktop never calls this (it has the system-font path); the seam stays desktop-compilable.
 void SmatchetSetInjectedFontBytes(const void* data, int dataSize, float sizePixels);
 
+// The icon font (Font Awesome 6 Solid) for the same kind of host. Merged into the injected body font: icons draw as
+// icons, and symbols the body font lacks (arrows, a filled circle) come from it too. Call before the first
+// SmatchetApplyImGuiFont* call; the bytes are copied once and later calls are ignored, because the atlas points at
+// them.
+void SmatchetSetInjectedIconFontBytes(const void* data, int dataSize);
+
 // Request a dynamic font change on the next frame boundary.
 void SmatchetRequestFontReload(const std::string& fontName, float fontSizePixels);
 
@@ -74,4 +80,7 @@ bool SmatchetAreFaIconsLoaded();
 // Makes SmatchetAreFaIconsLoaded() answer `loaded`, so a test can reach the text-label fallback. UI thread.
 // The caller puts the previous answer back; the glyphs in the atlas do not change.
 void SmatchetSetFaIconsLoadedForTests(bool loaded);
+/// Only while no atlas built from the injected fonts is alive.
+void SmatchetForgetInjectedIconFontForTests();
+std::string SmatchetAssetTtfPathForTests(const char* fileName);
 #endif

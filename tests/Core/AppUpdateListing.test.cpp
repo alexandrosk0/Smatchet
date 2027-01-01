@@ -655,12 +655,35 @@ TEST_CASE("installer launch: a file that is not the publisher's is removed and n
     }
 }
 
-TEST_CASE("installer launch: with the validation override the file is started once, held open while it starts") {
-    // SMATCHET_UPDATE_ALLOW_UNSIGNED is the release pipeline's switch for self-signed builds. It is
-    // the only way an unsigned file reaches the launch, and this case pins what happens then.
+TEST_CASE("installer launch: the variable an older release read to skip the check changes nothing") {
     smatchet_tests::ScopedEnvVars env;
     env.Set("SMATCHET_UPDATE_ALLOW_UNSIGNED", "1");
-    TempInstallerPath file(L"override.exe");
+    int launches = 0;
+    TempInstallerPath file(L"unsigned-with-variable.exe");
+    CopyThisProgramTo(file.Get());
+    const VoidResult r =
+        VerifyAndLaunchInstaller(file.Get(), "unsigned-with-variable.exe", Never, [&launches](const std::wstring&) {
+            ++launches;
+            return true;
+        });
+    REQUIRE_FALSE(r.has_value());
+    CAPTURE(r.error());
+    CHECK(r.error().find("not code-signed") != std::string::npos);
+    CHECK(launches == 0);
+    CHECK_FALSE(file.Exists());
+}
+
+TEST_CASE("installer launch: an accepted file is started once, held open while it starts") {
+    // The tests cannot sign a file as the publisher, so the verdict is supplied here; the
+    // application always judges by signature (the case above).
+    using smatchet::app_update::internal::LaunchInstallerJudgedBy;
+    int judged = 0;
+    const smatchet::app_update::internal::InstallerJudge accept = [&judged](const std::wstring&, void* heldFile) {
+        ++judged;
+        CHECK(heldFile != nullptr);
+        return std::string();
+    };
+    TempInstallerPath file(L"accepted.exe");
     CopyThisProgramTo(file.Get());
 
     SUBCASE("started once, and nothing can rewrite the file meanwhile") {
@@ -668,8 +691,8 @@ TEST_CASE("installer launch: with the validation override the file is started on
         bool writableDuringLaunch = true;
         DWORD writeRefusal = ERROR_SUCCESS;
         std::wstring launchedPath;
-        const VoidResult r = VerifyAndLaunchInstaller(
-            file.Get(), "override.exe", Never,
+        const VoidResult r = LaunchInstallerJudgedBy(
+            file.Get(), "accepted.exe", Never,
             [&launches, &writableDuringLaunch, &writeRefusal, &launchedPath](const std::wstring& path) {
                 ++launches;
                 launchedPath = path;
@@ -682,8 +705,10 @@ TEST_CASE("installer launch: with the validation override the file is started on
                     CloseHandle(writer);
                 }
                 return true;
-            });
+            },
+            accept);
         CHECK(r.has_value());
+        CHECK(judged == 1);
         CHECK(launches == 1);
         CHECK(launchedPath == file.Get());
         CHECK_FALSE(writableDuringLaunch);
@@ -691,21 +716,50 @@ TEST_CASE("installer launch: with the validation override the file is started on
         CHECK(file.Exists());
     }
     SUBCASE("a launch that fails is reported") {
-        const VoidResult r =
-            VerifyAndLaunchInstaller(file.Get(), "override.exe", Never, [](const std::wstring&) { return false; });
+        const VoidResult r = LaunchInstallerJudgedBy(
+            file.Get(), "accepted.exe", Never, [](const std::wstring&) { return false; }, accept);
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error() == "Failed to launch downloaded installer.");
     }
     SUBCASE("cancelled while the file was being verified: removed, not started") {
         int launches = 0;
-        const VoidResult r = VerifyAndLaunchInstaller(
-            file.Get(), "override.exe", [] { return true; },
+        const VoidResult r = LaunchInstallerJudgedBy(
+            file.Get(), "accepted.exe", [] { return true; },
             [&launches](const std::wstring&) {
                 ++launches;
                 return true;
-            });
+            },
+            accept);
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error() == "Download cancelled.");
+        CHECK(launches == 0);
+        CHECK_FALSE(file.Exists());
+    }
+    SUBCASE("a refused file is removed and never started, with the judge's reason") {
+        int launches = 0;
+        const VoidResult r = LaunchInstallerJudgedBy(
+            file.Get(), "accepted.exe", Never,
+            [&launches](const std::wstring&) {
+                ++launches;
+                return true;
+            },
+            [](const std::wstring&, void*) { return std::string("refused for the test"); });
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error() == "refused for the test");
+        CHECK(launches == 0);
+        CHECK_FALSE(file.Exists());
+    }
+    SUBCASE("without a judge nothing is started") {
+        int launches = 0;
+        const VoidResult r = LaunchInstallerJudgedBy(
+            file.Get(), "accepted.exe", Never,
+            [&launches](const std::wstring&) {
+                ++launches;
+                return true;
+            },
+            smatchet::app_update::internal::InstallerJudge());
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error() == "Update was not applied: the downloaded installer could not be verified.");
         CHECK(launches == 0);
         CHECK_FALSE(file.Exists());
     }

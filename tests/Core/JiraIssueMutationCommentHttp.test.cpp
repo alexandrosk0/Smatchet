@@ -8,13 +8,19 @@
 // HTTP-status → TrackerError classification. Extends the JiraCatalogHttpFixture pattern to
 // the mutation comment/worklog paths flagged in backend-impl-coverage-recovery.
 
+#include "AuditEventWindow.h"
+#include "ConfigManager.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 #include "Tracker/JiraClient.h"
 
 #include <doctest/doctest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -131,4 +137,22 @@ TEST_CASE_FIXTURE(AuditEnv, "JiraClient — a comment or worklog that could not 
     fx.ScriptStatus(kWorklogPath, 503, "POST");
     CHECK_FALSE(
         client.AddWorklog(fx.Config(), "SMT-1", "1h", "", "", "", "2026-06-07T09:00:00.000+0000").ProvablyNotApplied());
+}
+
+TEST_CASE_FIXTURE(AuditEnv, "Jira audit — a comment and a create each leave a pair of rows that names who asked") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = fx.Config();
+    ConfigManager::Save(cfg); // a create reads the settings on disk
+    JiraClient client;
+    const std::vector<std::string> sent = {"begin jira_client mcp", "result jira_client mcp"};
+    const smatchet_tests::AuditEventWindow audit;
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+
+    fx.ScriptStatus(kCommentPath, 201, "POST");
+    CHECK(client.AddIssueCommentPlain(cfg, "SMT-1", "text").IsOk());
+    CHECK(audit.Attributions("issue_add_comment") == sent);
+
+    fx.ScriptJson("/rest/api/3/issue", nlohmann::json{{"key", "SMT-2"}}, "POST");
+    CHECK(client.CreateIssue(nlohmann::json{{"project", {{"key", "SMT"}}}, {"summary", "t"}}).has_value());
+    CHECK(audit.Attributions("issue_create") == sent);
 }

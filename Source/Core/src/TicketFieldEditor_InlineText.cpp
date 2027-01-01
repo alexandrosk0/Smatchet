@@ -328,6 +328,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     SeedFromRejectedValue(ticket, field, state, editJustStarted);
     HideHeldEscape();
     const CellInput in = isDuration ? DrawDurationInput(state, editJustStarted) : DrawTextInput(state, editJustStarted);
+    const bool endedByBack = state.BackEndsEdit && in.Deactivated;
     // Text edits whole. A duration still edits in EditBuffer: a value cut to fit it when the edit opened is never
     // committed, since that would overwrite the field and lose its end.
     const bool loadedTruncated =
@@ -348,7 +349,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     if (isDuration && !untouchedCut && ResolveTypedDuration(field, state, in, end.Escape)) {
         return;
     }
-    end.ExplicitSubmit = in.Submitted;
+    end.ExplicitSubmit = in.Submitted || endedByBack;
     end.Deactivated = in.Deactivated;
     end.ValueChanged = TextChanged(state, in.Submitted);
     end.LoadedTruncated = loadedTruncated;

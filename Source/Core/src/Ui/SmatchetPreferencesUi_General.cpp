@@ -124,7 +124,8 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     const char* languageItems[] = {SmatchetLocalization::T("language.en_us", "English"),
                                    SmatchetLocalization::T("language.fr_native", u8"Français")};
     if (d.prefsFilter.ShowSetting("general.language_region.language")) {
-        if (ImGui::Combo("Language", &currentLanguageIdx, languageItems, IM_ARRAYSIZE(languageItems))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Language").c_str(), &currentLanguageIdx,
+                         languageItems, IM_ARRAYSIZE(languageItems))) {
             if (currentLanguageIdx >= 0 && currentLanguageIdx < static_cast<int>(languages.size())) {
                 d.cfg.UiLanguage = languages[static_cast<size_t>(currentLanguageIdx)].Code;
                 MarkPrefsDirty(d);
@@ -145,7 +146,8 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
                                  SmatchetLocalization::T("prefs.date_absolute_friendly", "Absolute Friendly")};
     int currentDateFormatIdx = SmatchetPreferencesUiDetail::DateFormatOptionToIndex(d.cfg.DateFormatOption);
     if (d.prefsFilter.ShowSetting("general.language_region.date_format")) {
-        if (ImGui::Combo("Date Format Style", &currentDateFormatIdx, dateFormats, IM_ARRAYSIZE(dateFormats))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Date Format Style").c_str(),
+                         &currentDateFormatIdx, dateFormats, IM_ARRAYSIZE(dateFormats))) {
             d.cfg.DateFormatOption = SmatchetPreferencesUiDetail::DateFormatIndexToOption(currentDateFormatIdx);
             MarkPrefsDirty(d);
         }
@@ -160,8 +162,11 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     // coverage guard tolerates it never being observed.
     if (currentDateFormatIdx == 0 && d.prefsFilter.ShowSetting("general.language_region.date_compact_threshold")) {
         // Typed, not a slider: an exact day count, with the range beside it (#84).
-        if (SmatchetInput::BoundedInt("Compact Relative Threshold (Days)", d.cfg.DateCompactRelativeThresholdDays, 1,
-                                      365, 1, "Days before compact dates switch to absolute.")) {
+        if (SmatchetInput::BoundedInt(
+                SmatchetPreferencesUiDetail::PhoneFieldLabel("Compact Relative Threshold (Days)",
+                                                             SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-365)"))
+                    .c_str(),
+                d.cfg.DateCompactRelativeThresholdDays, 1, 365, 1, "Days before compact dates switch to absolute.")) {
             MarkPrefsDirty(d);
         }
         ImGui::SameLine();
@@ -215,7 +220,8 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
     int prefIndex = d.storageSnapshotPrefIndex;
     const char* items[] = {SmatchetLocalization::T("prefs.storage.portable", "Portable (next to runtime files)"),
                            SmatchetLocalization::T("prefs.storage.shared", "Shared (OS user-data folder)")};
-    if (ImGui::Combo("Storage mode", &prefIndex, items, IM_ARRAYSIZE(items))) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Storage mode").c_str(), &prefIndex, items,
+                     IM_ARRAYSIZE(items))) {
         const ConfigManager::StoragePreference chosen =
             (prefIndex == 0) ? ConfigManager::StoragePreference::Portable : ConfigManager::StoragePreference::Shared;
         const VoidResult stored = ConfigManager::SetStoragePreference(runtimeAssetDir, chosen);
@@ -453,11 +459,11 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "opened: there is no file to recreate.")
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
-                                                     "location. Restart Smatchet to move it first.")
+                                                    "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
                                                     "Permanently delete the local cache file, with the saved "
-                                                     "assistant conversation, and downloaded attachment copies and "
-                                                     "icons, and start with an empty database."));
+                                                    "assistant conversation, and downloaded attachment copies and "
+                                                    "icons, and start with an empty database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));

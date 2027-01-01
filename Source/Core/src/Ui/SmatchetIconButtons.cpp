@@ -16,7 +16,7 @@ namespace {
 // call sites that keep their own external SetItemTooltip).
 void TooltipForLastItem(const char* tooltip) {
     if (tooltip && tooltip[0] != '\0' && ::ImGui::IsItemHovered()) {
-        ::ImGui::SetTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
+        SmatchetLocalizedImGui::SetTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
     }
 }
 

@@ -420,8 +420,9 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
         }
     }
     if (!built) {
-        LOG_WARN("FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork build failed issue=%s field=%s err=%s",
-                 issueId.c_str(), field.Id.c_str(), outError.c_str());
+        // Not the message, which can quote what the user typed: the caller shows it.
+        LOG_WARN("FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork build failed issue=%s field=%s",
+                 issueId.c_str(), field.Id.c_str());
         return false;
     }
 
@@ -795,42 +796,68 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
     return out;
 }
 
-FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEditCommitRequest& req,
-                                                                   const PendingActionTarget& target,
-                                                                   bool afterTransportFailure) {
-    FieldEditCommitOutcome out;
+KeptFieldEdit FieldEditPipelineService::PrepareKeptEdit(const FieldEditCommitRequest& asked) {
+    KeptFieldEdit kept;
+    if (!FieldEditSupportsOfflineQueue(asked.Field)) {
+        kept.Error = "This field cannot be saved offline.";
+        return kept;
+    }
+    PendingActionTarget target = BindTarget(asked.Target);
+    StampAccount(target);
+    const bool addsToSeveral = asked.AddsAssignee && HoldsSeveralAssignees(asked.Field, target.Backend.get());
+    FieldEditResult prepared;
+    kept.Ok = PrepareQueueRow(addsToSeveral ? KeepingAssignees(asked) : asked, target, prepared, kept.Row, kept.Error);
+    if (kept.Ok) {
+        kept.Row.HasSentDisplayValue = true;
+        kept.Row.SentDisplayValue = prepared.UpdatedDisplayValues[asked.Field.Id];
+        kept.SentRichValue = prepared.UpdatedRichValues[asked.Field.Id];
+    }
+    return kept;
+}
+
+bool FieldEditPipelineService::PrepareQueueRow(const FieldEditCommitRequest& req, const PendingActionTarget& target,
+                                               FieldEditResult& outPrepared, PendingFieldEditRecord& outRow,
+                                               std::string& outError) {
     if (target.BackendKey.empty()) {
         // No queue namespace means replay could never pick the row up: refuse rather than orphan it.
-        out.Error = "This edit is not tied to a tracker, so it cannot be saved offline.";
-        return out;
+        outError = "This edit is not tied to a tracker, so it cannot be saved offline.";
+        return false;
     }
     if (HoldsSeveralAssignees(req.Field, target.Backend.get())) {
         // The replay only compares the starting text with the tracker's: without one it would replace people nobody
         // saw, and with a shared name it could swap two people.
         if (!req.HasOriginalValue) {
-            out.Error = "Not saved: the current assignees of " + req.IssueId +
-                        " are unknown. Try again when the tracker is reachable.";
-            return out;
+            outError = "Not saved: the current assignees of " + req.IssueId +
+                       " are unknown. Try again when the tracker is reachable.";
+            return false;
         }
         if (!AssigneeNamesAreDistinct(req.IssueId, req.Field,
-                                      ShownAssignees(req.Field, *target.Backend, req.OriginalValue), out.Error)) {
-            return out;
+                                      ShownAssignees(req.Field, *target.Backend, req.OriginalValue), outError)) {
+            return false;
         }
     }
+    if (!TryPrepareOfflineFieldEdit(req, target, outPrepared, outRow.FieldsPayloadJson, outError)) {
+        return false;
+    }
+    outRow.BackendKey = target.BackendKey;
+    outRow.IssueKey = req.IssueId;
+    outRow.FieldId = req.Field.Id;
+    outRow.OriginalRichValue = req.OriginalRichValue;
+    outRow.OriginalValue = req.OriginalValue;
+    outRow.HasOriginalValue = req.HasOriginalValue;
+    outRow.QueuedAccount = target.QueuedAccount;
+    return true;
+}
+
+FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEditCommitRequest& req,
+                                                                   const PendingActionTarget& target,
+                                                                   bool afterTransportFailure) {
+    FieldEditCommitOutcome out;
     FieldEditResult prepared;
-    std::string payloadJson;
-    if (!TryPrepareOfflineFieldEdit(req, target, prepared, payloadJson, out.Error)) {
+    PendingFieldEditRecord edit;
+    if (!PrepareQueueRow(req, target, prepared, edit, out.Error)) {
         return out;
     }
-    PendingFieldEditRecord edit;
-    edit.BackendKey = target.BackendKey;
-    edit.IssueKey = req.IssueId;
-    edit.FieldId = req.Field.Id;
-    edit.FieldsPayloadJson = std::move(payloadJson);
-    edit.OriginalRichValue = req.OriginalRichValue;
-    edit.OriginalValue = req.OriginalValue;
-    edit.HasOriginalValue = req.HasOriginalValue;
-    edit.QueuedAccount = target.QueuedAccount;
     const std::int64_t queueId = deps_.EnqueueOfflineFieldEdit(edit, out.Error);
     if (queueId <= 0) {
         if (out.Error.empty()) {
@@ -923,6 +950,9 @@ UnsentFieldEditsSummary QueueUnsentFieldEdits(FieldEditPipelineService& svc, con
     }
     for (const FieldEditCommitRequest& req : edits.Waiting) {
         count(QueueOneUnsent(svc, req));
+    }
+    if (edits.DropKeptRows && summary.NotQueued == 0) { // else those rows are all that is left of an edit
+        edits.DropKeptRows();
     }
     if (summary.Queued + summary.NotQueued > 0) {
         LOG_INFO("cache.shutdown: queued %zu unsent field edit(s) for the next start; %zu could not be queued",

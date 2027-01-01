@@ -39,6 +39,13 @@ class SmatchetToastManager {
   public:
     static SmatchetToastManager& Instance();
 
+    // Phone: a toast is as wide as the screen allows, sized by the text, and sits above the bottom navigation
+    // (`bottomInset` pixels). Set by SmatchetUI every frame; off draws the desktop toast.
+    void SetPhoneLayout(bool phone, float bottomInset) {
+        m_phoneLayout = phone;
+        m_bottomInset = bottomInset;
+    }
+
     void Push(const std::string& title, const std::string& message, ToastType type = ToastType::Info,
               int durationMs = 4000);
     // Overload carrying the per-entry Notification Center row action; otherwise identical.
@@ -135,6 +142,8 @@ class SmatchetToastManager {
     void MarkHistorySeen() { m_unreadErrorCount = 0; }
 
   private:
+    bool m_phoneLayout = false;
+    float m_bottomInset = 0.0f;
     // The one push path. `undoId` is set before the toast joins the list: a pending undo committed by
     // the live-cap eviction may itself push a toast, so `m_toasts.back()` is not reliably this one after.
     void PushImpl(const std::string& title, const std::string& message, ToastType type, int durationMs,

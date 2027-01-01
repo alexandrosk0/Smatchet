@@ -213,35 +213,57 @@ TrackerIssueFetchSummary RunPagedSearch(JiraCatalogHttpFixture& fx) {
 }
 } // namespace
 
-TEST_CASE("JiraClient::FetchIssuesStreamed — a view of exactly the result cap completes without a warning") {
-    // 500 rows on the last page (default cap 500): nothing was left behind, so it is NOT truncated.
+TEST_CASE("JiraClient::FetchIssuesStreamed — a view loads 5,000 issues at the default limits, as v0.7.0 did") {
+    // The last page ends the view: nothing was left behind, so it is not reported as truncated.
     JiraCatalogHttpFixture fx;
     auto pages = std::make_shared<int>(0);
-    ScriptPagedSearch(fx, 500, pages);
+    ScriptPagedSearch(fx, 5000, pages);
     const TrackerIssueFetchSummary summary = RunPagedSearch(fx);
     CHECK(summary.FetchError.empty());
-    CHECK(summary.FetchedCount == 500);
+    CHECK(summary.FetchedCount == 5000);
     CHECK(summary.FullSyncCompleted);
     CHECK(summary.Warning.empty());
-    CHECK(*pages == 5);
+    CHECK(*pages == 50);
 }
 
-TEST_CASE("JiraClient::FetchIssuesStreamed — a view larger than the result cap stops at the cap with a warning") {
-    // 700 rows, default cap 500: the walk stops once page 5 brings the total to 500 with more pages pending.
+TEST_CASE("JiraClient::FetchIssuesStreamed — a view larger than the default limits stops with one warning") {
     JiraCatalogHttpFixture fx;
     auto pages = std::make_shared<int>(0);
-    ScriptPagedSearch(fx, 700, pages);
+    ScriptPagedSearch(fx, 5100, pages);
     const TrackerIssueFetchSummary summary = RunPagedSearch(fx);
     CHECK(summary.FetchError.empty());
-    CHECK(summary.FetchedCount == 500);
+    CHECK(summary.FetchedCount == 5000);
     CHECK_FALSE(summary.FullSyncCompleted);
-    CHECK(summary.Warning.find("result count reached 500") != std::string::npos);
+    CHECK(summary.Warning.find("result count reached 5000") != std::string::npos);
+    CHECK(summary.Warning.find("page cap") == std::string::npos); // reached on the same page, but one cause is enough
+    CHECK(*pages == 50);
+}
+
+TEST_CASE("JiraClient::FetchIssuesStreamed — a lower result cap stops the walk before the page cap") {
+    const smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.JiraSearchMaxResults = 500; });
+    JiraCatalogHttpFixture fx;
+    auto pages = std::make_shared<int>(0);
+    SUBCASE("more rows than the cap") {
+        ScriptPagedSearch(fx, 700, pages);
+        const TrackerIssueFetchSummary summary = RunPagedSearch(fx);
+        CHECK(summary.FetchedCount == 500);
+        CHECK_FALSE(summary.FullSyncCompleted);
+        CHECK(summary.Warning.find("result count reached 500") != std::string::npos);
+    }
+    SUBCASE("exactly the cap") {
+        ScriptPagedSearch(fx, 500, pages);
+        const TrackerIssueFetchSummary summary = RunPagedSearch(fx);
+        CHECK(summary.FetchedCount == 500);
+        CHECK(summary.FullSyncCompleted);
+        CHECK(summary.Warning.empty());
+    }
     CHECK(*pages == 5);
 }
 
 TEST_CASE("JiraClient::FetchIssueKeysForView — a view over the interactive cap still reconciles (probe caps)") {
-    // 700 keys exceeds the 500-row interactive cap but is inside the membership-probe cap (5000), so the
-    // keys-only walk is complete and the disappearance reconcile can run.
+    // 700 keys exceed the lowered interactive cap but not the membership-probe cap, so the keys-only walk is
+    // complete and the disappearance reconcile can run.
+    const smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.JiraSearchMaxResults = 500; });
     JiraCatalogHttpFixture fx;
     auto pages = std::make_shared<int>(0);
     ScriptPagedSearch(fx, 700, pages);
@@ -253,6 +275,43 @@ TEST_CASE("JiraClient::FetchIssueKeysForView — a view over the interactive cap
     REQUIRE(res.has_value());
     CHECK(res.value().size() == 700);
     CHECK(*pages == 7);
+}
+
+TEST_CASE("JiraClient — the background time limit ends a probe, not a view load") {
+    // The first page takes longer than a background read may take.
+    const smatchet_tests::ScopedLimits limits(
+        [](smatchet::limits::LimitsConfig& l) { l.MembershipProbeMaxTotalSeconds = 1; });
+    JiraCatalogHttpFixture fx;
+    auto pages = std::make_shared<int>(0);
+    ScriptPagedSearch(fx, 200, pages);
+    fx.SetRequestObserver([pages](const httplib::Request&) {
+        if (*pages == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
+    });
+    SUBCASE("a probe") {
+        JiraClient client;
+        TrackerConfig cfg = fx.Config();
+        cfg.JqlQuery = "project = SMT";
+        CHECK_FALSE(client.FetchIssueKeysForView(cfg, ViewsStore()).has_value());
+        CHECK(*pages == 1);
+    }
+    SUBCASE("a view load") {
+        const TrackerIssueFetchSummary summary = RunPagedSearch(fx);
+        CHECK(summary.FetchedCount == 200);
+        CHECK(summary.FullSyncCompleted);
+    }
+}
+
+TEST_CASE("JiraClient::FetchViewRoster — a view of 5,000 issues is complete, so a reload keeps every row") {
+    JiraCatalogHttpFixture fx;
+    auto pages = std::make_shared<int>(0);
+    ScriptPagedSearch(fx, 5000, pages);
+    JiraClient client;
+    const auto res = client.FetchViewRoster(fx.Config(), ViewsStore(), []() { return false; });
+    REQUIRE(res.has_value());
+    CHECK(res.value().Entries.size() == 5000);
+    CHECK(res.value().Complete);
 }
 
 TEST_CASE("JiraClient::FetchIssuesStreamed — missing credentials is skipped with an InvalidRequest summary") {

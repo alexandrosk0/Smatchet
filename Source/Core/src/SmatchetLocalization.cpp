@@ -1228,6 +1228,7 @@ const TranslationEntry kEntries[] = {
      u8"Vider la zone et revenir à la requête enregistrée de la vue (Échap dans la zone)"},
     {"views.next_view_key", "Next view:", u8"Vue suivante :"},
     {"views.previous_view_key", "Previous view:", u8"Vue précédente :"},
+    {"grid.sort_by.tooltip", "Sort by", u8"Trier par"},
     {"grid.view_selector.tooltip", "Switch active grid view", u8"Changer la vue active de la grille"},
     {"comments.unknown_author", "(unknown)", u8"(inconnu)"},
     {"comments.posting_title", "Posting comment", u8"Publication du commentaire"},
@@ -2173,11 +2174,37 @@ const TranslationEntry kEntries[] = {
     {"attachment.open.download_failed",
      "The download failed (%s), and the link could not be opened in your browser either.",
      u8"Le téléchargement a échoué (%s) et le lien n'a pas pu être ouvert dans votre navigateur non plus."},
-    {"bugreport.preview_stale",
-     "The preview is out of date - description changes since it was built won't be sent. Edit the preview "
-     "(or reopen it) to include them.",
-     u8"L'aperçu n'est plus à jour - les modifications de description faites depuis sa création ne seront "
-     u8"pas envoyées. Modifiez l'aperçu (ou rouvrez-le) pour les inclure."},
+    {"bugreport.preview_note",
+     "Your description and these parts are sent as shown. Edit them to remove anything you don't want to share; a part "
+     "you empty is left out.",
+     u8"Votre description et ces parties sont envoyées telles quelles. Modifiez-les pour retirer ce que vous ne voulez "
+     u8"pas partager ; une partie vidée n'est pas envoyée."},
+    {"bugreport.also_sent",
+     "Also sent: the version and system, the recent log and the recent change history. Open the preview to read or "
+     "remove them.",
+     u8"Sont aussi envoyés : la version et le système, le journal récent et l'historique récent des modifications. "
+     u8"Ouvrez l'aperçu pour les lire ou les retirer."},
+    {"bugreport.also_sent_crash",
+     "Also sent: the version and system, the crash summary, the recent log and the recent change history. Open the "
+     "preview to read or remove them.",
+     u8"Sont aussi envoyés : la version et le système, le résumé du plantage, le journal récent et l'historique récent "
+     u8"des modifications. Ouvrez l'aperçu pour les lire ou les retirer."},
+    {"bugreport.title_line", "Title: %s", u8"Titre : %s"},
+    {"bugreport.closing_line", "Your text leaves a block open. This line is added to end it: %s",
+     u8"Votre texte laisse un bloc ouvert. Cette ligne est ajoutée pour le fermer : %s"},
+    {"bugreport.attachment_note",
+     "After sending, only a link to each attachment is added, or a note that it could not be uploaded.",
+     u8"Après l'envoi, seul un lien vers chaque pièce jointe est ajouté, ou une note si elle n'a pas pu être envoyée."},
+    {"bugreport.parts_failed",
+     "The version, the log and the change history could not be collected. Only your description is sent.",
+     u8"La version, le journal et l'historique des modifications n'ont pas pu être collectés. Seule votre description "
+     u8"est envoyée."},
+    {"bugreport.too_long", "The report is %s bytes too long. Shorten the description or a part in the preview.",
+     u8"Le rapport est trop long de %s octets. Raccourcissez la description ou une partie dans l'aperçu."},
+    {"bugreport.not_filed", "Not filed: %s", u8"Non créé : %s"},
+    {"bugreport.may_have_arrived",
+     "The answer was lost, so the report may have been filed. Look for it on GitHub before you send it again.",
+     u8"La réponse a été perdue : le rapport a peut-être été créé. Cherchez-le sur GitHub avant de le renvoyer."},
     {"bulk.run_import.tooltip",
      "Creates new issues and updates existing keys. Rows with no field changes vs the cached ticket are "
      "skipped (no tracker call). Re-running only retries rows that failed — rows already created or "
@@ -2331,11 +2358,11 @@ const TranslationEntry kEntries[] = {
      u8"modifié dans votre suivi."},
     {"mobile.first_run.skip", "Look around first (read-only)", u8"Explorer d'abord (lecture seule)"},
     {"mobile.first_run.skip.toast_body", "Open Settings and choose Tracker when you are ready.",
-     u8"Ouvrez Paramètres et choisissez Suivi quand vous êtes prêt."},
+     u8"Ouvrez Paramètres et choisissez Suivi quand vous serez prêt."},
     {"window.details", "Details", u8"Détails"},
     {"mobile.grid.no_pane", "No grid pane.", u8"Aucun panneau de grille."},
-    {"mobile.grid.select_ticket", "Select a ticket to see its details.",
-     u8"Sélectionnez un ticket pour voir ses détails."},
+    {"mobile.grid.open_details", "Open details", u8"Ouvrir les détails"},
+    {"mobile.new_issue.attach", "Attach...", u8"Joindre..."},
     {"mobile.grid.no_tickets", "No tickets loaded.", u8"Aucun ticket chargé."},
     {"mobile.grid.ticket_not_in_view", "Selected ticket is not in the current view.",
      u8"Le ticket sélectionné n'est pas dans la vue actuelle."},

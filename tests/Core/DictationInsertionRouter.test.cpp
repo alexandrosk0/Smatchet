@@ -59,12 +59,10 @@ TEST_CASE("DictationInsertionRouter: no UI file frees a registered field's buffe
         CHECK(src.find("newIssueDraftEditBufs.clear(") == std::string::npos);
         CHECK(src.find("newIssueDraftEditBufs.erase(") == std::string::npos);
     }
+    // The report dialog keeps its text in growing fields, which never give the router a pointer.
     const std::string report = read("SmatchetBugReportUi.cpp");
-    const std::size_t drop = report.find("UnregisterInputText(d.bugReportPreviewBuf.data())");
-    const std::size_t grow = report.find("bugReportPreviewBuf.assign(cap");
-    REQUIRE(drop != std::string::npos);
-    REQUIRE(grow != std::string::npos);
-    CHECK(drop < grow);
+    CHECK(report.find("SmatchetInput::Multiline(") != std::string::npos);
+    CHECK(report.find("InputTextMultiline(") == std::string::npos);
 }
 #endif
 
