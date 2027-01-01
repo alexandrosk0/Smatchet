@@ -129,6 +129,102 @@ std::vector<smatchet::plane::UserDisplayLookup> KnownEntries(const Entries& cach
     return known;
 }
 
+// The ids and names in a payload's field, one text or a list of them. False when an entry is no text.
+bool ReadIdsOrNames(const nlohmann::json& field, std::vector<std::string>& out) {
+    const nlohmann::json entries = field.is_array() ? field : nlohmann::json::array({field});
+    for (const nlohmann::json& entry : entries) {
+        if (!entry.is_string()) {
+            return false;
+        }
+        out.push_back(entry.get<std::string>());
+    }
+    return true;
+}
+
+// Puts the parts of a label whose name holds a comma together again in `values`, the ids and names for a project whose
+// labels are `known`. An edit in which such a label cannot be told from its parts is refused.
+TrackerError RejoinLabels(const std::vector<smatchet::plane::UserDisplayLookup>& known,
+                          std::vector<std::string>& values) {
+    std::vector<std::string> knownNames;
+    knownNames.reserve(known.size());
+    for (const smatchet::plane::UserDisplayLookup& label : known) {
+        knownNames.push_back(label.DisplayName);
+    }
+    const auto nameOf = [&known](const std::string& value) {
+        const auto label =
+            std::find_if(known.begin(), known.end(), [&value](const smatchet::plane::UserDisplayLookup& entry) {
+                return entry.AccountId == value;
+            });
+        return label != known.end() ? label->DisplayName : value;
+    };
+    std::vector<std::string> names;
+    std::transform(values.begin(), values.end(), std::back_inserter(names), nameOf);
+    names.erase(std::remove(names.begin(), names.end(), std::string()), names.end());
+    std::string unclear;
+    if (!TrackerLabelsPure::RejoinKnownLabels(knownNames, names, unclear)) {
+        return NotSent(TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclear)));
+    }
+    std::vector<std::string> rejoined;
+    std::vector<std::string> covered;
+    for (std::string& value : values) { // an id stays an id: two labels can have one name
+        std::string name = nameOf(value);
+        const bool unnamed = name.empty() && !value.empty();
+        if (unnamed || std::find(names.begin(), names.end(), name) != names.end()) {
+            rejoined.push_back(std::move(value));
+            covered.push_back(std::move(name));
+        }
+    }
+    std::copy_if(names.begin(), names.end(), std::back_inserter(rejoined), [&covered](const std::string& name) {
+        return std::find(covered.begin(), covered.end(), name) == covered.end();
+    });
+    values = std::move(rejoined);
+    return TrackerError::Ok();
+}
+
+// A label of the project a write goes to, with the parts that the comma-joined text of an edit shows for it.
+struct LabelChange {
+    std::string Name;
+    std::vector<std::string> Parts;
+    bool Sent = false;
+    bool Held = false;
+};
+
+// True when a text can hold a part of both labels at once, so that one can be taken for the other.
+bool ShareAPart(const LabelChange& a, const LabelChange& b) {
+    if (a.Parts.size() < 2 && b.Parts.size() < 2) {
+        return false; // two labels of one name are told apart by their ids
+    }
+    return std::any_of(a.Parts.begin(), a.Parts.end(), [&b](const std::string& part) {
+        return TrackerLabelsPure::ContainsLabelCaseInsensitive(b.Parts, part);
+    });
+}
+
+// True when a label that is sent shares a part with another one of the project.
+bool NeedsHeldLabels(const std::vector<LabelChange>& labels) {
+    return std::any_of(labels.begin(), labels.end(), [&labels](const LabelChange& sent) {
+        return sent.Sent && std::any_of(labels.begin(), labels.end(), [&sent](const LabelChange& other) {
+                   return &other != &sent && ShareAPart(sent, other);
+               });
+    });
+}
+
+// The label with a comma that makes a change unclear, or nullptr: a label that goes shares a part with one that is
+// sent, or a label that comes shares one with a label the issue has.
+const LabelChange* FindUnclearChange(const std::vector<LabelChange>& labels) {
+    for (const LabelChange& changed : labels) {
+        if (changed.Sent == changed.Held) {
+            continue;
+        }
+        const auto other = std::find_if(labels.begin(), labels.end(), [&changed](const LabelChange& label) {
+            return &label != &changed && (changed.Sent ? label.Held : label.Sent) && ShareAPart(changed, label);
+        });
+        if (other != labels.end()) {
+            return changed.Parts.size() > 1 ? &changed : &*other;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 void PlaneClient::SetMutationCancelToken(std::shared_ptr<std::atomic<bool>> token) {
@@ -255,6 +351,13 @@ PlaneClient::OptionOrigin PlaneClient::OriginOfOptions(const std::vector<std::st
     return origin;
 }
 
+bool PlaneClient::HasRowsOfOtherProject() const {
+    std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+    return std::any_of(keyToId_.begin(), keyToId_.end(), [this](const std::pair<const std::string, IssueTarget>& row) {
+        return row.second.ProjectId != listsProject_.Id;
+    });
+}
+
 void PlaneClient::RememberOptionNames(const TrackerField& field, const std::vector<std::string>& ids) {
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
     for (const TrackerFieldOption& option : field.AllowedValueOptions) {
@@ -298,8 +401,43 @@ TrackerError PlaneClient::ResolveOtherProjectIds(const std::vector<smatchet::pla
     return TrackerError::Ok();
 }
 
-TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const std::string& projectId,
+TrackerError PlaneClient::CheckLabelChange(const TrackerConfig& cfg, const IssueTarget& issue,
+                                           const std::vector<smatchet::plane::UserDisplayLookup>& known,
+                                           const std::vector<std::string>& ids) const {
+    std::vector<LabelChange> changes(known.size());
+    for (std::size_t i = 0; i < known.size(); ++i) {
+        changes[i].Name = known[i].DisplayName;
+        changes[i].Parts = TrackerLabelsPure::ParseCsv(known[i].DisplayName);
+        changes[i].Sent = std::find(ids.begin(), ids.end(), known[i].AccountId) != ids.end();
+    }
+    if (issue.IssueId.empty() || !NeedsHeldLabels(changes)) {
+        return TrackerError::Ok();
+    }
+    const Result<nlohmann::json, TrackerError> item = TrackerGetJson(
+        "PlaneClient", WorkItemUrl(cfg, issue.ProjectId, issue.IssueId), ToHeader(BuildPlaneHeaders(cfg)),
+        "Reading the labels of a Plane issue", cpr::Parameters(), CancelCheck());
+    if (!item) {
+        return NotSent(item.error());
+    }
+    const auto labels = item.value().is_object() ? item.value().find("labels") : item.value().end();
+    if (labels == item.value().end() || !labels->is_array()) {
+        return NotSent(TrackerErrorParse("Plane's answer does not say which labels the issue has."));
+    }
+    for (const nlohmann::json& label : *labels) {
+        const std::string id = label.is_string() ? label.get<std::string>() : JsonFieldToString(label, "id");
+        for (std::size_t i = 0; i < known.size(); ++i) {
+            changes[i].Held = changes[i].Held || known[i].AccountId == id;
+        }
+    }
+    const LabelChange* const unclear = FindUnclearChange(changes);
+    return unclear == nullptr
+               ? TrackerError::Ok()
+               : NotSent(TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclear->Name)));
+}
+
+TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const IssueTarget& target,
                                               nlohmann::json& wire) {
+    const std::string& projectId = target.ProjectId;
     bool foreignLists = false;
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
@@ -311,18 +449,14 @@ TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const st
             continue;
         }
         const bool people = std::string(key) == "assignees";
-        const nlohmann::json entries = field->is_array() ? *field : nlohmann::json::array({*field});
         std::vector<std::string> values;
-        bool named = false;
-        bool any = false;
-        for (const nlohmann::json& entry : entries) {
-            if (!entry.is_string()) {
-                return NotSent(TrackerErrorInvalidRequest(std::string("The Plane ") + key + " are not ids or names."));
-            }
-            values.push_back(entry.get<std::string>());
-            any = any || !values.back().empty();
-            named = named || (!values.back().empty() && !smatchet::plane::LooksLikePlaneUuid(values.back()));
+        if (!ReadIdsOrNames(*field, values)) {
+            return NotSent(TrackerErrorInvalidRequest(std::string("The Plane ") + key + " are not ids or names."));
         }
+        const bool any = !std::all_of(values.begin(), values.end(), [](const std::string& v) { return v.empty(); });
+        const bool named = std::any_of(values.begin(), values.end(), [](const std::string& value) {
+            return !value.empty() && !smatchet::plane::LooksLikePlaneUuid(value);
+        });
         const OptionOrigin origin = people ? OptionOrigin::ThisProject : OriginOfOptions(values, projectId);
         const bool unproven = people ? any && foreignLists : origin != OptionOrigin::ThisProject;
         // An id is checked too unless it is known to be this project's: it may have been picked in another one, and a
@@ -341,10 +475,12 @@ TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const st
         const bool state = field->is_string();
         const char* const noun = state ? "state" : (people ? smatchet::plane::kPlaneMemberNoun : "label");
         // People are not looked up by name: their ids are the same in every project, and two can have one name.
-        const TrackerError otherProject =
-            people ? TrackerError::Ok() : ResolveOtherProjectIds(known.value(), noun, values);
-        if (!otherProject.IsOk()) {
-            return otherProject;
+        TrackerError lookup = people ? TrackerError::Ok() : ResolveOtherProjectIds(known.value(), noun, values);
+        if (lookup.IsOk() && !people && !state) {
+            lookup = RejoinLabels(known.value(), values);
+        }
+        if (!lookup.IsOk()) {
+            return lookup;
         }
         const Result<std::vector<std::string>> ids = smatchet::plane::ResolvePlaneIds(values, known.value(), noun);
         if (!ids) {
@@ -360,6 +496,12 @@ TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const st
                                                       " does not belong to this issue's Plane project."));
         }
         if (!state) {
+            if (!people) {
+                TrackerError unclear = CheckLabelChange(cfg, target, known.value(), ids.value());
+                if (!unclear.IsOk()) {
+                    return unclear;
+                }
+            }
             *field = ids.value();
         } else if (ids.value().size() == 1) {
             *field = ids.value().front();
@@ -427,7 +569,7 @@ PlaneClient::PrepareIssueUpdate(const TrackerConfig& cfg, const std::string& iss
     }
     TrackerError error = ResolveParentInPlace(cfg, wire);
     if (error.IsOk()) {
-        error = ResolveNamesInPlace(cfg, target.value().ProjectId, wire);
+        error = ResolveNamesInPlace(cfg, target.value(), wire);
     }
     if (!error.IsOk()) {
         return WriteResult::Err(std::move(error));
@@ -578,6 +720,12 @@ Result<nlohmann::json, TrackerError> PlaneClient::BuildFieldPayload(const Tracke
         payload["assignee"] = JoinStrings(people.value(), ", "); // ToPlaneWireFields sends it as the `assignees` list
     } else if (field.Id == "labels") {
         const Result<std::vector<std::string>> labels = ResolveLabelIds(&field, values);
+        if (!labels && HasRowsOfOtherProject()) {
+            // The cell sends all labels of its issue, also those that are not in the list on screen. The sending call
+            // looks the names up in the issue's project, and puts one with a comma together there.
+            payload["labels"] = values;
+            return PayloadResult::Ok(std::move(payload));
+        }
         if (!labels) {
             return PayloadResult::Err(TrackerErrorInvalidRequest(labels.error()));
         }
@@ -703,7 +851,7 @@ PlaneClient::PrepareIssueCreate(const TrackerConfig& cfg, const nlohmann::json& 
     }
     TrackerError error = ResolveParentInPlace(cfg, wire);
     if (error.IsOk()) {
-        error = ResolveNamesInPlace(cfg, project.value().Id, wire);
+        error = ResolveNamesInPlace(cfg, IssueTarget{project.value().Id, std::string()}, wire);
     }
     if (!error.IsOk()) {
         return WriteResult::Err(std::move(error));

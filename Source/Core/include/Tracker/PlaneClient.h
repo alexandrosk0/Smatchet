@@ -250,6 +250,8 @@ class PlaneClient : public ITrackerBackend,
             seenOptions_[option.Id] = SeenOption{option.Name, projectId};
         }
     }
+    /// True when an issue seen so far is of another project than the loaded lists.
+    bool HasRowsOfOtherProject() const;
     enum class OptionOrigin { ThisProject, Unknown, OtherProject };
     /// Where state or label ids are from: this project when all are in its loaded lists, another one when at least one
     /// is known to be of another.
@@ -262,8 +264,16 @@ class PlaneClient : public ITrackerBackend,
     TrackerError ResolveOtherProjectIds(const std::vector<smatchet::plane::UserDisplayLookup>& known, const char* noun,
                                         std::vector<std::string>& values) const;
     /// Replaces the names in `wire`'s `state`, `labels` and `assignees` with the ids they have in the project the body
-    /// is sent to, and the ids of another project's states and labels likewise. An error carries RequestNotSent.
-    TrackerError ResolveNamesInPlace(const TrackerConfig& cfg, const std::string& projectId, nlohmann::json& wire);
+    /// is sent to, and the ids of another project's states and labels likewise. `target` has no issue id for a create.
+    /// An error carries RequestNotSent.
+    TrackerError ResolveNamesInPlace(const TrackerConfig& cfg, const IssueTarget& target, nlohmann::json& wire);
+    /// Refuses a label change in which one label can have been taken for another: an edit is made on joined text, where
+    /// "a, b" and "a" share a part. So no label comes or goes that shares a part with another one the issue has or
+    /// gets. Reads the issue only when a sent label shares a part with any label of its project, whose labels are
+    /// `known`. An error carries RequestNotSent.
+    TrackerError CheckLabelChange(const TrackerConfig& cfg, const IssueTarget& issue,
+                                  const std::vector<smatchet::plane::UserDisplayLookup>& known,
+                                  const std::vector<std::string>& ids) const;
 
     /// GET the one work item named by a visual key, workspace-wide, with assignees / labels / state / parent expanded.
     Result<nlohmann::json, TrackerError> FetchWorkItemByKey(const TrackerConfig& cfg, const std::string& visualKey,
