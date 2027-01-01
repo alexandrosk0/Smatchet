@@ -2,6 +2,7 @@
 
 #include "AppActivity.h"
 #include "CatalogOfflinePolicyPure.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConnectivityProbeSchedule.h"
 #include "OfflineFirstPure.h"
 #include "IConnectivityDeps.h"
@@ -25,7 +26,6 @@
 #include "Logger.h"
 
 namespace {
-constexpr auto kOfflineReplayDelayWhileTransportDown = std::chrono::seconds{25};
 // Ceiling for the degraded-probe streak counter; DegradedProbeInterval saturates long before it.
 constexpr int kMaxCountedDegradedProbes = 16;
 } // namespace
@@ -85,12 +85,6 @@ bool ConnectivityMonitorService::IsConnectivityDegradedForProbeInterval(TrackerC
     return false;
 }
 
-void ConnectivityMonitorService::PushOfflineReplayTimersDuringTransportOutage(
-    std::chrono::steady_clock::time_point now) {
-    const auto pushTo = now + kOfflineReplayDelayWhileTransportDown;
-    deps_.PushReplayTimers(pushTo);
-}
-
 void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::chrono::steady_clock::time_point now,
                                                                      const TrackerReachabilityProbeResult& r) {
     const TrackerConnectivityState prev = lastState_;
@@ -138,10 +132,6 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
         LOG_WARN("ConnectivityMonitor: Tracker probe reports connectivity loss: %s", diag.c_str());
     }
 
-    if (next == TrackerConnectivityState::TransportDown || next == TrackerConnectivityState::ServiceUnavailable) {
-        PushOfflineReplayTimersDuringTransportOutage(now);
-    }
-
     // A down-probe streak backs off (20 s doubling to a 120 s cap) instead of probing a down tracker
     // every 20 s for the whole outage. The streak counts the probe's own result only: the
     // sync/catalog warning flags still pick the aggressive interval, but they are cleared later in
@@ -180,6 +170,13 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
                 LOG_WARN("TrackerConnectivityProbe: future get failed: unknown exception");
             }
             probeInFlight_ = false;
+            if (!probedSiteKey_.empty()) {
+                const bool down = IsTrackerDown(r.Kind);
+                deps_.NoteProbedTracker(probedSiteKey_, down);
+                if (down) {
+                    deps_.PushReplayTimers(probedSiteKey_, now + ReplayDelayWhileDown());
+                }
+            }
             ApplyTrackerConnectivityProbeResult(now, r);
         }
         return;
@@ -212,7 +209,12 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
     try {
         // Latch a strong handle before dispatching: a live tracker swap (SetBackend) while the
         // probe runs would otherwise free the backend under the async worker (ADR 0012).
+        const std::string siteKey = deps_.FocusedSiteKey();
         std::shared_ptr<ITrackerBackend> backend = deps_.FocusedBackendShared();
+        // A swap in between, or settings that name another site than the pane's: the answer is not this pane's
+        // tracker's.
+        const bool sameSite = siteKey == deps_.FocusedSiteKey() && !smatchet::cache_keys::IsOffActiveSite(cfg, siteKey);
+        probedSiteKey_ = sameSite ? siteKey : std::string();
         if (!backend) {
             nextProbeAt_ = now + smatchet::kProbeAggressiveInterval;
             return;

@@ -165,7 +165,7 @@ void WriteUiTestRecord(const std::string& filter, const UiTestNames& names) {
                   static_cast<unsigned int>(random()));
     std::error_code ec;
     ghc::filesystem::create_directories(dir, ec); // a failure shows below, when the file cannot be opened
-    std::ofstream file(dir + fileName, std::ios::binary | std::ios::trunc);
+    ghc::filesystem::ofstream file(ghc::filesystem::path(dir + fileName), std::ios::binary | std::ios::trunc);
     file << record.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
     file.close();
     if (!file) {

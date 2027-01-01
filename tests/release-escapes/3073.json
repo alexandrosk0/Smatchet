@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "issue": 3073,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "After one start with SMATCHET_* environment variables or command-line options, the next save wrote those values into the settings file: a temporary token replaced the stored one, and the MCP server could stay open to the network.",
+  "root_cause": "The load put the overriding values into the same fields as the stored ones, and a save wrote every field. Read in the code of both tags; the tags were not run.",
+  "gate": "none",
+  "gate_existed": false,
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/ConfigStoredValuesKept.test.cpp",
+      "name": "settings given through the environment for one run are not saved (#3073)"
+    },
+    {
+      "kind": "doctest",
+      "path": "tests/Core/ConfigStoredValuesKept.test.cpp",
+      "name": "settings given on the command line for one run are not saved (#3073)"
+    }
+  ]
+}

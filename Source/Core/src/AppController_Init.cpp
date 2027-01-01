@@ -85,6 +85,7 @@
 #include "SmatchetToast.h"
 #include "EnvUtil.h"
 #include "MergeWatchNotifyPure.h"
+#include "Platform/Win32Text.h"
 #include "SmatchetMergeWatchNotifyServer.h"
 #include "Ui/SmatchetFieldRender.h" // the free fn SetCallstackFieldIdHint declared here
 
@@ -113,17 +114,12 @@ void LogProcessCwdForScriptsDiagnostics() {
 
 #if defined(_WIN32)
 
-    char cwdBuf[MAX_PATH];
-
-    const DWORD n = GetCurrentDirectoryA(static_cast<DWORD>(sizeof(cwdBuf)), cwdBuf);
-
-    if (n > 0 && n < sizeof(cwdBuf)) {
-
-        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", cwdBuf);
-
+    const std::wstring cwd = smatchet::win32::ReadString(
+        [](wchar_t* buffer, unsigned long size) { return GetCurrentDirectoryW(size, buffer); });
+    if (!cwd.empty()) {
+        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", smatchet::win32::WideToUtf8Lossy(cwd).c_str());
     } else {
-
-        LOG_WARN("AppController: GetCurrentDirectoryA failed err=%lu", static_cast<unsigned long>(GetLastError()));
+        LOG_WARN("AppController: GetCurrentDirectoryW failed err=%lu", static_cast<unsigned long>(GetLastError()));
     }
 
 #elif defined(__APPLE__) || defined(__linux__)
@@ -198,10 +194,11 @@ void AppController::WireCoreServices() {
     // `CancelAndJoinAllPaneStreamingSyncs` before any member is destroyed, so the adapter is live for
     // every `deps_.X` call). All constructions are idempotent (`if (!x)` guards).
     // FOCUS-FOLLOWING (not frozen to the default context): the five services below are owned
-    // one-per-process and act on whatever pane the user is looking at. Freezing this adapter to
-    // `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a
-    // Plane pane submitted through the default pane's Jira backend and cache key. `ctx()` now
-    // re-resolves `focusedContext()` per call.
+    // one-per-process and act on whatever pane the user is looking at. Only the replay of the two offline queues
+    // goes further: it serves the tracker of every open pane (IOfflineQueueDeps::LatchReplayTargets). Freezing this
+    // adapter to `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a Plane pane
+    // submitted through the default pane's Jira backend and cache key. `ctx()` now re-resolves `focusedContext()` per
+    // call.
     if (!depsAdapter_) {
         depsAdapter_ = std::make_unique<GridContextDepsAdapter>(*this);
     }

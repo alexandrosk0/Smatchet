@@ -52,7 +52,7 @@ bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText) {
     if (active) {
         // Capture the just-drawn widget's ImGui id so the router can pick the
         // correct entry from multiple registered surfaces when
-        // `InsertIntoFocusedInputText(text, ImGui::GetActiveID())` runs.
+        // `InsertIntoFocusedInputText(text, <id of the active text field>)` runs.
         // ImGuiID is `unsigned int`; the router takes it through a plain
         // `unsigned int` parameter to keep imgui.h out of the router header.
         const ImGuiID itemId = ::ImGui::GetItemID();
@@ -123,7 +123,11 @@ void InsertDictatedText(const std::string& text) {
     }
     // A field on screen was drawn in this frame, or in the last one when its window comes later in this frame.
     g_dictationRouter.DropFieldsNotDrawnSince(::ImGui::GetFrameCount() - 1);
-    g_dictationRouter.InsertIntoFocusedInputText(text, ::ImGui::GetActiveID());
+    // Only a text field has a caret: a held button or a dragged window is active too, and says nothing about the text.
+    // The box that takes it may then be out of sight, so the text is not sent on its own.
+    const ImGuiID active = ::ImGui::GetActiveID();
+    const bool textField = ::ImGui::GetInputTextState(active) != nullptr;
+    g_dictationRouter.InsertIntoFocusedInputText(text, textField ? active : 0u, active == 0 || textField);
 }
 
 void ApplyPendingDictationReload() {

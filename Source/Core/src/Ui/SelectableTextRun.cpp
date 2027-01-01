@@ -42,32 +42,23 @@ float CharOffsetToPx(const Segment& s, int charOffset) {
     return s.font->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, slice, slice + charOffset).x;
 }
 
-// Binary-search char offset within a segment for a given local pixel x.
+// The byte offset of the character boundary nearest to local pixel x: never inside a UTF-8 sequence.
 int HitTestCharOffset(const Segment& s, float localX) {
     if (!s.font || s.textOwned.empty() || localX <= 0.0f) {
         return 0;
     }
-    const int len = static_cast<int>(s.textOwned.size());
-    int lo = 0;
-    int hi = len;
-    while (lo < hi) {
-        const int mid = lo + (hi - lo) / 2;
-        const float px = CharOffsetToPx(s, mid);
-        if (px < localX) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+    const char* const begin = s.textOwned.data();
+    const char* const end = begin + s.textOwned.size();
+    const char* under = end; // the character at x
+    const float pxL = s.font->CalcTextSizeA(s.fontSize, localX, 0.0f, begin, end, &under).x;
+    if (under == end) {
+        return static_cast<int>(s.textOwned.size());
     }
+    unsigned int codepoint = 0;
+    const char* const next = under + ImTextCharFromUtf8(&codepoint, under, end);
     // Snap to the nearer side so the cursor doesn't jitter at half-glyph boundaries.
-    if (lo > 0) {
-        const float pxL = CharOffsetToPx(s, lo - 1);
-        const float pxR = CharOffsetToPx(s, lo);
-        if (localX - pxL < pxR - localX) {
-            return lo - 1;
-        }
-    }
-    return lo;
+    const float pxR = CharOffsetToPx(s, static_cast<int>(next - begin));
+    return static_cast<int>((localX - pxL < pxR - localX ? under : next) - begin);
 }
 
 // Normalise selection endpoints so (aSeg, aChar) <= (bSeg, bChar) in doc-order.
@@ -92,8 +83,13 @@ void DrawSelectionOverlay(Context& ctx) {
 
         const ImU32 selCol = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float clipTop = dl->GetClipRectMin().y;
+        const float clipBottom = dl->GetClipRectMax().y;
         for (int i = aSeg; i <= bSeg; ++i) {
             const Segment& s = ctx.segments[i];
+            if (s.pos.y > clipBottom || s.pos.y + s.lineH < clipTop) {
+                continue; // a run keeps its unseen lines too while they are selected
+            }
             const int segLen = static_cast<int>(s.textOwned.size());
             const detail::SegmentSpan span = detail::ComputeSegmentSpan(i, aSeg, aChar, bSeg, bChar, segLen);
             const float xFrom = s.pos.x + CharOffsetToPx(s, span.from);

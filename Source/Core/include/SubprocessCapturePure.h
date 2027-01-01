@@ -51,7 +51,8 @@ std::string BuildBatchParametersWindows(const std::string& batchPath, const std:
 /// the user pastes back into a shell.
 std::string QuoteArgvPosix(const std::string& arg);
 
-/// UTF-8 to UTF-16, "" when `s` cannot be converted. Off Windows only tests call it.
+/// UTF-8 to UTF-16 for environment entries and argument text: U+FFFD for a byte that is not UTF-8. For the path of a
+/// program or a folder use smatchet::win32::Utf8ToWide, which refuses it. Off Windows only tests call it.
 std::wstring Utf8ToWide(const std::string& s);
 
 /// Build a Windows CreateProcessW-style env block as a UTF-16 (wide)

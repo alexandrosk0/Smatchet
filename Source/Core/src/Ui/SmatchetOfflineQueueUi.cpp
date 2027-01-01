@@ -23,6 +23,7 @@
 #include "Ui/GestureKeys.h"
 #include "Ui/ComposerMentionPure.h"
 #include "Ui/DialogKeysPure.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/SmatchetConflictPanesUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetOfflineQueueAccountUi.h"
@@ -219,7 +220,7 @@ static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPending
     KeepMentionsOfPane(parsed, row.BackendKey, paneKey);
     d.newIssueDraft = std::move(parsed);
     d.newIssueDraftActive = true;
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
     d.newIssueMissingFieldIds.clear();
     d.newIssueCreateInFlight = false;
     d.newIssueDiscardAsyncCreateResult = false;
@@ -268,7 +269,7 @@ static void OpenPendingCreateRowAsNewIssueDraft(AppController& app, UiDrawSessio
     parsed.ReplacesPending = hold;
     d.newIssueDraft = std::move(parsed);
     d.newIssueDraftActive = true;
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
     d.newIssueMissingFieldIds.clear();
     d.newIssueCreateInFlight = false;
     d.newIssueDiscardAsyncCreateResult = false;

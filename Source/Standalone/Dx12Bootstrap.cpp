@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 
 #include "Logger.h"
+#include "Platform/Win32Text.h"
 #include "Persistence/SrvHeapBudgetPure.h"
 #include "TunableLimits.h"
 #include "imgui_impl_dx12.h"
@@ -82,19 +83,6 @@ void SrvFreeCb(ImGui_ImplDX12_InitInfo*, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_
     }
 }
 
-std::string WideToUtf8(const wchar_t* w) {
-    if (!w || !*w) {
-        return std::string();
-    }
-    const int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 1) {
-        return std::string();
-    }
-    std::string out(static_cast<size_t>(len - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], len, nullptr, nullptr);
-    return out;
-}
-
 // Try every hardware adapter in turn; fall back to the WARP software adapter
 // (the Windows-on-ARM64 path when no DX12 hardware driver is present).
 bool SelectAdapterAndCreateDevice(IDXGIFactory4* factory, ComPtr<ID3D12Device>& outDevice, std::string& outDesc,
@@ -108,7 +96,7 @@ bool SelectAdapterAndCreateDevice(IDXGIFactory4* factory, ComPtr<ID3D12Device>& 
         }
         if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0,
                                         IID_PPV_ARGS(outDevice.ReleaseAndGetAddressOf())))) {
-            outDesc = WideToUtf8(desc.Description);
+            outDesc = smatchet::win32::WideToUtf8Lossy(desc.Description);
             outWarp = false;
             return true;
         }
@@ -119,7 +107,7 @@ bool SelectAdapterAndCreateDevice(IDXGIFactory4* factory, ComPtr<ID3D12Device>& 
             D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(outDevice.ReleaseAndGetAddressOf())))) {
         DXGI_ADAPTER_DESC wdesc{};
         warp->GetDesc(&wdesc);
-        outDesc = WideToUtf8(wdesc.Description);
+        outDesc = smatchet::win32::WideToUtf8Lossy(wdesc.Description);
         outWarp = true;
         return true;
     }

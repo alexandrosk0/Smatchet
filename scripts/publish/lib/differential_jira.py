@@ -1,9 +1,9 @@
 """differential_jira.py -- the Jira stand-in of release gate R5 (scripts/publish/differential-run.py).
 
-recording_jira.RecordingJira answers what a build asks for on its own and accepts creates; that
-is all release gate R3 needs, and it stays as it is. R5 also sends edits, comments, worklogs
-and transitions, so this subclass answers those routes, serves a small field catalog, and
-keeps the compared request headers. Everything it holds is fixed, synthetic data: two builds
+recording_jira.RecordingJira answers what a build asks for on its own and accepts creates and an
+edit of the summary; that is all release gate R3 needs. R5 also sends comments, worklogs and
+transitions, so this subclass answers those routes and edits itself, serves a larger field
+catalog, and keeps the compared request headers. Everything it holds is fixed, synthetic data: two builds
 that send the same requests get the same answers.
 
 Standard library only.
@@ -35,6 +35,7 @@ class DifferentialJira(recording_jira.RecordingJira):
     def __init__(self, log_path, port, token):
         super().__init__(log_path, token=token, port=port, record_headers=COMPARED_HEADERS)
         self._notes = 0
+        self._writes = {}
 
     def _issue(self, key):
         with self._lock:
@@ -42,6 +43,11 @@ class DifferentialJira(recording_jira.RecordingJira):
                 if issue["key"] == key.upper():
                     return issue
         return None
+
+    def _written(self, issue):
+        """Called with the lock held, for each accepted write to an issue."""
+        self._writes[issue["key"]] = self._writes.get(issue["key"], 0) + 1
+        issue["fields"]["updated"] = recording_jira.moved_on(issue["fields"]["created"], self._writes[issue["key"]])
 
     def _answer(self, method, path, query, body):
         if method == "GET" and path == "/rest/api/3/field":
@@ -60,6 +66,7 @@ class DifferentialJira(recording_jira.RecordingJira):
             with self._lock:
                 if isinstance(fields.get("summary"), str):
                     issue["fields"]["summary"] = fields["summary"]
+                self._written(issue)
             return 204, None
         if method == "GET" and part == "/transitions":
             return 200, {"transitions": [{"id": number, "name": name, "to": {"id": number, "name": name}}
@@ -71,10 +78,12 @@ class DifferentialJira(recording_jira.RecordingJira):
                 return 400, {"errorMessages": ["The transition is not valid for this issue."], "errors": {}}
             with self._lock:
                 issue["fields"]["status"] = {"id": wanted, "name": names[wanted]}
+                self._written(issue)
             return 204, None
         if method == "POST" and part in ("/comment", "/worklog"):
             with self._lock:
                 self._notes += 1
+                self._written(issue)
                 number = 20000 + self._notes
             return 201, {"id": str(number), "self": "%s%s/%s" % (self.url, path, number)}
         if method == "GET" and part == "/votes":

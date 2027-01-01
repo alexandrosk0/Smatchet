@@ -1,5 +1,8 @@
 include(FetchContent)
 
+# Before the early returns below, so that every preset with tests runs it.
+add_subdirectory(compile_fail)
+
 # doctest — header-only C++ unit test framework. Latest stable v2.4.x.
 # Pinned to the exact commit the v2.4.11 lightweight tag resolves to (reproducible
 # builds / supply chain) — same content the floating tag points to today, zero
@@ -345,6 +348,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TextRedactionScan.test.cpp
         Core/CallstackParserScan.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/CallstackParser.cpp"
+        # The p4 output parsers checked against the patterns that define their formats. Pure.
+        Core/P4AnnotateParseScan.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/P4AnnotateParse.cpp"
         # --- Sync layer: the ADR-0012 atomic backend-swap race + ADR-0020 ISyncCache
         #     seam. GridLiveContext owns the live TicketSyncService (atomic Backend slot,
         #     latched strong handles surviving live swaps); TicketSyncService drives the
@@ -460,6 +466,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
         # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -578,12 +585,18 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
         Core/QueuedRowDiscards.test.cpp
+        Core/ReplayReachability.test.cpp
+        Core/ReplaySchedule.test.cpp
         Core/PendingActionPolicyPure.test.cpp
         Core/PendingActionSubmitAsync.test.cpp
         Core/AnnotateContextCommentPure.test.cpp
+        Core/OfflineQueueTwoBackendReplay.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
         Core/ConfigUnreadableFile.test.cpp
+        # Overrides stay out of the settings file, a key that cannot be decrypted stays in it (#3073, #2953).
+        Core/ConfigStoredSecret.test.cpp
+        Core/ConfigStoredValuesKept.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
@@ -798,6 +811,8 @@ add_executable(SmatchetTests
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
+    Core/ConfigStoredSecret.test.cpp
+    Core/ConfigStoredValuesKept.test.cpp
     Core/LinearAccountSettings.test.cpp
     Core/HeldRowSend.test.cpp
     Core/TrackerAccountService.test.cpp
@@ -1240,6 +1255,7 @@ add_executable(SmatchetTests
     Core/OfflineQueueDraftAuditRedaction.test.cpp
     Core/IssueCreatePipelineIntegration.test.cpp
     Core/P4AnnotateParse.test.cpp
+    Core/P4AnnotateParseScan.test.cpp
     # Slice 3 of autonomous-debugging-no-creds — runner-seam fake exercises
     # P4Annotate.cpp's P4RunCommand path via AnnotateAnalysisConfig::P4RunOverride,
     # without spawning the real `p4` binary. FakeP4Runner.h lives in
@@ -1386,6 +1402,8 @@ add_executable(SmatchetTests
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/PendingActionPolicyPure.test.cpp
     Core/PendingActionSubmitAsync.test.cpp
     Core/AnnotateContextCommentPure.test.cpp
@@ -1912,11 +1930,22 @@ add_executable(SmatchetTests
     Core/PlanDocIndex.test.cpp
     # Android: bringing the drawing surface back on a context lost in the background (#3142).
     Core/SurfaceBringUpPure.test.cpp
+    # Android: which touch events go to the touch router and which stay with ImGui's backend.
+    Core/AndroidTouchRoutePure.test.cpp
     # Unreal overlay: the characters a WM_CHAR stream types (#3286).
     Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
+    # An environment value reaches Core as UTF-8 (EnvUtil.h).
+    Core/EnvUtil.test.cpp
+    # The strict and the lossy UTF-8 / UTF-16 conversion, the path of the running program, and three kinds of file that
+    # are opened by a UTF-8 path (the last two in header-only helpers of the standalone app and the Whisper plugin).
+    Core/Win32Text.test.cpp
+    Core/ExecutablePath.test.cpp
+    Core/BulkTicketsFile.test.cpp
+    Core/CliSpawnLog.test.cpp
+    Core/WavFileRead.test.cpp
     # Wide-char argv quoting for the p4v/p4vc launcher — canonical
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
@@ -1959,6 +1988,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapturePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapture.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ChildProcessSpawn.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Platform/Win32Text.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Platform/ExecutablePath.cpp"
     Plugins/Mcp/McpRequestParser.test.cpp
     Plugins/Mcp/McpEnvelope.test.cpp
     Plugins/Mcp/McpToolSchemas.test.cpp
@@ -1966,7 +1997,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
     Plugins/Mcp/McpAuthFailureLimit.test.cpp
-    Plugins/Mcp/McpListenSocket.test.cpp
+    Core/ExclusiveListenSocket.test.cpp
     Core/SecureRandom.test.cpp
     Core/P4ArgumentPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
@@ -2052,6 +2083,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
     # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -2652,6 +2684,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        Core/HotkeyHookRules.test.cpp
         # The push-to-talk hook thread itself, not the fake. Windows only.
         Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
@@ -2659,6 +2692,7 @@ if(SMATCHET_WITH_WHISPER)
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
         Core/WhisperMockSeams.test.cpp
+        Core/WhisperStopCheck.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiKeyResolve.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperApiClient.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"
@@ -2869,6 +2903,8 @@ set(_smatchet_pure_sync_test_files
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
     Core/OfflineQueueBackendSwap.test.cpp
     Core/OfflineQueueBackendKey.test.cpp
@@ -3042,6 +3078,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The project picker's listing while the pane switches tracker: the old backend outlives the request.
         Core/ProjectPickerLiveSwap.posix.test.cpp
+        # The merge-watch notify server: one per port, and it gives the port back when it stops.
+        Core/MergeWatchNotifyServer.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
@@ -3080,6 +3118,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneScope.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
+        # Which queued writes are sent while panes on two trackers are open (#3303).
+        Core/AppControllerReplayTrackers.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # What becomes of a cached issue the pane's query no longer returns (#3169).

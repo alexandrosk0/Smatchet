@@ -31,7 +31,7 @@ if [ ! -f "$BATS_FILE" ]; then
     exit 1
 fi
 
-# The file runs as SHARDS copies side by side: a case drives a whole matrix (up to 44 starts of a stand-in
+# The file runs as SHARDS copies side by side: a case drives a whole matrix (up to 54 starts of a stand-in
 # build), and one after another the cases take minutes of a shared job. Each copy skips the tests of the
 # others (setup() in the bats file) and gets a port range of its own. Every test must have run in one copy:
 # the count is checked below, so a test that no copy ran fails the script.

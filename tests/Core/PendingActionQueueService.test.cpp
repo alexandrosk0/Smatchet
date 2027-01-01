@@ -113,6 +113,21 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue offline saves the comment wi
     CHECK(rig.svc.Snapshot()->Pending.size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService: the pass after a sent row is due within seconds, after a failure in 30 (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    Rig rig;
+    REQUIRE(rig.QueueComment("hello", "pending") > 0);
+    bool sent = false;
+    SUBCASE("sent") { sent = true; }
+    SUBCASE("not taken") { rig.Tracker().EnqueueAddCommentResult(TrackerErrorRateLimited("slow down")); }
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty() == sent);
+    const auto due = rig.svc.NextReplayAtForTest("Jira");
+    const auto now = std::chrono::steady_clock::now();
+    CHECK(due <= now + std::chrono::seconds(sent ? 6 : 31));
+    CHECK(due > now + std::chrono::seconds(sent ? 0 : 20));
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment under the one who sent it") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -174,6 +189,29 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues
     CHECK(rig.Tracker().AddCommentCalls()[0].Body == "hello");
     CHECK(rig.Cache().LoadPendingActions().empty());
     CHECK(rig.deps.DeferredLiveNotifyCalls == 1);
+}
+
+TEST_CASE("PendingActionQueueService: a live send credits the tracker it went to, not the focused one (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    rig.deps.CacheBackendKeyImpl = "Jira@focused-now"; // the focus moved after the click
+    REQUIRE(rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ABC-1", CommentPayload("hello")).K ==
+            PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.deps.AnsweredTrackers == std::vector<std::string>{target.BackendKey});
+}
+
+TEST_CASE("PendingActionQueueService: a quit ends a pass after the row being sent (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    REQUIRE(rig.QueueComment("first", "pending") > 0);
+    REQUIRE(rig.QueueComment("second", "pending") > 0);
+    rig.Tracker().OnAddComment = [&rig]() { rig.deps.ShuttingDownImpl = true; };
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
+    const std::vector<PendingActionRecord> left = rig.Cache().LoadPendingActions();
+    REQUIRE(left.size() == 1u);
+    CHECK(left[0].Attempts == 0);
 }
 
 TEST_CASE("PendingActionQueueService::SubmitOrQueue queues a send that may have landed as ambiguous") {
@@ -682,7 +720,7 @@ TEST_CASE("PendingActionQueueService replay never sends a comment discarded afte
     rig.QueueComment("keep", PendingActionState::kPending);
     const std::int64_t drop = rig.QueueComment("drop", PendingActionState::kPending);
     // Load the snapshot with replay held back, so the next load is the replay pass's own.
-    rig.svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    rig.svc.PushReplayTimersForward("Jira", std::chrono::steady_clock::now() + std::chrono::hours(1));
     rig.svc.RequestSnapshotRefresh();
     rig.svc.Tick();
     REQUIRE(rig.Tracker().AddCommentCalls().empty());
@@ -1422,6 +1460,30 @@ TEST_CASE("PendingActionQueueService attachments: a lease asked for during a del
     REQUIRE(removedWhenLeased.valid());
     CHECK(removedWhenLeased.get() == 1);
     CHECK(rig.deps.StagedLeases().Acquire({}) == nullptr);
+}
+
+TEST_CASE("StagedCopyLeases: a lease taken without waiting during a deletion still keeps its copy") {
+    smatchet::staging::StagedCopyLeases leases;
+    smatchet::staging::StagedCopyLeases::Lease lease;
+    std::vector<std::string> removed;
+    const auto deleteBoth = [&](bool leaseMeanwhile) {
+        removed.clear();
+        return leases.DeleteUnused(
+            {kIdA, kIdB},
+            [&](std::set<std::string>&) { // the leases were read before this
+                if (leaseMeanwhile) {
+                    lease = leases.AcquireWithoutWaiting({kIdA});
+                }
+                return true;
+            },
+            [&removed](const std::string& id) { removed.push_back(id); });
+    };
+    REQUIRE(deleteBoth(true));
+    CHECK(removed == std::vector<std::string>{kIdB});
+    lease.reset();
+    REQUIRE(deleteBoth(false));
+    CHECK(removed == std::vector<std::string>{kIdA, kIdB});
+    CHECK(leases.AcquireWithoutWaiting({}) == nullptr);
 }
 
 TEST_CASE("StagedCopyLeases: a holder lets one copy go and keeps the others") {

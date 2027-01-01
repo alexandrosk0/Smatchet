@@ -1,18 +1,14 @@
-- 2026-12-25 · code-review · [debt] · P3 — dictating into a field the router does not know puts the text in another field
+- 2026-12-25 · code-review · [debt] · P3 — dictated text can still go to a field out of sight
 
 Details:
-`DictationInsertionRouter::InsertIntoFocusedInputText` splices into the first registered buffer when no entry has the
-active item's id. A field that draws with plain ImGui (date and time cells, password fields) is not
-registered, so text dictated there can land in the AI Assistant input, also while that panel is hidden. The fallback is
-meant for callers that pass no active id (the headless driver, scenarios).
+Text dictated with the caret in a field the router does not know no longer goes to another field (#3319). With no active
+item (id 0) it still goes to the first registered buffer, which can be the Assistant's message box while the panel is
+open behind another dock tab. The notice that the unclaimed-text callback shows does not come up then, and
+a finished sentence is sent after the usual countdown when auto-send is on.
 
 Concrete next action:
-When an item is active and no entry has its id, hand the text to the unclaimed-text callback (it puts the text in the
-Assistant's message box, and leaves an open dialog alone), and keep the fallback for an active id of 0.
-`tests/Core/DictationInsertionRouter.test.cpp` pins the present fallback.
-
-The Assistant open behind another dock tab stays registered too, so it takes such text without the notice that the
-callback shows. Cover that case, also with an active id of 0 from the live app.
+Have `SmatchetLocalizedImGui::InsertDictatedText` leave out a message box that is not on screen, so that its text takes
+the unclaimed-text path. The headless driver and the scenarios rely on the fallback for id 0.
 
 Same area: a long-text editor that goes off screen while dictated text still waits for it (the value is loading, or
 "Discard changes?" is up) keeps its claim, so text dictated then joins the waiting text unseen.

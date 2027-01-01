@@ -16,13 +16,13 @@
 #endif
 #include "ConfigManager.h"
 #include "Commands/Command.h"
+#include "ExclusiveListenSocket.h"
 #include "LocalCommandLineSession.h" // is this the instance the local command line started
 #include "Json/BoundedJsonParse.h"   // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
 #include "JsonParseUtil.h"           // ParseJsonIntFieldLoose — range-checked int reads of client JSON
 #include "McpAuthFailureLimitPure.h"
 #include "McpJsonRpcPure.h"
 #include "StringUtil.h" // Base64Encode — single-sourced base64 (was duplicated in mcp::pure)
-#include "McpListenSocket.h"
 #include "McpRateLimitPure.h"
 #include <cstdio>  // std::remove, std::fopen/fwrite/fclose
 #include <cstdlib> // std::getenv — spawn-token handshake (SMATCHET_MCP_SPAWN_TOKEN)
@@ -56,7 +56,6 @@
 
 namespace {
 
-using ::smatchet::mcp::OwnPortExclusively;
 using ::smatchet::mcp::pure::AppendRegistryToolEntries;
 using ::smatchet::mcp::pure::BuildRunLuaSummary;
 using ::smatchet::mcp::pure::BuildRunLuaToolEntry;
@@ -74,6 +73,7 @@ using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
 using ::smatchet::mcp::pure::TruncateOneLine;
 using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
+using ::smatchet::net::OwnPortExclusively;
 
 // The app's MCP activity panel exists only in a build with the server. The posix test lane compiles this file on its
 // own against a core without it, so these two calls are the only ones that need the flag.

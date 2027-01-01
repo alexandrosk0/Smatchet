@@ -30,6 +30,7 @@ on:
     paths:
       - 'scripts/publish/upgrade-matrix.py'
       - 'scripts/publish/lib/recording_jira.py'
+      - 'scripts/publish/lib/differential_linear.py'
       - 'scripts/publish/capture-release-fixtures.py'
       - 'scripts/publish/package-contents.py'
       - '.github/workflows/release-upgrade-matrix.yml'
@@ -55,7 +56,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # No history, no submodule and no token: the job reads three scripts.
+          # No history, no submodule and no token: the job reads a few scripts.
           persist-credentials: false
 
       - name: Upgrade to the newest published release from the ones before it

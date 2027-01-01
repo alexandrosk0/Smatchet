@@ -2317,6 +2317,19 @@ const TranslationEntry kEntries[] = {
     {"mobile.page.settings", "Settings", u8"Paramètres"},
     {"mobile.page.ai", "AI", u8"IA"},
     {"mobile.drawer.pages", "Pages", u8"Pages"},
+    {"mobile.first_run.title", "Connect your tracker", u8"Connectez votre suivi"},
+    {"mobile.first_run.blurb", "Smatchet shows your tickets in a fast grid. Sign in once and they appear here.",
+     u8"Smatchet affiche vos tickets dans une grille rapide. Connectez-vous une fois et ils apparaissent ici."},
+    {"mobile.first_run.step_backend", "1. Choose your tracker", u8"1. Choisissez votre suivi"},
+    {"mobile.first_run.step_credentials", "2. Enter your sign-in details", u8"2. Saisissez vos identifiants"},
+    {"mobile.first_run.step_connect", "3. Connect", u8"3. Connecter"},
+    {"mobile.first_run.next",
+     "Connect checks the sign-in, saves it on this device and loads your tickets. Nothing in your tracker is changed.",
+     u8"Connecter vérifie les identifiants, les enregistre sur cet appareil et charge vos tickets. Rien n'est "
+     u8"modifié dans votre suivi."},
+    {"mobile.first_run.skip", "Look around first (read-only)", u8"Explorer d'abord (lecture seule)"},
+    {"mobile.first_run.skip.toast_body", "Open Settings and choose Tracker when you are ready.",
+     u8"Ouvrez Paramètres et choisissez Suivi quand vous êtes prêt."},
     {"window.details", "Details", u8"Détails"},
     {"mobile.grid.no_pane", "No grid pane.", u8"Aucun panneau de grille."},
     {"mobile.grid.select_ticket", "Select a ticket to see its details.",
@@ -2565,7 +2578,7 @@ const TranslationEntry kEntries[] = {
      u8"Smatchet n'a pas pu ouvrir le micro. Vérifiez qu'un micro est branché et que Windows autorise les applications "
      u8"à l'utiliser (Paramètres > Confidentialité > Microphone)."},
     {"whisper.fail.capture.title", "Microphone unavailable", u8"Micro indisponible"},
-    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Tap the dictation key to go on.",
+    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Press the dictation key to go on.",
      u8"L'enregistrement a atteint la durée maximale. Appuyez sur la touche de dictée pour continuer."},
     {"whisper.fail.clip_limit.title", "Recording stopped", u8"Enregistrement arrêté"},
     {"whisper.fail.consent_off.body",
@@ -3577,31 +3590,28 @@ const char* WindowTitleFromSource(const char* title) { return BuildLabelFromSour
 // be unit- and fuzz-tested in isolation; SECURITY_AUDIT.md #1 / CPP_CODE_AUDIT.md #7.
 using smatchet::l10n::FormatSpecifiersMatch;
 
+namespace {
+
+// SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable. It may serve as a printf-family format
+// only when its conversion-specifier sequence is identical to the trusted English literal the caller passed; otherwise
+// a crafted override (e.g. "%s %s %n") would read/write varargs that don't exist. On a mismatch the English literal is
+// returned, which the caller's varargs always match. That guarantee is what SMATCHET_FORMAT_ARG tells the compiler.
+SMATCHET_FORMAT_ARG(2)
+const char* TrustedFormat(const char* translated, const char* english) {
+    return translated == english || FormatSpecifiersMatch(translated, english) ? translated : english;
+}
+
+} // namespace
+
 const char* TranslateSourceAsFormat(const char* englishSource) {
     if (!englishSource) {
         return "";
     }
-    const char* translated = TranslateSource(englishSource);
-    // SECURITY: same guard as Format() (CPP_CODE_AUDIT.md #7) — TranslateSource's override
-    // is attacker-influenceable and this call's result is about to be handed to a printf-
-    // family sink (SmatchetLocalizedImGui's Text*/SetTooltip/SliderInt wrappers). Only use it
-    // as the format string when its conversion-specifier sequence is identical to the trusted
-    // englishSource; otherwise fall back to englishSource itself, whose specifiers the caller's
-    // varargs always match.
-    if (translated == englishSource || FormatSpecifiersMatch(translated, englishSource)) {
-        return translated;
-    }
-    return englishSource;
+    return TrustedFormat(TranslateSource(englishSource), englishSource);
 }
 
 const char* Format(const char* key, const char* englishFallbackFmt, ...) {
-    const char* translated = T(key, englishFallbackFmt);
-    // SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable.
-    // Only use it as the vsnprintf format when its conversion-specifier sequence is
-    // identical to the trusted English literal the caller passed; otherwise a crafted
-    // override (e.g. "%s %s %n") would read/write varargs that don't exist. On
-    // mismatch, fall back to the caller's literal — the varargs always match it.
-    const char* fmt = FormatSpecifiersMatch(translated, englishFallbackFmt) ? translated : englishFallbackFmt;
+    const char* const fmt = TrustedFormat(T(key, englishFallbackFmt), englishFallbackFmt);
 
     va_list args;
     va_start(args, englishFallbackFmt);

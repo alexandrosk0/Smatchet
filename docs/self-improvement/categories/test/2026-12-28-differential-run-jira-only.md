@@ -1,10 +1,10 @@
-# The differential run: five declared limits, and no comparison of a build with itself
+# The differential run: five declared limits
 
 - **Category**: test
 - **Priority**: P2
 - **Date**: 2026-12-28
 - **Status**: open
-- **Last-reviewed**: 2026-12-30 (GitHub, Plane and Linear are compared since then: `scripts/publish/lib/differential_{github,plane,linear}.py` and a set of four sessions each; item 1 below is done)
+- **Last-reviewed**: 2026-12-30 (GitHub, Plane and Linear are compared since then: `scripts/publish/lib/differential_{github,plane,linear}.py` and a set of four sessions each; the `updated` time moves with each write, and the draft lane drives the candidate twice: items 1 and 6 and the comparison of a build with itself are done)
 
 ## What happened
 
@@ -15,10 +15,10 @@ Release gate R5 ([plan](../../../plans/shipped/release-gate-r5-differential.md))
 3. **Answers that are timings are compared by shape** (keys and JSON types), and the prose that describes a command is not compared.
 4. **Not driven at all:** the scenarios that write no image (listed and compared by name), the `imgui.*` draw calls and `ai.*` bindings of the Lua API, the commands `differential-run.py coverage` lists as excluded (update check, attachment preview, speech, AI provider, and `fields.refresh_catalog` until the previous release holds #2375), and every guard for a local user (the builds run with `--ephemeral`).
 5. **No fixed clock in the product.** The `run-clock` rule replaces a time that falls inside the run. A build that wrote a wrong time that still falls inside the run would compare equal.
-6. **An edited issue keeps its `updated` time** (added 2026-12-30). The stand-ins answer with one fixed time, before and after an edit. A build that syncs by "what changed" sees the edited row as unchanged, so a change in how the clients use that time is not compared. A time that moves on by a second with each accepted write would show it, and would be the same for both builds.
+6. **An edited issue keeps its `updated` time.** Done: the time moves on by a second with each accepted edit of the issue and each comment on it.
 
 ## Proposed change
 
 A `SMATCHET_FAKE_NOW` test hook in the product would retire the `run-clock` rule; that is a product change and needs its own plan.
 
-**Compare one build with itself (added 2026-12-29).** Driving the GitHub sessions of one Linux build 21 times showed three races in the sessions and two in what is compared, none of which the stub-driven tests can show. Nothing in the repository repeats that: a `--self` mode that drives the candidate twice and requires zero differences would catch the next one before it reads as a regression. It should also hold back the first search answer of a replay session, because a race of about one run in ten passes a dozen plain runs. The Jira `replay` session had the same race (a Windows run on 2026-12-29 showed it); it now syncs before it lists, as the GitHub one does. Until then a step's expected outcome is also held against the real previous release only in the Windows lane.
+**Compare one build with itself.** Done: `differential-run.py run --repeat-candidate` drives the candidate twice, with the first search of each replay session held back the second time, and the draft lane warns about every difference. What is left: a step's expected outcome is held against the real previous release only in the Windows lane, and nothing repeats the previous release.

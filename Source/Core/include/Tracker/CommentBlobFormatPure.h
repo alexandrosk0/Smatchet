@@ -86,8 +86,11 @@ std::string PlainActivityBlobToMarkdown(const std::string& blob);
 /// CreatedAtSec descending — callers need not pre-order). Dates render as the UTC
 /// calendar day; a non-positive CreatedAtSec renders no date. Bodies pass through
 /// CommentBodyDisplayMarkdown; entries with an empty body are
-/// skipped. Caps: at most 20 comments and 12000 chars total, truncating at an
-/// entry boundary. Empty/no-usable-input yields an empty string. Never throws.
+/// skipped. Caps: at most 20 comments and 12000 chars total. The comment that
+/// does not fit is cut at a line, or inside a very long one, with an open code
+/// block closed, and a note says that it goes on, or that there are more, in
+/// the comments window. Only empty/no-usable-input yields an empty string.
+/// Never throws.
 std::string FormatCommentBlob(const std::vector<TrackerIssueComment>& comments);
 
 /// The structured thread stored under kCommentThreadRichKey (CachedTicketTypes.h), next to the

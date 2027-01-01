@@ -818,8 +818,9 @@ jobs:
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
-    # matrix (three upgrade rows, a downgrade, two rollback rows per release, ~30 min)
-    # + the differential draft (two builds driven through the whole script, ~30 min).
+    # matrix (three upgrade rows, a downgrade, two rollback rows and a Linear row
+    # per release, ~30 min)
+    # + the differential draft (two builds driven through the whole script, the new one twice, ~15 min).
     timeout-minutes: 150
     permissions:
       contents: read
@@ -940,6 +941,9 @@ jobs:
       # The job stays red either way. The step has its own limit (the two
       # builds take about 8 minutes): a build that stops answering must end as
       # a failed step, not run the job into its limit.
+      # `--repeat-candidate` drives the new build a second time and warns about every
+      # place where it differs from itself: a race, which a later run would report as
+      # a change (4 more minutes).
       - name: Differential run against the newest published release (draft)
         if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
         timeout-minutes: 45
@@ -951,7 +955,7 @@ jobs:
           installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
           python scripts/publish/differential-run.py run --candidate-installer "$installer" \
             --repo "$GITHUB_REPOSITORY" --work out/differential --approved scripts/publish/differential-approved.json \
-            --disposable-machine --draft
+            --disposable-machine --draft --repeat-candidate
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh

@@ -16,6 +16,8 @@ The order on the machine: the candidate is installed once to read its surface (t
 generated from it), then the old build runs the script, then the candidate does. A step for
 a command the old build does not list is sent to the candidate alone, in a last session,
 after its record is complete: the one difference to approve is the new command itself.
+With --repeat-candidate the candidate then runs the script once more, and every place where it
+differs from itself is reported: a race, which another run would show as a change.
 
 Trackers: Jira, GitHub, Plane and Linear. The interface, the command line and the pictures run with
 Jira only, and the report says so.
@@ -29,14 +31,15 @@ exit 0, a candidate step that does not come to what the script expects, a comman
 does not classify, a stream that cannot be read, an unstable screenshot, an unreadable
 approved-changes file. There is no flag that skips a step or a stream. `--draft` (the
 installer lane of build-and-test.yml, never release.yml) still runs and reports everything
-and exits 0 when the only thing wrong is the approved-changes file: it is how the entries
-for the next release are written before the tag.
+and exits 0 when the only things wrong are the approved-changes file and a candidate that
+differs from itself: it is how the entries for the next release are written before the tag.
 
 Usage:
   differential-run.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
                           --approved <file> --disposable-machine [--candidate-tag <tag>]
                           [--candidate-version <v>] [--old-tag <tag>] [--expect-latest]
-                          [--candidate-is-published] [--draft] [--renderer dx12]
+                          [--candidate-is-published] [--draft] [--repeat-candidate]
+                          [--renderer dx12]
   differential-run.py compare --old <record dir> --new <record dir> --approved <file>
                           [--report <dir>] [--candidate-is-published] [--draft]
   differential-run.py coverage --commands-snap <file> --lua-snap <file>
@@ -132,6 +135,10 @@ OWN_PROFILES = (
     (differential_linear.DifferentialLinear, "linear-requests.jsonl", "linear_base_url", SEED_LINEAR, script.LINEAR_SESSIONS),
 )
 CONFIG_NAME = "smatchet_config.json"
+# How long the first search of a replay session is held back when the candidate is driven a second time. A race of about
+# one run in ten passed a dozen plain runs and showed in the first held one.
+HOLD_SEARCH = 4 * SETTLE
+AGAIN = "again"  # the directory of the candidate's second record
 # Files whose presence is timing (a lock, the instance file, a rotated log, SQLite's journal): not named.
 VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
 # Named, never read: a log is the run's own text, and these directories hold what the build writes about
@@ -146,6 +153,12 @@ PROSE_COMMANDS = ("commands.", "scenario.list", "automation.list-globals")
 
 class DriveError(Exception):
     """This build cannot be driven any further. Recorded as a failure of the run."""
+
+
+# What ends a drive: a step of the harness, a record that cannot be read, a file, an uninstaller that hangs, a stand-in
+# that cannot listen again.
+DRIVE_FAILURES = (DriveError, capture.CaptureError, differential.RecordError, OSError, subprocess.TimeoutExpired,
+                  RuntimeError)
 
 
 def say(text):
@@ -211,6 +224,7 @@ class Driver:
         self.last_post = 0.0
         self.reported_version = ""
         self.installed = set()
+        self.hold_searches = False
         os.makedirs(os.path.join(work, "images"), exist_ok=True)
 
     # ----------------------------------------------------------------- failures
@@ -380,6 +394,8 @@ class Driver:
             entry["shape"] = True
         if spec.get("timings"):
             entry["timings"] = list(spec["timings"])
+        if spec.get("timed_flags"):
+            entry["timed_flags"] = list(spec["timed_flags"])
         listed = self.surface.get("commands", {}).get(command, {})
         if spec["class"] == "unconfirmed" and listed.get("destructive") is not True:
             # Sent without confirmation, a command that is NOT destructive here would simply run.
@@ -413,7 +429,7 @@ class Driver:
         while time.time() < deadline:
             time.sleep(min(0.25, quiet))
             now = self.tracker.request_count()
-            if now != seen:
+            if now != seen or self.tracker.holding():
                 seen, since = now, time.time()
             elif time.time() - since >= quiet:
                 return True
@@ -772,6 +788,8 @@ class Driver:
         mark = self.tracker.mark()
         if name.endswith("replay"):
             self.tracker.up()
+            if self.hold_searches:
+                self.tracker.hold_next_search(HOLD_SEARCH)
         if not self.start(name):
             return False
         try:
@@ -1065,7 +1083,7 @@ def coverage_of(candidate, plan, only):
 MAX_SUMMARY_BYTES = 64 * 1024
 
 
-def summarise(old_tag, new_tag, differences, unapproved, sometimes):
+def summarise(old_tag, new_tag, differences, unapproved, sometimes, unsteady):
     """A few lines for the job's summary page, where a reviewer of a release sees them without opening a log:
     the counts, and every entry that is allowed to match nothing, with whether it matched in this run."""
     path = os.environ.get("GITHUB_STEP_SUMMARY", "")
@@ -1078,6 +1096,10 @@ def summarise(old_tag, new_tag, differences, unapproved, sometimes):
         lines.append("- `%s` (%s, %s): **%s**. %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"],
                                                      "matched" if count else "matched nothing",
                                                      entry[differential.SOMETIMES_KEY]))
+    if unsteady:
+        lines += ["", "**The candidate, driven twice, differs from itself in %d place(s).** Each is chance and would read as "
+                  "a change of the candidate in a later run:" % len(unsteady), ""]
+        lines.extend("- `%s`" % text.replace("`", "'")[:400] for text in unsteady[:20])
     text = ("\n".join(lines) + "\n").encode("utf-8")[:MAX_SUMMARY_BYTES]
     try:
         with open(path, "ab") as handle:
@@ -1086,9 +1108,34 @@ def summarise(old_tag, new_tag, differences, unapproved, sometimes):
         say("  note: the job summary could not be written (%s)" % error)
 
 
-def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, coverage=None):
-    """Compares two loaded records, applies the approved-changes file, writes the report. Returns the exit code."""
-    harness, changes = [], []
+def drive_again(driver, plan):
+    """The candidate's second record: the same steps, the first search of each replay session held back, and no pictures
+    (each is drawn twice in the first run)."""
+    driver.hold_searches = True
+    begun = time.time()
+    driver.install()
+    driver.drive(plan, None)
+    record = driver.record([begun, time.time()])
+    record["meta"]["failures"] = list(driver.failures) + differential.floor_problems(record, None, 0)
+    capture.write_json(os.path.join(driver.work, differential.RECORD_FILE), record)
+    return differential.load_record(driver.work)
+
+
+def self_differences(first, again):
+    """What one build did differently when it was driven a second time, as text. Every such place is chance, and a
+    later run would report it as a change of the candidate."""
+    # The pictures are left out: a scenario is drawn twice within one run. That both records report one commit is what
+    # `compare` calls a failure, and what is wanted here.
+    differences, _ = differential.compare(dict(first, images={}), dict(again, images={}))
+    return [differential.describe(item) for item in differences]
+
+
+def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, coverage=None, again=None, again_error=""):
+    """Compares two loaded records, applies the approved-changes file, writes the report. Returns the exit code.
+    `again`: the candidate's second record, when it was driven twice; `again_error`: why there is none, when it was tried."""
+    harness, second_drive, changes, unsteady = [], [], [], None
+    if again_error:
+        second_drive.append("%s, driven again: %s" % (new["meta"]["tag"], again_error))
     for record in (old, new):
         harness.extend("%s: %s" % (record["meta"]["tag"], text) for text in record["meta"].get("failures") or [])
     harness.extend(differential.script_problems(new))
@@ -1098,12 +1145,22 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     harness.extend(old_failures)
     new_writes = [request for request in new.get("candidate_only_requests") or []
                   if isinstance(request, dict) and not differential.is_read(request)]
+    if again is not None:
+        unsteady = []
+        second_drive.extend("%s, driven again: %s" % (again["meta"]["tag"], text) for text in
+                            (again["meta"].get("failures") or []) + differential.script_problems(again))
+        try:
+            unsteady = self_differences(new, again)
+        except differential.RecordError as error:
+            second_drive.append("the candidate's second record: %s" % error)
     differences, notes = [], {}
     try:
         differences, notes = differential.compare(old, new, os.path.join(report_dir, "image-differences") if report_dir else None)
     except differential.RecordError as error:
         harness.append(str(error))
     harness.extend(notes.get("failures") or [])
+    compared = not harness  # a failed second drive leaves the comparison of the two builds whole
+    harness.extend(second_drive)
     unapproved, counts, entries, cases = differences, [], [], {}
     try:
         baseline, entries = differential.load_approved(approved_path)
@@ -1113,9 +1170,10 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         changes.extend(problems)
     except differential.RecordError as error:
         changes.append(str(error))
-    ok = not harness and not changes and not unapproved
+    ok = not harness and not changes and not unapproved and not unsteady
     report = {
         "ok": ok, "old": old["meta"], "new": new["meta"], "coverage": coverage,
+        "candidate_differs_from_itself": unsteady,
         "harness_failures": harness, "approved_changes_problems": changes,
         "differences": len(differences), "unapproved": [dict(item, text=differential.describe(item, entries)) for item in unapproved],
         "entries": [dict(entry, matched=count) for entry, count in zip(entries, counts)],
@@ -1158,7 +1216,13 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         say("  REFUSAL ONLY  %s: %s; %s" % (item["command"], "driven to the refusal only" if item["driven"] else
                                             "not in the candidate; where it exists it is driven to the refusal only",
                                             item["uncovered"]))
-    summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
+    summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes, unsteady)
+    if unsteady is not None:
+        say("  driven twice: the candidate differs from itself in %d place(s)" % len(unsteady))
+    for text in unsteady or []:
+        say("  DIFFERS FROM ITSELF  %s" % text)
+    if unsteady and draft:
+        say("::warning title=Differential run::The candidate, driven twice, differs from itself in %d place(s)" % len(unsteady))
     for item in unapproved:
         say("  NOT APPROVED  %s" % differential.describe(item, entries))
     for text in changes:
@@ -1199,14 +1263,18 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     if ok:
         say("differential-run: OK")
         return 0
+    if draft and compared and report["proposed_entries"]:
+        print_proposed(report["proposed_entries"])
     if draft and not harness:
-        say("differential-run: DRAFT. The differences above are not approved; proposed-entries.json holds an entry for "
-            "each, to be completed (kind, why, ref) and reviewed before the release.")
-        if report["proposed_entries"]:
-            print_proposed(report["proposed_entries"])
+        if unapproved or changes:
+            say("differential-run: DRAFT. The differences above are not approved; proposed-entries.json holds an entry for "
+                "each, to be completed (kind, why, ref) and reviewed before the release.")
+        else:
+            say("differential-run: DRAFT. Nothing to approve; the candidate differs from itself, see above.")
         return 0
     print("differential-run: FAILED. The candidate does something the previous release does not, and no reviewed entry "
-          "names it; or an entry names nothing; or a build could not be driven. An intended change gets an entry in the "
+          "names it; or an entry names nothing; or a build could not be driven; or the "
+          "candidate, driven twice, differs from itself. An intended change gets an entry in the "
           "approved-changes file, in a reviewed pull request. Anything else is a regression: fix it; do not publish.",
           file=sys.stderr)
     return 1
@@ -1266,7 +1334,7 @@ def read_proposed(lines):
         elif PROPOSED_END in line:
             ended = True
     if head is None:
-        raise ValueError("the log holds no block of proposed entries (a draft run prints one when a difference is not approved)")
+        raise ValueError("the log holds no block of proposed entries (a draft run prints one when both builds were driven and a difference is not approved)")
     if not ended or len(pieces) != head[1]:
         raise ValueError("the block of proposed entries is cut off: %d of %d piece(s)%s"
                          % (len(pieces), head[1], "" if ended else ", no end line"))
@@ -1390,7 +1458,7 @@ def run(options):
         return 2
 
     started = time.time()
-    records, plan, only = {}, None, []
+    records, plan, only, again, again_error = {}, None, [], None, ""
     try:
         # 1. The candidate's surface: the script is generated from it.
         probe = Driver(options, machine, new_build, ports, os.path.join(work, "surface"))
@@ -1439,7 +1507,13 @@ def run(options):
             records[build.role]["meta"]["failures"] = list(driver.failures) + differential.floor_problems(
                 records[build.role], script.SCREENSHOT_SCENARIOS, script.SCREENSHOT_CAPTURES)
             capture.write_json(os.path.join(driver.work, differential.RECORD_FILE), records[build.role])
-    except (DriveError, capture.CaptureError, differential.RecordError, OSError) as error:
+        if options.repeat_candidate:
+            # 4. The candidate again. What goes wrong here fails the run, and must not lose the comparison of the two builds.
+            try:
+                again = drive_again(Driver(options, machine, new_build, ports, os.path.join(work, AGAIN)), common)
+            except DRIVE_FAILURES as error:
+                again_error = "%s: %s" % (type(error).__name__, error)
+    except DRIVE_FAILURES as error:
         print("differential-run: FAILED: %s: %s" % (type(error).__name__, error), file=sys.stderr)
         return 1
     finally:
@@ -1451,11 +1525,12 @@ def run(options):
             leftovers = [str(error)]
         if leftovers:
             say("differential-run: could not clean up: %s" % ", ".join(leftovers))
-    say("differential-run: both builds driven in %.0f s" % (time.time() - started))
+    say("differential-run: %s driven in %.0f s" % (
+        "both builds, the candidate twice," if options.repeat_candidate else "both builds", time.time() - started))
     old = differential.load_record(os.path.join(work, "old"))
     new = differential.load_record(os.path.join(work, "new"))
     return verdict(old, new, options.approved, options.candidate_is_published, work, options.draft,
-                   coverage_of(new, common, only))
+                   coverage_of(new, common, only), again, again_error)
 
 
 def compare(options):
@@ -1544,6 +1619,9 @@ def main(argv):
                              "may an entry approve a regression, and that release's known exit defect is accepted")
     runner.add_argument("--draft", action="store_true",
                         help="report every difference and exit 0 unless a build could not be driven (never in release.yml)")
+    runner.add_argument("--repeat-candidate", action="store_true",
+                        help="drive the candidate a second time, with the first search of each replay session held back, and "
+                             "report every place where it differs from itself (fails the run; with --draft, a warning)")
     runner.add_argument("--renderer", default="dx12", help="SMATCHET_RENDERER for every build ('' to leave unset)")
     runner.set_defaults(handler=run)
     comparer = commands.add_parser("compare", help="compare two records and apply the approved-changes file")

@@ -27,10 +27,12 @@ public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs 
 
 Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
 installs each of the newest published releases, creates data with that build, installs the new
-installer over it and checks the data, the offline queue and the layout, then uninstalls, and does
-one downgrade and, per release, a way back and forward again. It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
-a throwaway machine and refuses to start without `--disposable-machine`. The release workflow runs
-it as `verify-upgrade`, the installer lane runs it on every `develop` commit, and the workflow
+installer over it and checks the data, the offline queue (two creates and a field edit, each sent once)
+and the layout, then uninstalls, and does one downgrade and, per release, two ways back and forward
+again: one after the new build delivered the queue, one with changes queued in the old build. It
+installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on a throwaway
+machine and refuses to start without `--disposable-machine`. The release workflow runs it as
+`verify-upgrade`, the installer lane runs it on every `develop` commit, and the workflow
 "Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes
 (`SIGNING.md`, "What a release run checks").
 
@@ -72,8 +74,8 @@ kept), three columns of the queue tables that move with each replay tick, the or
 threads wrote to the audit log (each source's own order is compared, a change of order between
 the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
 it again at start or not; many repeats still show, and the first GitHub session, which has none,
-is compared), the permission rows the build saves for GitHub (it makes one only if it draws a new
-issue before the next sync), the tracker key a row
+is compared), the permission rows the build saves for a new issue of GitHub or Plane (it makes one only if it
+draws the issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as
@@ -180,9 +182,10 @@ the commit `release.yml` proved) and, in a publishing run, the ref (`--candidate
 - `ref` is the pull request that made the change, or the issue that tracks it.
 
 The run writes `proposed-entries.json` with an entry for each difference no entry names;
-`kind`, `why` and `ref` are left empty for a person to fill in. A draft run also prints those entries
-into its log, packed, between `PROPOSED ENTRIES` and `PROPOSED END` (the log cuts a printed value at 200
-characters and an entry needs the whole one); `differential-run.py proposed --log <saved log> --out <file>`
+`kind`, `why` and `ref` are left empty for a person to fill in. A draft run whose two builds were
+driven also prints those entries into its log, packed, between `PROPOSED ENTRIES` and `PROPOSED END`
+(the log cuts a printed value at 200 characters and an entry needs the whole one);
+`differential-run.py proposed --log <saved log> --out <file>`
 reads them back, and writes nothing unless the block is whole and has its stated checksum. A list that packs
 to more than 3 MiB is not printed, and the log says so. After a release is published, set
 `baseline` to its tag and empty the list, as for the package contents.
@@ -230,8 +233,12 @@ to more than 3 MiB is not printed, and the log says so. After a release is publi
   A request without it came from another program on the machine, or from a build that lost its token. It
   is reported as a problem of the run, not as a difference, and is not in the record. The app also fetches
   priority icons without a credential, so an issue of the Jira stand-in must not have a priority.
-- **The `updated` time of a stand-in issue never moves**, not even after a write, so nothing here shows
-  how a build reacts to an issue that someone else changed.
+- **The `updated` time of a stand-in issue moves on by a second with each edit and comment the build itself
+  sends.** Nobody else writes, so nothing here shows how a build reacts to an issue that someone else changed.
+- **A build that does not behave the same from run to run** shows a difference by chance. `run --repeat-candidate`
+  (the draft run uses it) drives the candidate a second time, holds back the first answer to a search in each
+  replay session, and lists every place where the two records differ: as a failure, or with `--draft` as a
+  warning. One more run finds a race that shows often, not every race; the pictures are left out.
 - **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.
   Both builds run with the update check off and no AI provider configured.
 - **Some files are named, not read**: logs, images, crash dumps, and everything under `perf/`,
@@ -292,7 +299,7 @@ to more than 3 MiB is not printed, and the log says so. After a release is publi
 - `scripts/publish/verify-shipped-binaries.sh` (the two above, plus the command-line probes,
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
-- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade, back to each release and forward again)
+- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade, back to each release and forward again, and an upgrade with a queue for Linear)
 - `scripts/publish/differential-run.py` (the previous release and the candidate driven by one script and compared)
 
 ## Prerequisites

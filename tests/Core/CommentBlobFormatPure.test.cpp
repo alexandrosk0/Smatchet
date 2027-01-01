@@ -22,6 +22,9 @@ using smatchet::tracker::SerializeCommentThread;
 
 namespace {
 
+constexpr const char* kCommentGoesOnNote = "*This comment goes on in the comments window.*";
+constexpr const char* kMoreCommentsNote = "*More comments are in the comments window.*";
+
 TrackerIssueComment MakeComment(const std::string& author, const std::string& body, std::int64_t createdSec) {
     TrackerIssueComment c;
     c.Author = author;
@@ -78,7 +81,7 @@ TEST_CASE("FormatCommentBlob — caps at 20 comments") {
     CHECK(out.find("msg-0\n") == std::string::npos);
 }
 
-TEST_CASE("FormatCommentBlob — caps total length at 12000 chars, truncating at an entry boundary") {
+TEST_CASE("FormatCommentBlob — caps total length at 12000 chars") {
     std::vector<TrackerIssueComment> comments;
     const std::string bigBody(5000, 'x');
     for (int i = 0; i < 5; ++i) {
@@ -86,11 +89,115 @@ TEST_CASE("FormatCommentBlob — caps total length at 12000 chars, truncating at
     }
     const std::string out = FormatCommentBlob(comments);
     CHECK(out.size() <= 12000);
-    // Whole entries only: the blob must end exactly where an entry ends.
     CHECK(!out.empty());
     CHECK(out[out.size() - 1] == '\n');
     // Two 5k entries fit; a third would cross 12000.
     CHECK(out.size() > 10000);
+}
+
+TEST_CASE("FormatCommentBlob — a newest comment over the cap is cut at a line, with a note (#3548)") {
+    std::string body;
+    for (int i = 0; i < 2000; ++i) {
+        body += "line " + std::to_string(i) + "\n";
+    }
+    const std::string out =
+        FormatCommentBlob({MakeComment("Old", "older one", kJan15), MakeComment("Bot", body, kJan15 + 9)});
+    CHECK(out.size() <= 12000);
+    CHECK(out.size() > 11000);
+    CHECK(out.find("**Bot** 2024-01-15\n\nline 0  \nline 1") == 0);
+    const std::string note = "\n\n" + std::string(kCommentGoesOnNote) + "\n";
+    REQUIRE(out.size() > note.size());
+    const std::size_t cut = out.size() - note.size();
+    CHECK(out.substr(cut) == note);
+    // The last line is a whole one.
+    const std::size_t lastLine = out.rfind('\n', cut - 1) + 1;
+    const std::string last = out.substr(lastLine, cut - lastLine);
+    CHECK(body.find("\n" + last.substr(0, last.find_last_not_of(' ') + 1) + "\n") != std::string::npos);
+}
+
+TEST_CASE("FormatCommentBlob — a comment cut in a code block closes the block before the note (#3548)") {
+    std::string body = "Log:\n\n````\n";
+    for (int i = 0; i < 3000; ++i) {
+        body += "entry " + std::to_string(i) + "\n";
+    }
+    const std::string out = FormatCommentBlob({MakeComment("Bot", body + "````\n", kJan15)});
+    CHECK(out.size() <= 12000);
+    const std::string end = "\n````\n\n" + std::string(kCommentGoesOnNote) + "\n";
+    REQUIRE(out.size() > end.size());
+    CHECK(out.substr(out.size() - end.size()) == end);
+}
+
+TEST_CASE("FormatCommentBlob — one very long line is cut between characters (#3548)") {
+    std::string omegas;
+    for (int i = 0; i < 9000; ++i) {
+        omegas += "\xCE\xA9";
+    }
+    // Whichever byte the limit falls on.
+    for (const std::string& start : {std::string(), std::string("x"), std::string("Short first line\n")}) {
+        CAPTURE(start);
+        const std::string out = FormatCommentBlob({MakeComment("Bot", start + omegas, kJan15)});
+        CHECK(out.size() <= 12000);
+        CHECK(out.size() > 11000);
+        const std::size_t cut = out.find("\n\n", out.find("\xCE\xA9"));
+        REQUIRE(cut != std::string::npos);
+        CHECK(out.compare(cut - 2, 2, "\xCE\xA9") == 0);
+    }
+    // At a space, when there is one.
+    std::string words;
+    for (int i = 0; i < 4000; ++i) {
+        words += "word ";
+    }
+    const std::string out = FormatCommentBlob({MakeComment("Bot", words, kJan15)});
+    CHECK(out.find("word\n\n" + std::string(kCommentGoesOnNote)) != std::string::npos);
+}
+
+TEST_CASE("FormatCommentBlob — one very long line in a code block is cut in the block (#3548)") {
+    for (const std::string& start : {std::string("```\n"), std::string("Log:\n\n~~~~json\n")}) {
+        CAPTURE(start);
+        const std::string fence = start[0] == '`' ? "```" : "~~~~";
+        const std::string out =
+            FormatCommentBlob({MakeComment("Bot", start + std::string(20000, 'j') + "\n" + fence, kJan15)});
+        CHECK(out.size() <= 12000);
+        CHECK(out.size() > 11000);
+        CHECK(out.find("jjj\n" + fence + "\n\n" + kCommentGoesOnNote + "\n") != std::string::npos);
+    }
+}
+
+TEST_CASE("FormatCommentBlob — a comment that is all there is not said to go on (#3548)") {
+    for (std::size_t length = 11900; length < 12000; ++length) {
+        const std::string body(length, 'n');
+        const std::string out =
+            FormatCommentBlob({MakeComment("Old", "older one", kJan15), MakeComment("New", body, kJan15 + 9)});
+        if (out.find(body) != std::string::npos) {
+            CAPTURE(length);
+            CHECK(out.find(kCommentGoesOnNote) == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("FormatCommentBlob — what is left out for its length is always told (#3548)") {
+    // The first comment leaves less and less room for the second one.
+    for (std::size_t length = 11000; length < 12100; ++length) {
+        const std::string out = FormatCommentBlob({MakeComment("Old", std::string(3000, 'o'), kJan15),
+                                                   MakeComment("New", std::string(length, 'n'), kJan15 + 9)});
+        const bool told =
+            out.find(kCommentGoesOnNote) != std::string::npos || out.find(kMoreCommentsNote) != std::string::npos;
+        if (out.size() > 12000 || !told || out.find("**New** 2024-01-15\n\nnnn") != 0) {
+            CAPTURE(length);
+            CAPTURE(out.size());
+            CHECK(told);
+            FAIL("too long, or nothing says that something is missing");
+        }
+    }
+    // Nothing is left out: nothing is said.
+    const std::string all = FormatCommentBlob({MakeComment("A", std::string(11900, 'a'), kJan15)});
+    CHECK(all.find(kCommentGoesOnNote) == std::string::npos);
+    CHECK(all.find(kMoreCommentsNote) == std::string::npos);
+    // A fence, or an author, that fills the whole room alone.
+    CHECK(!FormatCommentBlob({MakeComment("A", std::string(20000, '`') + "\ncode", kJan15)}).empty());
+    const std::string longAuthor = FormatCommentBlob({MakeComment(std::string(20000, 'A'), "text", kJan15)});
+    CHECK(!longAuthor.empty());
+    CHECK(longAuthor.size() <= 12000);
 }
 
 TEST_CASE("FormatCommentBlob — empty-body entries are skipped and don't consume the cap") {
@@ -365,6 +472,21 @@ TEST_CASE("ParseCommentBlob — inverts FormatCommentBlob: author, day, body and
     CHECK(parsed[2].Body == "kept  \nbreak\n\nnew paragraph");
     CHECK(parsed[3].Author == "Unknown");
     CHECK(parsed[3].Body == "no author");
+}
+
+TEST_CASE("ParseCommentBlob — the note of a cut blob is not part of a comment (#3548)") {
+    const std::string longBody(13000, 'n');
+    const auto cut = ParseCommentBlob(FormatCommentBlob({MakeComment("New", longBody, kJan15)}));
+    REQUIRE(cut.size() == 1);
+    CHECK(cut[0].Body.size() > 11000);
+    CHECK(cut[0].Body.find_first_not_of('n') == std::string::npos);
+
+    const std::string blob = FormatCommentBlob(
+        {MakeComment("Old", longBody, kJan15), MakeComment("New", std::string(11900, 'n'), kJan15 + 86400)});
+    REQUIRE(blob.find(kMoreCommentsNote) != std::string::npos);
+    const auto more = ParseCommentBlob(blob);
+    REQUIRE(more.size() == 1);
+    CHECK(more[0].Body == std::string(11900, 'n'));
 }
 
 TEST_CASE("ParseCommentBlob — a thematic break inside a body does not split the entry") {

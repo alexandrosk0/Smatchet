@@ -2379,9 +2379,9 @@ class AppController : public IAppThreading,
     /// After a sync's backend swap took the previous site's rows out of `ctx`'s roster: reads the rows saved for the
     /// pane under its new key on a worker and puts them there while the pane still has that backend. The swap's own
     /// sync runs at the same time: its rows win, and a read it overtook by ending starts again. Does nothing for an
-    /// empty roster while a pane sync kick is applying, which seeds it itself. UI thread.
+    /// empty roster while a pane sync kick that brings cached rows is applying: it seeds the roster itself. UI thread.
     void seedRosterAfterBackendSwap_(GridLiveContext& ctx);
-    /// The pane whose sync kick is being applied and brings its own cache seed; empty outside that call. UI thread.
+    /// The pane whose sync kick is being applied and brings cached rows; empty outside that call. UI thread.
     std::string paneKickSeeding_;
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend
     /// (per-pane-catalog-value-read-routing). Cross-backend panes start with an empty catalog
@@ -2509,6 +2509,8 @@ class AppController : public IAppThreading,
     // the rest of the engine state, ADR-0018).
     GridContextFieldCatalog& fieldCatalog() { return focusedContext().fieldCatalog; }
     const GridContextFieldCatalog& fieldCatalog() const { return focusedContext().fieldCatalog; }
+    /// The focused pane's issue types: an immutable snapshot, never null.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> issueTypeCreateMeta_() const;
     // LastTrackerTicketSyncWarning moved into ConnectivityMonitorService (Phase 3) as its single
     // owner; reached via `connectivity_->LastTicketSyncWarning()` / `SetLastTicketSyncWarning(...)`.
     // `AutomationLogSinks` moved to LuaAutomationHost in Phase 1A of the item 14 extraction.
@@ -2713,7 +2715,7 @@ class AppController : public IAppThreading,
     void reapFinishedBackgroundWorkersLocked_();
 
     // The connectivity-probe FSM (DrainProbeFuture / ApplyProbeResult / MapReachabilityProbeKind /
-    // IsConnectivityDegradedForProbeInterval / PushOfflineReplayTimersDuringTransportOutage /
+    // IsConnectivityDegradedForProbeInterval /
     // requestDeferred / applyLive) and its 9 state members were lifted into ConnectivityMonitorService
     // (god-object decomposition Phase 3). They live on `connectivity_` below; the public connectivity
     // methods above are thin delegators forwarding into that service.
@@ -2754,10 +2756,6 @@ class AppController : public IAppThreading,
         const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
         const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
                                                                            const TrackerConfig&)>& call) const;
-    // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
-    // override forwards here, and AppController routes it on into the connectivity service (which adds
-    // the transport-down delay + the null-queue-guarded deps push).
-    void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
 
     std::atomic<bool> shuttingDown_{false};
     /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.

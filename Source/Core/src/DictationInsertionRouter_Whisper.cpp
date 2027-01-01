@@ -263,13 +263,17 @@ std::string DictationInsertionRouter::TakeStringTargetText(unsigned int itemId) 
     return text;
 }
 
-DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() {
-    for (Entry& e : entries_) {
+const DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() const {
+    for (const Entry& e : entries_) {
         if (e.Buf != nullptr) {
             return &e;
         }
     }
     return nullptr;
+}
+
+DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() {
+    return const_cast<Entry*>(static_cast<const DictationInsertionRouter*>(this)->FirstBufferEntry());
 }
 
 void DictationInsertionRouter::Insert(const std::string& text) {
@@ -396,7 +400,8 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     InsertIntoFocusedInputText(text, 0);
 }
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text, unsigned int activeId) {
+void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text, unsigned int activeId,
+                                                          bool mayAutoSend) {
     // UI-thread-only contract: callers post worker-thread completions back to
     // the main thread via MainThreadDispatcher::PostToMainThread before
     // invoking this method. Splices `text` into whichever registered buffer
@@ -404,9 +409,8 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // unclaimed-text callback, and dropped only when there is none.
     //
     // Selection: prefer the registered entry whose ItemId matches `activeId`
-    // (caller passes `ImGui::GetActiveID()`), then a text editor that owns the keyboard; fall back to
-    // `entries_.front()` (the first one with a buffer) when no entry matches (legacy contract — headless test driver,
-    // scenario runner, or pre-#246 callers passing activeId=0).
+    // (the text field with the caret), then a text editor that owns the keyboard. Only a caller that names no
+    // active item (activeId=0) falls back to the first entry with a buffer.
     std::unique_lock<std::mutex> lock(mutex_);
     lastInsertEndedTheText_ = false;
     lastInsertWasForAiAssistant_ = false;
@@ -419,7 +423,10 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
                   selected->ItemId);
         return;
     }
-    if (selected == nullptr) {
+    // An active item no entry has the id of: the caret is in a field the router does not know, and another field, often
+    // one off screen, must not get its text (#3319).
+    const bool caretElsewhere = selected == nullptr && activeId != 0;
+    if (selected == nullptr && !caretElsewhere) {
         selected = FirstBufferEntry();
     }
     // Sticky-shadow fallback when entries_ is empty (wrapper-hook blur
@@ -428,7 +435,7 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // below works unchanged. See header for the dangling-pointer
     // discussion: a registered buffer must outlive its registration.
     Entry shadowEntry;
-    if (selected == nullptr && shadowBuf_ != nullptr && shadowCap_ > 0) {
+    if (selected == nullptr && !caretElsewhere && shadowBuf_ != nullptr && shadowCap_ > 0) {
         shadowEntry.Buf = shadowBuf_;
         shadowEntry.Cap = shadowCap_;
         shadowEntry.Cursor = shadowCursor_;
@@ -441,9 +448,8 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     if (selected == nullptr) {
         const std::function<void(const std::string&)> unclaimed = unclaimedTextCb_;
         lock.unlock(); // the callback may call back into the router
-        LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: no registered target "
-                  "and no shadow; %s %zu bytes",
-                  unclaimed ? "handing over" : "dropping", text.size());
+        LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: no target (activeId=%u); %s %zu bytes",
+                  activeId, unclaimed ? "handing over" : "dropping", text.size());
         if (unclaimed) {
             unclaimed(text);
         }
@@ -460,10 +466,9 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
               activeId, entries_.size(), static_cast<const void*>(selected->Buf), selected->ItemId,
               selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
     const bool usedShadowTarget = (selected == &shadowEntry);
-    // No item id: only the panel registered the input, the widget did not have the keyboard. Another active id:
-    // the user dictated into a field the router does not know, and the text only fell back to this one.
-    lastInsertWasForAiAssistant_ = !usedShadowTarget && selected->Buf == aiAssistantBuf_ && selected->ItemId != 0u &&
-                                   (activeId == 0u || activeId == selected->ItemId);
+    // No item id: only the panel registered the input, the widget did not have the keyboard.
+    lastInsertWasForAiAssistant_ =
+        mayAutoSend && !usedShadowTarget && selected->Buf == aiAssistantBuf_ && selected->ItemId != 0u;
     SpliceTextIntoEntry(*selected, text, usedShadowTarget);
 }
 
@@ -567,31 +572,29 @@ void DictationInsertionRouter::RegisterAiAssistantInputText(char* buf, std::size
 
 bool DictationInsertionRouter::IsFocusedTargetAiAssistant(unsigned int activeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    // The field InsertIntoFocusedInputText would pick, in the same order.
     const std::size_t claimed = ClaimedIndex(activeId);
-    if (claimed < entries_.size() && entries_[claimed].Buf == nullptr) {
-        return false; // InsertIntoFocusedInputText gave the text to that string field or text editor
+    const Entry* target = nullptr;
+    if (claimed < entries_.size()) {
+        target = &entries_[claimed];
+    } else if (activeId == 0) {
+        target = FirstBufferEntry();
     }
-    // A string field never counts as the front: the fallback splice never picks one.
-    const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.Buf != nullptr; });
-    if (it == entries_.end() || aiAssistantBuf_ == nullptr) {
+    if (target == nullptr || target->Buf == nullptr || target->Buf != aiAssistantBuf_) {
         return false;
     }
-    const Entry& front = *it;
-    if (front.Buf != aiAssistantBuf_) {
-        return false;
-    }
-    // Require a non-zero ItemId on the front entry. The AI Assistant panel
+    // Require a non-zero ItemId on the entry. The AI Assistant panel
     // registers the chat-input buffer once per frame (panel-level call) with
     // ItemId=0 to keep the sticky shadow up to date; the wrapper-level
     // InputTextMultiline hook then either re-registers with the real ImGui
     // item id (when actually focused) or unregisters the buffer (when blurred).
-    // So front.ItemId != 0 is the cheap, race-free way to say "the AI input
+    // So a non-zero ItemId is the cheap, race-free way to say "the AI input
     // was genuinely the focused widget at last-frame end", which is the only
     // state in which the auto-send-on-punctuation flow should fire. Without
     // this gate, the panel-level idempotent re-register on a frame where the
     // wrapper-unregister had not yet run could let auto-send misfire and ship
     // the dictated text to the model without the user intending a send.
-    return front.ItemId != 0u;
+    return target->ItemId != 0u;
 }
 
 void DictationInsertionRouter::SetAiAssistantSendCallback(std::function<void()> cb) {

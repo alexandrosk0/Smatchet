@@ -159,7 +159,8 @@ TEST_CASE("new issue row: the required fields it draws never load the configurat
     rig.App.SetFocusedPane("p");
     {
         std::lock_guard<std::mutex> lock(pane->fieldCatalog.availableFieldsMutex_);
-        pane->fieldCatalog.AvailableIssueTypeMeta = {story};
+        pane->fieldCatalog.AvailableIssueTypeMeta =
+            std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(1u, story);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the rig's own startup work settles first
     ConfigManager::InvalidateCache();
