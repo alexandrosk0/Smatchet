@@ -352,6 +352,11 @@ cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, c
 
 cpr::Response TrackerDeleteLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                   const std::function<bool()>& cancelled) {
+    return TrackerDeleteWithBodyLogged(clientName, url, headers, std::string(), cancelled);
+}
+
+cpr::Response TrackerDeleteWithBodyLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                          const std::string& body, const std::function<bool()>& cancelled) {
     // DELETE on tracker resources is idempotent (deleting an already-deleted element
     // re-reports the same terminal state) — safe to retry like PUT/PATCH.
     const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
@@ -360,6 +365,11 @@ cpr::Response TrackerDeleteLogged(const char* clientName, const std::string& url
         [&]() {
             cpr::Redirect redirect = MakeTrackerRedirectPolicy();
             const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                if (!body.empty()) {
+                    return cpr::Delete(cpr::Url{url}, headers, cpr::Body{body}, redirect,
+                                       cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallMs}, MakeTrackerSslOptions(),
+                                       writeCb);
+                }
                 return cpr::Delete(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs},
                                    cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
             });

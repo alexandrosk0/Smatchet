@@ -79,7 +79,8 @@ void SetPriorityIconDomainForTest(const std::string& domain);
  */
 std::size_t PurgeDiskCache();
 
-/** Lua / scripting: draw image from URL or resolved local path (see `ResolveFieldIconAssetPath`). */
+/** Lua / scripting: draw an image that a script named: a URL on the configured Jira site, or a local file that
+ *  `AppController::ResolveFieldIconAssetPath` accepts. */
 bool DrawImagePathOrUrl(AppController& app, const std::string& pathOrUrl, float width, float height);
 
 } // namespace SmatchetFieldIconRender

@@ -322,7 +322,7 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
 
-The audit trail names who made a field edit (a transition is one) or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and so are a Jira comment, worklog and attachment. A comment that goes straight to GitHub, Linear or Plane is not listed. The replay of a queued write is listed under the replay (for example `offline_replay`).
+The audit trail names who made each write in the `caller` of its entries: `ui`, `lua`, `mcp`, `replay` for a queued write that is sent later, or `app` for a change Smatchet makes itself. Watching an issue is listed only when it is queued. What an MCP client runs with `run_lua`, or as a tool that a Lua script registered, is listed as `mcp`; a script it queues with `automation.run-script` or `automation.run-flat` is listed as `lua`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. The `source` of an entry names what wrote it. For a field edit (a transition is one) and a write saved offline, that is the caller again. For a write that goes to the tracker, it is the tracker client (for example `jira_client`), and for the replay of a queued write, the replay (for example `offline_replay`). To see who made a queued write, look at the entry from when it was queued; for what a replayed create left over (a field or a file), that is the entry of the create. If the write then ran into a conflict, the value someone chose for it has no entry of its own. Entries of older versions have no `caller`. The **Backend Audit** window shows both, and its search finds them.
 
 | Command | Params | Notes |
 |---|---|---|
@@ -571,7 +571,7 @@ Applied by the app at startup. All are stable API — renaming is a breaking cha
 | `SMATCHET_UPDATE_CHECK` | `cfg.UpdateCheckEnabled` | `0`/`false` turns the startup update check off |
 | `SMATCHET_MERGE_WATCH_NOTIFY` | Developer notification listener | `1`/`true`/`yes`/`on` starts the merge-watcher toast listener on `127.0.0.1:7679`. Off when unset |
 
-Some variables switch a safeguard off and should not be set on a machine in normal use: `SMATCHET_MCP_ALLOW_REMOTE`, `SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK`, `SMATCHET_LUA_CONSENT` and `SMATCHET_UPDATE_ALLOW_UNSIGNED`. The [deployment guide](../security/ENTERPRISE_DEPLOYMENT.md#environment-variables-to-control) lists what each does.
+Some variables switch a safeguard off and should not be set on a machine in normal use: `SMATCHET_MCP_ALLOW_REMOTE`, `SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK` and `SMATCHET_LUA_CONSENT`. The [deployment guide](../security/ENTERPRISE_DEPLOYMENT.md#environment-variables-to-control) lists what each does.
 
 `config.path` lists which `SMATCHET_*` vars were observed at startup (token values redacted as `***`):
 

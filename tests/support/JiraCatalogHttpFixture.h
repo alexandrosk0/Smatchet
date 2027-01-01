@@ -132,6 +132,14 @@ class JiraCatalogHttpFixture {
         fallback_ = std::move(handler);
     }
 
+    /// Answers a request with this handler's status and "{}", before any scripted route; 0 leaves it to the routes. For
+    /// paths a test cannot know in advance. Runs on the server thread.
+    typedef std::function<int(const httplib::Request&)> StatusHandler;
+    void SetStatusHandler(StatusHandler handler) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        statusHandler_ = std::move(handler);
+    }
+
     /// Answer `status` with a Content-Length larger than `partialBody`, send only `partialBody` and close the
     /// connection: a reply cut off inside its body. Wins over every other route kind; after `times`
     /// requests (0 = always) the other routes answer again.
@@ -173,6 +181,7 @@ class JiraCatalogHttpFixture {
         const std::string key = RouteKey(req.method, req.path);
         JsonHandler handler;
         JsonHandler fallback;
+        StatusHandler statusHandler;
         std::string fixedBody;
         bool haveFixed = false;
         int forcedStatus = 0;
@@ -182,6 +191,7 @@ class JiraCatalogHttpFixture {
             std::lock_guard<std::mutex> lock(mutex_);
             ++requestCounts_[req.path];
             fallback = fallback_;
+            statusHandler = statusHandler_;
             const std::map<std::string, RawRoute>::iterator rIt = rawRoutes_.find(key);
             if (rIt != rawRoutes_.end()) {
                 raw = rIt->second;
@@ -210,6 +220,12 @@ class JiraCatalogHttpFixture {
             if (observer_) {
                 observer_(req);
             }
+        }
+        const int chosenStatus = statusHandler ? statusHandler(req) : 0;
+        if (chosenStatus != 0) {
+            res.status = chosenStatus;
+            res.set_content("{}", "application/json");
+            return;
         }
         if (haveRaw) {
             res.status = raw.Status;
@@ -280,6 +296,7 @@ class JiraCatalogHttpFixture {
     std::mutex observerMutex_; // guards observer_ and every call of it; never taken with mutex_ held
     RequestObserver observer_;
     JsonHandler fallback_;
+    StatusHandler statusHandler_;
 };
 
 #endif // SMATCHET_TESTS_JIRA_CATALOG_HTTP_FIXTURE_H

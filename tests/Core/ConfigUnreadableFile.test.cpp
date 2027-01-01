@@ -6,6 +6,7 @@
 // on every platform and as root (which ignores file modes). An exclusive handle (Windows) and a mode-0 file (POSIX,
 // skipped for root) cover the failed open itself.
 
+#include "../support/DataSyncFaultScope.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -475,6 +476,28 @@ TEST_CASE("saving defaults from an unreadable config keeps the good settings sti
     MakeReadable();
     smatchet::config_save::Stop();
     CHECK(ConfigOnDisk().value("domain", "") == "edited.example");
+}
+
+TEST_CASE("a secret migration that cannot write still drops cached defaults, once") {
+    smatchet_tests::TestEnvGuard env;
+    MakeUnreadable();
+    REQUIRE(ConfigManager::Load().FromUnreadableFile); // the defaults are cached
+    MakeReadable();
+    const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
+    const TrackerConfig migrated = smatchet::config_detail::LoadTrackerConfigForUpdate();
+    REQUIRE(migrated.Domain == "mine.example");
+
+    const std::uint64_t count = ConfigManager::ChangeCount();
+    {
+        smatchet_tests::DataSyncFaultScope fault;
+        CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(migrated, onDisk));
+        CHECK(ConfigManager::ChangeCount() == count + 1);
+        CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(migrated, onDisk));
+        CHECK(ConfigManager::ChangeCount() == count + 1);
+    }
+    CHECK(ConfigManager::Load().Domain == "mine.example");
+    ConfigManager::Save(migrated); // a write that works ends the failure episode
+    (void)ConfigManager::TakeConfigWriteFailureNotice();
 }
 
 TEST_CASE("a key write never hands out defaults when its re-read fails (#2646)") {

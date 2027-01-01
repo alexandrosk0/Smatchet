@@ -7,14 +7,16 @@
 #include "Commands/IAppThreading.h"
 #include "Interfaces/IAppMeta.h"
 #include "ConfigManager.h"
-#include "DictationInsertionRouter.h"
 #include "Diagnostics/BugReportService.h"
+#include "Diagnostics/ReportTextSafety.h"
+#include "Logger.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetToast.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -23,9 +25,10 @@
 #define ImGui SmatchetLocalizedImGui
 
 #include <chrono>
-#include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 // NOTE: no <filesystem> here on purpose — sync disk I/O on the UI thread is a
 // CRITICAL violation (Pillar 2). The screenshot capture + staging happens on the
@@ -34,17 +37,62 @@
 
 namespace {
 
-const std::size_t kDescBufCap = 64u * 1024u;
+using smatchet::diagnostics::ReportDocument;
+using smatchet::diagnostics::ReportPart;
+using smatchet::diagnostics::ReportPartsState;
+using smatchet::diagnostics::SubmitResult;
+
 const double kShotCaptureTimeoutSec = 8.0;
 
 smatchet::ui::DialogScopeState s_dialogKeys; // for Esc and Ctrl+Enter; there is one bug report
 
-std::string DescriptionText(const UiDrawSession& d) {
-    if (d.bugReportDescBuf.empty()) {
-        return std::string();
+// After any change of the text. Not every frame: it builds the whole report.
+void RefreshReportFacts(UiDrawSession& d) {
+    d.bugReportTitle = smatchet::diagnostics::BuildIssueTitle(d.bugReportDoc.OwnText);
+    d.bugReportClosingLine = smatchet::diagnostics::ClosingLine(d.bugReportDoc.OwnText);
+    d.bugReportExcessBytes = smatchet::diagnostics::ReportExcessBytes(d.bugReportDoc);
+}
+
+const char* MayHaveArrivedText() {
+    return SmatchetLocalization::T("bugreport.may_have_arrived",
+                                   "The answer was lost, so the report may have been filed. Look for it on GitHub "
+                                   "before you send it again.");
+}
+
+// Ends a send. The text cannot change while it runs, so the result belongs to the report the dialog holds.
+void FinishSubmit(UiDrawSession& d, const SubmitResult& result) {
+    d.bugReportInFlight = false;
+    d.bugReportShotPending = false;
+    if (!result.Ok) {
+        d.bugReportResult = std::make_shared<SubmitResult>(result); // the banner; the report stays as it is
+        if (!d.showBugReport) {
+            const std::string message =
+                result.MayHaveArrived
+                    ? MayHaveArrivedText()
+                    : SmatchetLocalization::Format("bugreport.not_filed", "Not filed: %s", result.Error.c_str());
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.bug_report", "Bug report"), message,
+                                                  ToastType::Error);
+        }
+        return;
     }
-    // Buffer is NUL-terminated by InputTextMultiline.
-    return std::string(d.bugReportDescBuf.data());
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.bug_report", "Bug report"),
+        SmatchetLocalization::Format("bugreport.filed", "Filed %s", result.IssueKey.c_str()), ToastType::Success);
+    d.showBugReport = false;
+    d.bugReportResult.reset();
+    // The crash went with this report. The next one is about something else.
+    d.bugReportDoc = ReportDocument();
+    d.bugReportCrashDumpPath.clear();
+    d.bugReportInclCrashDump = true;
+    d.bugReportPartsFailed = false;
+    ++d.bugReportPartsRequest;
+    RefreshReportFacts(d);
+}
+
+SubmitResult UnexpectedFailure() {
+    SubmitResult result;
+    result.Error = "The report could not be sent because of an unexpected error.";
+    return result;
 }
 
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
@@ -58,42 +106,22 @@ std::string PendingShotStamp() {
 }
 #endif
 
-// Launch the worker submit for the given screenshot path (may be empty).
+// Sends the report as it stands on a worker. `shotPath` may be empty.
 void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, const std::string& shotPath) {
-    smatchet::diagnostics::BugReportOptions opts;
-    opts.UserDescription = DescriptionText(d);
-    opts.IncludeScreenshot = !shotPath.empty();
-    opts.Censored = !shotPath.empty(); // every attached screenshot is font-redacted
-    opts.ScreenshotAbsPath = shotPath;
-    // Crash mode: upload the minidump as a Release asset — but only with consent. Clearing the
-    // path (rather than passing a flag) keeps the gate at the single point every submit path
-    // reads, so neither the relay nor the direct uploader can attach a dump the user declined.
-    opts.DumpAbsPath = d.bugReportInclCrashDump ? d.bugReportCrashDumpPath : std::string();
-    // WYSIWYG consent: if the user opened (and possibly edited) the egress preview,
-    // that exact text is the issue body.
-    if (d.bugReportPreviewSeeded && !d.bugReportPreviewBuf.empty()) {
-        opts.BodyOverride = std::string(d.bugReportPreviewBuf.data());
-    }
-
-    app.LaunchBackgroundTask([&app, &meta, &d, opts]() {
-        const smatchet::diagnostics::SubmitResult r = smatchet::diagnostics::SubmitBugReport(meta, opts);
-        auto shared = std::make_shared<smatchet::diagnostics::SubmitResult>(r);
-        app.PostCompletionToMainThread([&d, shared]() {
-            d.bugReportResult = shared;
-            d.bugReportInFlight = false;
-            if (shared->Ok) {
-                SmatchetToastManager::Instance().Push(
-                    SmatchetLocalization::T("toast.bug_report", "Bug report"),
-                    SmatchetLocalization::Format("bugreport.filed", "Filed %s", shared->IssueKey.c_str()),
-                    ToastType::Success);
-                d.showBugReport = false; // close on success; failure keeps the modal open with a banner
-                d.bugReportDescBuf.clear();
-                d.bugReportPreviewBuf.clear();
-                d.bugReportPreviewSeeded = false;
-                d.bugReportPreviewUserEdited = false;
-            }
+    smatchet::diagnostics::ReportFiles files;
+    files.ScreenshotPath = shotPath;
+    // Only with consent: this is the one place a dump gets attached.
+    files.DumpPath = d.bugReportInclCrashDump ? d.bugReportCrashDumpPath : std::string();
+    try {
+        app.LaunchBackgroundTask([&app, &meta, &d, doc = d.bugReportDoc, files]() {
+            const auto result =
+                std::make_shared<SubmitResult>(smatchet::diagnostics::SubmitBugReport(meta, doc, files));
+            app.PostCompletionToMainThread([&d, result]() { FinishSubmit(d, *result); });
         });
-    });
+    } catch (const std::exception& ex) { // no thread could be started
+        LOG_ERROR("BugReport: starting the send failed: %s", ex.what());
+        FinishSubmit(d, UnexpectedFailure());
+    }
 }
 
 // Per-frame screenshot handshake: advance the capture state machine before the modal
@@ -120,51 +148,33 @@ void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) 
         d.bugReportShotDeadline = ImGui::GetTime() + kShotCaptureTimeoutSec;
     } else if (ImGui::GetTime() > d.bugReportShotDeadline) {
         // Capture never landed (minimized window, zero-size framebuffer, …) — free the modal.
-        d.bugReportShotPending = false;
-        d.bugReportInFlight = false;
         d.requestScreenshot = false;
         d.requestScreenshotBugReport = false;
-        auto fail = std::make_shared<smatchet::diagnostics::SubmitResult>();
-        fail->Error = "Screenshot capture timed out — try again, or submit without a screenshot.";
-        d.bugReportResult = fail;
+        SubmitResult fail;
+        fail.Error = "Screenshot capture timed out — try again, or submit without a screenshot.";
+        FinishSubmit(d, fail);
     }
 }
 
-// First-frame-open seed: lazily size the description buffer, seed crash-mode prefill, and
-// clear stale result/preview state. Runs only on the open-latch frame.
-void SeedOnOpen(UiDrawSession& d) {
-    if (d.bugReportDescBuf.size() < kDescBufCap) {
-        d.bugReportDescBuf.assign(kDescBufCap, '\0');
-        if (d.bugReportCrashMode) {
-            // Prefer the assembled crash context — reason, breadcrumb, and log
-            // tail — falling back to a plain prompt.
-            const std::string seed =
-                d.bugReportCrashContext.empty()
-                    ? std::string("Smatchet closed unexpectedly. What were you doing?")
-                    : ("Smatchet closed unexpectedly. What were you doing?\n\n" + d.bugReportCrashContext);
-            std::strncpy(d.bugReportDescBuf.data(), seed.c_str(), kDescBufCap - 1);
-        }
+// The dialog was closed and is open again. What the person wrote or changed is still there, and a send that runs goes
+// on. Parts nobody touched are made again, so that the log is a recent one.
+void OnOpened(UiDrawSession& d) {
+    ReportDocument& doc = d.bugReportDoc;
+    if (doc.OwnText.empty() && !doc.Crash.Reason.empty()) {
+        doc.OwnText = "Smatchet closed unexpectedly. What were you doing?\n\n";
     }
-    // NOTE: bugReportInclScreenshot is NOT seeded here — the opener owns it
-    // (hotkey + menu seed from config; the bug.report command sets it from
-    // --screenshot). Re-seeding here would clobber command-provided modal args.
-    d.bugReportResult.reset();
-    d.bugReportInFlight = false;
-    d.bugReportShotPending = false;
-    d.bugReportShotArmed = false;
-    d.bugReportShotReady = false;
-    d.bugReportPreviewDirty = true;
-    d.bugReportPreviewSeeded = false;
-    d.bugReportPreviewUserEdited = false;
-    d.bugReportPreviewGenerating = false;
-    d.bugReportPreviewBuf.clear();
+    if (!d.bugReportInFlight && !smatchet::diagnostics::HasEditedPart(doc)) {
+        doc.Parts.clear();
+        doc.PartsState = ReportPartsState::NotMade;
+        d.bugReportPartsFailed = false;
+        ++d.bugReportPartsRequest;
+    }
+    RefreshReportFacts(d);
 }
 
 // Read-only destination indicator — resolve from the in-memory config copy (no disk I/O).
 void DrawDestination(UiDrawSession& d) {
-    const char* envTok = std::getenv("SMATCHET_BUGREPORT_GITHUB_TOKEN");
-    const smatchet::diagnostics::ResolvedBugTarget target =
-        smatchet::diagnostics::ResolveBugReportTarget(d.cfg, envTok ? std::string(envTok) : std::string());
+    const smatchet::diagnostics::ResolvedBugTarget target = smatchet::diagnostics::CurrentBugReportTarget(d.cfg);
     if (target.Ok && target.UseRelay) {
         ImGui::TextDisabled("Destination: relay (%s)", target.RelayUrl.c_str());
     } else if (target.Ok) {
@@ -179,12 +189,10 @@ void DrawDestination(UiDrawSession& d) {
 }
 
 // Crash-mode consent gate for the minidump. Before this existed the dump was attached
-// silently — the egress preview shows only the issue BODY, and the dump is appended to it
-// afterwards (BugReportService), so nothing in the dialog disclosed the largest piece of
-// egress in the whole report. No-op outside crash mode (no dump path → nothing to consent to).
+// silently — the preview shows only the text, so nothing in the dialog disclosed the largest
+// piece of egress in the whole report. No-op without a dump.
 //
-// bugReportInclCrashDump is deliberately NOT re-seeded by SeedOnOpen: an opt-out made once
-// survives a reopen, which is the fail-safe direction for an attachment the user can't inspect.
+// An opt-out survives a reopen: the fail-safe direction for an attachment the user can't inspect.
 void DrawCrashDumpConsent(UiDrawSession& d) {
     if (d.bugReportCrashDumpPath.empty()) {
         return;
@@ -195,9 +203,7 @@ void DrawCrashDumpConsent(UiDrawSession& d) {
     const std::string name =
         (slash == std::string::npos) ? d.bugReportCrashDumpPath : d.bugReportCrashDumpPath.substr(slash + 1);
 
-    if (ImGui::Checkbox("Attach crash minidump", &d.bugReportInclCrashDump)) {
-        d.bugReportPreviewDirty = true; // the preview carries an "attached on submit" note
-    }
+    ImGui::Checkbox("Attach crash minidump", &d.bugReportInclCrashDump);
     ImGui::SameLine();
     SmatchetHelpMarker::Render(
         "bugreport.crash_dump.help",
@@ -218,58 +224,106 @@ void DrawCrashDumpConsent(UiDrawSession& d) {
     }
 }
 
-// Egress preview shows exactly what will be sent and stays EDITABLE, so the user can remove
-// anything they don't want to share. Regenerated from current inputs on a worker until edit.
+// Makes the parts on a worker: it reads the change history from disk, which must never block the UI thread (Pillar 2).
+void LaunchGatherParts(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
+    d.bugReportDoc.PartsState = ReportPartsState::Making;
+    const std::uint64_t request = ++d.bugReportPartsRequest;
+    // An answer for a report that was sent, or opened again, meanwhile is dropped.
+    const auto finish = [&d, request](std::vector<ReportPart> parts, bool failed) {
+        if (request != d.bugReportPartsRequest) {
+            return;
+        }
+        d.bugReportDoc.Parts = std::move(parts);
+        d.bugReportDoc.PartsState = ReportPartsState::Ready;
+        d.bugReportPartsFailed = failed;
+        RefreshReportFacts(d);
+    };
+    try {
+        app.LaunchBackgroundTask([&app, &meta, doc = d.bugReportDoc, finish]() {
+            auto parts = std::make_shared<std::vector<ReportPart>>();
+            bool failed = false;
+            try {
+                *parts = smatchet::diagnostics::GatherReportParts(meta, doc);
+            } catch (const std::exception& ex) {
+                LOG_ERROR("BugReport: collecting the log and the system details failed: %s", ex.what());
+                failed = true;
+            } catch (...) {
+                LOG_ERROR("BugReport: collecting the log and the system details failed with an unknown exception");
+                failed = true;
+            }
+            app.PostCompletionToMainThread([finish, parts, failed]() { finish(std::move(*parts), failed); });
+        });
+    } catch (const std::exception& ex) { // no thread could be started
+        LOG_ERROR("BugReport: starting to collect the details failed: %s", ex.what());
+        finish(std::vector<ReportPart>(), true);
+    }
+}
+
+// Everything that is sent besides the description, as it is sent, and editable, so the person can take out what they do
+// not want to share.
 void DrawEgressPreview(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
+    ReportDocument& doc = d.bugReportDoc;
+    if (doc.PartsState == ReportPartsState::NotMade) { // never looked at: say what goes along
+        ImGui::TextWrapped(
+            "%s", doc.Crash.Reason.empty()
+                      ? SmatchetLocalization::T("bugreport.also_sent",
+                                                "Also sent: the version and system, the recent log and the recent "
+                                                "change history. Open the preview to read or remove them.")
+                      : SmatchetLocalization::T("bugreport.also_sent_crash",
+                                                "Also sent: the version and system, the crash summary, the recent log "
+                                                "and the recent change history. Open the preview to read or remove "
+                                                "them."));
+    }
+    if (d.bugReportOpenLatch && !doc.Crash.Reason.empty()) {
+        ImGui::SetNextItemOpen(true); // a crash summary goes with this report: show it
+    }
     if (!ImGui::CollapsingHeader("Preview / edit what will be sent")) {
         return;
     }
-    // (Re)generate on a WORKER — GatherContext reads the audit file from disk, which
-    // must never block the UI thread (Pillar 2). The worker posts the text back.
-    if (d.bugReportPreviewDirty && !d.bugReportPreviewUserEdited && !d.bugReportPreviewGenerating) {
-        d.bugReportPreviewGenerating = true;
-        smatchet::diagnostics::BugReportOptions opts;
-        opts.UserDescription = DescriptionText(d);
-        opts.IncludeScreenshot = d.bugReportInclScreenshot;
-        const bool inclShot = d.bugReportInclScreenshot;
-        const bool inclDump = d.bugReportInclCrashDump && !d.bugReportCrashDumpPath.empty();
-        app.LaunchBackgroundTask([&app, &meta, &d, opts, inclShot, inclDump]() {
-            const smatchet::diagnostics::ContextBundle bundle = smatchet::diagnostics::GatherContext(meta, opts);
-            std::string attachNote = inclShot ? "_(screenshot attached on submit)_" : std::string();
-            if (inclDump) {
-                if (!attachNote.empty()) {
-                    attachNote += "\n\n";
-                }
-                attachNote += "_(crash minidump attached on submit)_";
-            }
-            auto text =
-                std::make_shared<std::string>(smatchet::diagnostics::BuildMarkdownBody(opts, bundle, attachNote));
-            app.PostCompletionToMainThread([&d, text]() {
-                // Don't clobber if the user started editing while we generated.
-                if (!d.bugReportPreviewUserEdited) {
-                    const std::size_t cap = text->size() + 16384u;
-                    // The old text can still be on screen with the caret in it, and this may free it.
-                    g_dictationRouter.UnregisterInputText(d.bugReportPreviewBuf.data());
-                    d.bugReportPreviewBuf.assign(cap, '\0');
-                    std::memcpy(d.bugReportPreviewBuf.data(), text->data(), text->size());
-                    d.bugReportPreviewSeeded = true;
-                    d.bugReportPreviewDirty = false;
-                }
-                d.bugReportPreviewGenerating = false;
-            });
-        });
+    if (doc.PartsState == ReportPartsState::NotMade && !d.bugReportInFlight) {
+        LaunchGatherParts(app, meta, d);
     }
-    if (d.bugReportPreviewGenerating && d.bugReportPreviewBuf.empty()) {
+    if (doc.PartsState != ReportPartsState::Ready) {
         ImGui::TextDisabled("Generating preview…");
-    } else {
-        if (d.bugReportPreviewBuf.empty()) {
-            d.bugReportPreviewBuf.assign(16384u, '\0'); // defensive only — not "seeded"
+        return;
+    }
+    ImGui::TextWrapped("%s", SmatchetLocalization::T("bugreport.preview_note",
+                                                     "Your description and these parts are sent as shown. Edit them to "
+                                                     "remove anything you don't want to share; a part you empty is "
+                                                     "left out."));
+    if (d.bugReportPartsFailed) {
+        ImGui::TextWrapped("%s", SmatchetLocalization::T("bugreport.parts_failed",
+                                                         "The version, the log and the change history could not be "
+                                                         "collected. Only your description is sent."));
+    }
+    ImGui::TextWrapped("%s",
+                       SmatchetLocalization::Format("bugreport.title_line", "Title: %s", d.bugReportTitle.c_str()));
+    if (!d.bugReportClosingLine.empty()) {
+        ImGui::TextWrapped(
+            "%s", SmatchetLocalization::Format("bugreport.closing_line",
+                                               "Your text leaves a block open. This line is added to end it: %s",
+                                               d.bugReportClosingLine.c_str()));
+    }
+    SmatchetInput::MultilineOptions opts;
+    opts.flags = d.bugReportInFlight ? ImGuiInputTextFlags_ReadOnly : ImGuiInputTextFlags_None;
+    for (ReportPart& part : doc.Parts) {
+        ImGui::PushID(static_cast<int>(part.Id));
+        ImGui::TextUnformatted(smatchet::diagnostics::ReportPartHeading(part.Id));
+        if (SmatchetInput::Multiline("##part", part.Text, ImVec2(-1.0f, 130.0f), opts).edited) {
+            part.Edited = true;
+            RefreshReportFacts(d);
         }
-        ImGui::TextDisabled("This exact text is sent. Edit to remove anything you don't want to share.");
-        if (ImGui::InputTextMultiline("##bugpreview", d.bugReportPreviewBuf.data(), d.bugReportPreviewBuf.size(),
-                                      ImVec2(-1.0f, 220.0f))) {
-            d.bugReportPreviewUserEdited = true;
-        }
+        ImGui::PopID();
+    }
+#ifndef SMATCHET_EMBEDDED_IN_UNREAL
+    const bool screenshot = d.bugReportInclScreenshot;
+#else
+    const bool screenshot = false; // there is no capture in the plugin
+#endif
+    if (screenshot || !d.bugReportCrashDumpPath.empty()) {
+        ImGui::TextWrapped("%s", SmatchetLocalization::T("bugreport.attachment_note",
+                                                         "After sending, only a link to each attachment is added, or "
+                                                         "a note that it could not be uploaded."));
     }
 }
 
@@ -321,9 +375,10 @@ void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
 // next one closes and keeps the description; Ctrl+Enter is reported to the caller. Neither acts while a report is being
 // sent.
 bool ReadDialogKeys(UiDrawSession& d) {
-    const bool described = !DescriptionText(d).empty();
-    const smatchet::ui::DialogKeys keys = smatchet::ui::DialogReadKeys(
-        s_dialogKeys, !described && !d.bugReportPreviewUserEdited, described && !d.bugReportInFlight);
+    const bool described = !d.bugReportDoc.OwnText.empty();
+    const bool edited = smatchet::diagnostics::HasEditedPart(d.bugReportDoc);
+    const smatchet::ui::DialogKeys keys =
+        smatchet::ui::DialogReadKeys(s_dialogKeys, !described && !edited, described && !d.bugReportInFlight);
     if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel && !d.bugReportInFlight) {
         d.showBugReport = false;
     }
@@ -332,29 +387,27 @@ bool ReadDialogKeys(UiDrawSession& d) {
 
 // Error banner + Submit/Cancel buttons. `submitKey`: Ctrl+Enter was pressed in the dialog.
 void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, bool submitKey) {
-    // Error banner (failure keeps the modal open).
     if (d.bugReportResult && !d.bugReportResult->Ok && !d.bugReportResult->Error.empty()) {
-        ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "Submit failed: %s", d.bugReportResult->Error.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
+        ImGui::TextWrapped("Submit failed: %s", d.bugReportResult->Error.c_str());
+        if (d.bugReportResult->MayHaveArrived) {
+            ImGui::TextWrapped("%s", MayHaveArrivedText());
+        }
+        ImGui::PopStyleColor();
     }
     ImGui::Separator();
 
-    const char* envTok = std::getenv("SMATCHET_BUGREPORT_GITHUB_TOKEN");
-    const smatchet::diagnostics::ResolvedBugTarget target =
-        smatchet::diagnostics::ResolveBugReportTarget(d.cfg, envTok ? std::string(envTok) : std::string());
-    const std::string desc = DescriptionText(d);
-    const bool canSubmit = target.Ok && !desc.empty() && !d.bugReportInFlight;
-
-    // P2-M13: once the egress preview has seeded, IT is what Submit sends
-    // (BodyOverride). If the description changed since the preview was built
-    // (bugReportPreviewDirty) and the preview didn't silently refresh (user-edited, or
-    // the header is collapsed so the regen never ran), say so — otherwise typed
-    // description text is silently excluded from the app's own feedback channel.
-    if (d.bugReportPreviewSeeded && d.bugReportPreviewDirty && !d.bugReportPreviewBuf.empty()) {
+    const smatchet::diagnostics::ResolvedBugTarget target = smatchet::diagnostics::CurrentBugReportTarget(d.cfg);
+    // While the parts are made the person cannot know yet what would be sent.
+    const bool canSubmit = target.Ok && !d.bugReportDoc.OwnText.empty() && !d.bugReportInFlight &&
+                           d.bugReportDoc.PartsState != ReportPartsState::Making && d.bugReportExcessBytes == 0;
+    if (d.bugReportExcessBytes > 0) {
         ImGui::PushStyleColor(ImGuiCol_Text, SmatchetTheme::GetActiveSemanticColors().WarningText);
-        ImGui::TextWrapped(
-            "%s", SmatchetLocalization::T("bugreport.preview_stale",
-                                          "The preview is out of date - description changes since it was built "
-                                          "won't be sent. Edit the preview (or reopen it) to include them."));
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format(
+                                     "bugreport.too_long",
+                                     "The report is %s bytes too long. Shorten the description or a part in the "
+                                     "preview.",
+                                     std::to_string(d.bugReportExcessBytes).c_str()));
         ImGui::PopStyleColor();
     }
     if (!canSubmit) {
@@ -388,11 +441,22 @@ extern "C" void SmatchetUiTestCountBugReportSubmits(bool on) {
 extern "C" int SmatchetUiTestBugReportSubmits() { return s_countedSubmits; }
 #endif
 
+void SmatchetBugReportUi_Open(UiDrawSession& d, bool includeScreenshot) {
+    const bool inProgress = d.showBugReport || d.bugReportInFlight || !d.bugReportDoc.OwnText.empty() ||
+                            smatchet::diagnostics::HasEditedPart(d.bugReportDoc);
+    if (!d.bugReportInFlight) {
+        d.bugReportInclScreenshot = includeScreenshot && (!inProgress || d.bugReportInclScreenshot);
+    }
+    d.showBugReport = true;
+    d.bugReportOpenLatch = true;
+}
+
 void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     AdvanceShotHandshake(app, meta, d);
 
     if (!d.showBugReport) {
         s_dialogKeys = smatchet::ui::DialogScopeState();
+        d.bugReportWasShown = false;
         return;
     }
 
@@ -403,14 +467,21 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
         return;
     }
 
-    if (d.bugReportOpenLatch) {
-        SeedOnOpen(d);
+    if (!d.bugReportWasShown) {
+        OnOpened(d);
+        d.bugReportWasShown = true;
     }
 
+    // Not over a modal: focusing a window below one closes the modal, with what was typed in it.
+    const bool takeFocus = d.bugReportOpenLatch && !smatchet::ui::AnyModalDialogOpen();
+    if (takeFocus) {
+        ImGui::SetNextWindowFocus();
+    }
     ImGui::SetNextWindowSize(ImVec2(620, 560), ImGuiCond_FirstUseEver);
     SmatchetWindowExpand::BeginWindow(d, "Report a Bug");
     if (!ImGui::Begin("Report a Bug", &d.showBugReport)) {
         s_dialogKeys = smatchet::ui::DialogScopeState();
+        d.bugReportOpenLatch = false; // or it would take the focus again on every frame
         ImGui::End();
         return;
     }
@@ -419,26 +490,25 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
     const bool submitKey = ReadDialogKeys(d);
     DrawDestination(d);
 
-    // Description.
-    if (d.bugReportDescBuf.size() < kDescBufCap) {
-        d.bugReportDescBuf.assign(kDescBufCap, '\0');
-    }
     ImGui::TextUnformatted("Describe the problem:");
-    if (d.bugReportOpenLatch) {
+    if (takeFocus) {
         ImGui::SetKeyboardFocusHere();
     }
-    if (ImGui::InputTextMultiline("##bugdesc", d.bugReportDescBuf.data(), d.bugReportDescBuf.size(),
-                                  ImVec2(-1.0f, 160.0f))) {
-        d.bugReportPreviewDirty = true;
+    SmatchetInput::MultilineOptions descOpts;
+    descOpts.flags = d.bugReportInFlight ? ImGuiInputTextFlags_ReadOnly : ImGuiInputTextFlags_None;
+    if (SmatchetInput::Multiline("##bugdesc", d.bugReportDoc.OwnText, ImVec2(-1.0f, 160.0f), descOpts).edited) {
+        RefreshReportFacts(d);
     }
 
+    const bool attachmentsLocked = d.bugReportInFlight; // they belong to the report that is being sent
+    if (attachmentsLocked) {
+        ImGui::BeginDisabled();
+    }
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
     // Screenshot toggle — standalone only (DX12 has no GL capture path). The shot is
     // always text-redacted: every glyph renders as a block on the capture frame, so
     // layout, colour, and icons stay sharp while text is unreadable.
-    if (ImGui::Checkbox("Attach screenshot (text redacted)", &d.bugReportInclScreenshot)) {
-        d.bugReportPreviewDirty = true;
-    }
+    ImGui::Checkbox("Attach screenshot (text redacted)", &d.bugReportInclScreenshot);
     ImGui::SameLine();
     SmatchetHelpMarker::Render("bugreport.screenshot_redaction.help",
                                "The screenshot is captured with all text rendered as blocks (██) — sharp, "
@@ -446,6 +516,9 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
 #endif
 
     DrawCrashDumpConsent(d);
+    if (attachmentsLocked) {
+        ImGui::EndDisabled();
+    }
 
     DrawEgressPreview(app, meta, d);
     DrawActions(app, meta, d, submitKey);
