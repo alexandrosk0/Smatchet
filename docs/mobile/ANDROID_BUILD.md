@@ -470,7 +470,7 @@ Build with the arm64 ABI present (full both-ABI build, or `-Pandroid.injected.bu
    ```
    (`-- -k 0` = Ninja keep-going, to enumerate every failing TU in one run.)
 
-The `android-ndk-arm64` preset: generator Ninja, `binaryDir build/android-ndk-arm64`, toolchain `$env{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake`, `CMAKE_BUILD_TYPE=RelWithDebInfo`, `ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-24`, `SMATCHET_WITH_LUA_AUTOMATION=OFF`, `SMATCHET_WARNINGS_AS_ERRORS=OFF` (plus the inherited `_smatchet-light-features` `MCP/AI/WHISPER=OFF`). The TLS cache vars (`CPR_FORCE_OPENSSL_BACKEND`, `CMAKE_FIND_ROOT_PATH_MODE_*`) live only in `smatchet_prepare_cpr()`, not in the preset (kept DRY).
+The `android-ndk-arm64` preset: generator Ninja, `binaryDir build/android-ndk-arm64`, toolchain `$env{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake`, `CMAKE_BUILD_TYPE=RelWithDebInfo`, `ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-24`, `SMATCHET_WITH_LUA_AUTOMATION=OFF`, `SMATCHET_WARNINGS_AS_ERRORS=ON` (plus the inherited `_smatchet-light-features` `MCP/AI/WHISPER=OFF`). The TLS cache vars (`CPR_FORCE_OPENSSL_BACKEND`, `CMAKE_FIND_ROOT_PATH_MODE_*`) live only in `smatchet_prepare_cpr()`, not in the preset (kept DRY).
 
 ### Mobile CI jobs (shipped)
 

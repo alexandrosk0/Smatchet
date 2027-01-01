@@ -9,11 +9,15 @@
 # and humans to ignore the warning channel. This test fails fast on the first
 # unused-function / unused-variable / unused-but-set in our own code.
 #
+# After the build it also asserts the warning flags themselves, for every first-party target that the build and the test
+# preset compile (check-warning-flags.py). A target without the flags has no warnings to report, so the scan above cannot
+# notice it.
+#
 # Final summary line "Passed: N  Failed: M" is consumed by scripts/dev/test-all.sh.
 #
 # Exit codes:
 #   0 — zero unused warnings in Smatchet-owned TUs
-#   1 — at least one unused warning detected
+#   1 — at least one unused warning detected, or a target without its warning flags
 #   2 — build failed or cmake misconfigured
 
 set -euo pipefail
@@ -45,6 +49,33 @@ else
         echo "build failed — see ${LOG}"
         exit 2
     }
+
+    # `python3` can be a Windows Store stub that is on PATH and does not run, so try each one.
+    PY=""
+    for candidate in python3 python py; do
+        if "$candidate" -c "" >/dev/null 2>&1; then
+            PY="$candidate"
+            break
+        fi
+    done
+    [ -n "$PY" ] || { echo "python required for the warning-flag check" >&2; exit 2; }
+
+    TEST_PRESET="${SMATCHET_WARN_TEST_PRESET:-ninja-test-msvc}"
+    FLAG_ARGS=(--require SmatchetStandalone "${BUILD_DIR}/compile_commands.json")
+    if [ -f "build/${TEST_PRESET}/compile_commands.json" ]; then
+        FLAG_ARGS+=(--require SmatchetTests "build/${TEST_PRESET}/compile_commands.json")
+    elif [ -n "${CI:-}" ]; then
+        echo "preset ${TEST_PRESET} is not configured, so the flags of the test targets cannot be checked" >&2
+        exit 2
+    else
+        echo "Note: preset ${TEST_PRESET} is not configured; the flags of the test targets are not checked."
+    fi
+    FLAG_RC=0
+    "$PY" scripts/dev/check-warning-flags.py "${FLAG_ARGS[@]}" || FLAG_RC=$?
+    if [ "$FLAG_RC" -ne 0 ]; then
+        echo "Passed: 0  Failed: 1"
+        exit "$FLAG_RC"
+    fi
 fi
 
 # Match the unused-* warning family on Smatchet-owned paths only, across BOTH

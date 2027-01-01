@@ -26,6 +26,17 @@ inline const ToastHistoryEntry* FindToast(const std::string& text) {
     return nullptr;
 }
 
+// The newest toast whose title is exactly `title`, or null. The pointer is good until the next toast.
+inline const ToastHistoryEntry* FindToastTitled(const std::string& title) {
+    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+    for (std::size_t i = history.size(); i > 0; --i) {
+        if (history[i - 1].Title == title) {
+            return &history[i - 1];
+        }
+    }
+    return nullptr;
+}
+
 // How many toasts have `text` in their title or message.
 inline std::size_t CountToasts(const std::string& text) {
     std::size_t count = 0;

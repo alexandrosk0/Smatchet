@@ -11,7 +11,7 @@
     that a list goes on after its last row when that row or an earlier one has left the view, and that an archived
     issue still has a history.
     Nor the activity feed there: the `sort` of the issue list, and `actorId` as the id the assignee list gives.
-    Nor does it cover Linear's bulk write (`issueBatchUpdate`, `docs/plans/active/bulk-edit-one-request.md`): if the
+    Nor does it cover Linear's bulk write (`issueBatchUpdate`, `docs/plans/bulk-edit-one-request.md`): if the
     real answer has another shape, every bulk edit ends as "not confirmed" or goes row by row.
   Concrete next action: add the bulk write to it, run it with throwaway accounts
     (`docs/guides/tracker-live-writes.md` lists what they must hold), fix what it finds, then close this entry.

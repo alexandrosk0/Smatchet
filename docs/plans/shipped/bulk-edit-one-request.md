@@ -1,8 +1,9 @@
 # Plan — Bulk edit: one request for many rows
+<!-- plan-date: 2026-12-26 -->
 
 > **Slug**: `bulk-edit-one-request` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 merged (#3416); S4 built (second PR), never run against a live Jira Cloud site; S5 measured, not shipped.
+> **Status**: `shipped` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`. S1 to S3 merged in #3416 and S4 in #3431; S4 never ran against a live Jira Cloud site. S5 was measured and not shipped.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -329,20 +330,16 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - Queueing not-confirmed rows while the app runs, instead of leaving them to the user: needs a same-value check for people, options, labels and status first. The fix for #3363 does not cover those.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
-
 - `cbb833770` · S1 to S3 (first PR): shared batch path and Linear; grid and progress; `ticket.set_field_bulk`; tests, guides and the smoke-test follow-up.
 - `e3962033a` · merge of #3403: the Linear batch moved onto its request code, and a ticket without access no longer stops the other rows.
 - `fb7768f0d` · merge of develop up to #3409.
 - `1dc52a570` · every queued write stays with the account it was made on; a waiting row reads its estimates again; a refused row drops its cached edit rules.
 - `4c69db240` · #3416 merged: S1 to S3 with the four commits above.
-- S4 (second PR): Jira Cloud. One id read, one bulk edit, its background task and the read-back; the memory for unfinished tasks and its check in `UpdateIssueFields`.
+- S4 (#3431 merged): Jira Cloud. One id read, one bulk edit, its background task and the read-back; the memory for unfinished tasks and its check in `UpdateIssueFields`.
 - S5 (connection reuse): built and measured, not shipped. It saved about 20 to 35 ms per request on Jira and Linear, under the 50 ms limit set above.
 - Open: a live Jira Cloud run. It no longer blocks the merge (§ Deviations).
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
-
 - **Before coding, 2026-12-26: stress test.** An independent review of the first draft against the code reported 15 findings. Changed because of it: later writes to a cell wait for an unfinished Jira task; the client owns the re-read; errors are routed by kind; unsettled rows are queued on quit; the service splits large batches; one separate completion releases the grid's save gate; Jira number, date and text fields stay row by row; one in-flight vector instead of two members; more tests.
 - **Not adopted:** a plan of its own for connection reuse (S5), because the user chose both parts together; and the reported dead link to this file, because tier-less plan links are the project's convention and the link check resolves them.
 
@@ -393,8 +390,6 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - An edit that is held back for a running bulk edit leaves no audit entry, because nothing was sent and the queue asks again on every pass. This is the rule that #3409 brought for every client.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
-
 **S1 to S3, 2026-12-26 and 27, on Windows, with develop up to #3409 merged in (`1dc52a570`):**
 
 - Unit tests: 6,353 of 6,353 passed and 1 was skipped. Lua tests: 91 of 91.
@@ -419,21 +414,3 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - Lint, docs suite, duplication and function size against develop: clean. `ninja-iter-unreal-msvc` builds.
 - Not run: a live Jira Cloud site (skipped by the owner on 2026-12-29), the frame-time checks, and the POSIX and sanitizer lanes, which only CI has.
 - Not tested: a write that never left the computer, for example because the site's name could not be resolved.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
