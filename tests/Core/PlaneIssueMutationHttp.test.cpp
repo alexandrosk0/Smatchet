@@ -353,6 +353,17 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         REQUIRE(bodies.size() == 1);
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"state", kState[1]}});
     }
+    SUBCASE("a label that left the issue's own project is not sent from an older list") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const TrackerConfig cfg = LoopbackPlaneConfig(fx);
+        REQUIRE(client.FetchFieldCatalog(cfg, "WEB").has_value());
+        fx.ScriptJson(projects[1] + "/labels/", nlohmann::json{{"results", {{{"id", kCycleUuid}, {"name", "api"}}}}});
+        REQUIRE(client.FetchFieldCatalog(cfg, "WEB").has_value());
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).RequestNotSent);
+        CHECK(fx.RequestCount(itemPath) == 0);
+    }
     SUBCASE("a create with a state of the view's project waits for its name, or has it from the picked option") {
         PlaneClient fresh;
         draft.FieldValues = {{"summary", "new"}, {"status", kState[0]}};
