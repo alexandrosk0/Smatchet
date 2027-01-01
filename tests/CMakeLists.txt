@@ -697,6 +697,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # temp names (FileIo.h), so they run on the Linux lane too.
         Core/FieldCatalogCacheIndex.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp" # upgrades a saved Plane list
         # Field-icon pipeline: SHA-256 cache names + shape predicates (the _detail TU is ImGui/cpr-free) and the
         # worker-side disk cache driven by a fake fetch and decoder.
         Core/SmatchetFieldIconRender_detail.test.cpp
@@ -931,8 +932,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
-    # (and that the unscoped key never sees them). FieldCatalogCache.cpp depends only on
-    # ConfigManager (already linked) + nlohmann — no cpr/sqlite, safe in the doctest rig.
+    # (and that the unscoped key never sees them). FieldCatalogCache.cpp needs no
+    # cpr/sqlite, and what it does need is linked here, so it is safe in the doctest rig.
     Core/FieldCatalogCacheScopedRoundTrip.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
     # The snapshot index (recently used list, Forget, LRU cap) survives a reload.

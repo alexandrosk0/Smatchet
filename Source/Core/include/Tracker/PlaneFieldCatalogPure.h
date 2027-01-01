@@ -26,6 +26,21 @@ namespace plane {
 /// does not write custom values, whatever `is_readonly` says.
 bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out);
 
+/// A built-in field without options.
+TrackerField MakeCoreField(const char* id, const char* name, const char* type, TrackerFieldFamily family,
+                           bool readOnly);
+
+/// The built-in `assignee` field, without the project's people as options.
+TrackerField MakeAssigneeField();
+
+/// The built-in `priority` field with Plane's priorities as options.
+TrackerField MakePriorityField();
+
+/// Brings a built-in field of a saved field list to the kind FetchFieldCatalog gives it now. Up to 0.7.0 `assignee`
+/// held one person, whose name could contain a comma, and `priority` was free text; every other field, and a saved
+/// field that is current already, stays as it is. The people to pick from are kept.
+void UpgradeSavedPlaneField(TrackerField& field);
+
 /// Append a `{id, value}` option to `field`'s AllowedValueOptions from a Plane row
 /// (states / cycles / labels share this shape: id required, value falls back from
 /// `name` to id). No-op when the row has no usable id. Returns the parsed id (empty

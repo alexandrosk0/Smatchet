@@ -442,21 +442,39 @@ const std::vector<std::string>& AsV070SavedIt() {
 
 } // namespace
 
-TEST_CASE("FieldCatalogCache: a Plane snapshot saved by 0.7.0 on load (#3608)") {
+TEST_CASE("FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assignee and priority on load (#3608)") {
     smatchet_tests::TestEnvGuard env;
     CacheFileCleanup file(env);
-    CHECK(LoadedFromV070(file, "Plane|https://api.plane.so|ws|", smatchet_tests::v070::PlaneFields()) ==
-          AsV070SavedIt());
+    const std::string key = "Plane|https://api.plane.so|ws|";
+    nlohmann::json fields = smatchet_tests::v070::PlaneFields();
+    std::vector<std::string> expected = AsV070SavedIt();
+    SUBCASE("several assignees with names as rows spell them, and a list of priorities") {
+        expected[2] = "priority 8 option [none=none;low=low;medium=medium;high=high;urgent=urgent;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe Jane;]";
+    }
+    SUBCASE("a custom field is not the built-in one") {
+        fields[2]["is_custom"] = true;
+        fields[4]["is_custom"] = true;
+    }
+    SUBCASE("a field that is current already stays as saved") {
+        fields[2] = smatchet_tests::v070::Field("priority", "Priority", "option", 8, false,
+                                                nlohmann::json::array({smatchet_tests::v070::Option("high", "high")}));
+        fields[4]["family"] = 7;
+        expected[2] = "priority 8 option [high=high;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe, Jane;]";
+    }
+    CHECK(nlohmann::json(LoadedFromV070(file, key, fields)) == nlohmann::json(expected)); // JSON: a failure prints it
 }
 
 TEST_CASE("FieldCatalogCache: fields of that shape under another tracker's key load as saved (#3608)") {
     // Jira and Linear have one assignee, and a GitHub list of people is not Plane's.
     smatchet_tests::TestEnvGuard env;
     CacheFileCleanup file(env);
-    for (const char* key :
-         {"Jira|https://acme.atlassian.net|PROJ", "GitHub|https://api.github.com|o/r|", "Linear|https://l|team|"}) {
+    for (const std::string& key : std::vector<std::string>{
+             "Jira|https://acme.atlassian.net|PROJ", "GitHub|https://api.github.com|o/r|", "Linear|https://l|team|"}) {
         CAPTURE(key);
-        CHECK(LoadedFromV070(file, key, smatchet_tests::v070::PlaneFields()) == AsV070SavedIt());
+        CHECK(nlohmann::json(LoadedFromV070(file, key, smatchet_tests::v070::PlaneFields())) ==
+              nlohmann::json(AsV070SavedIt()));
     }
 }
 

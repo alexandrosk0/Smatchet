@@ -110,7 +110,7 @@ std::string UserLabel(const std::vector<TrackerUser>& users, const TrackerField&
     }
     const auto option = std::find_if(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
                                      [&value](const TrackerFieldOption& o) { return o.Id == value; });
-    // A catalog saved by an older version holds the names as Plane spells them.
+    // Rows hold the name in this form; one that has it already stays as it is.
     return option != field.AllowedValueOptions.end() ? smatchet::plane::PlanePersonLabel(option->Value) : value;
 }
 
