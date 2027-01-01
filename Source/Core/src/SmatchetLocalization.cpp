@@ -1905,6 +1905,7 @@ const TranslationEntry kEntries[] = {
     {"grid.sort.all_sorted", "Every column already sorts", u8"Toutes les colonnes trient déjà"},
     {"grid.header.sort_tip", "Click to sort. Shift+click adds a sort key.",
      u8"Cliquer pour trier. Maj+clic ajoute une clé de tri."},
+    {"grid.header.sort_tip_no_keys", "Tap to sort.", u8"Toucher pour trier."},
     {"grid.sort.remove_key", "Remove this sort key", u8"Supprimer cette clé de tri"},
     {"grid.sort.story_group", "Parent group", u8"Grouper par parent"},
     {"grid.sort.story_group.tip", "Group children under their parent issue",

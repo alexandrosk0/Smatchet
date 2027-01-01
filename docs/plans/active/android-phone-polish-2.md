@@ -91,16 +91,19 @@ Plan commit, then characterization tests, then the failing phone tests with the 
 - Keyboard flag `SmatchetHostHasKeyboard()` (default true) in `SmatchetUiModeIds.h`; `KeyNamedText` / `ShownKeys` in `SmatchetSubmitKeys`, over the pure `WithoutKeyNames` in `Ui/KeyNamesPure.h`; the menu wrapper leaves its shortcut column out.
 - Android asks `SmatchetActivity.hasHardwareKeyboard()` at start and on every configuration change; `keyboard` joined `configChanges`, so plugging one in no longer restarts the activity.
 - `MarkLastItemAsSidewaysDragSurface()` for the phone's slider; `MakePopupsOpaque()` in the phone branch of the appearance gate; the phone's filter row shows the tracker chip only for trouble; equal ends on the bottom bar.
-- Views page: `drawViewsEditorPage` draws only the editor, over the whole width, under the view tabs; buttons wrap and have full height; the page scrolls above the on-screen keyboard.
+- Views page: `drawViewsEditorPage` draws only the editor, over the whole width, under the view tabs; buttons wrap and have full height.
+- Last round: one scroller on the Views page (the editor, now with the banner and the site list in it, ends above the on-screen keyboard and scrolls, its lists keep up to five rows, the page around it stands still); "Delete" beside "Discard"; the Log page's level list ends at the page edge; full-height "Hide" buttons for the bottom-bar pages; "Tap to sort." as the column header tip without a keyboard.
 
 ## Deviations from plan
 - The keyboard is read from the Activity, not from `AConfiguration`: on the emulator the NDK object still said "keyboard" when the change was reported.
 - The covered part of the Views page is computed from the unscrolled page bottom. The first version used the cursor position, which moves with the scroll, so the page jumped back to its top; `ViewsPageFitsTheScreen` caught it.
-- Left as they are: the AI pages (not built on Android), the "Shift+click" tip of the column header, and the key tips of the templates page.
+- The second scrollbar was first hidden only. On the emulator a swipe then reached nothing below the editor's first rows, because a swipe moves the inner of two scrollers; the outer one is gone instead, and with it the computation above.
+- A low field was then cut off when the keyboard opened, as the host lifts the picture by the caret's place and the editor had become shorter. The editor now scrolls to the caret once, before it is drawn: the review found that the search box of the Fields tab would otherwise lose the caret. On its side a phone has too little height above the keyboard: there the editor keeps its size and only the lift shows the field. Both seen on the emulator, both pinned in `ViewsPageKeepsTheCaretInSight`.
+- Left as they are: the AI pages (not built on Android) and the key tips of the templates page.
 - The review added: the filter popup's key row, the sidebar search tip and the refresh tip's "Shift+click" are left out without a keyboard; the undo entry loses only its last brackets, so a field name keeps its own; a drag is judged from the point that the gesture uses.
 
 ## Verification (actual)
-- UI tests: `MobileTicketList` 15, `MobileBack` 8, `MobileSettings` 2, `MobileViewQuickSwitcher` 2, `TouchGestures` 17, `TouchCellEditor` 5, first run 28; `BulkFieldEdit` 71, `OfflineFirst` 66, `GridSpreadsheet` 59, `AiComposer` 43, `DescriptionComposer` 36, `FilterDropdown` 36, `Worklog` 30, `GridFacetChips` 14, all green. The phone groups also pass in a 700 px high window.
+- UI tests: `MobileTicketList` 17, `MobileBack` 8, `MobileSettings` 2, `MobileViewQuickSwitcher` 2, `TouchGestures` 17, `TouchCellEditor` 5, first run 28; `BulkFieldEdit` 71, `OfflineFirst` 66, `GridSpreadsheet` 59, `AiComposer` 43, `DescriptionComposer` 36, `FilterDropdown` 36, `Worklog` 30, `GridFacetChips` 14, all green. The phone groups also pass in a 700 px high window.
 - Unit suite 7 of 7 ctest entries; the DX12 library and the APK build.
 - Emulator: hold menu without key names after the keyboard is detached and with them after it is attached again, in one process; all four Views tabs; columns reordered by finger; a swipe from the slider scrolls and a sideways drag moves it; Details.
 

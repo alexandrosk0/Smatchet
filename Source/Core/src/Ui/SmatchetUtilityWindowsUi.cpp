@@ -32,8 +32,15 @@ void DrawLogWindowPreferences(UiDrawSession& d) {
             break;
         }
     }
+    const bool phone = d.effectiveUiMode == EffectiveUiMode::Mobile;
+    if (phone) {
+        ImGui::AlignTextToFramePadding();
+    }
     ImGui::TextUnformatted("Min log level");
     ImGui::SameLine();
+    if (phone) {
+        ImGui::SetNextItemWidth(-FLT_MIN); // the default width ends past the screen
+    }
     if (ImGui::Combo("##LogWinMinLevel", &levelComboIndex,
                      "Trace\0"
                      "Debug\0"

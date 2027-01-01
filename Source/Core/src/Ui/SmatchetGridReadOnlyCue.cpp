@@ -7,6 +7,7 @@
 #include "TicketGridModel.h"
 #include "Ui/GridReadOnlyPure.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
+#include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -84,8 +85,9 @@ void DrawReadOnlyCellCue(const ActiveProjectDrawCtx& ctx, const TicketGridColumn
 }
 
 void DrawGridHeaderTooltip(const TicketGridColumn& column) {
-    const char* sortTip =
-        SmatchetLocalization::T("grid.header.sort_tip", "Click to sort. Shift+click adds a sort key.");
+    const char* sortTip = smatchet::ui::ForKeyboard(
+        SmatchetLocalization::T("grid.header.sort_tip", "Click to sort. Shift+click adds a sort key."),
+        SmatchetLocalization::T("grid.header.sort_tip_no_keys", "Tap to sort."));
     if (!smatchet::grid::ColumnHeaderLocked(column, OpensViewer(column))) {
         ImGui::SetItemTooltip("%s", sortTip);
         return;

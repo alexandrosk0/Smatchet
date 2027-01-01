@@ -21,9 +21,11 @@
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "SpreadsheetState.h"
+#include "TicketGridModel.h"
 #include "TouchCellEditGesture.h"
 #include "Ui/SmatchetImGuiFonts.h"
 #include "Ui/SmatchetFieldRender.h"
+#include "Ui/SmatchetGridReadOnlyCue.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
 #include "Ui/SmatchetToast.h"
@@ -810,6 +812,13 @@ void RegisterSettingsFit(ImGuiTestEngine* engine) {
                                              PreferencesCategory::Appearance, PreferencesCategory::Connections,
                                              PreferencesCategory::AiVoice,    PreferencesCategory::Editing};
         bool holdSeen = false;
+        float hideHeight = 0.0f;
+        const auto note = [&](const ImGuiTestItemInfo& item) {
+            holdSeen = holdSeen || std::strcmp(item.DebugLabel, "##Long-press delay") == 0;
+            if (std::strcmp(item.DebugLabel, "Hide") == 0) {
+                hideHeight = item.RectFull.GetHeight();
+            }
+        };
         bool fits = true;
         for (const PreferencesCategory page : pages) {
             g_ui.preferencesCategory = page;
@@ -824,7 +833,7 @@ void RegisterSettingsFit(ImGuiTestEngine* engine) {
             ctx->GatherItems(&items, body->ID, 99);
             IM_CHECK_GT_NO_RET(items.GetSize(), 0);
             for (const ImGuiTestItemInfo& item : items) {
-                holdSeen = holdSeen || std::strcmp(item.DebugLabel, "##Long-press delay") == 0;
+                note(item);
                 // The voice page is left out: Android builds have no assistant, so no phone shows it.
                 // The switch for the Windows CJK fonts is likewise not drawn where those fonts are missing.
                 if (page != PreferencesCategory::AiVoice && item.Window == body &&
@@ -837,18 +846,20 @@ void RegisterSettingsFit(ImGuiTestEngine* engine) {
                 }
             }
             // Only an item on the screen has its name recorded: look at the page a screen at a time.
-            for (int step = 1; page == PreferencesCategory::Appearance && !holdSeen && step < 6; ++step) {
+            for (int step = 1;
+                 page == PreferencesCategory::Appearance && (!holdSeen || hideHeight == 0.0f) && step < 12; ++step) {
                 ImGui::SetScrollY(body, body->InnerRect.GetHeight() * 0.5f * static_cast<float>(step));
                 ctx->Yield(3);
                 ImGuiTestItemList below;
                 ctx->GatherItems(&below, body->ID, 99);
                 for (const ImGuiTestItemInfo& item : below) {
-                    holdSeen = holdSeen || std::strcmp(item.DebugLabel, "##Long-press delay") == 0;
+                    note(item);
                 }
             }
         }
         IM_CHECK_NO_RET(fits);
         IM_CHECK_NO_RET(holdSeen); // the label is above the field, not beside it
+        IM_CHECK_GE_NO_RET(hideHeight, ImGui::GetFrameHeight() - 1.0f);
         g_ui.preferencesCategory = before;
     };
 }
@@ -1103,6 +1114,8 @@ void RegisterHoldMenuKeyNames(ImGuiTestEngine* engine) {
 struct KeyNamesProbe {
     float HelpHeight = 0.0f;
     float ListHeight = 0.0f;
+    bool HelpHovered = false;
+    bool HeaderTip = false; ///< the column header's tooltip on the probe button instead of the view keys
 };
 
 // The helpers that the other key names of the app go through, the filter popup's key row and the view keys in a
@@ -1125,7 +1138,15 @@ void RegisterKeyNamesFollowTheKeyboard(ImGuiTestEngine* engine) {
         item.Id = item.Label = "one";
         smatchet::dropdown::DrawBody(&item, 1, smatchet::dropdown::Options());
         probe.ListHeight = ImGui::GetCursorPosY() - top;
-        SmatchetViewSwitchTooltip::Show("Lead", g_ui.cfg.Keybindings.Bindings);
+        ImGui::Button("HoverProbe");
+        probe.HelpHovered = smatchet::ui::KeyHelpHovered();
+        if (probe.HeaderTip) {
+            TicketGridColumn column;
+            column.FieldId = "summary";
+            DrawGridHeaderTooltip(column);
+        } else {
+            SmatchetViewSwitchTooltip::Show("Lead", g_ui.cfg.Keybindings.Bindings);
+        }
         ImGui::End();
     };
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1133,8 +1154,9 @@ void RegisterKeyNamesFollowTheKeyboard(ImGuiTestEngine* engine) {
             bool keyboard = SmatchetHostHasKeyboard();
             ~KeyboardGuard() { SmatchetSetHostHasKeyboard(keyboard); }
         } guard;
-        const KeyNamesProbe& probe = ctx->GetVars<KeyNamesProbe>();
+        KeyNamesProbe& probe = ctx->GetVars<KeyNamesProbe>();
         float footer[2] = {};
+        float headerTip[2] = {};
         for (const bool keyboard : {true, false}) {
             SmatchetSetHostHasKeyboard(keyboard);
             ctx->Yield(6);
@@ -1152,7 +1174,17 @@ void RegisterKeyNamesFollowTheKeyboard(ImGuiTestEngine* engine) {
             const ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
             PHONE_REQUIRE(tip != nullptr);
             IM_CHECK_EQ_NO_RET(tip->ContentSize.y > ImGui::GetTextLineHeight() * 1.5f, keyboard);
+
+            probe.HeaderTip = true;
+            ctx->MouseMove(keyboard ? "//KeyNames##with/HoverProbe" : "//KeyNames##without/HoverProbe");
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(probe.HelpHovered, keyboard);
+            PHONE_REQUIRE(YieldUntil(ctx, [&] { return tip->WasActive; }, 600));
+            ctx->Yield(3);
+            headerTip[keyboard ? 1 : 0] = tip->ContentSize.x;
+            probe.HeaderTip = false;
         }
+        IM_CHECK_GT(headerTip[1], headerTip[0] * 2.0f); // "Shift+click adds a sort key." is gone
         IM_CHECK_GT(footer[1], footer[0] + 4.0f);
     };
 }
@@ -1251,6 +1283,7 @@ void RegisterViewsPageFits(ImGuiTestEngine* engine) {
             }
         }
         IM_CHECK_NO_RET(ctx->ItemExists("**/+ Add sort key"));
+        IM_CHECK_EQ_NO_RET(ctx->ItemInfo("**/Delete").RectFull.Min.y, ctx->ItemInfo("**/Discard").RectFull.Min.y);
         IM_CHECK_EQ_NO_RET(g_ui.cfg.ViewsSidebarWidth, 333.0f);
 
         // The header names keys only for a keyboard, so the tabs stand higher without one.
@@ -1273,18 +1306,122 @@ void RegisterViewsPageFits(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_LE_NO_RET(tabsAt(), without + ImGui::GetFrameHeightWithSpacing() + 1.0f);
 
-        // With the on-screen keyboard open, the page scrolls until the whole field list is above it.
+        // With the on-screen keyboard open, the editor ends above it and scrolls down to the whole field list. The
+        // page around it must not scroll too: a swipe moves the inner of two scrollers only.
         ctx->ItemClick("**/##ViewsEditorTabs/Fields");
         const float keyboard = std::floor(ImGui::GetIO().DisplaySize.y * 0.35f);
         SmatchetSetHostKeyboardHeight(keyboard);
         ctx->Yield(4);
         const ImGuiWindow* fields = PageWindow("/ViewsFieldsAvailable_");
-        ImGuiWindow* page = PageWindow("/##MobilePage_");
-        PHONE_REQUIRE(fields != nullptr && page != nullptr);
-        ImGui::SetScrollY(page, page->ScrollMax.y);
+        const ImGuiWindow* page = PageWindow("/##MobilePage_");
+        ImGuiWindow* editor = PageWindow("/ViewsEditor_");
+        PHONE_REQUIRE(fields != nullptr && page != nullptr && editor != nullptr);
+        IM_CHECK_EQ_NO_RET(page->ScrollMax.y, 0.0f);
+        IM_CHECK_GT_NO_RET(editor->ScrollMax.y, 0.0f);
+        IM_CHECK_LE_NO_RET(editor->Rect().Max.y, ImGui::GetIO().DisplaySize.y - keyboard + 1.0f);
+        // A warning takes its room in the editor, where it scrolls away, not from the editor.
+        const float top = editor->Pos.y;
+        const float content = editor->ContentSize.y;
+        const std::string warningBefore = g_ui.fieldCatalogWarning;
+        g_ui.fieldCatalogWarning = "The field list could not be read.";
+        ctx->Yield(4);
+        IM_CHECK_GT_NO_RET(editor->ContentSize.y, content);
+        IM_CHECK_EQ_NO_RET(editor->Pos.y, top);
+        g_ui.fieldCatalogWarning = warningBefore;
+        ctx->Yield(4);
+        ImGui::SetScrollY(editor, editor->ScrollMax.y);
         ctx->Yield(4);
         IM_CHECK_LE(fields->Rect().Max.y, ImGui::GetIO().DisplaySize.y - keyboard + 1.0f);
-        IM_CHECK_GT(fields->Size.y, ImGui::GetFrameHeight() * 2.0f);
+        IM_CHECK_GE(fields->Size.y, ImGui::GetFrameHeight() * 4.0f);
+    };
+}
+
+// The host lifts the picture until the caret's line is above the keyboard, so that line must be inside the editor.
+void RegisterViewsPageCaret(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileTicketList", "ViewsPageKeepsTheCaretInSight");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureActive(ctx)) {
+            return;
+        }
+        PhoneStateGuard guard;
+        PHONE_REQUIRE(ShowTicketListAtPhoneSize(ctx));
+        SmatchetSetHostHasKeyboard(false);
+        g_ui.mobilePage = MobilePage::Views;
+        ctx->Yield(6);
+        ctx->ItemClick("**/##ViewsEditorTabs/Filter");
+        ctx->ItemClick("**/##JQLEmbedded");
+        ctx->Yield(3);
+        ImGuiWindow* editor = PageWindow("/ViewsEditor_");
+        const ImGuiPlatformImeData& ime = GImGui->PlatformImeData;
+        PHONE_REQUIRE(editor != nullptr && ime.WantVisible);
+        const float fullHeight = editor->Size.y;
+        const float screen = ImGui::GetIO().DisplaySize.y;
+
+        // The keyboard covers the field.
+        SmatchetSetHostKeyboardHeight(std::floor(screen - ime.InputPos.y));
+        ctx->Yield(4);
+        IM_CHECK_LT_NO_RET(editor->Size.y, fullHeight);
+        IM_CHECK_NO_RET(ime.WantVisible);
+        IM_CHECK_GE_NO_RET(ime.InputPos.y, editor->InnerRect.Min.y);
+        IM_CHECK_LE_NO_RET(ime.InputPos.y + ime.InputLineHeight, editor->InnerRect.Max.y);
+        // A swipe away from the field is left alone.
+        ImGui::SetScrollY(editor, 0.0f);
+        ctx->Yield(4);
+        IM_CHECK_EQ_NO_RET(editor->Scroll.y, 0.0f);
+
+        // A phone on its side: hardly anything is left, so the editor stays as it is and the lift does the work.
+        SmatchetSetHostKeyboardHeight(std::floor(screen - editor->Pos.y - ImGui::GetFrameHeight()));
+        ctx->Yield(4);
+        IM_CHECK_EQ_NO_RET(editor->Size.y, fullHeight);
+        ctx->KeyPress(ImGuiKey_Escape);
+        SmatchetSetHostKeyboardHeight(0.0f);
+
+        // The search box of the Fields tab is in a list of its own. When the editor ends above that list, the list is
+        // not drawn for a frame, which would take the caret out of the box and close the keyboard.
+        struct WarningGuard {
+            std::string before = g_ui.fieldCatalogWarning;
+            ~WarningGuard() { g_ui.fieldCatalogWarning = before; }
+        } warningGuard;
+        g_ui.fieldCatalogWarning = "The field list could not be read.";
+        ctx->ItemClick("**/##ViewsEditorTabs/Fields");
+        ctx->ItemClick("**/##ViewFieldSearch");
+        ctx->Yield(3);
+        const ImGuiID search = GImGui->ActiveId;
+        const ImGuiWindow* list = PageWindow("/ViewsFieldsAvailable_");
+        PHONE_REQUIRE(search != 0 && ime.WantVisible && list != nullptr);
+        PHONE_REQUIRE(list->Pos.y - 2.0f - editor->Pos.y > ImGui::GetFrameHeightWithSpacing() * 3.0f);
+        SmatchetSetHostKeyboardHeight(std::floor(screen - list->Pos.y + 2.0f));
+        ctx->Yield(6);
+        IM_CHECK_LT_NO_RET(editor->Size.y, fullHeight);
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, search);
+        IM_CHECK_NO_RET(ime.WantVisible);
+        IM_CHECK_LE_NO_RET(ime.InputPos.y + ime.InputLineHeight, editor->InnerRect.Max.y);
+        ctx->KeyPress(ImGuiKey_Escape);
+    };
+}
+
+void RegisterLogLevelFits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileTicketList", "LogLevelEndsInsideThePage");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureActive(ctx)) {
+            return;
+        }
+        PhoneStateGuard guard;
+        PHONE_REQUIRE(ShowTicketListAtPhoneSize(ctx));
+        g_ui.mobilePage = MobilePage::Log;
+        ctx->Yield(6);
+        const ImGuiWindow* page = PageWindow("/##MobilePage_");
+        PHONE_REQUIRE(page != nullptr);
+        ImGuiTestItemList items;
+        ctx->GatherItems(&items, page->ID, 1);
+        IM_CHECK_GT_NO_RET(items.GetSize(), 4); // the level list, two switches, the buttons
+        for (const ImGuiTestItemInfo& item : items) {
+            if (item.RectFull.Max.x > page->WorkRect.Max.x + 1.0f) {
+                ctx->LogError("'%s' ends at %.0f, the page at %.0f", item.DebugLabel, item.RectFull.Max.x,
+                              page->WorkRect.Max.x);
+            }
+            IM_CHECK_NO_RET(item.RectFull.Max.x <= page->WorkRect.Max.x + 1.0f);
+        }
     };
 }
 
@@ -1327,6 +1464,8 @@ extern "C" void SmatchetRegisterMobileTicketListTests(ImGuiTestEngine* engine) {
     RegisterBackOrder(engine);
     RegisterBackOnDesktop(engine);
     RegisterSettingsFit(engine);
+    RegisterLogLevelFits(engine);
+    RegisterViewsPageCaret(engine);
     RegisterSettingsAboveTheKeyboard(engine);
     RegisterInjectedIconFont(engine);
     RegisterSharedSlotKeepsTabs(engine);

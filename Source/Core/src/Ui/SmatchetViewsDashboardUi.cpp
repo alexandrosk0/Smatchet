@@ -256,6 +256,47 @@ namespace {
 
 bool OnPhone(const UiDrawSession& d) { return d.effectiveUiMode == EffectiveUiMode::Mobile; }
 
+float s_editorCovered = 0.0f; ///< what the on-screen keyboard takes from the phone's editor
+
+// The height of a tab's list. Above the phone's keyboard little is left: the list then keeps some rows, as far as it
+// had them without the keyboard, and the editor scrolls.
+float EditorListHeight(const UiDrawSession& d, float available) {
+    if (!OnPhone(d)) {
+        return available;
+    }
+    return (std::max)(available, (std::min)(available + s_editorCovered, ImGui::GetFrameHeightWithSpacing() * 5.0f));
+}
+
+// Call right before the editor's child. When the on-screen keyboard opens or another field gets the caret, the editor
+// scrolls until the caret's line is inside it: the host lifts the picture by the caret's place, and without this a low
+// field would be cut off there. It must happen before the child is drawn, from the caret of the last frame: ImGui does
+// not draw a list that is cut off whole, and a field in it loses the caret. Once per change, so that the editor stays
+// where a swipe takes it. `scroll` is that of the last frame.
+void ScrollToCaretAboveKeyboard(float scroll, float height) {
+    static ImGuiID s_field = 0;
+    static float s_covered = 0.0f;
+    const ImGuiContext& g = *GImGui;
+    const ImGuiPlatformImeData& ime = g.PlatformImeDataPrev;
+    if (s_editorCovered <= 0.0f || g.ActiveId == 0 || g.ActiveId != g.InputTextState.ID || !ime.WantVisible) {
+        s_field = 0;
+        return;
+    }
+    if (s_field == g.ActiveId && s_covered == s_editorCovered) {
+        return;
+    }
+    s_field = g.ActiveId;
+    s_covered = s_editorCovered;
+    const float top = ImGui::GetCursorScreenPos().y;
+    const float margin = g.Style.FramePadding.y * 2.0f;
+    const float below = ime.InputPos.y + ime.InputLineHeight + margin - (top + height);
+    const float above = top + margin - ime.InputPos.y;
+    if (below > 0.0f) {
+        ImGui::SetNextWindowScroll(ImVec2(-1.0f, scroll + below));
+    } else if (above > 0.0f) {
+        ImGui::SetNextWindowScroll(ImVec2(-1.0f, (std::max)(0.0f, scroll - above)));
+    }
+}
+
 // A small button on the desktop, one of full height under a finger.
 bool EditorSmallButton(const UiDrawSession& d, const char* label) {
     return OnPhone(d) ? ImGui::Button(label) : ImGui::SmallButton(label);
@@ -359,13 +400,15 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     if (disableDiscard) {
         ImGui::EndDisabled();
     }
-    SameLineForButton(d, "Delete view");
+    // The short label lets the phone keep the three buttons in one row.
+    const char* const deleteLabel = OnPhone(d) ? SmatchetLocalization::T("common.delete", "Delete") : "Delete view";
+    SameLineForButton(d, deleteLabel);
     const bool disableDelete = (store.Views.size() <= 1);
     if (disableDelete) {
         ImGui::BeginDisabled();
     }
     SmatchetPushDestructiveButtonColors();
-    if (ImGui::Button("Delete view")) {
+    if (ImGui::Button(deleteLabel)) {
         LatchViewDelete(d, *activeView);
     }
     SmatchetPopDestructiveButtonColors();
@@ -680,7 +723,7 @@ void SmatchetUI::drawViewsFieldsTab(ViewsDashboardDrawCtx& ctx) {
         const float listHeight =
             ImGui::GetContentRegionAvail().y - (OnPhone(d) ? 0.0f : ImGui::GetFrameHeightWithSpacing());
 
-        ImGui::BeginChild("ViewsFieldsAvailable", ImVec2(0, listHeight), true);
+        ImGui::BeginChild("ViewsFieldsAvailable", ImVec2(0, EditorListHeight(d, listHeight)), true);
         {
             if (!OnPhone(d)) { // the phone keeps the height for the fields
                 ImGui::TextUnformatted("Available");
@@ -784,7 +827,7 @@ void SmatchetUI::drawViewsColumnsTab(ViewsDashboardDrawCtx& ctx) {
             OnPhone(d) ? ImGui::CalcTextSize(tip, nullptr, false, avail.x).y + ImGui::GetStyle().ItemSpacing.y
                        : ImGui::GetFrameHeightWithSpacing();
         const float listHeight = avail.y - tipHeight;
-        ImGui::BeginChild("##ColumnOrderScroll", ImVec2(0, listHeight), true);
+        ImGui::BeginChild("##ColumnOrderScroll", ImVec2(0, EditorListHeight(d, listHeight)), true);
         bool reordered = false;
         for (int i = 0; i < static_cast<int>(columnKeys.size()); ++i) {
             const std::string key = columnKeys[static_cast<size_t>(i)];
@@ -840,7 +883,7 @@ void SmatchetUI::drawViewsSortTab(ViewsDashboardDrawCtx& ctx) {
         ViewDefinition* mutableActive = ViewState.GetActiveViewMutable();
         const float listHeight = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 2.0f;
 
-        ImGui::BeginChild("##SortScroll", ImVec2(0, listHeight), true);
+        ImGui::BeginChild("##SortScroll", ImVec2(0, EditorListHeight(d, listHeight)), true);
         if (!mutableActive || mutableActive->SortSpecs.empty()) {
             ImGui::TextDisabled("(no sort keys) — click \"+ Add sort key\" below.");
         }
@@ -1031,53 +1074,48 @@ ViewsDashboardDrawCtx SmatchetUI::buildViewsCtx(AppController& app, UiDrawSessio
                                  activateView};
 }
 
-void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, bool embedded) {
-    // embedded (dual-ui slice 4): mobile Views page draws the body directly into the page
-    // child; skip the show-gate + dock-window chrome. Desktop path is byte-identical below.
-    if (!embedded && !d.showViewsDashboard) {
-        return;
-    }
-    if (!embedded) {
-        const bool bFocusViews = d.requestViewsDashboardFocus;
-        prepareTopLevelWindow(d, "views", 880.0f, 600.0f, bFocusViews);
-        const std::string backendName = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
-        std::string viewsWinTitle =
-            SmatchetLocalization::Format("window.views_backend", "Views - %s", backendName.c_str());
-        viewsWinTitle += "###SmatchetViewsDashboard";
-        SmatchetWindowExpand::BeginWindow(d, viewsWinTitle.c_str());
-        ImGui::Begin(viewsWinTitle.c_str(), &d.showViewsDashboard);
-        SmatchetWindowExpand::DrawToggle(d);
-        repairTopLevelWindow(d, "views", 520.0f, 320.0f);
-        if (bFocusViews) {
-            ImGui::SetWindowFocus();
-            d.requestViewsDashboardFocus = false;
-        }
-    }
-
+const ViewDefinition* SmatchetUI::drawViewsPreamble(AppController& app, UiDrawSession& d) {
     ViewState.EnsureLoaded(d.cfg);
 
     drawViewsConnectivityBanner(app, d);
     drawViewsJiraDomainPicker(app, d);
 
     const ViewDefinition* activeView = ViewState.GetActiveView();
-
-    if (activeView) {
-        SyncViewsEditorDraft(d, *activeView);
-    }
-
     if (!activeView) {
         ImGui::TextDisabled("No views available.");
-        if (!embedded) {
-            ImGui::End();
-        }
+        return nullptr;
+    }
+    SyncViewsEditorDraft(d, *activeView);
+    handleViewsDashboardShortcuts(app, d, activeView);
+    return activeView;
+}
+
+void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, bool embedded) {
+    // embedded: the mobile Views page draws into the page child, without the show gate and the dock window.
+    if (embedded) {
+        drawViewsEditorPage(app, d);
         return;
     }
+    if (!d.showViewsDashboard) {
+        return;
+    }
+    const bool bFocusViews = d.requestViewsDashboardFocus;
+    prepareTopLevelWindow(d, "views", 880.0f, 600.0f, bFocusViews);
+    const std::string backendName = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+    std::string viewsWinTitle = SmatchetLocalization::Format("window.views_backend", "Views - %s", backendName.c_str());
+    viewsWinTitle += "###SmatchetViewsDashboard";
+    SmatchetWindowExpand::BeginWindow(d, viewsWinTitle.c_str());
+    ImGui::Begin(viewsWinTitle.c_str(), &d.showViewsDashboard);
+    SmatchetWindowExpand::DrawToggle(d);
+    repairTopLevelWindow(d, "views", 520.0f, 320.0f);
+    if (bFocusViews) {
+        ImGui::SetWindowFocus();
+        d.requestViewsDashboardFocus = false;
+    }
 
-    handleViewsDashboardShortcuts(app, d, activeView);
-
-    if (embedded) {
-        ViewsDashboardDrawCtx ctx = buildViewsCtx(app, d, activeView, 0.0f, /*closeDrawerOnActivate=*/false);
-        drawViewsEditorPage(ctx);
+    const ViewDefinition* activeView = drawViewsPreamble(app, d);
+    if (!activeView) {
+        ImGui::End();
         return;
     }
 
@@ -1132,24 +1170,29 @@ void SmatchetUI::drawViewsEditorBody(ViewsDashboardDrawCtx& ctx) {
 // with its search is in the drawer. The shell draws the modals every frame through drawMobileViewsModals; drawing them
 // here as well would run each dialog twice per frame under two ID stacks, and the second BeginDialog finds its popup
 // closed and resets the shared dialog state.
-void SmatchetUI::drawViewsEditorPage(ViewsDashboardDrawCtx& ctx) {
-    // The lists of the tabs end above the on-screen keyboard. When that leaves too little, the editor keeps a usable
-    // height and the page scrolls by what is covered.
+void SmatchetUI::drawViewsEditorPage(AppController& app, UiDrawSession& d) {
+    // The editor ends above the on-screen keyboard and scrolls, with the banner and the site list in it: on a low
+    // screen they would leave it no room. The page around it must not scroll too, as a swipe moves the inner of two.
     const float avail = ImGui::GetContentRegionAvail().y;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float pageBottom = ImGui::GetCursorScreenPos().y + ImGui::GetScrollY() + avail; // the same when scrolled
+    const float pageBottom = ImGui::GetCursorScreenPos().y + avail;
     const float belowPage = viewport->Pos.y + viewport->Size.y - pageBottom;
-    const float covered = (std::max)(0.0f, SmatchetHostKeyboardHeight() - belowPage);
-    const float least = (std::min)(avail, ImGui::GetFrameHeightWithSpacing() * 9.0f);
-    const float height = (std::max)(avail - covered, least);
-    ImGui::BeginChild("ViewsEditor", ImVec2(0, height), false);
-    ImGui::PushTextWrapPos(0.0f);
-    drawViewsEditorBody(ctx);
-    ImGui::PopTextWrapPos();
-    ImGui::EndChild();
-    if (height > avail - covered) {
-        ImGui::Dummy(ImVec2(1.0f, covered));
+    float covered = (std::max)(0.0f, SmatchetHostKeyboardHeight() - belowPage);
+    if (avail - covered < ImGui::GetFrameHeightWithSpacing() * 3.0f) {
+        covered = 0.0f; // a phone on its side: too little is left, so only the host's lift shows the caret's line
     }
+    static float s_scroll = 0.0f;
+    s_editorCovered = covered;
+    ScrollToCaretAboveKeyboard(s_scroll, avail - covered);
+    ImGui::BeginChild("ViewsEditor", ImVec2(0, avail - covered), false);
+    s_scroll = ImGui::GetScrollY();
+    if (const ViewDefinition* activeView = drawViewsPreamble(app, d)) {
+        ViewsDashboardDrawCtx ctx = buildViewsCtx(app, d, activeView, 0.0f, /*closeDrawerOnActivate=*/false);
+        ImGui::PushTextWrapPos(0.0f);
+        drawViewsEditorBody(ctx);
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
 }
 
 // Tracker connectivity banner (error / warning strip above the editor). Split out of
