@@ -59,6 +59,10 @@ class AttachmentStagingStore {
     /// Fixed caps (tests).
     AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec, StagingLimits limits);
 
+    /// Names the database this run queues into; "" (the start value) is the default one. The store is shared by every
+    /// database of the user-data folder, so a copy records its owner, and a run sweeps and evicts only its own.
+    void SetOwner(const std::string& owner);
+
     /// Fills the staged ids that queue rows reference; space eviction never removes them. Without a provider, or
     /// when it returns false (the rows could not be read), the store evicts nothing and refuses the new file
     /// instead. The provider runs on the staging worker while the store
@@ -91,6 +95,10 @@ class AttachmentStagingStore {
     /// Delete the entry of `stagedId` (only an id-shaped directory under the store root).
     void Remove(const std::string& stagedId);
 
+    /// Makes this run's database the owner of the copies its queue rows name: a row that came from another database
+    /// file takes its copy along, so the sweep of the database it left cannot delete it.
+    void AdoptReferenced(const std::set<std::string>& referencedIds);
+
     /// Delete every entry not in `referencedIds` that is older than kStagedOrphanGraceSec at `nowSec`,
     /// including an interrupted copy. Returns how many entries were removed.
     std::size_t SweepOrphans(const std::set<std::string>& referencedIds, std::int64_t nowSec);
@@ -118,7 +126,8 @@ class AttachmentStagingStore {
     /// Creates the entry directory for a fresh id; false when the root is unsafe or the id already exists.
     bool CreateEntryDir(const std::string& id, std::string& outDir) const;
     bool ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError);
-    /// The ids no deletion may touch. `noNewLease` keeps any further lease out until the caller has deleted the rest.
+    /// The ids no deletion may touch. `noNewLease` makes StagedCopyLeases::Acquire wait until the caller has
+    /// deleted the rest; a submit that leases without waiting (AcquireWithoutWaiting) is not seen.
     bool CollectInUse(std::unique_lock<std::mutex>& noNewLease, std::set<std::string>& out);
     void ReleaseSpace(const std::string& id, std::uint64_t bytes);
     bool EvictForSpaceSerialized(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,
@@ -126,9 +135,11 @@ class AttachmentStagingStore {
     /// Entries under the root, skipping `excludeIds` (copies in flight); empty when the root is a link.
     std::vector<StagedEntryInfo> ScanEntries(const std::set<std::string>& excludeIds) const;
     std::set<std::string> InFlightIds() const;
+    bool HasEntryDir(const std::string& stagedId) const;
     bool RootIsSafe() const;
     bool ResolveEntryPath(const std::string& relativePath, std::string& out) const;
     std::string NewStagedId();
+    std::string Owner() const;
 
     const std::string userDataDir_;
     const std::int64_t sessionStartSec_;
@@ -136,11 +147,12 @@ class AttachmentStagingStore {
     const StagingLimits limits_; ///< used only when fixedLimits_
     /// Serializes "measure the store, then reserve" so two copies cannot both fit into the same room.
     std::mutex reserveMutex_;
-    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_, leases_ and the id counter
+    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_, leases_, owner_, idCounter_
     std::uint64_t reservedBytes_ = 0;
     std::set<std::string> inFlight_; ///< ids being copied; their bytes are counted in reservedBytes_
     std::function<bool(std::set<std::string>&)> referencedProvider_;
     StagedCopyLeases* leases_ = nullptr;
+    std::string owner_;
     std::uint64_t idCounter_ = 0;
 };
 

@@ -64,8 +64,8 @@ std::vector<CachedTicket> FetchIssuesViaGraphQl(
     TrackerError* outFetchErrorStructured = nullptr, const std::function<bool()>& shouldCancel = nullptr);
 
 /// The issues with these keys ("TEAM-123"), 50 per request. The first failure ends it and keeps its kind; a key of
-/// another shape is refused before any request. A key Linear does not know has no row. `cancelled` (optional) is asked
-/// before each request and while one is retried.
+/// another shape is refused before any request. A key Linear does not know, or whose issue is in the trash, has no row;
+/// an archived issue has one. `cancelled` (optional) is asked before each request and while one is retried.
 Result<std::vector<CachedTicket>, TrackerError>
 FetchIssuesForKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<std::string>& issueKeys,
                              const std::function<bool()>& cancelled = nullptr);

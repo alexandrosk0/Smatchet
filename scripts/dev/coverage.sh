@@ -328,9 +328,11 @@ OCC_FILTER_ARGS=(
 # even though every test PASSED. --no-breaks disables the break; the doctest exit
 # code still reflects real failures, so a genuine test failure still fails here.
 # (Surfaced by the flaky-quarantine self-test's intentional WARN-on-false.)
+# --duration=true: a debug break that comes from elsewhere (damaged heap memory) is reported without a test name. With
+# the time of every test in the log, counted back from the end, it can be matched to one.
 echo "[coverage] capturing SmatchetTests via $OCC..."
 V_TESTS=0
-run_capture "SmatchetTests" "$BIN_TESTS" "$TEST_EXE" --no-intro --no-version --no-breaks "$DOCTEST_EXCLUDE_QUARANTINED" || V_TESTS=$?
+run_capture "SmatchetTests" "$BIN_TESTS" "$TEST_EXE" --no-intro --no-version --no-breaks --duration=true "$DOCTEST_EXCLUDE_QUARANTINED" || V_TESTS=$?
 
 echo "[coverage] capturing SmatchetLuaTests..."
 V_LUA=0

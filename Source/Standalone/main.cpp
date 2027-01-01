@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <vector>
 #include <ghc/filesystem.hpp>
+#include "Ui/ScreenshotRequest.h"
 #include "Logger.h"
 
 #if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
@@ -527,16 +528,7 @@ static bool BootSetupImGui(GLFWwindow* window, const char* glsl_version, MainBoo
     // Schema migration must run before ImGui auto-loads the ini. If we wait for
     // SmatchetUI::Draw (post-first-frame) to migrate, windows are already created
     // at old positions and runtime LoadIniSettingsFromDisk does not re-parent them.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
     smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
@@ -644,8 +636,8 @@ static int BootApplication(int argc, char** argv, MainBootState& boot) {
     if (!smatchet::standalone::InitAppAndPlugins(bootCtx, cfg, false, bootErr)) {
         LOG_ERROR("App bootstrap failed: %s", bootErr.c_str());
         if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
-            if (boot.dx12) {
-                boot.dx12->Shutdown();
+            if (boot.dx12 && !boot.dx12->Shutdown()) {
+                return 1; // the GPU still uses the window's objects; the process end frees them
             }
         } else {
             ImGui_ImplOpenGL3_Shutdown();
@@ -754,6 +746,7 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
     int fw = 0;
     int fh = 0;
     std::vector<unsigned char> rgb;
+    std::string error = "The window has no visible frame to capture (is it minimized?).";
     if (CaptureFrameRgb(window, boot, rgb, fw, fh) && fw > 0 && fh > 0 && !screenshotPath.empty()) {
         // "Log a Bug" capture: downscale so the base64 PNG fits the relay
         // payload cap. A full-size frame is several times too big. Text
@@ -764,10 +757,11 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
             smatchet::imaging::DownscaleToMaxDimension(rgb, fw, fh, 3, 1280);
         }
         // Stride is recomputed inside from the (possibly downscaled) width.
-        boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
+        error = boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh) ? "" : "The PNG file could not be written.";
     } else {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
     }
+    smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, error);
     // Signal the bug-report modal regardless of capture success — on failure the
     // staged PNG is absent and the worker degrades gracefully; either way the
     // modal's handshake must unblock (never leave bugReportInFlight stuck).
@@ -898,9 +892,9 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
     smatchet::ui::GuardImGuiDynamicTextures(drawData); // [P0 #1122] shared dynamic-texture guard
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
         // Swapchain resize tracks the framebuffer; skip rendering at 0x0 (minimised).
-        boot.dx12->Resize(display_w, display_h);
-        if (display_w > 0 && display_h > 0) {
-            boot.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
+        boot.dx12->Resize(display_w, display_h, g_ui.requestScreenshot);
+        // premultiplied clear inside BeginFrame, matching the GL path
+        if (display_w > 0 && display_h > 0 && boot.dx12->BeginFrame(bg, g_ui.requestScreenshot)) {
             boot.dx12->RenderDrawData(drawData);
             boot.dx12->Present(syncInterval);
             // Cold-start timeline: set once, only on a frame that presented; later frames are one relaxed load.
@@ -1157,8 +1151,8 @@ static int RunFrameLoop(MainBootState& boot) {
 
     // 5. Cleanup
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
-        if (boot.dx12) {
-            boot.dx12->Shutdown();
+        if (boot.dx12 && !boot.dx12->Shutdown()) {
+            return exitCode; // the GPU still uses the window's objects; the process end frees them
         }
     } else {
         ImGui_ImplOpenGL3_Shutdown();

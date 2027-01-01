@@ -17,7 +17,10 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/ConfigManager.h"
+#include "PluginHost.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiContext::TestEngine, TestEngineHookItems
@@ -170,7 +173,7 @@ void RegisterTallyMidTestVariant(ImGuiTestEngine* engine) {
 
 // --- how the run ends, asked of the real app ----------------------------------
 // scripts/dev/test-spawn-outcome.sh names the case it wants in SMATCHET_UITEST_SPAWN_OUTCOME; in any other run
-// both skip, because one breaks the app's exit and the other never finishes by itself.
+// all skip: one breaks the app's exit, one never finishes by itself, two lock the parent out.
 bool IsSpawnOutcome(ImGuiTestContext* ctx, const char* want) {
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -185,6 +188,19 @@ bool IsSpawnOutcome(ImGuiTestContext* ctx, const char* want) {
     }
     ctx->LogInfo("SKIP: SMATCHET_UITEST_SPAWN_OUTCOME is not '%s' — run scripts/dev/test-spawn-outcome.sh", want);
     return false;
+}
+
+// What Preferences does when the MCP token field is edited. From then on the app refuses the parent's one-time
+// token, app.quit included, and the parent has to end the app itself (#3479).
+void ChangeMcpToken() {
+#if defined(SMATCHET_WITH_MCP)
+    AppController* app = SmatchetActiveUiTestAppController();
+    IM_CHECK(app != nullptr && app->RuntimePluginHost() != nullptr);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.McpEnabled = true;
+    cfg.McpAuthToken = "typed-into-the-token-field";
+    app->RuntimePluginHost()->SyncMcpPluginWithConfig(*app, cfg);
+#endif
 }
 
 void RegisterSpawnOutcomeVariants(ImGuiTestEngine* engine) {
@@ -203,6 +219,24 @@ void RegisterSpawnOutcomeVariants(ImGuiTestEngine* engine) {
             return;
         }
         while (!ctx->Abort) {
+            ctx->Yield();
+        }
+    };
+
+    ImGuiTest* token = IM_REGISTER_TEST(engine, "SpawnOutcome", "ChangesTheMcpToken");
+    token->TestFunc = [](ImGuiTestContext* ctx) {
+        if (IsSpawnOutcome(ctx, "change-mcp-token")) {
+            ChangeMcpToken();
+        }
+    };
+
+    ImGuiTest* tokenThenHang = IM_REGISTER_TEST(engine, "SpawnOutcome", "RunsOnWithAChangedMcpToken");
+    tokenThenHang->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsSpawnOutcome(ctx, "change-mcp-token-and-run-on")) {
+            return;
+        }
+        ChangeMcpToken();
+        while (!ctx->Abort) { // until the parent gives up
             ctx->Yield();
         }
     };

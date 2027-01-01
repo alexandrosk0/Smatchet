@@ -61,7 +61,7 @@ inline nlohmann::json SynthValidValue(const ParamSpec& p) {
     case ParamType::Bool:
         return false;
     case ParamType::Json:
-        return nlohmann::json::object();
+        return p.JsonArray ? nlohmann::json::array() : nlohmann::json::object();
     case ParamType::String:
     default:
         return std::string("x");

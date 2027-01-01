@@ -14,6 +14,14 @@
 /// The three offline queues, for the operations that work the same way on each.
 enum class SyncQueue { Creates, FieldEdits, Actions };
 
+/// What ISyncCache::ReassignPendingRow compares and writes: where a queued row belongs and what it sends.
+struct PendingRowAccount {
+    std::string BackendKey;
+    /// The account mark of a field edit. A create or an action carries its mark inside Payload; leave it empty there.
+    std::string Account;
+    std::string Payload;
+};
+
 /// The terminal reason of a row the user discarded whose Undo may still be on offer. It marks the row in the
 /// dead-letter table, so it is never confused with a failed send of the same row.
 constexpr const char* kDiscardedByUserReason = "discarded";
@@ -124,7 +132,9 @@ class ISyncCache {
     virtual std::vector<DeadPendingCreate> LoadDeadPendingCreates() = 0;
     virtual std::size_t GetDeadPendingCreateCount() = 0;
     virtual bool RestoreDeadPendingCreate(std::int64_t originalPendingId) = 0;
-    virtual bool DeleteDeadPendingCreate(std::int64_t deadId) = 0;
+    /// Delete these failed creates in one transaction: all of them, or (on a throw) none. Returns the ids that had a
+    /// row.
+    virtual std::vector<std::int64_t> DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- Pending field edits ---
     /// Queues `edit` and returns its row id. Id, Attempts, LastError, CreatedAtEpochSec and the conflict fields are
@@ -157,7 +167,8 @@ class ISyncCache {
                                          const std::string& terminalError) = 0;
     virtual std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() = 0;
     virtual bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) = 0;
-    virtual bool DeleteDeadPendingFieldEdit(std::int64_t deadId) = 0;
+    /// Like DeleteDeadPendingCreates.
+    virtual std::vector<std::int64_t> DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- cache_meta flags (idempotent, set-once) ---
     virtual bool HasCacheMetaFlag(const std::string& key) = 0;
@@ -214,4 +225,11 @@ class ISyncCache {
     virtual bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) = 0;
     /// True while the live queue holds the row.
     virtual bool HasPendingRow(SyncQueue queue, std::int64_t id) = 0;
+
+    /// Gives the live row another key, account and payload, so that the next replay sends it with that account. Only
+    /// while the row still holds exactly `from`: false, and nothing changed, when anything differs, when the row is
+    /// gone, or when it is an action being sent or a claimed create. A field edit has no such state, so one that is
+    /// being sent cannot be recognised here. Attempts and last error start anew; the state and an open conflict stay.
+    virtual bool ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                                    const PendingRowAccount& to) = 0;
 };

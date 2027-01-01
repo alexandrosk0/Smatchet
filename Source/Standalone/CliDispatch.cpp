@@ -3,6 +3,7 @@
 
 #include "CliArgCoercion.h"
 #include "CliResultFileRead.h"
+#include "CliSpawnLog.h"
 #include "StandaloneAppBootstrap.h"
 
 #include "Commands/Command.h"
@@ -39,7 +40,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream> // ReadChildLogTailSanitized — bounded child-log tail on child-died
 #include <random>
 #include <string>
 #include <thread>
@@ -207,7 +207,7 @@ constexpr int kSpawnFollowUpReadTimeoutSec = 30;
 /// sends a best-effort app.quit, and returns the appropriate exit code. `timeoutMs` is the
 /// `--timeout` budget (0 = none); only this call waits that long, the client's later ones do not.
 int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, const nlohmann::json& argsToSend,
-                        int timeoutMs, nlohmann::json& outEnvelope) {
+                        int timeoutMs, SpawnedChild& child, nlohmann::json& outEnvelope) {
     nlohmann::json body;
     body["name"] = commandName;
     body["arguments"] = argsToSend;
@@ -223,7 +223,7 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
         EmitErrorToStderr(MakeErrorEnvelope(commandName, "timeout",
                                             "--spawn: no answer within " + std::to_string(readTimeoutSec) + " s.",
                                             "Raise --timeout if the command needs longer."));
-        PostAppQuitBestEffort(cli);
+        QuitTimedOutChild(cli, child);
         return kExitTimeout;
     }
     if (!res || res->status < 200 || res->status >= 300) {
@@ -233,7 +233,7 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
         env["error"] = {{"code", "transport"}, {"message", "--spawn: command dispatch failed after launch."}};
         EmitErrorToStderr(env);
         // Best-effort quit so a reachable-but-erroring instance isn't orphaned.
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitTransport;
     }
 
@@ -244,7 +244,7 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
                                                    std::to_string(res->status) + ").");
         EmitErrorToStderr(env);
         // Best-effort quit.
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitTransport;
     }
 
@@ -262,33 +262,6 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
 static bool ResultFileNonEmpty(const std::string& outPath) {
     std::error_code ec;
     return fs::exists(fs::path(outPath), ec) && fs::file_size(fs::path(outPath), ec) > 0;
-}
-
-/// Bounded tail of the child's captured stdout/stderr, sanitized for a JSON envelope:
-/// bytes outside printable ASCII (keeping \n and \t) become '?', so a partial UTF-8
-/// sequence or binary noise in the crash output can never make the error dump throw.
-static std::string ReadChildLogTailSanitized(const std::string& logPath, size_t maxBytes) {
-    std::ifstream in(logPath.c_str(), std::ios::binary);
-    if (!in.is_open())
-        return std::string();
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size <= 0)
-        return std::string();
-    const std::streamoff start =
-        (static_cast<size_t>(size) > maxBytes) ? size - static_cast<std::streamoff>(maxBytes) : std::streamoff(0);
-    in.seekg(start, std::ios::beg);
-    std::string tail(static_cast<size_t>(size - start), '\0');
-    in.read(&tail[0], static_cast<std::streamsize>(tail.size()));
-    tail.resize(static_cast<size_t>(in.gcount()));
-    for (std::string::size_type i = 0; i < tail.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(tail[i]);
-        if (c == '\r')
-            tail[i] = '\n';
-        else if (c != '\n' && c != '\t' && (c < 0x20 || c > 0x7E))
-            tail[i] = '?';
-    }
-    return tail;
 }
 
 /// Child-aware replacement for the --spawn result wait: a child that dies before the
@@ -333,7 +306,7 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
                                       ") before writing the scenario result.",
                                   childExitCode, child.logPath, ReadChildLogTailSanitized(child.logPath, 2048)));
         // Uniform teardown (harmless no-op against a dead child): every failure path quits.
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitHandler;
     }
     nlohmann::json errEnv;
@@ -344,7 +317,7 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
                        {"hint", "Try --timeout=<larger-ms> or --frames=<smaller-n>"}};
     EmitErrorToStderr(errEnv);
     // Still try to quit the spawned app.
-    PostAppQuitBestEffort(cli);
+    QuitTimedOutChild(cli, child);
     return kExitTimeout;
 }
 
@@ -372,7 +345,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
     // memory before ParseBounded's 4 MiB cap rejects it.
     std::string content;
     // clang-format off
-    // SMATCHET_DEVIATION(rule=duplication; reason=the read leaf itself is shared (CliResultFileRead.h); only the per-surface error-envelope emit remains cloned with CliCommandRunner.cpp's in-process reader and differs irreducibly by command var (commandName vs toolName), message prefix, and shutdown call (PostAppQuitBestEffort(cli) vs standalone::Shutdown(boot)) — a shared emitter would take all three as params for a 4-line body, worse coupling than the DRY gate doc endorses exempting; owner=orchestrator; revisit=if a source-tagged CLI error-envelope emitter lands)
+    // SMATCHET_DEVIATION(rule=duplication; reason=the read leaf itself is shared (CliResultFileRead.h); only the per-surface error-envelope emit remains cloned with CliCommandRunner.cpp's in-process reader and differs irreducibly by command var (commandName vs toolName), message prefix, and shutdown call (QuitSpawnedChild(cli, child) vs standalone::Shutdown(boot)) — a shared emitter would take all three as params for a 4-line body, worse coupling than the DRY gate doc endorses exempting; owner=orchestrator; revisit=if a source-tagged CLI error-envelope emitter lands)
     // clang-format on
     switch (smatchet::cli::ReadResultFileBounded(outPath, 4u * 1024u * 1024u, content)) {
     case smatchet::cli::ResultFileReadStatus::OpenFailed: {
@@ -381,7 +354,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
         errEnv["command"] = commandName;
         errEnv["error"] = {{"code", "handler-error"}, {"message", "--spawn: could not read result file: " + outPath}};
         EmitErrorToStderr(errEnv);
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitHandler;
     }
     case smatchet::cli::ResultFileReadStatus::TooLarge: {
@@ -391,7 +364,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
         errEnv["error"] = {{"code", "handler-error"},
                            {"message", "--spawn: result file too large (> 4 MiB): " + outPath}};
         EmitErrorToStderr(errEnv);
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitHandler;
     }
     case smatchet::cli::ResultFileReadStatus::Ok:
@@ -411,7 +384,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
             // branches above) — honour the documented invariant at this function's header that
             // every failure path quits the spawned app. Omitting it orphaned the ephemeral
             // instance (TCP port held) whenever the result file existed but wasn't valid JSON.
-            PostAppQuitBestEffort(cli);
+            QuitSpawnedChild(cli, child);
             return kExitHandler;
         }
         const bool captureRequested = SafeBool(fileData, "captureRequested", false);
@@ -454,7 +427,7 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
         errEnv["error"] = {{"code", "handler-error"},
                            {"message", "--spawn: result file is not valid JSON: " + outPath}};
         EmitErrorToStderr(errEnv);
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return kExitHandler;
     }
     return kExitOk;
@@ -463,12 +436,13 @@ int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName,
 /// Phase 4 of SpawnAndRun: handle a synchronous (non-async) command result.
 /// A failure is printed here and app.quit sent; a success is left for the caller to print once
 /// the child has shut down cleanly.
-int SpawnAndRunHandleSync(const ParsedArgs& pa, httplib::Client& cli, const nlohmann::json& envelope) {
+int SpawnAndRunHandleSync(const ParsedArgs& pa, httplib::Client& cli, const nlohmann::json& envelope,
+                          SpawnedChild& child) {
     if (!SafeBool(envelope, "ok", false)) {
         EmitEnvelope(envelope, pa.pretty, pa.quiet);
         const nlohmann::json errObj = SafeObject(envelope, "error");
         const std::string code = SafeString(errObj, "code");
-        PostAppQuitBestEffort(cli);
+        QuitSpawnedChild(cli, child);
         return ExitCodeForErrorCode(code);
     }
     return kExitOk;
@@ -516,12 +490,16 @@ nlohmann::json ExtractEnvelopeFromMcpResult(const nlohmann::json& body) {
 
 /// Phase 5 of SpawnAndRun: quit the child, wait for it to go, and print the command's result. A child that exits with a
 /// non-zero code crashed after producing the result (or while shutting down), so the run is reported as `child-died`
-/// instead. One that is still shutting down when the wait ends is named on stderr and is not a failure.
+/// instead. One that is still shutting down when the wait ends is named on stderr and is not a failure. One that
+/// refuses app.quit is stopped.
 static int SpawnAndRunFinish(const ParsedArgs& pa, httplib::Client& cli, const std::string& commandName,
                              const nlohmann::json& envelope, SpawnedChild& child) {
     const int kQuitWaitMs = 10000;
     std::fprintf(stderr, "[spawn] sending app.quit ...\n"); // CLI stdout — product output, not logging
-    PostAppQuitBestEffort(cli);
+    if (QuitSpawnedChild(cli, child)) {
+        EmitEnvelope(envelope, pa.pretty, pa.quiet);
+        return kExitOk;
+    }
     int exitCode = 0;
     const SpawnShutdown shutdown = AwaitSpawnedChildExit([&child](int& code) { return PollSpawnedChild(child, code); },
                                                          kQuitWaitMs, /*pollMs=*/50, exitCode);
@@ -548,9 +526,11 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
     std::string host;
     int port = 0;
     bool spawnedReady = false;
+    // Process handle/pid + log path: for the async wait's child-died detection and for ending the child, also after an
+    // exception.
+    SpawnedChild child;
     // Per-spawn MCP auth token: injected into the child's env, which then requires it (also when the profile has a
-    // token of its own), and sent on every request. The operator's own token is never read or sent here, so whoever
-    // else could answer on the child's port learns nothing of lasting use.
+    // token of its own), and sent on every request. The operator's own token is never read or sent here.
     const std::string requestToken = SpawnAuthToken();
     try {
         // outPath + a relative outLog are forwarded RAW — child-side confinement resolves them
@@ -574,9 +554,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         }
         const std::string requestedOutLog = SwapOutLogForConfineSafeBasename(argsToSend);
 
-        // Phase 1: launch ephemeral instance and wait for MCP ready. The child tracker
-        // (process handle/pid + log path) feeds the async wait's child-died detection.
-        SpawnedChild child;
+        // Phase 1: launch ephemeral instance and wait for MCP ready.
         const int setupResult = SpawnAndRunSetup(commandName, host, port, requestToken, child);
         if (setupResult != kExitOk)
             return setupResult;
@@ -598,7 +576,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         // result handlers, and the app.quit teardown — so each carries the token.
         cli.set_default_headers({{"X-Smatchet-Token", requestToken}});
         nlohmann::json envelope;
-        const int dispatchResult = SpawnAndRunDispatch(cli, commandName, argsToSend, pa.timeoutMs, envelope);
+        const int dispatchResult = SpawnAndRunDispatch(cli, commandName, argsToSend, pa.timeoutMs, child, envelope);
         if (dispatchResult != kExitOk)
             return dispatchResult;
 
@@ -618,7 +596,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
             envelope = std::move(resultEnvelope);
         } else {
             // Phase 4: synchronous command.
-            resultCode = SpawnAndRunHandleSync(pa, cli, envelope);
+            resultCode = SpawnAndRunHandleSync(pa, cli, envelope, child);
             if (resultCode != kExitOk)
                 return resultCode; // sync helper already sent app.quit on error
         }
@@ -628,7 +606,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         return SpawnAndRunFinish(pa, cli, commandName, envelope, child);
     } catch (const std::exception& e) {
         if (spawnedReady)
-            PostAppQuitBestEffort(host, port, requestToken);
+            QuitSpawnedChild(host, port, requestToken, child);
         nlohmann::json env =
             MakeErrorEnvelope(commandName, "handler-error", std::string("--spawn: internal error: ") + e.what());
         try {
@@ -638,7 +616,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         return kExitHandler;
     } catch (...) { // catch-all-ok: unknown spawn-flow exception -> error JSON to stderr + app.quit
         if (spawnedReady)
-            PostAppQuitBestEffort(host, port, requestToken);
+            QuitSpawnedChild(host, port, requestToken, child);
         std::fprintf(stderr, // CLI stdout — product output, not logging
                      "{\"ok\":false,\"command\":\"%s\",\"error\":{\"code\":\"handler-error\","
                      "\"message\":\"--spawn: unknown internal exception.\"}}\n",

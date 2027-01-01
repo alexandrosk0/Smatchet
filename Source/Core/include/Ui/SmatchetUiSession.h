@@ -4,14 +4,15 @@
 // there via using-aliases) — NOT the full AppController.h. Keeping the include out stops
 // SmatchetUiSession.h transitively spreading AppController.h into every Ui TU that includes
 // it; TUs that really use AppController methods must (and do) include it directly.
-#include "Types/AppUpdateTypes.h"    // AppUpdateInfo (by-value member + std::future<AppUpdateInfo>)
-#include "Types/AttachmentTypes.h"   // AttachmentDescriptor
-#include "Types/FieldEditTypes.h"    // FieldEditResult
-#include "Types/TransitionsTypes.h"  // TransitionsQuery (the bulk-edit status picker's per-row queries)
-#include "StatusComboOptionsPure.h"  // StatusOptionsSource (the bulk-edit status picker's cached list)
-#include "Types/CatalogFetchTypes.h" // GridCatalogFetchLatch (the grid's catalog fetch, latched at launch)
-#include "PendingActionTypes.h"      // PendingActionTarget (the pane a grid edit was made in)
-#include "Sync/SyncTypes.h"          // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
+#include "Types/AppUpdateTypes.h"       // AppUpdateInfo (by-value member + std::future<AppUpdateInfo>)
+#include "Types/AttachmentTypes.h"      // AttachmentDescriptor
+#include "Types/FieldEditTypes.h"       // FieldEditResult
+#include "Types/TransitionsTypes.h"     // TransitionsQuery (the bulk-edit status picker's per-row queries)
+#include "StatusComboOptionsPure.h"     // StatusOptionsSource (the bulk-edit status picker's cached list)
+#include "Types/CatalogFetchTypes.h"    // GridCatalogFetchLatch (the grid's catalog fetch, latched at launch)
+#include "PendingActionTypes.h"         // PendingActionTarget (the pane a grid edit was made in)
+#include "Sync/SyncTypes.h"             // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
+#include "Config/CacheBackendKeyPure.h" // ShownLinearRows
 #include "ConfigManager.h"
 #include "GridPane.h"
 #include "SmatchetDefaults.h"
@@ -42,7 +43,7 @@
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
-#include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
+#include "Ui/LinkGestureSession.h"   // Session (the link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -141,14 +142,20 @@ class SharedTrackerField {
     std::shared_ptr<const TrackerField> m_field;
 };
 
+namespace smatchet {
+namespace grid {
+namespace commit {
+struct SuspendSave; // SmatchetGridFieldEditPipeline.cpp
+}
+} // namespace grid
+} // namespace smatchet
+
 struct PendingFieldEdit {
     std::string IssueId;
     SharedTrackerField Field;
     std::vector<std::string> Values;
-    /// When true, `Values[0]` is already in the backend's target format (ADF JSON / HTML /
-    /// final string) and the payload layer must NOT run MarkdownConvert on it. Set by the
-    /// long-text modal editor's raw-mode path when it can't safely round-trip through Markdown.
-    /// See docs/plans/rich-text-editing-v2-remaining.md.
+    /// The long-text editor was in raw mode: `Values[0]` is HTML as the user typed it, not Markdown. The commit request
+    /// marks it (TicketFieldEditorLongTextPure::ValuesToSend); here it stays the text the draft store holds.
     bool Preformatted = false;
     /// Original rich payload (ADF JSON or HTML) at the time the user opened the editor.
     /// Persisted alongside the offline queue entry so replay can perform a real 3-way merge:
@@ -210,6 +217,7 @@ struct BulkEditPopupRequest {
     smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
     std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
+    bool EmptiesCells = false;              ///< the write waiting for the confirm step empties a cell (EmptiesAnyCell)
     bool Clear = false;                     ///< the pending apply clears the field
     bool RequiredOnRows = false;            ///< a row's issue type requires the field, so it cannot be cleared
     std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
@@ -248,6 +256,7 @@ struct PendingBulkConfirm {
     int ToWrite = 0;     ///< cells that will be written, as of the request
     int Skipped = 0;     ///< cells that will be left alone, as of the request
     int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
+    bool Clears = false; ///< a cell is emptied (EmptiesAnyCell), as of the request
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -513,14 +522,19 @@ struct UiDrawSession {
     MobilePage mobilePage = MobilePage::Grid;
     bool mobileDrawerOpen = false;
     bool mobilePageSeeded = false;
+    // The Details pane of the mobile Grid page: shown, asked for by a tap on a ticket's key cell (it opens once the
+    // finger is up), and the frames left in which the list keeps that ticket in view while it shrinks.
+    bool mobileDetailsOpen = false;
+    bool mobileDetailsRequested = false;
+    int mobileDetailsRevealFrames = 0;
     // mobileDockSeeded doubles as the "mobile ini session active" latch: set true on the
     // Desktop->Mobile edge when the shell detaches io.IniFilename (so ImGui stops auto-saving
     // the desktop imgui.ini) and routes WantSaveIniSettings to imgui_mobile.ini; cleared at
     // END-OF-FRAME on the Mobile->Desktop edge after the desktop ini is re-attached + reloaded,
     // so desktop windows first submit on the next frame against a live dock tree. See slice 5.
     bool mobileDockSeeded = false;
-    // True between mobile entry and the first MobileContentDock submit when no imgui_mobile.ini
-    // existed — triggers the one-shot DockBuilder seed (grid list / detail vertical split).
+    // True between mobile entry and the first MobileContentDock submit when the saved imgui_mobile.ini
+    // has no docked ticket list: triggers the one-shot DockBuilder seed (grid list / detail vertical split).
     bool mobileDockNeedsSeed = false;
     // Host-owned desktop imgui.ini path pointer captured on the Desktop->Mobile edge so the exact
     // pointer is restored to io.IniFilename on the way back (re-attaches ImGui's desktop auto-save).
@@ -982,6 +996,8 @@ struct UiDrawSession {
     std::string storageSnapshotUserDataDir;
     /// `ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir)` as of the snapshot.
     std::string storageSnapshotMarkerPath;
+    /// The storage mode was changed in this session: Preferences offers a restart until one is started.
+    bool storageModeChanged = false;
 
     /// ImGui text-input BACKING STORE for the Views editor title field — a display mirror
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;
@@ -1162,6 +1178,8 @@ struct UiDrawSession {
     /// GitHub repo, Linear team) resets the site-specific session state: the kind-keyed reset above
     /// does not fire for it.
     std::string lastCacheSiteKey;
+    /// Whose Linear rows the windows may show, worked out from the settings once per frame (ADR 0028).
+    smatchet::cache_keys::ShownLinearRows shownLinearRows;
     /// Consume-once latch set by the pane focus-switch path when it re-points
     /// cfg.TrackerType at a pane whose own GridLiveContext is already sync-live
     /// (Slice 3): the lastViewsBackendKey session reset above must still fire
@@ -1267,7 +1285,7 @@ struct UiDrawSession {
     PaneAddRequest paneAddRequest;
     /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
     std::string lastPaneAddCreatedId;
-    /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
+    /// The link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
     smatchet::linkgesture::Session linkGesture;
     /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
     /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
@@ -1361,6 +1379,10 @@ struct UiDrawSession {
     /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
     /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
+    /// The waiting edits a save before suspend (SaveUnsentGridFieldEditsBeforeSuspend) gave to a worker that writes
+    /// them to the offline queue, until their results are applied. While set, the pump sends nothing: an edit made
+    /// after a resume must not overtake them. Null otherwise.
+    std::shared_ptr<smatchet::grid::commit::SuspendSave> suspendSave;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;
     std::string inFlightIssueTypeKeySnapshot;
@@ -1388,7 +1410,8 @@ struct UiDrawSession {
 
     /// Installer-download worker state for `DrawAppUpdateModal` (Pillar 2 — finding #4).
     /// `installerDownloadInFlight` gates re-issue while the worker is running; `installerDownloadCancel`
-    /// is checked by the cpr write callback so closing the modal aborts the download.
+    /// is checked while the transfer runs and again before the installer is launched, so closing the modal or
+    /// quitting the app aborts the update.
     bool installerDownloadInFlight = false;
     std::shared_ptr<std::atomic<bool>> installerDownloadCancel;
 
@@ -1426,6 +1449,10 @@ struct UiDrawSession {
     std::vector<std::string> newIssueMissingFieldIds;
     bool newIssueQueueFallbackVisible = false;
     std::string newIssueQueueFallbackError;
+    /// Whose the failed create is (IssueCreateResult::QueuedAccount): "Queue offline" keeps it for that account.
+    std::string newIssueQueueFallbackAccount;
+    /// Cache key of the pane the last create was sent from: "Queue offline" keeps the draft for that site.
+    std::string newIssueSendKey;
     // When the draft's ProjectKey diverges from this guard, the new-issue draft UI kicks an
     // async RefreshFieldCatalog so per-project required-fields/create-meta land before submit.
     std::string newIssueDraftLastFetchedProjectKey;
@@ -1526,6 +1553,10 @@ struct UiDrawSession {
     /// Used by the visual-test pipeline to snapshot dock layouts deterministically.
     bool requestScreenshot = false;
     std::string requestScreenshotPath;
+    /// Gets the outcome of the capture of `screenshotResultPath`: an empty text once the file is written, else why not.
+    /// Null unless a command waits for it. Settled by FinishScreenshotRequest.
+    std::shared_ptr<std::promise<std::string>> screenshotResult;
+    std::string screenshotResultPath;
     /// Size a screenshot SCENARIO asked its capture to be (-1 = the pending capture is not
     /// a scenario golden capture — e.g. a bug-report shot — so no size contract applies).
     /// Set by RequestScenarioCaptureWindowResize beside the resize request, and still live
@@ -1591,6 +1622,7 @@ struct UiDrawSession {
     // fields are read/written ONLY on the UI thread; the prefill worker posts its text back
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
+    bool quickCreateHiddenWithPanel = false; // its panel was hidden, the window not closed: its issue goes on
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"

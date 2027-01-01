@@ -4,17 +4,22 @@
 #   clean:  a run whose app shuts down normally exits 0 and prints its result.
 #   crash:  a run whose app exits with code 77 after its result was written is
 #           reported as `child-died` with that code, and prints no ok:true result.
+#   refuse: an app that no longer accepts the CLI's token, so not its app.quit either, is
+#           stopped, not left running, after a run that worked and after one that timed out,
+#           unless SMATCHET_SPAWN_KEEP_REFUSING_APP=1 asks to leave the latter alone.
 #   cancel: `scenario.cancel` in the middle of a UI test leaves the app running, and
 #           the app prints the partial result with the name of the test it stopped.
 #   attach: `--spawn` says so when it uses that running app instead of launching one.
+#   silent: `--spawn` launches its own app when a program holds the port and never answers (#3546).
 #   token:  the run works on a platform profile with a saved MCP token, which the CLI does not read.
 #   late:   an app that is not ready in time is stopped, not left running.
+#   who:    the saved token goes only to an app tied to this profile (test-cmd-operator-token.sh).
 #
-# The two UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
+# The UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
 # they skip unless SMATCHET_UITEST_SPAWN_OUTCOME names them, as it does here.
 #
 # Exit codes: 0 — all of them hold; 1 — one does not; 2 — binary missing.
-# Env: SMATCHET_EXE, SMATCHET_TEST_PORT (five ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
+# Env: SMATCHET_EXE, SMATCHET_TEST_PORT (six ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
 # The cancel and attach cases start the app on a port of their own. One that is taken is replaced by another, so
 # SMATCHET_TEST_PORT names only the first port they try; without it, that one is random too.
 
@@ -29,6 +34,8 @@ RUN_TIMEOUT="${UI_TEST_TIMEOUT:-120}"
 checks_ok=0
 checks_bad=0
 APP_PID=""
+KEPT_PID=""
+SILENT_PID=""
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -44,9 +51,27 @@ stop_app() {
     wait "$APP_PID" 2>/dev/null || true
     APP_PID=""
 }
+# The app a --spawn run was told to leave alone. Its id is a Windows one there, which bash's kill does not know.
+stop_kept_app() {
+    [ -n "$KEPT_PID" ] || return 0
+    if command -v taskkill >/dev/null 2>&1; then
+        MSYS_NO_PATHCONV=1 taskkill /F /PID "$KEPT_PID" >/dev/null 2>&1 || true
+    else
+        kill "$KEPT_PID" 2>/dev/null || true
+    fi
+    KEPT_PID=""
+}
+stop_silent() {
+    [ -n "$SILENT_PID" ] || return 0
+    kill "$SILENT_PID" 2>/dev/null || true
+    wait "$SILENT_PID" 2>/dev/null || true
+    SILENT_PID=""
+}
 finish() {
     local rc=$?
+    stop_silent
     stop_app
+    stop_kept_app
     # A pinned profile is the caller's and stays.
     [ -n "${SMATCHET_UI_TEST_HOME:-}" ] || rm -rf "$UI_TEST_HOME" 2>/dev/null || true
     exit "$rc"
@@ -77,6 +102,46 @@ SMATCHET_UITEST_SPAWN_OUTCOME=crash-at-exit ui_test_capture "$RUN_TIMEOUT" \
 ok=1
 if [ "$UI_TEST_RC" -eq 4 ] && says '"code":"child-died"' && says '"childExitCode":77' && ! says '"ok":true'; then ok=0; fi
 check "a crash after the result fails the run (exit $UI_TEST_RC)" "$ok"
+
+echo "[test-spawn-outcome] an app that refuses to quit ..."
+check_refuser_gone() { # <name>, after a --spawn run: nothing may answer on the port it used
+    local used
+    used="$(sed -n 's/.*launching ephemeral instance on port \([0-9]*\).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --yes --mcp-port="${used:-$((PORT + 5))}"
+    ok=1
+    if [ -n "$used" ] && [ "$UI_TEST_RC" -eq 6 ]; then ok=0; fi # 6: not connected
+    check "$1 (exit $UI_TEST_RC)" "$ok"
+}
+SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=ChangesTheMcpToken --spawn --yes --mcp-port="$((PORT + 5))"
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true' && says '"passed":1' && says 'app.quit was refused \(HTTP 401\)'; then ok=0; fi
+check "a run whose app refuses app.quit keeps its result and says so (exit $UI_TEST_RC)" "$ok"
+check_refuser_gone "the app that refused is gone"
+
+SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token-and-run-on ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=RunsOnWithAChangedMcpToken --timeout=6000 --spawn --yes --mcp-port="$((PORT + 5))"
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && says 'app.quit was refused \(HTTP 401\)' && ! says '"ok":true'; then ok=0; fi
+check "a run that times out says that its app refused app.quit (exit $UI_TEST_RC)" "$ok"
+check_refuser_gone "the app that refused after a timeout is gone"
+
+# The switch of scripts/ci/ui-monkey-soak.sh, which wants a dump of such an app before it ends it.
+SMATCHET_SPAWN_KEEP_REFUSING_APP=1 SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token-and-run-on \
+    ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=RunsOnWithAChangedMcpToken --timeout=6000 --spawn --yes --mcp-port="$((PORT + 5))"
+KEPT_PID="$(sed -n 's/.*is left running (pid \([1-9][0-9]*\)).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+kept_port="$(sed -n 's/.*launching ephemeral instance on port \([0-9]*\).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && [ -n "$KEPT_PID" ] && ! says 'app.quit was refused'; then ok=0; fi
+check "a run that times out leaves such an app alone when told to (exit $UI_TEST_RC)" "$ok"
+if [ -n "$KEPT_PID" ]; then
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --yes --mcp-port="$kept_port"
+    ok=1
+    if [ "$UI_TEST_RC" -ne 6 ]; then ok=0; fi # it refuses this call too, but it answers
+    check "the app that was left alone still runs (exit $UI_TEST_RC)" "$ok"
+    stop_kept_app
+fi
 
 echo "[test-spawn-outcome] cancel in the middle of a test ..."
 app_log="$UI_TEST_HOME/app.out"
@@ -163,6 +228,42 @@ else
     stop_app
 fi
 
+echo "[test-spawn-outcome] a port that another program holds ..."
+silent_port_file="$UI_TEST_HOME/silent-port.txt"
+"${PYTHON:-python}" -c '
+import os, socket, time
+held = socket.socket()
+held.bind(("127.0.0.1", 0))
+held.listen(8)
+print(held.getsockname()[1], os.getpid(), flush=True)
+time.sleep(600)' >"$silent_port_file" &
+SILENT_PID=$!
+for _ in $(seq 1 50); do
+    [ ! -s "$silent_port_file" ] || break
+    sleep 0.2
+done
+silent_port="" silent_id=""
+read -r silent_port silent_id < <(tr -d '\r' <"$silent_port_file") || true
+UI_TEST_OUTPUT="no stand-in program listens" UI_TEST_RC=2
+if [ -n "$silent_port" ]; then
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --spawn --yes --timeout=20000 --mcp-port="$silent_port"
+fi
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true' && says "holds 127.0.0.1:$silent_port but gives no HTTP answer" \
+    && says '^\[spawn\] launching ephemeral instance'; then ok=0; fi
+check "--spawn launches its own app when the port does not answer (exit $UI_TEST_RC)" "$ok"
+# The same program, recorded as this profile's running app: that one may only be busy, and must not get a rival.
+UI_TEST_OUTPUT="no stand-in program listens" UI_TEST_RC=2
+if [ -n "$silent_port" ]; then
+    printf '{"pid":%s,"port":%s}' "$silent_id" "$silent_port" >"$UI_TEST_HOME/instance.json"
+    ui_test_capture "$RUN_TIMEOUT" env -u SMATCHET_MCP_PORT "$EXE" cmd app.version --spawn --yes --timeout=2000
+    rm -f "$UI_TEST_HOME/instance.json"
+fi
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && says "No answer from Smatchet at 127.0.0.1:$silent_port" && ! says 'launching'; then ok=0; fi
+check "--spawn waits for the app that the profile records as running (exit $UI_TEST_RC)" "$ok"
+stop_silent
+
 echo "[test-spawn-outcome] saved token in the platform profile ..."
 # --shadow-platform-dirs put the platform's profile under $UI_TEST_HOME too, in Smatchet/.
 mkdir -p "$UI_TEST_HOME/Smatchet"
@@ -191,6 +292,11 @@ if [ -n "$port" ]; then
     done
     check "the app that was given up on is gone" "$ok"
 fi
+
+echo "[test-spawn-outcome] who receives the saved token ..."
+ui_test_capture "$((RUN_TIMEOUT * 2))" env SMATCHET_EXE="$EXE" bash "$(dirname "$0")/test-cmd-operator-token.sh"
+echo "$UI_TEST_OUTPUT"
+check "the saved token goes only where it may (exit $UI_TEST_RC)" "$UI_TEST_RC"
 
 PASSED="$checks_ok"
 FAILED="$checks_bad"

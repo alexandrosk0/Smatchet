@@ -15,6 +15,7 @@
 // clang-format on
 #include "AppControllerImpl.h"
 #include "FileTimeSeconds.h"
+#include "LeftViewHistoryService.h"
 #include "GridContextDepsAdapter.h"
 #include "Persistence/LocalCacheDbPathPure.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
@@ -84,6 +85,7 @@
 #include "SmatchetToast.h"
 #include "EnvUtil.h"
 #include "MergeWatchNotifyPure.h"
+#include "Platform/Win32Text.h"
 #include "SmatchetMergeWatchNotifyServer.h"
 #include "Ui/SmatchetFieldRender.h" // the free fn SetCallstackFieldIdHint declared here
 
@@ -97,6 +99,7 @@
 #endif
 
 #include "AiTypes.h"
+#include "FileIo.h"
 #include "CacheBackendKeyPure.h"
 #if defined(SMATCHET_WITH_AI)
 #include "AiAssistantController.h"
@@ -111,17 +114,12 @@ void LogProcessCwdForScriptsDiagnostics() {
 
 #if defined(_WIN32)
 
-    char cwdBuf[MAX_PATH];
-
-    const DWORD n = GetCurrentDirectoryA(static_cast<DWORD>(sizeof(cwdBuf)), cwdBuf);
-
-    if (n > 0 && n < sizeof(cwdBuf)) {
-
-        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", cwdBuf);
-
+    const std::wstring cwd = smatchet::win32::ReadString(
+        [](wchar_t* buffer, unsigned long size) { return GetCurrentDirectoryW(size, buffer); });
+    if (!cwd.empty()) {
+        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", smatchet::win32::WideToUtf8Lossy(cwd).c_str());
     } else {
-
-        LOG_WARN("AppController: GetCurrentDirectoryA failed err=%lu", static_cast<unsigned long>(GetLastError()));
+        LOG_WARN("AppController: GetCurrentDirectoryW failed err=%lu", static_cast<unsigned long>(GetLastError()));
     }
 
 #elif defined(__APPLE__) || defined(__linux__)
@@ -196,10 +194,11 @@ void AppController::WireCoreServices() {
     // `CancelAndJoinAllPaneStreamingSyncs` before any member is destroyed, so the adapter is live for
     // every `deps_.X` call). All constructions are idempotent (`if (!x)` guards).
     // FOCUS-FOLLOWING (not frozen to the default context): the five services below are owned
-    // one-per-process and act on whatever pane the user is looking at. Freezing this adapter to
-    // `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a
-    // Plane pane submitted through the default pane's Jira backend and cache key. `ctx()` now
-    // re-resolves `focusedContext()` per call.
+    // one-per-process and act on whatever pane the user is looking at. Only the replay of the two offline queues
+    // goes further: it serves the tracker of every open pane (IOfflineQueueDeps::LatchReplayTargets). Freezing this
+    // adapter to `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a Plane pane
+    // submitted through the default pane's Jira backend and cache key. `ctx()` now re-resolves `focusedContext()` per
+    // call.
     if (!depsAdapter_) {
         depsAdapter_ = std::make_unique<GridContextDepsAdapter>(*this);
     }
@@ -222,8 +221,11 @@ void AppController::WireCoreServices() {
     if (!impl_->attachmentStaging_) {
         impl_->attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
             ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
+        impl_->attachmentStaging_->SetOwner(smatchet::persistence::CacheFileOwnerId(
+            localCacheDbPath_, smatchet::fileio::PathToUtf8(ConfigManager::GetUserDataDirectory())));
         impl_->attachmentStaging_->SetReferencedIdsProvider(
-            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
+            [this](std::set<std::string>& out) { return impl_->CollectStagedReferencesForCleanup(out); },
+            &impl_->stagedLeases_);
     }
     InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
@@ -291,14 +293,15 @@ void AppController::PlanLocalCacheLocation_(const std::string& dbPath) {
     }
     smatchet::persistence::LocalCacheDbPathInputs inputs;
     inputs.Configured = dbPath;
-    inputs.UserDataDir = ConfigManager::GetUserDataDirectory();
+    // SQLite opens its files by UTF-8 name, and these folders can be in the active code page on Windows (#3020).
+    inputs.UserDataDir = smatchet::fileio::PathToUtf8(ConfigManager::GetUserDataDirectory());
     std::error_code cwdError;
     const ghc::filesystem::path cwd = ghc::filesystem::current_path(cwdError);
     if (!cwdError) {
         inputs.Cwd = cwd.string();
     }
-    inputs.RuntimeAssetDir = ConfigManager::GetRuntimeAssetDirectory();
-    inputs.SharedUserDataDir = ConfigManager::GetPlatformSharedUserDataDirectory();
+    inputs.RuntimeAssetDir = smatchet::fileio::PathToUtf8(ConfigManager::GetRuntimeAssetDirectory());
+    inputs.SharedUserDataDir = smatchet::fileio::PathToUtf8(ConfigManager::GetPlatformSharedUserDataDirectory());
     inputs.AllowLegacyImport = legacyCacheImportEnabled_;
     const smatchet::persistence::LocalCacheDbPathPlan plan = smatchet::persistence::PlanLocalCacheDbPath(inputs);
     localCacheDbPath_ = plan.Target;
@@ -470,6 +473,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     // Re-stamp the cache namespace with the RESOLVED tracker — an env fixture hook above may
     // have overridden the configured type (multi-grid Slice 1b).
     ctx.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
     std::atomic_store(&ctx.Backend, std::shared_ptr<ITrackerBackend>(backendFactory_->Create(activeTracker, cfg)));
     if (!ctx.Backend) {
         LOG_ERROR("AppController: tracker backend factory returned null for type '%s'.", activeTracker.c_str());
@@ -496,7 +500,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     StartupCacheOpenRequest openRequest;
     openRequest.TargetPath = localCacheDbPath_;
     openRequest.LegacyCandidates = legacyCacheCandidates_;
-    openRequest.FocusedCacheKey = ctx.CacheBackendKeyCopy();
+    openRequest.FocusedCacheKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, ctx.CacheBackendKeyCopy());
     openRequest.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
     openRequest.ActiveTrackerType = activeTrackerType;
     LaunchStartupCacheOpen_(std::move(openRequest));

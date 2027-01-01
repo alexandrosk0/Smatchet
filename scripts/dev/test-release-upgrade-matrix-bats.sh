@@ -12,6 +12,9 @@
 #   0 — every bats test passed
 #   1 — at least one bats test failed
 #   2 — bats binary missing (BUILD.md § Dev-script CLI tools)
+
+# Long, and it runs its own parts side by side: a run-selftests-parallel.sh that knows this line starts it first.
+# selftests: first
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
@@ -28,7 +31,7 @@ if [ ! -f "$BATS_FILE" ]; then
     exit 1
 fi
 
-# The file runs as SHARDS copies side by side: a case drives a whole matrix (some twenty starts of a stand-in
+# The file runs as SHARDS copies side by side: a case drives a whole matrix (up to 54 starts of a stand-in
 # build), and one after another the cases take minutes of a shared job. Each copy skips the tests of the
 # others (setup() in the bats file) and gets a port range of its own. Every test must have run in one copy:
 # the count is checked below, so a test that no copy ran fails the script.

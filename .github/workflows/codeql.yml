@@ -79,7 +79,8 @@ jobs:
   analyze:
     name: CodeQL analyze (c-cpp)
     runs-on: windows-2022
-    timeout-minutes: 90   # cold no-sccache full build + DB extraction + query
+    # Cold no-sccache full build + DB extraction + query: the slowest good run took 80 minutes.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         # No `ref:` on purpose -- default checkout scans the right tree for

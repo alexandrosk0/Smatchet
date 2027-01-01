@@ -16,7 +16,6 @@
 #include <cstdio>
 #include <ctime>
 #include <sstream>
-#include <regex>
 
 namespace {
 
@@ -28,7 +27,6 @@ constexpr size_t kP4LogMaxStdoutTrace = 8192;
 using P4AnnotateParse::ParseAnnotateTextLine;
 using P4AnnotateParse::ParseLatestChangeFromChangesOutput;
 using P4AnnotateParse::SplitAnnotateLines;
-using P4AnnotateParse::StripP4UserDomain;
 
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
                   std::string& outStdout, std::string& outStderr, int timeoutMs, const P4CancelFlag& cancel) {
@@ -530,21 +528,8 @@ P4ChangelistDetails P4ChangelistDescribeCache::GetOrFetch(const AnnotateAnalysis
         return d;
     }
 
-    // Common: "Change N by user@client on 2026/04/09 ..."  OR  "Change N on date by user ..."
-    std::smatch m;
-    static const std::regex headByOn(R"(Change\s+\d+\s+by\s+(\S+)\s+on\s+([^\r\n]+))");
-    static const std::regex headOnBy(R"(Change\s+\d+\s+on\s+(\S+)\s+by\s+(\S+))");
-    if (std::regex_search(out, m, headByOn)) {
-        std::string who = m[1].str();
-        StripP4UserDomain(who);
-        d.Author = who;
-        d.Date = TrimCopy(m[2].str());
-    } else if (std::regex_search(out, m, headOnBy)) {
-        d.Date = m[1].str();
-        std::string who = m[2].str();
-        StripP4UserDomain(who);
-        d.Author = who;
-    }
+    // "Change N by user@client on 2026/04/09 ..." or "Change N on date by user ...".
+    P4AnnotateParse::ParseDescribeHeader(out, d.Author, d.Date);
     size_t descStart = out.find('\t');
     if (descStart == std::string::npos) {
         descStart = out.find('\n');

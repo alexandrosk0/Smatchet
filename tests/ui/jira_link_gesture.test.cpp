@@ -25,12 +25,14 @@
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "FakeNetworkSwitch.h"
+#include "FieldEditPipelineService.h" // UnsentFieldEdits
 #include "GridPane.h"
 #include "ILookupCache.h"
 #include "JiraFakeTrackerFixture.h"
 #include "LookupPayloadsPure.h"
 #include "Persistence/ISyncCache.h"
 #include "RequestedDomainLog.h"
+#include "SmatchetGridUiSupport.h" // SaveUnsentGridFieldEditsBeforeSuspend
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "Tracker/JiraLinkGesturePure.h"
@@ -40,6 +42,7 @@
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
+#include "../../Source/Core/src/SmatchetGridBulkCommit.h" // FailCommitsAtForTest
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -48,6 +51,7 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -612,6 +616,51 @@ void CasePasteTwoFirstSiteLinks(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_STR_EQ_NO_RET(pane->viewId.c_str(), ViewIdWithJql(views, jql).c_str());
     IM_CHECK_NO_RET(YieldUntil(ctx, [&paneId] { return g_ui.focusedPaneId == paneId; }, 120));
     IM_CHECK_NO_RET(LinkToastContains("Opened 2 issue link(s) on lg-first.atlassian.net."));
+}
+
+/// Runs `id` as a script's view.activate at the point where the links' pane is requested and not opened yet: the queue
+/// is drained between the two, in one frame. Posts itself again until then, because a test host also drains the queue
+/// before the frame. Shared with the posted calls, so one that runs late touches nothing that is gone.
+struct ViewPickAtRequest {
+    std::string Id;
+    int CallsLeft = 4000;
+    std::atomic<bool> Picked{false};
+    std::atomic<bool> Ok{false};
+};
+
+void PostViewPick(AppController* app, const std::shared_ptr<ViewPickAtRequest>& pick) {
+    app->PostToMainThread([app, pick] {
+        if (g_ui.linkGesture.stage == lg::Stage::AwaitPane && !g_ui.paneAddRequest.sourceId.empty()) {
+            smatchet::cmd::CommandContext cc;
+            cc.Source = smatchet::cmd::CommandSource::Lua;
+            pick->Ok = app->Commands().Dispatch("view.activate", nlohmann::json{{"id", pick->Id}}, cc).Ok;
+            pick->Picked = true;
+        } else if (--pick->CallsLeft > 0) {
+            PostViewPick(app, pick);
+        }
+    });
+}
+
+// A script picks a view while the links' pane is requested: one pane opens, and it shows the links (#3525).
+void CaseViewPickedWhilePaneIsRequested(ImGuiTestContext* ctx, Sandbox& sb) {
+    const smatchet::cmd::CommandResult current = RunCommand(ctx, sb.App(), "view.current", nlohmann::json::object());
+    const smatchet::cmd::CommandResult made =
+        RunCommand(ctx, sb.App(), "view.create", {{"name", "zz picked meanwhile"}, {"jql", "summary ~ zqxpicked"}});
+    LINK_REQUIRE(current.Ok && current.Data && made.Ok && made.Data);
+    LINK_REQUIRE(RunCommand(ctx, sb.App(), "view.activate", {{"id", current.Data->value("id", std::string())}}).Ok);
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    const std::shared_ptr<ViewPickAtRequest> pick = std::make_shared<ViewPickAtRequest>();
+    pick->Id = made.Data->value("id", std::string());
+    PostViewPick(sb.App(), pick); // before the paste, which takes frames of its own
+    Paste(ctx, "See " + Link(kFirstHost, "LG-2") + " today.");
+    const bool picked = YieldUntil(ctx, [&pick] { return pick->Picked.load(); }, 900);
+    LINK_REQUIRE(picked);
+    IM_CHECK_NO_RET(pick->Ok.load());
+    LINK_REQUIRE(YieldUntil(ctx, [&sb] { return GestureIdle() && !sb.NewPaneIds().empty(); }, 900));
+    LINK_REQUIRE(sb.NewPaneIds().size() == 1);
+    const GridPane* const pane = FindGridPaneById(g_ui.gridPanes, sb.NewPaneIds().front());
+    LINK_REQUIRE(pane != nullptr);
+    IM_CHECK_STR_EQ_NO_RET(pane->viewId.c_str(), ViewIdWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-2"})).c_str());
 }
 
 void CasePasteFromNonGridWindow(ImGuiTestContext* ctx, Sandbox& sb) {
@@ -1368,6 +1417,51 @@ void CaseKnownSiteSwitchWaitsForOpenTicks(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(!switched);
 }
 
+// Edits a save before suspend handed to its worker are a write still on its way, though the grid's own queue is empty.
+void CaseKnownSiteSwitchWaitsForSuspendSave(ImGuiTestContext* ctx, Sandbox& sb) {
+    BucketE::UiTestWriteScope writeScope;
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    LINK_REQUIRE(YieldUntil(ctx, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }, 600));
+    PendingFieldEdit edit;
+    edit.IssueId = "LG-1";
+    TrackerField field;
+    field.Id = "summary";
+    field.Name = "Summary";
+    field.Type = "string";
+    edit.Field = field;
+    edit.Values = {"Held by a save before suspend"};
+    edit.Target = sb.App()->LatchPendingActionTarget();
+    g_ui.queuedFieldEdits.push_back(edit);
+    // The worker is made and never runs, as when a quit follows: the rows stay with the save.
+    smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::RunSuspendSave);
+    SaveUnsentGridFieldEditsBeforeSuspend(*sb.App(), g_ui, std::chrono::milliseconds(100));
+    const bool held = g_ui.suspendSave != nullptr && g_ui.queuedFieldEdits.empty();
+    const std::string domainBefore = g_ui.cfg.Domain;
+    bool waits = false;
+    bool gaveUp = false;
+    bool switched = false;
+    if (held) {
+        Paste(ctx, Link(kSecondHost, "LG-2"));
+        waits = YieldUntil(ctx, [] { return g_ui.linkGesture.stage == lg::Stage::AwaitEditsDrain; }, 60);
+        gaveUp = YieldUntil(
+            ctx,
+            [&] {
+                switched = switched || g_ui.cfg.Domain != domainBefore || !sb.NewPaneIds().empty();
+                return GestureIdle();
+            },
+            1200);
+    }
+    const bool stillHeld = g_ui.suspendSave != nullptr;
+    smatchet::grid::commit::FailCommitsAtForTest(smatchet::grid::commit::CommitStep::None);
+    StashUnsentGridFieldEditsForShutdown(*sb.App(), g_ui); // nothing is sent or queued: the rows are taken back
+    sb.App()->StashUnsentFieldEdits(UnsentFieldEdits());
+    LINK_REQUIRE(held);
+    IM_CHECK_NO_RET(waits);
+    IM_CHECK_NO_RET(gaveUp);
+    IM_CHECK_NO_RET(stillHeld);
+    IM_CHECK_NO_RET(!switched);
+}
+
 void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     BucketE::UiTestWriteScope writeScope;
     HoldRelease release;
@@ -1426,6 +1520,8 @@ void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
 
 const LinkCase kCases[] = {
     {"Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane", kBasicFixture, Sites::FirstOnly, CasePasteTwoFirstSiteLinks},
+    {"ViewPickedWhilePaneIsRequested_PaneKeepsTheLinks", kBasicFixture, Sites::FirstOnly,
+     CaseViewPickedWhilePaneIsRequested},
     {"Paste_FromNonGridWindow_OpensView", kBasicFixture, Sites::FirstOnly, CasePasteFromNonGridWindow},
     {"Paste_WithActiveCell_DoesCellPaste_NoView", kBasicFixture, Sites::FirstOnly, CasePasteWithActiveCell},
     {"Paste_InTextField_InsertsText_NoView", kBasicFixture, Sites::FirstOnly, CasePasteInTextField},
@@ -1475,6 +1571,8 @@ const LinkCase kCases[] = {
      CaseKnownSiteSwitchWaitsForEdits},
     {"KnownSiteSwitch_WithOpenTicks_WaitsThenGivesUp", kBasicFixture, Sites::SecondWithOwnAccount,
      CaseKnownSiteSwitchWaitsForOpenTicks},
+    {"KnownSiteSwitch_WithASaveBeforeSuspendUnfinished_WaitsThenGivesUp", kBasicFixture, Sites::SecondWithOwnAccount,
+     CaseKnownSiteSwitchWaitsForSuspendSave},
 };
 
 void RunLinkCase(ImGuiTestContext* ctx) {

@@ -11,13 +11,16 @@
 // descriptor sweep) the child kept the write end and EOF came only at its exit.
 
 #include "ChildProcessSpawn.h"
+#include "NonAsciiFolder.h"
 
 #include <doctest/doctest.h>
+#include <ghc/filesystem.hpp>
 
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #ifdef _WIN32
@@ -245,9 +248,91 @@ std::string ReadWholeFile(const std::string& path) {
     return s;
 }
 
+/// A copy of a test helper in a folder no single Windows code page can name.
+class NonAsciiInstall {
+  public:
+    explicit NonAsciiInstall(const char* helper) {
+        const ghc::filesystem::path source(HelperPath(helper));
+        exe_ = folder_.Path() / source.filename();
+        ghc::filesystem::copy_file(source, exe_);
+#ifdef _WIN32
+        // A sanitizer build of the helper needs the runtime DLL that lies beside it.
+        for (const ghc::filesystem::directory_entry& entry :
+             ghc::filesystem::directory_iterator(source.parent_path())) {
+            if (entry.path().filename().u8string().find("clang_rt.") == 0 && entry.path().extension() == ".dll") {
+                ghc::filesystem::copy_file(entry.path(), folder_.Path() / entry.path().filename());
+            }
+        }
+#endif
+    }
+
+    std::string Exe() const { return exe_.u8string(); }
+    std::string File(const char* name) const { return (folder_.Path() / name).u8string(); }
+
+  private:
+    NonAsciiFolder folder_;
+    ghc::filesystem::path exe_;
+};
+
+std::string ReadUtf8NamedFile(const std::string& path) {
+    ghc::filesystem::ifstream in(ghc::filesystem::path(path), std::ios::binary);
+    char buf[8192];
+    in.read(buf, sizeof(buf)); // the helpers write less
+    return std::string(buf, static_cast<size_t>(in.gcount()));
+}
+
 } // namespace
 
 TEST_SUITE("ChildProcessSpawn::SpawnDetached") {
+
+    TEST_CASE("a program and a log in a folder with non-ASCII letters: the child starts and its output is kept") {
+        const NonAsciiInstall install("subproc_helper_flood");
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = install.Exe();
+        req.args.push_back("4096");
+        req.logPath = install.File("\xD0\xBB\xD0\xBE\xD0\xB3.log");
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        REQUIRE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        ChildGuard child(spawned);
+        CHECK(spawned.logCaptured);
+        REQUIRE(child.WaitExit(10000));
+        CHECK(ReadUtf8NamedFile(req.logPath) == std::string(4096, 'A'));
+    }
+
+#ifdef _WIN32 // elsewhere a program that is missing shows only as the exit code of the child
+    TEST_CASE("a log in a non-ASCII folder is deleted again when no child starts") {
+        const NonAsciiInstall install("subproc_helper_exit");
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = install.File("missing.exe");
+        req.logPath = install.File("unused.log");
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        CHECK_FALSE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        CHECK_FALSE(ghc::filesystem::exists(ghc::filesystem::path(req.logPath)));
+    }
+#endif
+
+#ifdef _WIN32
+    TEST_CASE("a program path that is not valid UTF-8 is refused before a log is made") {
+        const NonAsciiFolder folder;
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = "C:\\J\xF6rg\\tool.exe"; // o-umlaut in the Windows code page
+        req.logPath = (folder.Path() / "unused.log").u8string();
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        CHECK_FALSE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        CHECK_FALSE(ghc::filesystem::exists(ghc::filesystem::path(req.logPath)));
+    }
+
+    TEST_CASE("a log path that is not valid UTF-8 gives no log, and the child still starts") {
+        ChildProcessSpawn::DetachedSpawnRequest req;
+        req.exePath = HelperPath("subproc_helper_exit");
+        req.logPath = "C:\\J\xF6rg.log";
+        ChildProcessSpawn::DetachedSpawnResult spawned;
+        REQUIRE(ChildProcessSpawn::SpawnDetached(req, spawned));
+        ChildGuard child(spawned);
+        CHECK_FALSE(spawned.logCaptured);
+        CHECK(child.WaitExit(10000));
+    }
+#endif
 
     TEST_CASE("a lingering child does not hold the parent's capture pipe open") {
         LeakablePipe capture;
@@ -399,3 +484,36 @@ TEST_CASE("CloseDescriptorsFromInChild closes every descriptor at or above the f
     close(fds[1]);
 }
 #endif
+
+TEST_SUITE("ChildProcessSpawn::LaunchDetachedProgram") {
+
+    TEST_CASE("an unknown program path starts nothing") {
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram(""));
+#ifdef _WIN32
+        const NonAsciiFolder folder;
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram((folder.Path() / "missing.exe").u8string()));
+        CHECK_FALSE(ChildProcessSpawn::LaunchDetachedProgram("C:\\J\xF6rg\\tool.exe"));
+#endif
+    }
+
+    TEST_CASE("the app starts again from a folder with non-ASCII letters") {
+#ifdef _WIN32
+        const NonAsciiInstall install("subproc_helper_exit");
+        CHECK(ChildProcessSpawn::LaunchDetachedProgram(install.Exe()));
+#else
+        const NonAsciiFolder folder;
+        const ghc::filesystem::path program = folder.Path() / "app";
+        const ghc::filesystem::path started = folder.Path() / "app.started";
+        {
+            ghc::filesystem::ofstream script(program);
+            script << "#!/bin/sh\n: > \"$0.started\"\n";
+        }
+        ghc::filesystem::permissions(program, ghc::filesystem::perms::owner_all);
+        CHECK(ChildProcessSpawn::LaunchDetachedProgram(program.u8string()));
+        for (int i = 0; i < 500 && !ghc::filesystem::exists(started); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(ghc::filesystem::exists(started));
+#endif
+    }
+}

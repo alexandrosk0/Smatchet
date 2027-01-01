@@ -27,6 +27,8 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "MemoryTelemetry.h" // PlanCacheApproxBytes
+#include "TunableLimits.h"
 #include "SmatchetLocalizedImGui.h"    // InsertDictatedText
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
@@ -36,6 +38,9 @@
 #if defined(SMATCHET_WITH_AI)
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
+
+#include "CodeScrollTestHelpers.h"
+#include "FontChangeTestHelpers.h"
 
 #include "imgui.h"
 #include <nlohmann/json.hpp>
@@ -157,10 +162,10 @@ void RegisterCopyMessageToClipboard(ImGuiTestEngine* engine) {
         const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
         ImGui::SetClipboardText(""); // clear any prior clipboard so the assertion is unambiguous
 
-        // Seed a single Pinned turn: it sits at scroll-top so it's always on-screen (never
-        // off-screen-culled) and its Copy / Pin action row is submitted + interactive.
+        // Seed a single Pinned turn, in a floating panel tall enough to show it whole: its Copy / Pin action row is
+        // then submitted + interactive. A docked slot in a low window can cut the row off after a few pixels.
         SeedHistory(/*turnCount=*/1, /*pinFirst=*/true);
-        const bool panelLive = OpenAssistantPanel(ctx);
+        const bool panelLive = OpenAssistantPanelWithInput(ctx);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive) {
             ctx->SetRef("Smatchet Assistant");
@@ -204,9 +209,9 @@ void RegisterPinBookmarkToggle(ImGuiTestEngine* engine) {
         const bool origOpen = g_ui.assistantPanelOpen;
         const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
 
-        // Single Pinned turn: on-screen (never culled) with an interactive action row.
+        // Single Pinned turn in a panel tall enough to show it whole, with an interactive action row.
         SeedHistory(/*turnCount=*/1, /*pinFirst=*/true);
-        const bool panelLive = OpenAssistantPanel(ctx);
+        const bool panelLive = OpenAssistantPanelWithInput(ctx);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive && !g_ui.assistantHistory.empty()) {
             ctx->SetRef("Smatchet Assistant");
@@ -668,24 +673,25 @@ ImGuiWindow* HistoryChild() {
     return nullptr;
 }
 
-void AppendTurn() {
+void AppendTurn(const std::string& moreText = std::string()) {
     const std::size_t i = g_ui.assistantHistory.size();
     AiMessage m;
     m.Role = (i % 2 == 0) ? "user" : "assistant";
-    m.Content = "message " + std::to_string(i) + "\n\nsecond paragraph\n\nthird paragraph";
+    m.Content = "message " + std::to_string(i) + "\n\nsecond paragraph\n\nthird paragraph" + moreText;
     g_ui.assistantHistory.push_back(m);
     g_ui.assistantHistoryRowIds.push_back(0);
 }
 
 // Seeds a conversation much taller than the panel and opens it at its newest line.
-bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
+bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved,
+                          const std::string& moreText = std::string()) {
     if (!StartMessageBoxCase(ctx, saved)) {
         return false;
     }
     g_ui.assistantHistory.clear();
     g_ui.assistantHistoryRowIds.clear();
     for (int i = 0; i < 40; ++i) {
-        AppendTurn();
+        AppendTurn(moreText);
     }
     g_ui.assistantAutoScrollAtTail = true;
     // The end moves until every turn has its real height, so wait until it has been still for some frames.
@@ -787,6 +793,103 @@ void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
     };
 }
 
+// A screen point in the history's own view.
+ImVec2 PointInHistory(const ImGuiWindow& h, float fromLeft, float fromTop) {
+    return ImVec2(h.InnerRect.Min.x + fromLeft, h.InnerRect.Min.y + fromTop);
+}
+
+// Puts the mouse on the first line of text at or below that point: what lies there depends on the window's size, and a
+// press between two lines selects nothing.
+bool MouseMoveToTextFrom(ImGuiTestContext* ctx, const ImGuiWindow& h, float fromLeft, float fromTop) {
+    for (float y = fromTop; y < h.InnerRect.GetHeight() - 10.0f; y += 4.0f) {
+        ctx->MouseMoveToPos(PointInHistory(h, fromLeft, y));
+        ctx->Yield();
+        if (ImGui::GetMouseCursor() == ImGuiMouseCursor_TextInput) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string CopySelection(ImGuiTestContext* ctx) {
+    ImGui::SetClipboardText("");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    ctx->Yield(2);
+    const char* const text = ImGui::GetClipboardText();
+    return text != nullptr ? text : "";
+}
+
+// Stops at the first failure: the engine sends no more keys after one, so later checks would compare empty text.
+void CheckSelectionWhileScrolling(ImGuiTestContext* ctx, ImGuiWindow& h) {
+    ImGui::SetScrollY(&h, h.ScrollMax.y * 0.5f);
+    ctx->Yield(3);
+    // Drag over several lines in the middle of the conversation.
+    IM_CHECK(MouseMoveToTextFrom(ctx, h, 30.0f, 40.0f));
+    ctx->MouseDown(ImGuiMouseButton_Left);
+    IM_CHECK(MouseMoveToTextFrom(ctx, h, 60.0f, 140.0f));
+    ctx->MouseUp(ImGuiMouseButton_Left);
+    const std::string selected = CopySelection(ctx);
+    IM_CHECK(selected.find('\n') != std::string::npos);
+    IM_CHECK(selected.find("message ") != std::string::npos || selected.find("paragraph") != std::string::npos);
+
+    for (const float share : {1.0f, 0.0f}) {
+        ImGui::SetScrollY(&h, h.ScrollMax.y * share);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(CopySelection(ctx).c_str(), selected.c_str());
+    }
+
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    const std::string all = CopySelection(ctx);
+    std::size_t missing = 0;
+    std::size_t total = 0;
+    for (const AiMessage& m : g_ui.assistantHistory) {
+        missing += all.find(m.Content.substr(0, m.Content.find('\n')) + "\n") == std::string::npos ? 1u : 0u;
+        total += m.Content.size();
+    }
+    IM_CHECK_EQ(missing, static_cast<std::size_t>(0));
+
+    // All turns are drawn while text is selected, so their parsed plans stay, over the lowered cap; soon after
+    // it only as many as the cap allows.
+    const std::size_t kept = smatchet::memtel::PlanCacheApproxBytes().load();
+    IM_CHECK(MouseMoveToTextFrom(ctx, h, 30.0f, 40.0f));
+    ctx->MouseClick(ImGuiMouseButton_Left); // drops the selection
+    ctx->Yield(3);
+    const std::size_t rightAfter = smatchet::memtel::PlanCacheApproxBytes().load();
+    const double until = ImGui::GetTime() + 5.5;
+    while (ImGui::GetTime() < until) {
+        ctx->Yield();
+    }
+    const std::size_t later = smatchet::memtel::PlanCacheApproxBytes().load();
+    ctx->LogInfo("plan cache: %zu, %zu, %zu bytes", kept, rightAfter, later);
+    IM_CHECK_GE(kept, total);
+    IM_CHECK_EQ(rightAfter, kept);
+    IM_CHECK_LT(later, total / 2);
+}
+
+// Text selected in the chat stays the same text while the view scrolls away from it, and Select all takes every turn,
+// not only those on screen (#3217).
+void RegisterHistorySelectionSurvivesScrolling(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_SelectionKeepsItsTextWhileScrolling");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const smatchet::limits::LimitsConfig limitsBefore = smatchet::limits::Get();
+            smatchet::limits::LimitsConfig few = limitsBefore;
+            few.AiMaxCachedPlans = 8;
+            smatchet::limits::Set(few);
+            CheckSelectionWhileScrolling(ctx, *HistoryChild()); // drawn: the wait above saw it
+            smatchet::limits::Set(limitsBefore);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // The turns of a session-only start, and a reply that ends while the reopened file is being read, are stored once
 // each, below the turns the file already has (#3227).
 void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
@@ -872,6 +975,90 @@ void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
         g_ui.assistantHistoryRowIds.clear();
         g_ui.assistantHistoryHydrated = true;
         ctx->Yield();
+    };
+}
+
+// Turns out of view are measured again for another font of the same size (#3211).
+void RegisterHistoryHeightsFollowTheFont(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_HeightsFollowTheFont");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        std::string words;
+        for (int i = 0; i < 60; ++i) {
+            words += " wrapping words";
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved, words);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            font_change_test::CheckHeightsFollowFont(ctx, "/##AiAssistantHistory_");
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+// A code block that is too wide scrolls sideways, whatever code the other messages have, and a reply that is complete
+// stays where it was scrolled while it came in (#3557).
+void RegisterHistoryCodeScrollsAlone(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_WideCodeScrollsOnItsOwn");
+    static bool s_replyComesIn = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_replyComesIn) {
+            g_ui.assistantInFlight = true; // the panel clears it: no request runs
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const std::string savedBuf = g_ui.assistantStreamBuf;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        ImGuiWindow* const h = ready ? HistoryChild() : nullptr;
+        IM_CHECK_NO_RET(h != nullptr);
+        if (h != nullptr) {
+            // The pane can be low, so each step says which part of the two texts it needs.
+            const auto show = [ctx, h](float part) {
+                ctx->Yield(5);
+                g_ui.assistantAutoScrollAtTail = false;
+                ImGui::SetScrollY(h, h->ScrollMax.y * part);
+                ctx->Yield(3);
+            };
+            // Few characters, so that the first one fits, and many lines that are the same in both.
+            const std::string sameStart = "```\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n"
+                                          "x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n";
+            const std::string wide = sameStart + std::string(600, 'x') + "\n```";
+            g_ui.assistantHistory.clear();
+            g_ui.assistantHistoryRowIds.clear();
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = sameStart + "```";
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.5f); // the end of the first one and the start of the second one
+            std::size_t before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
+
+            g_ui.assistantHistory.pop_back();
+            g_ui.assistantHistoryRowIds.pop_back();
+            g_ui.assistantStreamBuf = wide;
+            s_replyComesIn = true;
+            show(0.7f);
+            before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            s_replyComesIn = false;
+            g_ui.assistantInFlight = false;
+            g_ui.assistantStreamBuf = savedBuf;
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.7f);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
     };
 }
 
@@ -1167,7 +1354,10 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterOverlongPrefillCutsOnCharacter(engine);
     RegisterHistoryScrollUpStays(engine);
     RegisterPinJumpFromTheEndStays(engine);
+    RegisterHistorySelectionSurvivesScrolling(engine);
     RegisterRetryOpeningKeepsTurns(engine);
+    RegisterHistoryHeightsFollowTheFont(engine);
+    RegisterHistoryCodeScrollsAlone(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);
 #endif

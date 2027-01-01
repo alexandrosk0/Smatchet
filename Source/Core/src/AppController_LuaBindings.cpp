@@ -165,62 +165,7 @@ void AppController::Impl::InitLuaUi(sol::state& state) {
     // both pointers explicitly is safer than downcasting at lookup time.
     state["__smatchet_app_ui"] = this;
 
-    // Cached-cmd-list cell renderer. Provider receives a 7th arg `draw` -- a recorder; the
-    // returned recording replays every frame until cache-key inputs change. See plan §Cells.
-    state.set_function("register_field_display_cached", &smatchet_lua_init_detail::LuaRegisterFieldDisplayCachedGlue);
-    state.set_function("unregister_field_display_cached",
-                       &smatchet_lua_init_detail::LuaUnregisterFieldDisplayCachedGlue);
-    state.set_function("register_field_display_cached_by_name",
-                       &smatchet_lua_init_detail::LuaRegisterFieldDisplayCachedByNameGlue);
-    state.set_function("unregister_field_display_cached_by_name",
-                       &smatchet_lua_init_detail::LuaUnregisterFieldDisplayCachedByNameGlue);
-    state.set_function("register_field_icon_map", &smatchet_lua_init_detail::LuaRegisterFieldIconMapGlue);
-    state.set_function("unregister_field_icon_map", &smatchet_lua_init_detail::LuaUnregisterFieldIconMapGlue);
-
-    // Recorder usertype: only methods on this object may be called inside cached providers
-    // and window draw fns. Constructors disabled — the C++ side hands a shared_ptr to Lua at
-    // recording time and Deactivate()s it when done. Stashing the recorder past that point
-    // errors cleanly via the active_ flag.
-    // Lua-side construction of SmatchetDrawList is intentionally not exposed; C++ hands the
-    // recorder to providers via std::shared_ptr at recording time. Omitting `sol::call_constructor`
-    // is enough — sol2 won't synthesize a constructor binding from this list.
-    state.new_usertype<LuaDrawList>(
-        "SmatchetDrawList", "text", &LuaDrawList::Text, "text_unformatted", &LuaDrawList::TextUnformatted, "image",
-        &LuaDrawList::Image, "progress_bar", &LuaDrawList::ProgressBar, "same_line", &LuaDrawList::SameLine,
-        "separator", &LuaDrawList::Separator, "dummy", &LuaDrawList::Dummy, "push_color", &LuaDrawList::PushColor,
-        "pop_color", &LuaDrawList::PopColor, "set_tooltip", &LuaDrawList::SetTooltip, "button", &LuaDrawList::Button,
-        "input_text", &LuaDrawList::InputText, "on_deactivated", &LuaDrawList::OnDeactivated,
-        "on_deactivated_after_edit", &LuaDrawList::OnDeactivatedAfterEdit);
-
-    sol::table imgui = state.create_table();
-    imgui.set_function("progress_bar", &smatchet_lua_init_detail::ImGuiProgressBarGlue);
-    imgui.set_function("text", &smatchet_lua_init_detail::LuaImGuiTextGlue);
-    imgui.set_function("text_unformatted", &smatchet_lua_init_detail::LuaImGuiTextUnformattedGlue);
-    imgui.set_function("get_content_region_avail", &smatchet_lua_init_detail::ImGuiGetContentRegionAvailGlue);
-    imgui.set_function("button", &smatchet_lua_init_detail::ImGuiButtonGlue);
-    imgui.set_function("same_line", &smatchet_lua_init_detail::ImGuiSameLineGlue);
-    imgui.set_function("separator", &smatchet_lua_init_detail::ImGuiSeparatorGlue);
-    imgui.set_function("image", &smatchet_lua_init_detail::LuaImGuiImageGlue);
-    state["imgui"] = imgui;
-
-    sol::table ui = state.create_table();
-    ui.set_function("register_window", &smatchet_lua_init_detail::LuaUiRegisterWindowGlue);
-    ui.set_function("unregister_window", &smatchet_lua_init_detail::LuaUiUnregisterWindowGlue);
-    ui.set_function("invalidate_window", &smatchet_lua_init_detail::LuaUiInvalidateWindowGlue);
-    ui.set_function("invalidate_field_cache", &smatchet_lua_init_detail::LuaUiInvalidateFieldCacheGlue);
-    ui.set_function("invalidate_field_cache_for", &smatchet_lua_init_detail::LuaUiInvalidateFieldCacheGlue);
-    ui.set_function("register_ticket_action", &smatchet_lua_init_detail::LuaUiRegisterTicketActionGlue);
-    ui.set_function("register_global_action", &smatchet_lua_init_detail::LuaUiRegisterGlobalActionGlue);
-    state["ui"] = ui;
-
-    // Phase E: `ai.*` surface. Registered here (not in `InitLuaCore`) because the
-    // glues resolve through `__smatchet_app_ui` (an `AppController*`); the Core
-    // table only stores an `ILuaBindingHost*`. See `ResolveApp` note above.
-    sol::table aiTbl = state.create_table();
-    aiTbl.set_function("add_context", &smatchet_lua_init_detail::LuaAiAddContextGlue);
-    aiTbl.set_function("clear_context", &smatchet_lua_init_detail::LuaAiClearContextGlue);
-    aiTbl.set_function("prompt", &smatchet_lua_init_detail::LuaAiPromptGlue);
-    state["ai"] = aiTbl;
+    smatchet_lua_init_detail::RegisterLuaUiApi(state);
 }
 
 void AppController::Impl::LuaLogInfoBind(const std::string& msg) {
@@ -390,8 +335,9 @@ std::string AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol
             app_.scriptingWindowOpenRequested_.store(true);
             if (smatchet::lua::LuaLimitReached(state.lua_state())) {
                 return "not started: the setup script " + path + " was stopped by its limit of " +
-                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions or " +
-                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) + " MiB of memory";
+                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions, " +
+                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) +
+                       " MiB of memory, or library work";
             }
         }
     }
@@ -456,6 +402,10 @@ void AppController::Impl::AutomationWorkerLoop() {
 namespace {
 constexpr int kHookCountInterval = 50000;
 constexpr unsigned long long kAutomationInstructionBudget = 500000000ULL;
+// Library work inside single instructions (Lua/LuaWorkBudget.h), which the count hook cannot see. A job may
+// spend more than an interactive run, and still ends within a few seconds of such work, so the worker can
+// be joined at shutdown.
+constexpr long long kAutomationWorkBudget = 16 * smatchet::lua::kLuaWorkBudget;
 
 // Per-job accumulated instruction count. The worker is single-threaded and runs one job at a
 // time on a fresh sol::state; reset in RunAutomationJob before each job. thread_local (not a
@@ -468,6 +418,7 @@ void AppController::Impl::RunAutomationJob(sol::state& state, sol::environment& 
     FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
 
     g_automationInstructionsElapsed = 0ULL;
+    const smatchet::lua::LuaWorkScope workLimit(state.lua_state(), kAutomationWorkBudget);
     lua_sethook(
         state.lua_state(),
         [](lua_State* L, lua_Debug* /*ar*/) {
@@ -545,7 +496,7 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         return;
     }
 
-    const std::shared_ptr<const std::vector<CachedTicket>> snap = app_.TicketsSnapshotForTarget_(job.target);
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app_.TicketsSnapshotForScript(job.target);
     if (!snap) {
         logErr("[LUA auto] ", "the pane this run was started from was closed or switched tracker; nothing was run");
         return;

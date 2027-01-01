@@ -141,39 +141,9 @@ static std::string LuaObjectToIssueFieldString(const sol::object& v, std::size_t
     return std::string();
 }
 
-static void LuaApplyIssueCreateKv(IssueDraft& draft, const std::string& rawKey, const std::string& val,
-                                  const std::vector<TrackerField>& catalog) {
-    const std::string low = AsciiLowerCopy(rawKey);
-    if (low == "issuetypeid" || low == "issue_type_id") {
-        draft.IssueTypeId = val;
-        return;
-    }
-    if (low == "issuetypename" || low == "issue_type_name") {
-        draft.IssueTypeName = val;
-        return;
-    }
-    if (low == "projectkey" || low == "project_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "project", val);
-        return;
-    }
-    if (low == "parentkey" || low == "parent_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "parent", val);
-        return;
-    }
-    if (low == "existingissuekey" || low == "existing_issue_key") {
-        draft.ExistingIssueKey = val;
-        return;
-    }
-    const std::string resolved = IssueTableSerializer::ResolveColumnKey(rawKey, catalog);
-    if (resolved.empty()) {
-        return;
-    }
-    IssueTableSerializer::ApplyKeyValueToDraft(draft, resolved, val);
-}
-
 /// `depth`: a table may hold itself under `fields`.
-static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const std::vector<TrackerField>& catalog,
-                                    int depth = 0) {
+static void LuaMergeIssueCreateSpec(IssueDraft& draft, IssueTableSerializer::ScriptIssueType& type, sol::table spec,
+                                    const std::vector<TrackerField>& catalog, int depth = 0) {
     constexpr int kMaxFieldsDepth = 8;
     spec.for_each([&](sol::object kObj, sol::object vObj) {
         if (!kObj.is<std::string>()) {
@@ -186,11 +156,11 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const st
         }
         if (low == "fields" && smatchet::lua::IsLuaTable(vObj)) {
             if (depth < kMaxFieldsDepth) {
-                LuaMergeIssueCreateSpec(draft, vObj.as<sol::table>(), catalog, depth + 1);
+                LuaMergeIssueCreateSpec(draft, type, vObj.as<sol::table>(), catalog, depth + 1);
             }
             return;
         }
-        LuaApplyIssueCreateKv(draft, rawKey, LuaObjectToIssueFieldString(vObj), catalog);
+        IssueTableSerializer::ApplyScriptCreateKey(draft, type, rawKey, LuaObjectToIssueFieldString(vObj), catalog);
     });
 }
 
@@ -199,7 +169,7 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const st
 // Sol-free interface methods kept on AppController (see AppController.h); Impl forwards to app_.
 std::vector<CachedTicket> AppController::LuaGetActiveTicketsBind() {
     const PendingActionTarget target = LatchPendingActionTarget();
-    const auto snap = TicketsSnapshotForTarget_(target);
+    const auto snap = TicketsSnapshotForScript(target);
     if (!snap) {
         return {};
     }
@@ -239,7 +209,56 @@ PendingActionSubmitResult AppController::Impl::SubmitFieldEditOrQueue(const Pend
         result.Error = "Ticket has no retained tracker target";
         return result;
     }
+    if (app_.IsOnUiThread() && app_.HasFrameLoop()) {
+        return StartLuaFieldEdit(target, issueId, field, values);
+    }
     return app_.SubmitFieldEditOrQueue(target, issueId, field, values);
+}
+
+PendingActionSubmitResult AppController::Impl::StartLuaFieldEdit(const PendingActionTarget& target,
+                                                                 const std::string& issueId, const TrackerField& field,
+                                                                 const std::vector<std::string>& values) {
+    if (ConfigManager::Load().ReadOnlyMode) { // known up front: the script gets the refusal, not a toast later
+        PendingActionSubmitResult refused;
+        refused.Error = "Read-only mode is enabled in Preferences.";
+        return refused;
+    }
+    AppController* const app = &app_;
+    const auto shared = std::make_shared<const TrackerField>(field);
+    smatchet::cmd::SerialWorkLane::Job job;
+    job.Run = [app, target, issueId, shared, values]() {
+        PendingActionTarget now = target; // the tracker may have dropped since the script ran
+        now.Connectivity = app->GetLastTrackerConnectivityState();
+        const PendingActionSubmitResult r = app->IsShuttingDown()
+                                                ? app->QueueFieldEditWithoutSending(now, issueId, *shared, values)
+                                                : app->SubmitFieldEditOrQueue(now, issueId, *shared, values);
+        if (r.K != PendingActionSubmitResult::Kind::Failed) {
+            return; // the grid shows the new value; a toast per edit would flood a script that writes many tickets
+        }
+        LOG_WARN("Lua field edit failed: issue=%s field=%s: %s", issueId.c_str(), shared->Id.c_str(), r.Error.c_str());
+        const std::string message = SmatchetLocalization::Format("cmdpalette.run_failed", "Could not run: %s",
+                                                                 (issueId + ": " + r.Error).c_str());
+        app->PostCompletionToMainThread([message]() {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.lua_action", "Lua Action"), message,
+                                                  ToastType::Error, 6000);
+        });
+    };
+    job.OnUnrun = [app, target, issueId, shared, values]() {
+        UnrunFieldEditJob unrun;
+        unrun.Target = target;
+        unrun.Field = shared;
+        unrun.Rows.push_back(UnrunFieldEditRow{issueId, values});
+        app->StashUnrunFieldEdits(std::move(unrun));
+    };
+    PendingActionSubmitResult result;
+    try {
+        ticketWriteLane_->Submit(app_, std::move(job));
+        result.K = PendingActionSubmitResult::Kind::Sent;
+        result.Started = true;
+    } catch (const std::exception& ex) {
+        result.Error = std::string("the edit could not start: ") + ex.what();
+    }
+    return result;
 }
 
 std::tuple<sol::object, std::string> AppController::Impl::LuaGetTicketBind(sol::state_view sv,
@@ -274,8 +293,10 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaGetTicketBind(sol::
         }
         return {sol::make_object(sv, sol::nil), "Ticket not loaded in the focused view"};
     }
+    // The pane may still have the key of the previous Linear user, whose saved issues are not for this one (ADR 0028).
     auto cacheSnap = std::atomic_load(&app_.Cache);
-    if (cacheSnap && cacheSnap->TryGetTicket(target.BackendKey, issueId, ticket)) {
+    if (cacheSnap && app_.ShowsRowsOf_(target.BackendKey) &&
+        cacheSnap->TryGetTicket(target.BackendKey, issueId, ticket)) {
         ticket.EditTarget = target;
         return {sol::make_object(sv, ticket), ""};
     }
@@ -338,7 +359,9 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
     }
     const bool offline = LuaTruthy(offlineObj);
 
-    LuaMergeIssueCreateSpec(draft, std::move(spec), *app_.GetAvailableFields());
+    IssueTableSerializer::ScriptIssueType type;
+    LuaMergeIssueCreateSpec(draft, type, std::move(spec), *app_.GetAvailableFields());
+    IssueTableSerializer::ApplyIssueTypeToDraft(draft, type);
 
     sol::table result = sv.create_table();
 

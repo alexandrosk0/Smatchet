@@ -16,8 +16,8 @@
 namespace smatchet {
 namespace tracker {
 
-/// Runs a streamed fetch to its end, never cancelling it, and returns every ticket it emitted, in order.
-/// `runFetch(onBatch, shouldCancel)` starts the fetch and keeps its summary or loop result itself.
+/// Runs a streamed fetch to its end and returns every ticket it emitted, in order. `runFetch(onBatch, neverCancel)`
+/// starts the fetch and keeps its summary or loop result itself; it may hand the fetch a cancel callback of its own.
 template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(RunFetch&& runFetch) {
     std::vector<CachedTicket> tickets;
     const ITrackerIssueReader::BatchCallback onBatch = [&tickets](std::vector<CachedTicket>&& batch) {
@@ -25,6 +25,33 @@ template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(Ru
     };
     const ITrackerIssueReader::CancelCallback neverCancel = []() { return false; };
     std::forward<RunFetch>(runFetch)(onBatch, neverCancel);
+    return tickets;
+}
+
+/// ITrackerIssueReader::FetchIssues by way of `reader`'s own stream, run to its end or until `shouldCancel`.
+inline std::vector<CachedTicket> FetchThroughStream(ITrackerIssueReader& reader, bool* outFullSyncCompleted,
+                                                    const TrackerConfig* configOverride,
+                                                    const ViewsStore* viewsOverride, std::string* outFetchError,
+                                                    std::string* outWarning, TrackerError* outFetchErrorStructured,
+                                                    const ITrackerIssueReader::CancelCallback& shouldCancel = nullptr) {
+    TrackerIssueFetchSummary summary;
+    std::vector<CachedTicket> tickets = CollectStreamedTickets(
+        [&](const ITrackerIssueReader::BatchCallback& onBatch, const ITrackerIssueReader::CancelCallback& neverCancel) {
+            summary = reader.FetchIssuesStreamed(onBatch, shouldCancel ? shouldCancel : neverCancel, configOverride,
+                                                 viewsOverride);
+        });
+    if (outFullSyncCompleted) {
+        *outFullSyncCompleted = summary.FullSyncCompleted;
+    }
+    if (outFetchError) {
+        *outFetchError = summary.FetchError;
+    }
+    if (outWarning) {
+        *outWarning = summary.Warning;
+    }
+    if (outFetchErrorStructured) {
+        *outFetchErrorStructured = summary.Error;
+    }
     return tickets;
 }
 
@@ -50,24 +77,8 @@ class StreamedIssueReader : public ITrackerIssueReader {
                                           const ViewsStore* viewsOverride = nullptr,
                                           std::string* outFetchError = nullptr, std::string* outWarning = nullptr,
                                           TrackerError* outFetchErrorStructured = nullptr) override {
-        TrackerIssueFetchSummary summary;
-        std::vector<CachedTicket> tickets =
-            CollectStreamedTickets([&](const BatchCallback& onBatch, const CancelCallback& neverCancel) {
-                summary = FetchIssuesStreamed(onBatch, neverCancel, configOverride, viewsOverride);
-            });
-        if (outFullSyncCompleted) {
-            *outFullSyncCompleted = summary.FullSyncCompleted;
-        }
-        if (outFetchError) {
-            *outFetchError = summary.FetchError;
-        }
-        if (outWarning) {
-            *outWarning = summary.Warning;
-        }
-        if (outFetchErrorStructured) {
-            *outFetchErrorStructured = summary.Error;
-        }
-        return tickets;
+        return FetchThroughStream(*this, outFullSyncCompleted, configOverride, viewsOverride, outFetchError, outWarning,
+                                  outFetchErrorStructured);
     }
 
     /// Pure again: the interface's default streams through FetchIssues, which would recurse into this class.

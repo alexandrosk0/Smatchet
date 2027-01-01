@@ -28,10 +28,12 @@ struct FieldEditResult {
     bool ErrorCancelled = false;
     /// Nothing of this edit was sent (TrackerError::RequestNotSent), so a message may say so.
     bool ErrorNotSent = false;
-    /// The settings named another account or GitHub server between a refused send and its retry, which was not sent.
+    /// The settings named another account or tracker site between a refused send and its retry, which was not sent.
     bool ErrorOtherTarget = false;
     /// The tracker refused the sign-in or the permission (TrackerErrorKind::Auth).
     bool ErrorAuth = false;
+    /// The edit waits in the offline queue: these values are shown, but the tracker does not have them yet.
+    bool Queued = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;
     /// The document this edit writes (ADF JSON text or HTML), by field id, for fields the tracker stores as one.
     /// Applied to CachedTicket::fieldRichValues; a field updated without an entry here loses its old rich value.

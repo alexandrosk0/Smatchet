@@ -28,7 +28,7 @@ enum class MobilePage : std::uint8_t { Grid = 0, Views = 1, Log = 2, Settings = 
 // Touch hit-target density preset → ScaleAllSizes / font multiplier.
 enum class MobileTouchDensity : std::uint8_t { Compact = 0, Comfortable = 1 };
 
-// Desktop touchscreen handling (Ui/TouchInputRouter). Auto: finger gestures are always on, and
+// Touchscreen handling on desktop and Android (Ui/TouchInputRouter). Auto: finger gestures are always on, and
 // hit targets grow at the first touch and stay grown for the rest of the session; On: hit targets
 // are always touch-sized; Off: a finger is treated exactly like a mouse.
 enum class TouchInputMode : std::uint8_t { Auto = 0, On = 1, Off = 2 };
@@ -83,6 +83,10 @@ inline EffectiveUiMode resolveEffectiveUiMode(UiMode persisted, bool hostPrefers
 // getter/setter live in SmatchetMobileShellUi.cpp, the one TU that consumes it (drawResolveUiMode).
 // Mirrors the SmatchetSetInjectedFontBytes host-injection seam.
 void SmatchetSetHostPrefersDesktopUi(bool prefers);
+// The height, in pixels, of the on-screen keyboard over the bottom of the app; 0 while it is hidden. The phone host
+// sets it every frame, and a page adds that much room below its last row so everything can be scrolled into view.
+void SmatchetSetHostKeyboardHeight(float px);
+float SmatchetHostKeyboardHeight();
 bool SmatchetHostPrefersDesktopUi();
 
 // --- Inline string converters (round-trip through ConfigManager JSON keys). ---

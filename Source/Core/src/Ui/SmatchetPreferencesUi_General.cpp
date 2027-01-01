@@ -3,37 +3,16 @@
 // old Appearance tab and the storage / recreate-DB blocks from the old
 // "Local data" tab; both tabs are gone as top-level entries.
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
-
-#if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__linux__)
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#endif
-#endif
-
 #include "SmatchetPreferencesUi_detail.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "SmatchetUI.h"
 // AppController fan-in: these sections need only the update/quit (IAppMeta) and local-cache
 // (IAppSync) facets.
+#include "ChildProcessSpawn.h"
 #include "ConfigManager.h"
 #include "Interfaces/IAppMeta.h"
 #include "Interfaces/IAppSync.h"
+#include "Platform/ExecutablePath.h"
 #include "SmatchetHelpMarker.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
@@ -52,64 +31,41 @@
 #include <future>
 #include <string>
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegration.cpp, UI-test builds only
+#endif
+
 #if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
 namespace {
-std::string GetCurrentExePath() {
-#if defined(_WIN32)
-    char buf[4096] = {};
-    DWORD n = GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf)));
-    return (n > 0 && n < sizeof(buf)) ? std::string(buf) : std::string();
-#elif defined(__linux__)
-    char buf[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
-#elif defined(__APPLE__)
-    char buf[4096] = {};
-    uint32_t sz = sizeof(buf);
-    return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
+// UI-test builds: true while a test holds the app's quit requests (the random-input UI monkey).
+// The restart button must then not start the second instance either, or the walk would go on
+// beside a detached copy that shares its profile. Always false in a shipped build.
+bool UiTestHoldsAppQuit() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    return SmatchetUiTestQuitRequestsHeld();
 #else
-    return std::string();
+    return false;
 #endif
 }
 
-bool LaunchDetachedSelf() {
-    const std::string exe = GetCurrentExePath();
-    if (exe.empty()) {
-        return false;
-    }
-#if defined(_WIN32)
-    std::string cmdLine = "\"" + exe + "\"";
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    BOOL ok =
-        CreateProcessA(nullptr, &cmdLine[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi);
-    if (ok) {
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-    return ok != FALSE;
-#else
-    pid_t pid = fork();
-    if (pid < 0)
-        return false;
-    if (pid == 0) {
-        setsid();
-        pid_t pid2 = fork();
-        if (pid2 < 0)
-            _exit(127);
-        if (pid2 == 0) {
-            execl(exe.c_str(), exe.c_str(), static_cast<char*>(nullptr));
-            _exit(127);
-        }
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return true;
+#if defined(SMATCHET_BUILD_UI_TESTS)
+bool (*s_relaunchForTest)() = nullptr;
 #endif
+
+bool LaunchDetachedSelf() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_relaunchForTest != nullptr) {
+        return s_relaunchForTest();
+    }
+#endif
+    return ChildProcessSpawn::LaunchDetachedProgram(smatchet::platform::ExecutablePath());
 }
 } // namespace
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// `relaunch` answers instead of a second instance being started; null gives the real one back. UI thread.
+extern "C" void SmatchetUiTestSetRelaunch(bool (*relaunch)()) { s_relaunchForTest = relaunch; }
+#endif
 #endif // !SMATCHET_EMBEDDED_IN_UNREAL
 
 namespace {
@@ -128,16 +84,14 @@ void DrawGeneralUpdatesSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::SetItemTooltip("When enabled, startup and manual checks can target prerelease GitHub releases too.");
     }
     if (d.prefsFilter.ShowSetting("general.updates.check_now")) {
+        const bool checking = d.appUpdateCheckInFlight;
+        ImGui::BeginDisabled(checking);
         if (ImGui::Button("Check for Updates Now")) {
             d.appUpdateStartupCheckStarted = true;
-            d.appUpdateActionStatus.clear();
-            d.appUpdateCheckManual = true;
-            d.appUpdateCheckInFlight = true;
-            d.appUpdateFuture = std::async(std::launch::async, [&meta, cfg = d.cfg]() {
-                return meta.CheckForAppUpdate(cfg.UpdateIncludePrerelease);
-            });
+            smatchet::ui_detail::StartAppUpdateCheck(d, meta, true);
         }
-        if (d.appUpdateCheckInFlight) {
+        ImGui::EndDisabled();
+        if (checking) {
             ImGui::SameLine();
             ImGui::TextDisabled("(checking...)");
         }
@@ -170,7 +124,8 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     const char* languageItems[] = {SmatchetLocalization::T("language.en_us", "English"),
                                    SmatchetLocalization::T("language.fr_native", u8"Français")};
     if (d.prefsFilter.ShowSetting("general.language_region.language")) {
-        if (ImGui::Combo("Language", &currentLanguageIdx, languageItems, IM_ARRAYSIZE(languageItems))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Language").c_str(), &currentLanguageIdx,
+                         languageItems, IM_ARRAYSIZE(languageItems))) {
             if (currentLanguageIdx >= 0 && currentLanguageIdx < static_cast<int>(languages.size())) {
                 d.cfg.UiLanguage = languages[static_cast<size_t>(currentLanguageIdx)].Code;
                 MarkPrefsDirty(d);
@@ -191,7 +146,8 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
                                  SmatchetLocalization::T("prefs.date_absolute_friendly", "Absolute Friendly")};
     int currentDateFormatIdx = SmatchetPreferencesUiDetail::DateFormatOptionToIndex(d.cfg.DateFormatOption);
     if (d.prefsFilter.ShowSetting("general.language_region.date_format")) {
-        if (ImGui::Combo("Date Format Style", &currentDateFormatIdx, dateFormats, IM_ARRAYSIZE(dateFormats))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Date Format Style").c_str(),
+                         &currentDateFormatIdx, dateFormats, IM_ARRAYSIZE(dateFormats))) {
             d.cfg.DateFormatOption = SmatchetPreferencesUiDetail::DateFormatIndexToOption(currentDateFormatIdx);
             MarkPrefsDirty(d);
         }
@@ -206,8 +162,11 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     // coverage guard tolerates it never being observed.
     if (currentDateFormatIdx == 0 && d.prefsFilter.ShowSetting("general.language_region.date_compact_threshold")) {
         // Typed, not a slider: an exact day count, with the range beside it (#84).
-        if (SmatchetInput::BoundedInt("Compact Relative Threshold (Days)", d.cfg.DateCompactRelativeThresholdDays, 1,
-                                      365, 1, "Days before compact dates switch to absolute.")) {
+        if (SmatchetInput::BoundedInt(
+                SmatchetPreferencesUiDetail::PhoneFieldLabel("Compact Relative Threshold (Days)",
+                                                             SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-365)"))
+                    .c_str(),
+                d.cfg.DateCompactRelativeThresholdDays, 1, 365, 1, "Days before compact dates switch to absolute.")) {
             MarkPrefsDirty(d);
         }
         ImGui::SameLine();
@@ -261,13 +220,13 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
     int prefIndex = d.storageSnapshotPrefIndex;
     const char* items[] = {SmatchetLocalization::T("prefs.storage.portable", "Portable (next to runtime files)"),
                            SmatchetLocalization::T("prefs.storage.shared", "Shared (OS user-data folder)")};
-    static bool s_storageModeChanged = false;
-    if (ImGui::Combo("Storage mode", &prefIndex, items, IM_ARRAYSIZE(items))) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Storage mode").c_str(), &prefIndex, items,
+                     IM_ARRAYSIZE(items))) {
         const ConfigManager::StoragePreference chosen =
             (prefIndex == 0) ? ConfigManager::StoragePreference::Portable : ConfigManager::StoragePreference::Shared;
         const VoidResult stored = ConfigManager::SetStoragePreference(runtimeAssetDir, chosen);
         if (stored.has_value()) {
-            s_storageModeChanged = true;
+            d.storageModeChanged = true;
             // The marker file just changed underneath the snapshot — re-resolve next frame
             // (rather than assuming `chosen` landed verbatim; the file is the authority).
             d.storageSnapshotValid = false;
@@ -291,14 +250,16 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
                 ToastType::Error, 6000);
         }
     }
-    if (s_storageModeChanged) {
+    if (d.storageModeChanged) {
         ImGui::Spacing();
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
 #else
         if (ImGui::Button("Restart Smatchet now")) {
-            if (LaunchDetachedSelf()) {
-                s_storageModeChanged = false;
+            if (UiTestHoldsAppQuit()) {
+                meta.RequestAppQuit(); // counted and dropped by the hold; nothing is relaunched
+            } else if (LaunchDetachedSelf()) {
+                d.storageModeChanged = false;
                 meta.RequestAppQuit();
             } else {
                 SmatchetToastManager::Instance().Push(
@@ -328,10 +289,9 @@ void DrawLocalCacheLocationLines(const smatchet::persistence::LocalCacheStatus& 
                                      "to the current location just now. Restart Smatchet to move it.",
                                      status.LegacyPath.c_str()));
     } else if (!status.ImportedFrom.empty()) {
-        ImGui::TextWrapped(
-            "%s", SmatchetLocalization::Format("prefs.local_db.imported_from",
-                                               "Copied from the cache file left at %s. That file was not changed.",
-                                               status.ImportedFrom.c_str()));
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format("prefs.local_db.imported_from",
+                                                              "Copied from the cache file left at %s.",
+                                                              status.ImportedFrom.c_str()));
     }
     if (status.LastRecovery.Rebuilt) {
         // Kept after the one-time notice is gone: the damaged copy still holds whatever could not be carried over.
@@ -341,10 +301,60 @@ void DrawLocalCacheLocationLines(const smatchet::persistence::LocalCacheStatus& 
                                      status.LastRecovery.QuarantinedPath.c_str()));
     }
     for (std::size_t i = 0; i < status.OtherLegacyCaches.size(); ++i) {
+        ImGui::TextWrapped("%s",
+                           SmatchetLocalization::Format("prefs.local_db.other_caches",
+                                                        "Another older cache file was found at %s and was not used.",
+                                                        status.OtherLegacyCaches[i].c_str()));
+    }
+}
+
+// Changes an older version queued in its own cache file after this cache was made: only that version sends them, until
+// the user takes them over. Also the older files that would send changes a second time.
+void DrawOlderQueueRow(IAppSync& sync, const smatchet::persistence::LocalCacheStatus& status) {
+    for (const std::string& path : status.OlderCachesNotTold) {
         ImGui::TextWrapped("%s", SmatchetLocalization::Format(
-                                     "prefs.local_db.other_caches",
-                                     "Another older cache file was found at %s and was not used. It was not changed.",
-                                     status.OtherLegacyCaches[i].c_str()));
+                                     "prefs.local_db.older_not_told",
+                                     "The older cache file %s could not be changed. Do not go back to an older version "
+                                     "of Smatchet for now: it would send changes again that this version has taken "
+                                     "over.",
+                                     path.c_str()));
+    }
+    for (const smatchet::persistence::OlderQueue& queue : status.OlderQueues) {
+        if (queue.Rows < 0) {
+            ImGui::TextWrapped(
+                "%s", SmatchetLocalization::Format("prefs.local_db.older_unreadable",
+                                                   "The older cache file %s could not be checked for unsent changes. "
+                                                   "Starting Smatchet once with the setup that used this file can "
+                                                   "recover them.",
+                                                   queue.Path.c_str()));
+            continue;
+        }
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format(
+                                     "prefs.local_db.older_queue",
+                                     "An older version of Smatchet left %lld unsent change(s) in %s. Only that version "
+                                     "sends them, unless you take them over.",
+                                     static_cast<long long>(queue.Rows), queue.Path.c_str()));
+    }
+    if (!smatchet::persistence::HasOlderChanges(status)) {
+        return;
+    }
+    const bool takingOver = sync.IsTakingOverOlderQueues(); // read once: the click below raises it
+    ImGui::BeginDisabled(takingOver || sync.IsLocalCacheRecreating());
+    if (ImGui::Button(SmatchetLocalization::T("prefs.local_db.take_over", "Take over unsent changes"))) {
+        const VoidResult started = sync.StartTakeOverOlderQueues();
+        if (!started.has_value()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  started.error(), ToastType::Warning, 6000);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.local_db.take_over_tooltip",
+                                                        "Move them to this version's offline queue, which sends them. "
+                                                        "The older version lists them as failed and does not send "
+                                                        "them."));
+    if (takingOver) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.taking_over", "Taking over the changes..."));
     }
 }
 
@@ -384,7 +394,8 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     ImGui::TextUnformatted("Local SQLite cache: tickets, offline queues, pending edits.");
     ImGui::SameLine();
     SmatchetHelpMarker::Render("prefs.local_data.recreate_intro.help",
-                               "Stored tickets, offline create queues, and pending field edits live in a "
+                               "Stored tickets, offline create queues, pending field edits, and the assistant "
+                               "conversation live in a "
                                "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
                                "and icons; tracker credentials and views are not removed. A full issue "
                                "refresh runs afterward.");
@@ -431,6 +442,7 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                             "Try the database file again without restarting."));
     }
     DrawLocalCacheRepairRow(sync, cacheStatus);
+    DrawOlderQueueRow(sync, cacheStatus);
     ImGui::Spacing();
     // The recreate runs on a worker behind a gate (IAppSync::StartRecreateLocalCacheDatabase); a second one cannot
     // start while it runs, and the cue says why the button is off.
@@ -447,11 +459,11 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "opened: there is no file to recreate.")
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
-                                                     "location. Restart Smatchet to move it first.")
+                                                    "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
-                                                    "Permanently delete the local cache file and downloaded "
-                                                     "attachment copies and icons, and start with an empty "
-                                                     "database."));
+                                                    "Permanently delete the local cache file, with the saved "
+                                                    "assistant conversation, and downloaded attachment copies and "
+                                                    "icons, and start with an empty database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -462,8 +474,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     if (smatchet::ui::BeginDialog(s_recreateDialog, "Delete local database?###RecreateSqliteDbConfirm", nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
-            "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
-            "stored on this machine. It does not delete anything on the tracker. Continue?");
+            "This removes cached issues, downloaded attachment copies and icons, any queued offline writes, and the "
+            "saved assistant conversation, pinned messages included, stored on this machine. It does not delete "
+            "anything on the tracker. Continue?");
         ImGui::Separator();
         // P2-M16: action-first order + the shared destructive styling, now drawn by the shared footer.
         const bool deleteClicked =

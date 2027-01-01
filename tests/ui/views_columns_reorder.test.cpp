@@ -132,6 +132,33 @@ void RegisterOneVariant(ImGuiTestEngine* engine, const char* name, ColumnsReorde
     };
 }
 
+// A drag down ends on the row it was dropped on: the next row swaps, the last row makes it last.
+void RegisterDragDown(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Views", "ColumnsReorder_DragDownLandsOnTheTarget");
+    t->UserData = &g_state_widthsOff;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        ImGui::SetNextWindowSize(ImVec2(420, 180), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::ColumnsReorder")) {
+            DrawColumnsTabBody(g_state_widthsOff);
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ColumnsReorderState& st = g_state_widthsOff;
+        ctx->SetRef("SmatchetTest::ColumnsReorder");
+        ResetState(st, false);
+        ctx->Yield(2);
+        ctx->ItemDragAndDrop("$$0/##h/##handle", "$$1/##h/##handle");
+        IM_CHECK_STR_EQ((st.order[0] + "," + st.order[1] + "," + st.order[2]).c_str(), "summary,id,status");
+
+        ResetState(st, false);
+        ctx->Yield(2);
+        ctx->ItemDragAndDrop("$$0/##h/##handle", "$$2/##h/##handle");
+        IM_CHECK_STR_EQ((st.order[0] + "," + st.order[1] + "," + st.order[2]).c_str(), "summary,status,id");
+        IM_CHECK_EQ(st.keyboardFocusRow, 2); // the keyboard cursor follows the row
+    };
+}
+
 // Rebinds ui.list.move_down for one case and puts the shipped keys back, red or green.
 struct ScopedMoveDownKey {
     const std::vector<Keybinding> Before = g_ui.cfg.Keybindings.Bindings;
@@ -224,6 +251,7 @@ void RegisterAltArrows(ImGuiTestEngine* engine) {
 } // namespace
 
 extern "C" void SmatchetRegisterViewsColumnsReorderTests(ImGuiTestEngine* engine) {
+    RegisterDragDown(engine);
     RegisterAltArrows(engine);
     // Two variants: ColumnWidths cleared (TextDisabled branch does NOT fire)
     // and ColumnWidths seeded (TextDisabled branch DOES fire). Exercising

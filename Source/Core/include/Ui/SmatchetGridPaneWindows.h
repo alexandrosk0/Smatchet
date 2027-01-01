@@ -103,6 +103,39 @@ PaneRequestApplyOutcome
 ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focusedPaneId, PaneAddRequest& addRequest,
                                  const std::unordered_map<std::string, ViewWorkspaceState>& viewBuckets);
 
+/// True when `viewId` is meant for the pane `addRequest` is about to open, so the focused pane keeps its own view.
+/// Pure.
+bool ViewIsForRequestedPane(const PaneAddRequest& addRequest, const std::string& viewId);
+
+/// A view was picked while the focus is on its way to another pane: a pane is requested and not made yet
+/// (`addRequest`), or the focus was moved and the host has not replayed it (`focusReassigned`). The pane that is about
+/// to have the focus takes the view and owes a run of it, because the replay activates that pane's own view and would
+/// drop the pick (#3525). When it shows another tracker than `viewsBackendKey`, whose view this is, the pane being left
+/// takes the view instead. True when a pane took it, so the caller must not sync. False when nothing is pending, or
+/// only a request that cannot take the view: the focused pane follows the active view then, as always. Pure.
+bool GiveViewToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId, PaneAddRequest& addRequest,
+                           bool focusReassigned, const std::string& viewId, const std::string& viewsBackendKey);
+
+/// What became of a refresh asked for while the focus may be moving.
+enum class PendingRefresh {
+    NoPendingPane, ///< the focus stays where it is
+    Owed,          ///< a pane runs the view's query as soon as it can
+    NotShown       ///< no pane shows the view, so nothing runs
+};
+
+/// A refresh of the active view was asked for while the focus is on its way to another pane: the pane that shows
+/// `viewId` owes the run, the one about to have the focus first. The caller syncs only on NoPendingPane: when no pane
+/// shows the view, a sync would run its query in the pane being left. Pure.
+PendingRefresh OweRefreshToPendingPane(std::vector<GridPane>& panes, const std::string& focusedPaneId,
+                                       PaneAddRequest& addRequest, bool focusReassigned, const std::string& viewId,
+                                       const std::string& viewsBackendKey, PaneViewRun run);
+
+/// `next` is about to replace `pending`, a request that has not been applied. A view a command picked for the pending
+/// pane goes on to the next one, unless that names its own view or another tracker: then the focused pane takes it,
+/// because it follows the active view. Pure.
+void CarryPickedView(std::vector<GridPane>& panes, const std::string& focusedPaneId, const PaneAddRequest& pending,
+                     PaneAddRequest& next);
+
 /// Records that `paneId`'s window has the keyboard, so it counts as the most recently used pane. An unknown id
 /// changes nothing. Pure.
 void NotePaneKeyboard(std::vector<GridPane>& panes, const std::string& paneId);

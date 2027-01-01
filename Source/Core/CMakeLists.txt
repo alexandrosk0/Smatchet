@@ -99,6 +99,7 @@ list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppCo
 # (Ui/Ai/Tickets). Same ON-only gating as the parent — their AppController:: Lua methods are stubbed
 # in AppController_LuaStubs.cpp for the OFF build, so they must not enter CORE_SOURCES when Lua is off.
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ui.cpp")
+list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp")
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ai.cpp")
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Tickets.cpp")
 # AppController_LuaBindings_Draw.cpp is sol2-dependent (LuaDrawList + replay glue).
@@ -109,6 +110,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindingsCore.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ui.cpp")
+    list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ai.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Tickets.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Draw.cpp")
@@ -444,8 +446,7 @@ endif()
 # are still needed (Core Ui TUs #include "imgui.h") but Core makes no raw gl* calls.
 # cpr/TLS resolve against the host's system OpenSSL here (no NDK cross-TLS yet). Reuses
 # the shared core-impl configure-fn + adds the imgui include set the per-world imgui
-# lib would otherwise supply. No strict-warnings: 0b is a portability gate, not a
-# warning-policy gate (the Android warning surface is triaged in a later slice).
+# lib would otherwise supply.
 if(SMATCHET_BUILD_POSIX_CORE_CHECK)
     add_library(SmatchetCore_PosixCheck STATIC EXCLUDE_FROM_ALL ${CORE_SOURCES})
     smatchet_configure_core_impl_target(SmatchetCore_PosixCheck)
@@ -461,6 +462,7 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             ${imgui_SOURCE_DIR}/backends
             ${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include)
     target_compile_definitions(SmatchetCore_PosixCheck PRIVATE IMGUI_USER_CONFIG="SmatchetImConfig.h")
+    smatchet_apply_strict_warnings(SmatchetCore_PosixCheck)
 
     # linear-tracker-backend.md — credential-gated LIVE end-to-end smoke for the
     # Linear backend, driven by .github/workflows/linear-live-smoke.yml (nightly +
@@ -476,6 +478,7 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
+    smatchet_apply_strict_warnings(SmatchetLinearLiveSmoke)
 
 
     # Opt-in write-then-read-back checks against real Plane, Linear and GitHub accounts. No workflow builds or runs
@@ -487,4 +490,5 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
+    smatchet_apply_strict_warnings(SmatchetTrackerLiveWrites)
 endif()

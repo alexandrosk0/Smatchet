@@ -1,8 +1,10 @@
 #include "JiraClient.h"
+#include "JiraIssueBulkMutation.h"
 
 #include "AttachmentCachePure.h"
 #include "BackendAuditTrail.h"
 #include "JiraIssueMappingPure.h"
+#include "JsonParseUtil.h"
 #include "TrackerFieldValueParser.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
@@ -11,7 +13,9 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
+#include "ParentHierarchyPure.h"
 #include "StringUtil.h"
+#include "TrackerFieldCatalogPure.h"
 #include "TrackerFieldPayload.h"
 #include "IssueDraft.h"
 
@@ -41,6 +45,80 @@ std::string WithRedactedBody(const std::string& userError, const std::string& bo
         return userError;
     }
     return userError + " | body: " + RedactHttpBodyForLog(body);
+}
+
+// Where BuildCreatePayload puts the name of a type it gives by id; CreateIssue takes it out before it sends the body.
+constexpr const char* kCreateTypeNameField = "__issuetype_name";
+
+// The name of the type whose id `draft` holds, or empty when unknown: the draft's own name, unless the catalog lists
+// the id under another one (the two can come from different places, such as the saved default type).
+std::string IssueTypeNameOf(const IssueDraft& draft, const std::vector<TrackerField>& catalog) {
+    for (const TrackerField& field : catalog) {
+        if (field.Id != "issuetype") {
+            continue;
+        }
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            if (option.HasId(draft.IssueTypeId)) {
+                const bool same =
+                    draft.IssueTypeName.empty() || EqualsIgnoreCaseAscii(draft.IssueTypeName, option.Value);
+                return same ? option.Value : std::string();
+            }
+        }
+    }
+    return draft.IssueTypeName;
+}
+
+// Jira refused the create because of its issue type. A 400 creates nothing, so another type can be sent.
+bool RefusesIssueType(const cpr::Response& response) {
+    if (response.status_code != 400) {
+        return false;
+    }
+    const nlohmann::json body = smatchet::json_safe::ParseBoundedOrDiscarded(response.text);
+    const auto errors = body.is_object() ? body.find("errors") : body.end();
+    return errors != body.end() && errors->is_object() && errors->contains("issuetype");
+}
+
+// The id under which the project of `wire` has the type `typeName`, when it is another one than `wire` names. The
+// catalog of a view without a project lists one type per name, and its id can belong to another project (#3317).
+// Empty when the project cannot be read, has no such type, or has several; an error when asking again can help.
+Result<std::string, TrackerError> OwnIssueTypeId(const std::string& base, const cpr::Header& headers,
+                                                 const nlohmann::json& wire, const std::string& typeName) {
+    using IdResult = Result<std::string, TrackerError>;
+    const std::string projectKey = JsonStringFieldOr(wire.value("project", nlohmann::json::object()), "key");
+    const std::string refusedId = JsonStringFieldOr(wire.value("issuetype", nlohmann::json::object()), "id");
+    if (projectKey.empty() || typeName.empty()) {
+        return IdResult::Ok(std::string());
+    }
+    const cpr::Response response =
+        TrackerGetLogged("JiraClient", base + "/rest/api/3/project/" + UrlEncode(projectKey), headers);
+    TrackerError error = ClassifyRejectedTrackerResponse(
+        response, DescribeRejectedHttpStatus("Looking up the issue types of project " + projectKey,
+                                             response.status_code, response.error.message));
+    if (error.IsRetryable()) {
+        error.RequestNotSent = true; // the refused create created nothing
+        return IdResult::Err(std::move(error));
+    }
+    if (response.status_code != 200) {
+        return IdResult::Ok(std::string());
+    }
+    std::vector<TrackerFieldOption> types;
+    const nlohmann::json project = smatchet::json_safe::ParseBoundedOrDiscarded(response.text);
+    if (project.is_object()) {
+        TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(project, types);
+    }
+    std::string found;
+    for (const TrackerFieldOption& type : types) {
+        if (type.Id == refusedId) {
+            return IdResult::Ok(std::string()); // the project has it: the refusal is about something else
+        }
+        if (EqualsIgnoreCaseAscii(type.Value, typeName)) {
+            if (!found.empty()) {
+                return IdResult::Ok(std::string());
+            }
+            found = type.Id;
+        }
+    }
+    return IdResult::Ok(std::move(found));
 }
 
 // ClassifyRejectedHttpStatus moved to the shared TrackerError.h (used by PlaneClient too —
@@ -92,6 +170,13 @@ void ParseTargetStatus(const nlohmann::json& statusValue, std::string& outId, st
     }
 }
 
+// A lookup before the transition POST gave an answer that cannot be read: nothing was sent, so a queued move can wait.
+TrackerError UnreadableBeforeMove(const std::string& detail) {
+    TrackerError error = TrackerErrorParse(detail);
+    error.RequestNotSent = true;
+    return error;
+}
+
 // Emit a failure audit-trail record for a transition attempt, tagged with the
 // requested target status id + name.
 void AppendTransitionFailure(const std::string& issueId, const std::string& auditOp, const std::string& outError,
@@ -99,6 +184,61 @@ void AppendTransitionFailure(const std::string& issueId, const std::string& audi
     BackendAuditTrail::AppendResult(
         "issue_transition", "jira_client", issueId, auditOp, false, outError,
         nlohmann::json{{"target_status_id", targetStatusId}, {"target_status_name", targetStatusName}});
+}
+
+// Whether the issue is in the target status already: most workflows offer no transition to the status an issue is in
+// (a new issue in its first status, or a move resent because its reply was lost). Matches by id or name, as
+// FindTransitionIdInArray does.
+Result<bool, TrackerError> IsInTargetStatus(const std::string& issueUrl, const cpr::Header& headers,
+                                            const std::string& targetStatusId, const std::string& targetStatusName,
+                                            const std::function<bool()>& cancelled) {
+    using StatusResult = Result<bool, TrackerError>;
+    const cpr::Response response =
+        TrackerGetLogged("JiraClient", issueUrl, headers, cpr::Parameters{{"fields", "status"}}, cancelled);
+    if (response.status_code != 200) {
+        return StatusResult::Err(ClassifyRejectedHttpStatus(
+            response.status_code, "Failed to read the issue's status: " +
+                                      smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)));
+    }
+    const nlohmann::json issue = smatchet::json_safe::ParseBoundedOrDiscarded(response.text);
+    const nlohmann::json* status = nullptr;
+    if (issue.is_object() && issue.contains("fields") && issue["fields"].is_object() &&
+        issue["fields"].contains("status")) {
+        status = &issue["fields"]["status"];
+    }
+    if (status == nullptr || !status->is_object()) {
+        return StatusResult::Err(UnreadableBeforeMove("The Tracker returned an unreadable issue status."));
+    }
+    std::string currentId;
+    std::string currentName;
+    ParseTargetStatus(*status, currentId, currentName);
+    return StatusResult::Ok((!targetStatusId.empty() && currentId == targetStatusId) ||
+                            (!targetStatusName.empty() && EqualsIgnoreCaseAscii(currentName, targetStatusName)));
+}
+
+// No transition leads to the target status. Ok when the issue is in it already; else the error to report.
+TrackerError SettleWithoutTransition(const std::string& issueId, const std::string& issueUrl,
+                                     const cpr::Header& headers, const std::string& auditOp,
+                                     const std::string& targetStatusId, const std::string& targetStatusName,
+                                     const std::function<bool()>& cancelled) {
+    const Result<bool, TrackerError> there =
+        IsInTargetStatus(issueUrl, headers, targetStatusId, targetStatusName, cancelled);
+    if (there && there.value()) {
+        LOG_INFO("JiraClient: issue %s is in the requested status already.", issueId.c_str());
+        BackendAuditTrail::AppendResult("issue_transition", "jira_client", issueId, auditOp, true, std::string(),
+                                        nlohmann::json{{"already_in_status", true},
+                                                       {"target_status_id", targetStatusId},
+                                                       {"target_status_name", targetStatusName}});
+        return TrackerError::Ok();
+    }
+    // A status that could not be read now says nothing about the move, which may have landed: a queued one asks again.
+    const TrackerError error = !there && there.error().CanRepeatQueuedWrite()
+                                   ? there.error()
+                                   : TrackerErrorInvalidRequest("No valid transition found for requested status.");
+    LOG_WARN("JiraClient: %s issue=%s targetStatusId=%s targetStatusName=%s", error.Detail.c_str(), issueId.c_str(),
+             targetStatusId.c_str(), targetStatusName.c_str());
+    AppendTransitionFailure(issueId, auditOp, error.Detail, targetStatusId, targetStatusName);
+    return error;
 }
 
 } // namespace
@@ -141,14 +281,14 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
         std::string parseErr;
         auto transitionsJson = smatchet::json_safe::ParseBounded(transitionsResp.text, parseErr);
         if (!parseErr.empty()) {
-            outError = "The Tracker returned an unreadable transitions response — try again.";
+            outError = "The Tracker returned an unreadable transitions response.";
             // nlohmann parse errors quote an excerpt of the input body — redact before log/audit.
             const std::string redactedParseErr = RedactHttpBodyForLog(parseErr);
             LOG_ERROR("JiraClient: transitions parse failed: %s", redactedParseErr.c_str());
             AppendTransitionFailure(issueId, auditOp, outError + " | parse: " + redactedParseErr, targetStatusId,
                                     targetStatusName);
             if (outClassified)
-                *outClassified = TrackerErrorParse(outError);
+                *outClassified = UnreadableBeforeMove(outError);
             return false;
         }
         if (!transitionsJson.contains("transitions") || !transitionsJson["transitions"].is_array()) {
@@ -157,29 +297,29 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
                       RedactHttpBodyForLog(transitionsResp.text).c_str());
             AppendTransitionFailure(issueId, auditOp, outError, targetStatusId, targetStatusName);
             if (outClassified)
-                *outClassified = TrackerErrorParse(outError);
+                *outClassified = UnreadableBeforeMove(outError);
             return false;
         }
         transitionId = FindTransitionIdInArray(transitionsJson["transitions"], targetStatusId, targetStatusName);
     } catch (const std::exception& ex) {
-        outError = "The Tracker returned an unreadable transitions response — try again.";
+        outError = "The Tracker returned an unreadable transitions response.";
         const std::string redactedWhat = RedactHttpBodyForLog(ex.what());
         LOG_ERROR("JiraClient: transitions parse failed: %s", redactedWhat.c_str());
         AppendTransitionFailure(issueId, auditOp, outError + " | parse: " + redactedWhat, targetStatusId,
                                 targetStatusName);
         if (outClassified)
-            *outClassified = TrackerErrorParse(outError);
+            *outClassified = UnreadableBeforeMove(outError);
         return false;
     }
 
     if (transitionId.empty()) {
-        outError = "No valid transition found for requested status.";
-        LOG_WARN("JiraClient: %s issue=%s targetStatusId=%s targetStatusName=%s", outError.c_str(), issueId.c_str(),
-                 targetStatusId.c_str(), targetStatusName.c_str());
-        AppendTransitionFailure(issueId, auditOp, outError, targetStatusId, targetStatusName);
+        const TrackerError settled =
+            SettleWithoutTransition(issueId, base + "/rest/api/3/issue/" + UrlEncode(issueId), headers, auditOp,
+                                    targetStatusId, targetStatusName, cancelled);
+        outError = settled.Detail;
         if (outClassified)
-            *outClassified = TrackerErrorInvalidRequest(outError);
-        return false;
+            *outClassified = settled;
+        return settled.IsOk();
     }
 
     nlohmann::json transitionBody = {{"transition", {{"id", transitionId}}}};
@@ -283,14 +423,27 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
         }
     }
 
-    BackendAuditTrail::AppendBegin(
-        auditAction, "jira_client", issueId, auditOp,
-        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fieldsAudited)}});
-
     const TrackerConfig loaded = ConfigManager::Load();
     TrackerConfig siteCfg;
     TrackerError siteError;
     const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    TrackerError bulkRunning;
+    if (siteError.IsOk() && fields.is_object()) {
+        std::vector<std::string> fieldIds;
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            fieldIds.push_back(it.key());
+        }
+        bulkRunning =
+            smatchet::jira::CheckNoBulkEditRunning(smatchet::jira::MakeJiraBulkSite(cfg), fieldIds, issueId, cancelled);
+        if (bulkRunning.WaitsForSetup) {
+            return bulkRunning; // no audit entry: nothing was sent, and the queue asks again on every pass
+        }
+    }
+
+    BackendAuditTrail::AppendBegin(
+        auditAction, "jira_client", issueId, auditOp,
+        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fieldsAudited)}});
+
     if (!siteError.IsOk()) {
         BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, siteError.Detail);
         return siteError;
@@ -310,6 +463,11 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg, true);
+
+    if (!bulkRunning.IsOk()) {
+        BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, bulkRunning.Detail);
+        return bulkRunning;
+    }
 
     // Jira requires status updates via transitions endpoint, not field PUT. The private Via* helpers
     // keep their string-out signatures (out of the ITrackerIssueMutations virtual scope — plan
@@ -442,18 +600,24 @@ TrackerError JiraClient::AddWorklog(const TrackerConfig& callerCfg, const std::s
 
 Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& fields) {
     std::string outError;
+    nlohmann::json wire = fields;
+    std::string typeName;
+    if (wire.is_object()) {
+        typeName = JsonStringFieldOr(wire, kCreateTypeNameField);
+        wire.erase(kCreateTypeNameField);
+    }
     const std::string auditOp = BackendAuditTrail::MakeOperationId("issue-create");
     const TrackerConfig loaded = ConfigManager::Load();
     TrackerConfig siteCfg;
     TrackerError siteError;
     const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
     BackendAuditTrail::AppendBegin("issue_create", "jira_client", std::string(), auditOp,
-                                   nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+                                   nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
     if (!siteError.IsOk()) {
         BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false, siteError.Detail);
         return Result<std::string, TrackerError>::Err(siteError);
     }
-    if (!fields.is_object() || fields.empty()) {
+    if (!wire.is_object() || wire.empty()) {
         outError = "Create issue payload is empty.";
         LOG_WARN("JiraClient: %s", outError.c_str());
         BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false, outError);
@@ -463,10 +627,27 @@ Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg, true);
     nlohmann::json body = nlohmann::json::object();
-    body["fields"] = fields;
+    body["fields"] = wire;
     const std::string url = base + "/rest/api/3/issue";
-    const std::string bodyStr = body.dump();
-    auto response = TrackerPostLogged("JiraClient", url, headers, bodyStr);
+    auto response = TrackerPostLogged("JiraClient", url, headers, body.dump());
+    if (RefusesIssueType(response)) {
+        const Result<std::string, TrackerError> lookup = OwnIssueTypeId(base, headers, wire, typeName);
+        if (!lookup) {
+            LOG_WARN("JiraClient: %s", lookup.error().Detail.c_str());
+            BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false,
+                                            lookup.error().Detail);
+            return Result<std::string, TrackerError>::Err(lookup.error());
+        }
+        const std::string& ownTypeId = lookup.value();
+        if (!ownTypeId.empty()) {
+            LOG_INFO(
+                "JiraClient: the project has its own id %s for the refused issue type; sending the create with it.",
+                ownTypeId.c_str());
+            wire["issuetype"] = nlohmann::json{{"id", ownTypeId}};
+            body["fields"] = wire;
+            response = TrackerPostLogged("JiraClient", url, headers, body.dump());
+        }
+    }
 
     if (response.status_code != 201 && response.status_code != 200) {
         // Parsed errorMessages[]/errors{} only — never the raw body (it is already logged
@@ -476,9 +657,8 @@ Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& 
         const std::string detail = WithRedactedBody(outError, response.text);
         LOG_ERROR("JiraClient: %s", detail.c_str());
         LOG_DEBUG("JiraClient: create payload:\n%s", body.dump(2).c_str());
-        BackendAuditTrail::AppendResult(
-            "issue_create", "jira_client", std::string(), auditOp, false, detail,
-            nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+        BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false, detail,
+                                        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
         return Result<std::string, TrackerError>::Err(ClassifyRejectedTrackerResponse(response, outError));
     }
 
@@ -494,7 +674,7 @@ Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& 
             BackendAuditTrail::AppendResult(
                 "issue_create", "jira_client", std::string(), auditOp, false,
                 outError + " | parse: " + redactedParseErr,
-                nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+                nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
             return Result<std::string, TrackerError>::Err(TrackerErrorParse(outError));
         }
         const std::string key = j.value("key", std::string());
@@ -503,13 +683,12 @@ Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& 
             LOG_ERROR("JiraClient: %s body=%s", outError.c_str(), RedactHttpBodyForLog(response.text).c_str());
             BackendAuditTrail::AppendResult(
                 "issue_create", "jira_client", std::string(), auditOp, false, outError,
-                nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+                nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
             return Result<std::string, TrackerError>::Err(TrackerErrorParse(outError));
         }
         LOG_INFO("JiraClient: created Jira issue %s.", key.c_str());
-        BackendAuditTrail::AppendResult(
-            "issue_create", "jira_client", key, auditOp, true, std::string(),
-            nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+        BackendAuditTrail::AppendResult("issue_create", "jira_client", key, auditOp, true, std::string(),
+                                        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
         return Result<std::string, TrackerError>::Ok(key);
     } catch (const std::exception& ex) {
         outError = "The Tracker returned an unreadable create response — check whether the issue was "
@@ -517,9 +696,9 @@ Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& 
         const std::string redactedWhat = RedactHttpBodyForLog(ex.what());
         LOG_ERROR("JiraClient: create-response parse failed: %s body=%s", redactedWhat.c_str(),
                   RedactHttpBodyForLog(response.text).c_str());
-        BackendAuditTrail::AppendResult(
-            "issue_create", "jira_client", std::string(), auditOp, false, outError + " | parse: " + redactedWhat,
-            nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
+        BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false,
+                                        outError + " | parse: " + redactedWhat,
+                                        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(wire)}});
         return Result<std::string, TrackerError>::Err(TrackerErrorParse(outError));
     }
 }
@@ -835,6 +1014,10 @@ Result<nlohmann::json, TrackerError> JiraClient::BuildCreatePayload(const IssueD
 
     if (!draft.IssueTypeId.empty()) {
         outPayload["issuetype"] = nlohmann::json{{"id", draft.IssueTypeId}};
+        const std::string typeName = IssueTypeNameOf(draft, catalog);
+        if (!typeName.empty()) {
+            outPayload[kCreateTypeNameField] = typeName;
+        }
     } else if (!draft.IssueTypeName.empty()) {
         outPayload["issuetype"] = nlohmann::json{{"name", draft.IssueTypeName}};
     } else {
@@ -842,7 +1025,7 @@ Result<nlohmann::json, TrackerError> JiraClient::BuildCreatePayload(const IssueD
     }
 
     if (!draft.ParentKey.empty()) {
-        outPayload["parent"] = nlohmann::json{{"key", draft.ParentKey}};
+        outPayload["parent"] = nlohmann::json{{"key", ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey)}};
     }
 
     for (const auto& kv : draft.FieldValues) {
@@ -917,7 +1100,7 @@ Result<nlohmann::json, TrackerError> JiraClient::BuildUpdatePayload(const IssueD
     nlohmann::json outPayload = nlohmann::json::object();
 
     if (!draft.ParentKey.empty()) {
-        outPayload["parent"] = nlohmann::json{{"key", draft.ParentKey}};
+        outPayload["parent"] = nlohmann::json{{"key", ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey)}};
     }
 
     for (const auto& kv : draft.FieldValues) {

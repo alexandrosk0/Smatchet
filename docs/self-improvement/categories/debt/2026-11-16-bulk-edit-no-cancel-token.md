@@ -6,7 +6,7 @@ Details:
 `Source/Core/src/Commands/Builtin/BuiltinCommands_TicketMutations.cpp`). The worker stops early only when the app
 is shutting down (`IsShuttingDown()`); there is no way for the user to cancel a long job, and a grid-started job
 has no cancel either: its rows wait in `queuedFieldEdits` until the pump sends them. A mis-aimed bulk edit on many
-rows has to run to the end (Revert, planned in P2 of `docs/plans/active/bulk-edit-rows.md`, is the way back).
+rows has to run to the end (Revert, planned in P2 of `docs/plans/bulk-edit-rows.md`, is the way back).
 
 Why it was not fixed in the bulk-edit finish PR: a cancel needs a visible control (a toast action or a button in
 the grid) and a decision about what cancel means for rows already queued offline (keep or delete them). That is a

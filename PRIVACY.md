@@ -66,9 +66,11 @@ page for these settings; close Smatchet before you edit the file):
 - **Direct mode** — if you set the relay URL to `""`, Smatchet instead files the
   issue straight to the GitHub repository named by `bugreport_github_owner` and
   `bugreport_github_repo`, using a dedicated bug-report token you supply in the
-  `SMATCHET_BUGREPORT_GITHUB_TOKEN` environment variable. Note that clearing the relay does not stop reports from
-  leaving your machine; it changes where they go, and requires you to configure
-  a destination repository and token.
+  `SMATCHET_BUGREPORT_GITHUB_TOKEN` environment variable. It is sent to
+  github.com, or to the GitHub server in `bugreport_github_base_url`, never to
+  your tracker's own server unless you name it there. Note that clearing the
+  relay does not stop reports from leaving your machine; it changes where they
+  go, and requires you to configure a destination repository and token.
 
 A submitted report may include:
 
@@ -81,7 +83,8 @@ A submitted report may include:
   crash minidump" box ticked** in the report dialog
 
 Smatchet runs an automatic redaction pass over logs, audit events, and
-environment data to strip credentials and tokens before sending. **This
+environment data to strip credentials and tokens before sending, and takes your
+account name out of folder paths such as `C:\Users\<name>`. **This
 redaction is best-effort and cannot be guaranteed to catch everything** —
 please review a report's contents before submitting it, and use the screenshot
 censoring tool for anything sensitive on screen.

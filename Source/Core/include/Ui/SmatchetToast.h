@@ -39,6 +39,13 @@ class SmatchetToastManager {
   public:
     static SmatchetToastManager& Instance();
 
+    // Phone: a toast is as wide as the screen allows, sized by the text, and sits above the bottom navigation
+    // (`bottomInset` pixels). Set by SmatchetUI every frame; off draws the desktop toast.
+    void SetPhoneLayout(bool phone, float bottomInset) {
+        m_phoneLayout = phone;
+        m_bottomInset = bottomInset;
+    }
+
     void Push(const std::string& title, const std::string& message, ToastType type = ToastType::Info,
               int durationMs = 4000);
     // Overload carrying the per-entry Notification Center row action; otherwise identical.
@@ -116,6 +123,9 @@ class SmatchetToastManager {
     bool HasLive(const std::string& title, const std::string& message) const;
     // Dismiss every live toast at once (history untouched). Pending undos commit.
     void DismissAllLive();
+    // Takes the history and every live toast away, for when another user goes on: nothing the previous one was told
+    // stays. A toast whose undo is still pending stays until it settles, or the action could not be taken back.
+    void ForgetAll();
     // Live-stack cap: limits::Get().ToastMaxLive (default 6). A function, not a constant, so a
     // changed config takes effect on the next Push.
     static std::size_t MaxLiveToasts();
@@ -132,6 +142,8 @@ class SmatchetToastManager {
     void MarkHistorySeen() { m_unreadErrorCount = 0; }
 
   private:
+    bool m_phoneLayout = false;
+    float m_bottomInset = 0.0f;
     // The one push path. `undoId` is set before the toast joins the list: a pending undo committed by
     // the live-cap eviction may itself push a toast, so `m_toasts.back()` is not reliably this one after.
     void PushImpl(const std::string& title, const std::string& message, ToastType type, int durationMs,
@@ -140,11 +152,18 @@ class SmatchetToastManager {
     // Ctrl+Z: Render notes the press; ImGui's end-of-frame hook decides (ResolveUndoShortcut), once every
     // window of the frame has had its say on whether a text field has the keyboard.
     void HandleUndoShortcut();
+    // Whether the toasts take the mouse this frame. Not while a modal dialog is open: ImGui gives the mouse to nothing
+    // outside the dialog, so a toast over one of its buttons would block that button and could not be clicked away
+    // itself. Not while a button is held that went down off the toasts: the release belongs to what was pressed, also
+    // when a toast arrives over it in between.
+    bool TakesMouse();
     // Index in m_toasts of the unexpired toast of `undoId`; m_toasts.size() when there is none.
     std::size_t FindUndoable(std::uint64_t undoId) const;
 
     std::vector<ToastNotification> m_toasts;
     ToastPress m_press;
+    bool m_mouseHeld = false;      // a mouse button was down at the last Render
+    bool m_pressElsewhere = false; // that press began off the toasts
     std::uint64_t m_lastSerial = 0;
     smatchet::undo::UndoLedger m_undo;
     bool m_undoKeyPressed = false;             // Ctrl+Z was pressed this frame; resolved at frame end

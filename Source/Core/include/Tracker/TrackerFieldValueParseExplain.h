@@ -61,6 +61,7 @@ enum class ParseMessageId : unsigned char {
     QueryUnknownField,      ///< Arg: the field name
     QueryRejectedByTracker, ///< Arg: the tracker's own error text
     QueryClausesDropped,    ///< Arg: what the tracker will ignore (query_facets::IgnoredClauseNote)
+    QueryFixedListDamaged,  ///< a view of fixed issues (Tracker/NamedIssueView.h) that no longer has its form
 
     // Conflict resolver (field-specific hints for a value the replay refused)
     ConflictValueRejectedSprint,   ///< the sprint name or id was not found, or several sprints share the name
@@ -99,8 +100,13 @@ std::string DescribeParseMessage(const ParseMessage& msg);
 
 // Durations
 
-/// What a number with no unit means. Jira's default unit is minutes.
+/// What a number with no unit means: the user's TrackerConfig::BareDurationIsHours. Jira's default unit is minutes.
 enum class BareNumberUnit : unsigned char { Minutes, Hours };
+
+/// The unit TrackerConfig::BareDurationIsHours stands for. Every reader of typed or pasted durations passes it.
+inline BareNumberUnit BareUnitFromSetting(bool bareDurationIsHours) {
+    return bareDurationIsHours ? BareNumberUnit::Hours : BareNumberUnit::Minutes;
+}
 
 struct DurationParse {
     bool Ok = false;       ///< true: Seconds and Canonical are set

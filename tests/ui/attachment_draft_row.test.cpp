@@ -10,10 +10,13 @@
 #include "AppController.h"
 #include "AttachmentStagingPure.h"
 #include "ClipboardAttachmentSource.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "DraftStore.h"
 #include "DataFreshnessCue.h"
 #include "FakeTrackerClient.h"
+#include "FileInUse.h"
 #include "GridContextDepsAdapter.h"
 #include "IssueDraft.h"
 #include "LabelListCacheService.h"
@@ -27,6 +30,7 @@
 #include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetToast.h"
+#include "Ui/SmatchetUI.h" // the end of the UI futures at shutdown
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -282,6 +286,35 @@ void RegisterBannerNamesKeyAndFile(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(keyEnd != std::string::npos && keyEnd > std::strlen("Created ")); // names the key
         IM_CHECK_NO_RET(g_ui.gridEditError.find("1 attachment(s) not uploaded") != std::string::npos);
         IM_CHECK_NO_RET(g_ui.gridEditError.find("notes.txt") != std::string::npos);
+        IM_CHECK_NO_RET(g_ui.gridEditSuccess.empty());
+        CloseRow(ctx, row.App());
+    };
+}
+
+// A created issue whose status the tracker refused: the banner names the key, the field and the reason (#2939).
+void RegisterBannerNamesRefusedStatus(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Banner_CreatedButStatusRefused");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // the scope cleared it: only the test's own table draws the row
+        ClearRow(row.App());
+        if (!OpenRow(ctx, "Row with a status")) {
+            CloseRow(ctx, row.App());
+            return;
+        }
+        g_ui.newIssueDraft.FieldValues["status"] = "Done";
+        row.Fake().ClearIssueReplies();
+        row.Fake().EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+        IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
+        ctx->LogInfo("banner: '%s' / '%s'", g_ui.gridEditError.c_str(), g_ui.gridEditSuccess.c_str());
+        IM_CHECK_NO_RET(g_ui.gridEditError.rfind("Created ", 0) == 0);
+        IM_CHECK_NO_RET(g_ui.gridEditError.find(", but 1 field(s) not set: ") != std::string::npos);
+        IM_CHECK_NO_RET(g_ui.gridEditError.find("no such transition") != std::string::npos);
         IM_CHECK_NO_RET(g_ui.gridEditSuccess.empty());
         CloseRow(ctx, row.App());
     };
@@ -1007,8 +1040,9 @@ bool IsLeased(AppController& app, const std::string& stagedId) {
 }
 
 // The row's create comes back failed: the tracker could not be reached, and the draft could not be queued by itself.
-void FailRowCreate(AppController& app, const std::string& stagedId) {
+void FailRowCreate(AppController& app, const std::string& stagedId, const std::string& account = std::string()) {
     IssueCreateResult failed;
+    failed.QueuedAccount = account;
     failed.Error = "connection refused";
     failed.ErrorTransient = true;
     failed.StagedLease = GridContextDepsAdapter(app).StagedLeases().Acquire({stagedId});
@@ -1080,6 +1114,173 @@ void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
     };
 }
 
+// "Queue offline" after a failed create keeps the draft for the account and the site it was sent with (#2922).
+void RegisterQueueOfflineKeepsTheAccount(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_KeepsAccountAndSiteOfTheFailedCreate");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row kept for its account")) {
+            const std::string site = "Linear@api.linear.app/uitest#0123456789ab"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/Queue offline");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
+            std::vector<std::int64_t> kept;
+            for (const PendingCreate& create : cache->LoadPendingCreates()) {
+                if (create.BackendKey == site) {
+                    kept.push_back(create.Id);
+                    IM_CHECK_NO_RET(create.Payload.find("uitest-account") != std::string::npos);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(kept.size(), static_cast<std::size_t>(1));
+            for (const std::int64_t id : kept) {
+                cache->DeletePendingCreate(id);
+            }
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// "Queue offline" while the local database is busy: the frames go on, and the row keeps its text until the save has
+// succeeded.
+void RegisterQueueOfflineDoesNotWaitForTheDatabase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_DrawsOnWhileTheDatabaseIsBusy");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row queued while the database is busy")) {
+            const std::string site = "Linear@api.linear.app/uitest#0123456789ac"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            BucketE::FileInUse held(row.App().GetResolvedLocalCacheDbPath(), "BEGIN IMMEDIATE");
+            IM_CHECK_NO_RET(held.Held);
+            const auto clicked = std::chrono::steady_clock::now();
+            ctx->ItemClick("**/Queue offline");
+            ctx->Yield(2);
+            // The database lets a writer wait for 5 s.
+            IM_CHECK_NO_RET(std::chrono::steady_clock::now() - clicked < std::chrono::seconds(4));
+            IM_CHECK_NO_RET(g_ui.newIssueCreateInFlight);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_NO_RET(ItemDisabled(ctx, "**/Create"));
+            // An app that ends now brings the text back with the warning that the issue may be there already.
+            const std::string scope = NewIssueRowDraftScope(row.App());
+            smatchet::drafts::DraftEntry kept;
+            IM_CHECK_NO_RET(smatchet::drafts::Get("newissue.row.maybe_created", scope, kept));
+            held.Release();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditSuccess.c_str(), "Queued offline after create failure.");
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "");
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("newissue.row.maybe_created", scope, kept));
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("newissue.row", scope, kept));
+            const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
+            int saved = 0;
+            for (const PendingCreate& create : cache->LoadPendingCreates()) {
+                if (create.BackendKey == site) {
+                    ++saved;
+                    cache->DeletePendingCreate(create.Id);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(saved, 1);
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// The queue refuses the draft: the row says why, keeps its text and its files, and offers the button again.
+void RegisterQueueOfflineSaysWhyItFailed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_SaysWhyItFailedAndKeepsTheRow");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        TrackerConfig cfg = ConfigManager::Load();
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row the queue refuses")) {
+            const std::string stagedId(32, 'd');
+            FailRowCreate(row.App(), stagedId, "uitest-account");
+            ctx->Yield(2);
+            cfg.ReadOnlyMode = true;
+            ConfigManager::Save(cfg);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/Queue offline");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_NO_RET(ToLowerAsciiCopy(g_ui.gridEditError).find("read-only") != std::string::npos);
+            IM_CHECK_NO_RET(ctx->ItemExists("**/Queue offline"));
+            IM_CHECK_NO_RET(IsLeased(row.App(), stagedId));
+            IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueQueueFallbackAccount.c_str(), "uitest-account");
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// The save fails after the focus has moved to another pane: the error names the tracker site of the row.
+void RegisterQueueOfflineFailureNamesTheSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_FailureOverAnotherPaneNamesTheSite");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row whose save fails over another pane")) {
+            const std::string site = "Linear@api.linear.app/uitest-other#0123456789ac"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            BucketE::FileInUse held(row.App().GetResolvedLocalCacheDbPath(), "BEGIN IMMEDIATE");
+            IM_CHECK_NO_RET(held.Held);
+            ctx->ItemClick("**/Queue offline");
+            IM_CHECK_NO_RET(g_ui.newIssueCreateInFlight);
+            // The real save is set aside, and a failed one ends while another pane has the focus.
+            std::future<IssueCreateResult> saved = std::move(g_ui.newIssueCreateFuture);
+            IssueCreateResult failed;
+            failed.Error = "disk full";
+            failed.ErrorTransient = true;
+            std::promise<IssueCreateResult> ended;
+            ended.set_value(failed);
+            g_ui.newIssueCreateFuture = ended.get_future();
+            const std::string home = g_ui.focusedPaneId;
+            g_ui.focusedPaneId = "uitest-another-pane";
+            PollNewIssueCreateResult(g_ui);
+            g_ui.focusedPaneId = home;
+            IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(),
+                                   (smatchet::cache_keys::DescribeCacheBackendKey(row.App().FocusedCacheBackendKey()) +
+                                    ": The issue could not be saved to the offline queue: disk full")
+                                       .c_str());
+            held.Release();
+            const std::int64_t id = saved.get().QueuedOfflineId;
+            IM_CHECK_NO_RET(id > 0);
+            GridContextDepsAdapter(row.App()).CacheShared()->DeletePendingCreate(id);
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
 // Create pressed again after a failure: once it succeeds, the uploaded file's staged copy goes.
 void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "SendAgain_DeletesTheStagedCopy");
@@ -1110,9 +1311,19 @@ void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
                 FailRowCreate(row.App(), id);
                 ctx->Yield(2);
                 IM_CHECK_NO_RET(IsLeased(row.App(), id));
+                // The next Create could not even be started: its result has no lease, and the row keeps its own.
+                std::promise<IssueCreateResult> notLaunched;
+                notLaunched.set_value(IssueCreateResult());
+                g_ui.newIssueCreateFuture = notLaunched.get_future();
+                g_ui.newIssueCreateInFlight = true;
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 60));
+                IM_CHECK_NO_RET(IsLeased(row.App(), id));
                 const std::size_t before = row.Fake().CreateIssueCalls().size();
                 ctx->SetRef(kRowHost);
+                g_ui.newIssueSendKey.clear();
                 ctx->ItemClick("**/Create");
+                // "Queue offline" after a failed Create keeps the account this one was sent with.
+                IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueSendKey.c_str(), row.App().FocusedCacheBackendKey().c_str());
                 IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
                 IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCalls().size(), before + 1);
                 IM_CHECK_NO_RET(g_ui.gridEditSuccess.rfind("Created ", 0) == 0);
@@ -1767,6 +1978,39 @@ void RegisterQuickCreateAnother(ImGuiTestEngine* engine) {
         ctx->KeyChars("Quick two"); // the caret is in Summary, which is empty
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Quick two");
 
+        // The app closes while a create runs whose text is still in the window: it is not offered again (#3581).
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("Quick one"); // what was sent
+        ctx->Yield(2);
+        const auto keptSummary = [] {
+            smatchet::drafts::DraftEntry kept;
+            return smatchet::drafts::Get("quickcreate.summary", "popup", kept) ? kept.Text : std::string();
+        };
+        IM_CHECK_STR_EQ_NO_RET(keptSummary().c_str(), "Quick one");
+        {
+            IssueCreateResult created;
+            created.Ok = true;
+            created.IssueKey = "OFF-901";
+            std::promise<IssueCreateResult> done;
+            done.set_value(created);
+            g_ui.quickCreateFuture = done.get_future();
+            g_ui.quickCreateInFlight = true;
+        }
+        DrainUiDrawSessionFuturesBeforeAppTeardown(row.App());
+        g_ui.bulkImportCancel.Reset(); // the drain stopped imports for good
+        IM_CHECK_STR_EQ_NO_RET(keptSummary().c_str(), "");
+        ctx->Yield(2);
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("Quick two");
+
+        // Not while a create runs: unticked then, its end would close the window with "Quick two" in it.
+        g_ui.quickCreateInFlight = true;
+        ctx->Yield(2);
+        IM_CHECK_NO_RET((ctx->ItemInfo(kCreateAnother).ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        g_ui.quickCreateInFlight = false;
+        ctx->Yield(2);
+
         // Unticked: it closes after the create, as before.
         ctx->ItemClick(kCreateAnother);
         ctx->ItemClick("##quickcreate_summary");
@@ -1864,6 +2108,155 @@ void RegisterCreateAnotherKeptDraft(ImGuiTestEngine* engine) {
     };
 }
 
+// A view change closes the row while its create runs. What was typed since the send is kept: as the next issue once the
+// sent one exists, as the whole row when it was refused.
+void RegisterCreateAnotherClosedEarly(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "CreateAnother_ViewChangeKeepsTextTypedEarly");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // only the test's own table draws the row
+        const AllFieldsRow fields(/*createAnother=*/true);
+        IssueCreateResult refused;
+        refused.Error = "refused";
+        for (const bool created : {true, false}) {
+            ClearRow(row.App());
+            if (!OpenRow(ctx, "First issue")) {
+                break;
+            }
+            ctx->KeyPress(ImGuiKey_Tab); // summary -> description
+            ctx->KeyPress(ImGuiKey_Tab); // description -> environment
+            ctx->KeyChars("Windows 11");
+            IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
+            ctx->Yield(3); // the row is open for the next issue, the caret in its summary
+            std::promise<IssueCreateResult> running;
+            g_ui.newIssueCreateFuture = running.get_future();
+            g_ui.newIssueCreateInFlight = true;
+            ctx->KeyChars("Typed early");
+            ctx->Yield(2);
+            CancelUnfinishedNewIssueForGridChange(g_ui);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+            running.set_value(created ? CreatedResult() : refused);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+            const std::string kept = KeptRowText(row);
+            ctx->LogInfo("kept: %s", kept.c_str());
+            IM_CHECK_NO_RET(Holds(kept, "Typed early"));
+            IM_CHECK_NO_RET(Holds(kept, "Windows 11"));
+            IM_CHECK_NO_RET(!Holds(kept, "First issue"));
+        }
+
+        // Only the project was changed since the send, and the issue was refused: the kept row has the new one.
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Refused issue")) {
+            ctx->Yield(2);
+            std::promise<void> release;
+            const std::shared_future<void> released = release.get_future().share();
+            row.Fake().OnCreateIssue = [released]() { released.wait(); };
+            row.Fake().EnqueueCreateIssueFailure("refused");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter); // a real send, so only the project differs from it
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.newIssueCreateInFlight; }, 60));
+            g_ui.newIssueDraft.ProjectKey = "PICKED";
+            CancelUnfinishedNewIssueForGridChange(g_ui);
+            release.set_value();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            row.Fake().OnCreateIssue = nullptr;
+            ctx->Yield(2);
+            const std::string kept = KeptRowText(row);
+            IM_CHECK_NO_RET(Holds(kept, "Refused issue"));
+            IM_CHECK_NO_RET(Holds(kept, "PICKED"));
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
+// The same close, right after the send and with a sent text no column shows. The issue that exists now is never kept:
+// "+ New Issue" would file it again. A row from the offline queue keeps new text too, but not over another issue.
+void RegisterCreateAnotherClosedSentText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "CreateAnother_ViewChangeDropsTheSentIssue");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // only the test's own table draws the row
+        const AllFieldsRow fields(/*createAnother=*/true);
+        s_rowHostDescription = false;
+        const std::string scope = NewIssueRowDraftScope(row.App());
+        const std::string first =
+            R"({"project":"OFF","fields":{"summary":"First issue","description":"Unseen text","duedate":"2031-01-02"}})";
+        const std::string other = R"({"project":"OFF","fields":{"summary":"Another unsaved issue"}})";
+        struct Case {
+            bool Another, TypedSince, FromQueue, OtherWaits;
+        };
+        for (const Case c :
+             {Case{true, false, false, false}, Case{true, true, false, false}, Case{false, true, false, false},
+              Case{true, true, true, false}, Case{true, true, true, true}}) {
+            ctx->LogInfo("another %d typed %d queue %d other %d", c.Another, c.TypedSince, c.FromQueue, c.OtherWaits);
+            ClearRow(row.App());
+            g_ui.cfg.CreateAnotherIssue = c.Another;
+            s_drawRowHost = true;
+            ctx->Yield(2);
+            if (c.FromQueue) {
+                if (c.OtherWaits) {
+                    smatchet::drafts::Put("newissue.row", scope, other);
+                }
+                g_ui.newIssueDraft.ProjectKey = "OFF";
+                g_ui.newIssueDraft.IssueTypeName = "Task";
+                g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
+                g_ui.newIssueDraft.FieldValues["summary"] = "First issue";
+                g_ui.newIssueDraftActive = true; // as "Open as draft" does: no caret request
+                ctx->Yield(3);
+            } else {
+                smatchet::drafts::Put("newissue.row", scope, first);
+                IM_CHECK_NO_RET(OpenRow(ctx, ""));
+            }
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/summary/##input");
+            std::promise<void> release;
+            const std::shared_future<void> released = release.get_future().share();
+            row.Fake().OnCreateIssue = [released]() { released.wait(); };
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            const bool sending = YieldUntil(ctx, [] { return g_ui.newIssueCreateInFlight; }, 60);
+            IM_CHECK_NO_RET(sending);
+            if (sending && c.TypedSince) {
+                ctx->ItemClick("**/summary/##input");
+                ctx->KeyPress(ImGuiKey_End);
+                ctx->KeyChars(" typed since");
+                ctx->Yield(2);
+            }
+            CancelUnfinishedNewIssueForGridChange(g_ui);
+            release.set_value();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            row.Fake().OnCreateIssue = nullptr;
+            ctx->Yield(2);
+            const std::string kept = KeptRowText(row);
+            ctx->LogInfo("kept: %s", kept.c_str());
+            if (c.OtherWaits) {
+                IM_CHECK_STR_EQ_NO_RET(kept.c_str(), other.c_str());
+            } else if (c.Another && c.TypedSince) {
+                IM_CHECK_NO_RET(Holds(kept, "typed since"));
+                IM_CHECK_NO_RET(!Holds(kept, "Unseen text"));
+                IM_CHECK_NO_RET(c.FromQueue || Holds(kept, "2031-01-02")); // carried over, as in an open row
+            } else {
+                IM_CHECK_STR_EQ_NO_RET(kept.c_str(), "");
+            }
+            if (!c.FromQueue) {
+                IM_CHECK_STR_EQ_NO_RET(SentText(row, "description").c_str(), "Unseen text");
+            }
+        }
+        s_rowHostDescription = true;
+        CloseRow(ctx, row.App());
+    };
+}
+
 // A row loaded from the offline queue is not kept, but the next issue typed into it is held nowhere else and is. An
 // unsaved issue that already waits under the same entry is left alone.
 void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
@@ -1915,6 +2308,42 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             } else {
                 IM_CHECK_NO_RET(Holds(KeptRowText(row), "Next one"));
             }
+        }
+
+        // Refused, and closed by a view change meanwhile: the queued entry is sent again, so only the new text is kept.
+        for (const bool createAnother : {true, false}) {
+            g_ui.cfg.CreateAnotherIssue = createAnother;
+            ClearRow(row.App());
+            s_drawRowHost = true;
+            ctx->Yield(2);
+            PendingCreate queued;
+            queued.Id = 987655;
+            g_ui.newIssueDraft.ProjectKey = "OFF";
+            g_ui.newIssueDraft.IssueTypeName = "Task";
+            g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
+            g_ui.newIssueDraft.FieldValues["summary"] = "From the queue";
+            g_ui.newIssueDraft.ReplacesPending = row.App().HoldPendingCreate(queued);
+            g_ui.newIssueDraftActive = true;
+            ctx->Yield(3);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/summary/##input");
+            std::promise<void> release;
+            const std::shared_future<void> released = release.get_future().share();
+            row.Fake().OnCreateIssue = [released]() { released.wait(); };
+            row.Fake().EnqueueCreateIssueFailure("refused");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.newIssueCreateInFlight; }, 60));
+            ctx->ItemClick("**/environment/##input");
+            ctx->KeyChars("Typed since");
+            ctx->Yield(2);
+            CancelUnfinishedNewIssueForGridChange(g_ui);
+            release.set_value();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            row.Fake().OnCreateIssue = nullptr;
+            ctx->Yield(2);
+            ctx->LogInfo("kept: %s", KeptRowText(row).c_str());
+            IM_CHECK_NO_RET(Holds(KeptRowText(row), "Typed since"));
+            IM_CHECK_NO_RET(!Holds(KeptRowText(row), "From the queue"));
         }
         CloseRow(ctx, row.App());
     };
@@ -2054,27 +2483,36 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
 
         // The tracker did not answer, and the project was changed for the next issue meanwhile.
         const std::size_t queuedBefore = row.App().GetPendingCreates().size();
+        IssueDraft sent = g_ui.quickCreateDraft;
+        sent.FieldValues["summary"] = "Quick one";
         IssueCreateResult unreachable;
-        unreachable.Error = "unreachable";
-        unreachable.ErrorTransient = true;
-        g_ui.quickCreateDraft.ProjectKey = "OTHER";
         {
-            const smatchet_tests::ScopedFakeNetworkReset network; // down: the queued issue is not sent at once
+            const smatchet_tests::ScopedFakeNetworkReset network;
             smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
-            LandQuickCreateWhileTyping(ctx, "!", unreachable);
-            const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
-            IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
-            if (queued.size() > queuedBefore) {
-                ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
-                IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
-                IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
-                row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
+            std::future<IssueCreateResult> create = row.App().CreateOrQueueIssueAsync(sent); // as the popup's Create
+            g_ui.quickCreateDraft.ProjectKey = "OTHER";
+            const bool ended = YieldUntil(
+                ctx, [&create] { return create.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }, 600);
+            IM_CHECK_NO_RET(ended);
+            if (ended) {
+                unreachable = create.get();
             }
+        }
+        IM_CHECK_NO_RET(!unreachable.Ok && unreachable.QueuedOfflineId > 0);
+        // Read before the tracker is back: the queue sends the row then.
+        const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
+        IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
+        if (queued.size() > queuedBefore) {
+            ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
+            IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
+            IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
+            row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [&row] {
             row.App().RequestTrackerProbeNow(); // the next case finds the tracker reachable again
             return row.App().GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable;
         }));
+        LandQuickCreateWhileTyping(ctx, "!", unreachable);
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OTHER");
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Typed early!");
 
@@ -2294,9 +2732,8 @@ void RegisterQuickCreateAfterSiteSwitch(ImGuiTestEngine* engine) {
         const AllFieldsRow fields(/*createAnother=*/true);
         AppController& app = row.App();
         const std::string firstDomain = g_ui.cfg.Domain;
-        const std::string firstSite = app.FocusedCacheBackendKey();
 
-        // Sent for real on the first site, so the window knows where it went and with which project.
+        // Sent for real, so the window knows where it went and with which project.
         const std::size_t before = row.Fake().CreateIssueCallCount();
         g_ui.quickCreateArgProject = "OLD";
         g_ui.quickCreateArgIssueType = "Task";
@@ -2310,6 +2747,10 @@ void RegisterQuickCreateAfterSiteSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
         IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCallCount(), before + 1);
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OLD"); // same site: the project is kept
+        // The fixture names no site: the issue takes the first one set up as its own.
+        IM_CHECK_NO_RET(ShowSite(ctx, app, "quick-create-first-site.example.atlassian.net"));
+        const std::string firstSite = app.FocusedCacheBackendKey();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OLD");
 
         // Typed and picked before the create ends, then the pane shows the other site.
         ctx->SetRef("Quick Create Issue");
@@ -2434,6 +2875,7 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterLabelsOfAnotherTracker(engine);
     RegisterLabelsFetchFailureShown(engine);
     RegisterBannerNamesKeyAndFile(engine);
+    RegisterBannerNamesRefusedStatus(engine);
     RegisterBannerCleanCreate(engine);
     RegisterChipRemove(engine);
     RegisterCancelAsksWithFiles(engine);
@@ -2451,6 +2893,10 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterPasteUnsupported(engine);
     RegisterDiscardAsksWhilePreparing(engine);
     RegisterRemoveAndDiscardDeleteTheCopy(engine);
+    RegisterQueueOfflineKeepsTheAccount(engine);
+    RegisterQueueOfflineDoesNotWaitForTheDatabase(engine);
+    RegisterQueueOfflineSaysWhyItFailed(engine);
+    RegisterQueueOfflineFailureNamesTheSite(engine);
     RegisterSendAgainDeletesTheCopy(engine);
     RegisterClearAllWhilePreparing(engine);
     RegisterPickerAddsChip(engine);
@@ -2463,6 +2909,8 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterCreateAnotherQueued(engine);
     RegisterQuickCreateAnother(engine);
     RegisterCreateAnotherKeptDraft(engine);
+    RegisterCreateAnotherClosedEarly(engine);
+    RegisterCreateAnotherClosedSentText(engine);
     RegisterCreateAnotherUnkeptRow(engine);
     RegisterCreateAnotherCaret(engine);
     RegisterQuickCreateAnotherTypedEarly(engine);

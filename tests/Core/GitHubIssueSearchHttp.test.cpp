@@ -595,6 +595,33 @@ TEST_CASE("GitHub search — an empty change probe logs no warning about its is:
     CHECK(warned == warns);
 }
 
+TEST_CASE("GitHub key fetch — a moved issue stops the read") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson("/repos/o/r/issues/7", nlohmann::json{{"number", 7}, {"title", "seventh"}, {"state", "open"}});
+    for (const int status : {301, 307, 308}) {
+        CAPTURE(status);
+        fx.ScriptRaw("/repos/o/r/issues/8", status, R"({"message":"Moved Permanently"})", "application/json", "GET",
+                     {{"Location", Loopback(fx) + "/repositories/1/issues/8"}});
+        const auto r = FetchIssuesForKeysViaRestApi(Loopback(fx), "pat", {"o/r#7", "o/r#8"});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Unknown); // not NotFound, which would count both issues as gone
+        CHECK(r.error().HttpStatus == status);
+        CHECK(fx.RequestCount("/repositories/1/issues/8") == 0); // a redirect is never followed
+    }
+}
+
+TEST_CASE("GitHub key fetch — the repository of a row is the one the answer names") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson("/repos/o/r/issues/7", nlohmann::json{{"number", 7},
+                                                        {"title", "seventh"},
+                                                        {"state", "open"},
+                                                        {"repository_url", "https://api.github.com/repos/New/Name"}});
+    const auto r = FetchIssuesForKeysViaRestApi(Loopback(fx), "pat", {"o/r#7"});
+    REQUIRE(r.has_value());
+    REQUIRE(r.value().size() == 1);
+    CHECK(r.value()[0].id == "New/Name#7");
+}
+
 TEST_CASE("GitHub key fetch — error taxonomy of the single-issue GET loop") {
     JiraCatalogHttpFixture fx;
 

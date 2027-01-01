@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "issue": 2953,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "When Windows could not decrypt the stored tokens and API keys once, the next save removed them from the settings file and each had to be entered again.",
+  "root_cause": "A failed decryption left the field empty, and a save read an empty field as a key the user had cleared. Read in the code of both tags; the tags were not run.",
+  "gate": "none",
+  "gate_existed": false,
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/ConfigStoredValuesKept.test.cpp",
+      "name": "a stored key this machine cannot decrypt survives every save (#2953)"
+    },
+    {
+      "kind": "doctest",
+      "path": "tests/Core/ConfigStoredValuesKept.test.cpp",
+      "name": "an extra Jira site keeps a token this machine cannot decrypt (#2953)"
+    }
+  ]
+}

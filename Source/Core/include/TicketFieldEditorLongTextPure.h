@@ -1,6 +1,8 @@
 #ifndef SMATCHET_TICKET_FIELD_EDITOR_LONG_TEXT_PURE_H
 #define SMATCHET_TICKET_FIELD_EDITOR_LONG_TEXT_PURE_H
 
+#include "LineEndingsPure.h"
+
 #include <string>
 #include <vector>
 
@@ -41,7 +43,9 @@ LongTextRichKind ClassifyRichValue(const std::string& rich);
  *   surface it unmodified.
  * - None: returns `strippedFallback` verbatim.
  *
- * `outDroppedAdfNodeTypes` is cleared on entry and populated only on the Adf branch.
+ * `outDroppedAdfNodeTypes` is cleared on entry. It receives what a save of the Markdown would take away: the ADF node
+ * types that are not shown, and for Adf and Html the formatting that is not (underline, textColor, alignment, ...).
+ * It stays empty in raw mode, which keeps everything.
  * `outRawMode` is set to false on entry and only flipped on the Html-fallback branch.
  */
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
@@ -70,9 +74,9 @@ RoundTripPreview ComputeRoundTripPreview(LongTextRichKind kind, const std::strin
 /// Falls back to `strippedFallback` when empty, plain, or HTML outside the supported subset.
 std::string RichValueToTooltipMarkdown(const std::string& rich, const std::string& strippedFallback);
 
-/// `text` with every line ending as a lone "\n". The text editor drops "\r", so a text that keeps one never equals
-/// what the editor holds, and would be loaded into it again on every frame (#3001).
-std::string NormalizeLineEndings(std::string text);
+/// For text that goes into the editor. It drops "\r", so a text that keeps one never equals what the editor holds, and
+/// would be loaded into it again on every frame (#3001).
+using smatchet::NormalizeLineEndings;
 
 /// What SeedLongTextBuffer (TicketFieldEditor_Modal.cpp) actually loads into the fixed-size
 /// edit buffer: the seed, or as many whole characters of it as fit, plus whether anything was cut.
@@ -97,6 +101,20 @@ LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacit
  * Inserting more would push the end of the text already there out of the buffer.
  */
 std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::size_t bufferCapacity);
+
+/// A kept draft as the editor opened now can show and save it.
+struct LongTextDraftFit {
+    std::string Text;
+    bool RawMode = false; ///< the mode to edit it in
+};
+
+/// Fits a draft typed in raw mode or not (`rawDraft`) to an editor that opened in raw mode or not (`rawEditor`). A
+/// Markdown draft in a raw editor becomes HTML, which is what a raw save sends; a raw draft switches to raw mode.
+LongTextDraftFit FitDraftToEditor(std::string text, bool rawDraft, bool rawEditor);
+
+/// The values to send for an edit. One made in raw mode (`preformatted`) is HTML however it starts, so it is marked as
+/// such (MarkdownConvert::AsRawHtml): the tracker payload must not convert it as Markdown (#3314).
+std::vector<std::string> ValuesToSend(std::vector<std::string> values, bool preformatted);
 
 /// True when the Save action should queue a PendingFieldEdit: the edited buffer differs from
 /// `shownSeed` (the LongTextSeedPlan::Shown actually loaded, NOT the untruncated original).
@@ -126,7 +144,7 @@ struct LongTextSaveFidelity {
 /// Assess long-text Save fidelity from the modal's signals:
 ///   - `conversionFailed`     — the round-trip converter threw; the save cannot be validated.
 ///   - `seedTruncated`        — the document exceeded the edit buffer; the tail was never loaded.
-///   - `droppedAdfNodeTypes`  — ADF node types AdfToMarkdown could not represent (dropped on save).
+///   - `droppedAdfNodeTypes`  — ADF node types and formatting Markdown cannot represent (dropped on save).
 ///   - `roundTripLossy`       — the Markdown→rich→Markdown round-trip changed the document.
 ///   - `rawMode`              — editing raw HTML that will be stored verbatim (best-effort).
 /// The first four imply definite loss and set RequireAck; rawMode only contributes a best-effort

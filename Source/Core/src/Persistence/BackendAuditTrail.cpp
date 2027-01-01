@@ -179,7 +179,7 @@ static void WriteAuditLine(const std::string& line) {
         // same mutex around our append so the reader cannot observe a half-flushed
         // line (the reader's JSON parser silently swallows partial JSON, so the
         // race would otherwise lose audit events with zero observability).
-        std::lock_guard<std::mutex> lock(AuditMutex());
+        // The file lock comes first: a reader never waits for another instance.
         // Cross-PROCESS guard (BACKLOG_CODE_REVIEW.md C5). AuditMutex() only
         // serialises this process; a second Smatchet instance pointed at the same
         // user-data directory appends to the same file, and ofstream append is not
@@ -190,10 +190,22 @@ static void WriteAuditLine(const std::string& line) {
         // open-write-close below against other instances. Deliberately the LOCK and
         // not ConfigManager::AtomicWriteTextFile: this is an append to a growing
         // JSONL log, and whole-file atomic replace would mean re-reading and
-        // rewriting the entire audit trail for every single event. Best-effort by
-        // contract — a failed acquisition logs and proceeds, as it does for the
-        // config writers.
-        smatchet::fileio::ScopedFileLock fileLock(path);
+        // rewriting the entire audit trail for every single event. An event is never
+        // dropped for the lock: when another instance does not release it, the line
+        // is appended without it. The first event waits long,
+        // the next ones just for a holder that is appending a line itself, and after those none
+        // waits: 3 s in all, so a full queue neither overflows nor holds up the exit.
+        constexpr int kShortWaits = 30;
+        static std::atomic<int> timedOutInARow{0};
+        const int before = timedOutInARow.load();
+        const std::chrono::milliseconds wait(before == 0 ? 2000 : before <= kShortWaits ? 30 : 0);
+        const smatchet::fileio::ScopedFileLock fileLock(path, wait);
+        if (fileLock.TimedOut() && before == 0) {
+            LOG_WARN("BackendAuditTrail: another instance does not release '%s'; appending without its lock",
+                     path.c_str());
+        }
+        timedOutInARow.store(fileLock.TimedOut() ? (std::min)(before + 1, kShortWaits + 1) : 0);
+        std::lock_guard<std::mutex> lock(AuditMutex());
         std::ofstream file(path, std::ios::app | std::ios::binary);
         bool wroteToFallback = false;
         if (!file.is_open()) {
@@ -210,7 +222,7 @@ static void WriteAuditLine(const std::string& line) {
             // are still on disk for post-mortem analysis, which is the whole point.
             // Separate sidecar for the separate file. Always acquired AFTER the
             // primary's, so the two-lock order is fixed and cannot deadlock.
-            smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath);
+            const smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath, std::chrono::milliseconds(0));
             std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
             if (fb.is_open()) {
                 fb << line << '\n';

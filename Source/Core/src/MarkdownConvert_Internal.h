@@ -1,7 +1,7 @@
 #ifndef SMATCHET_MARKDOWN_CONVERT_INTERNAL_H
 #define SMATCHET_MARKDOWN_CONVERT_INTERNAL_H
 
-// Implementation-detail header shared by the four MarkdownConvert TUs:
+// Implementation-detail header shared by the MarkdownConvert TUs:
 //   * MarkdownConvert.cpp     — public-API spine (parser setup + entry points)
 //   * MarkdownToAdf.cpp       — md4c -> ADF engine
 //   * MarkdownToHtml.cpp      — md4c -> HTML engine
@@ -209,15 +209,15 @@ inline void WriteMdTextEscapingEntities(std::ostringstream& out, const std::stri
     out << escaped;
 }
 
-/// Image alt text as the description of a Markdown image (`![...](...)`): ']' and every backslash are
-/// escaped, and so is an '&' that md4c would read as an entity reference. Every backslash is doubled, so
-/// a `\&` escape cannot pair with one.
+/// Image alt text as the description of a Markdown image (`![...](...)`): ']', a backtick (code could end the image
+/// early) and every backslash are escaped, and so is an '&' that md4c would read as an entity reference. Every
+/// backslash is doubled, so a `\&` escape cannot pair with one.
 inline std::string EscapeMdImageAlt(const std::string& alt) {
     std::string escaped;
     escaped.reserve(alt.size() + 4);
     for (std::size_t i = 0; i < alt.size(); ++i) {
         const char ch = alt[i];
-        if (ch == ']' || ch == '\\' || (ch == '&' && MdEntityReferenceLength(alt, i) != 0)) {
+        if (ch == ']' || ch == '\\' || ch == '`' || (ch == '&' && MdEntityReferenceLength(alt, i) != 0)) {
             escaped += '\\';
         }
         escaped += ch;
@@ -367,7 +367,8 @@ inline bool SkipIgnoredMdText(MD_TEXTTYPE type, MD_SIZE size, bool& loggedRawHtm
 enum class MdLinkKind : char {
     Link,       ///< an ordinary link (ADF: a pushed `link` mark; HTML: an open `<a>`)
     Mention,    ///< a mention token (`mention:` href): its text is captured, nested spans are dropped
-    Suppressed, ///< emits nothing: a link nested in a mention, or a `mention:` href that cannot be a token
+    Suppressed, ///< emits nothing: a link nested in a mention, an address in the text of a link, or a
+                ///< `mention:` href that cannot be a token
 };
 
 /// A mention token being read. While `active`, text events append to `text` and every nested span is dropped.
@@ -381,6 +382,8 @@ struct MdMentionCapture {
 /// State both md4c engines keep for the part of the text pipeline they share.
 struct MdEngineState {
     int codeBlockDepth = 0;
+    /// Inside a table cell, where `<br>` and `<br/>` in the text are line breaks (MarkdownTableCell).
+    bool inTableCell = false;
     MdImageSpan img;
     /// One entry per open `MD_SPAN_A` (md4c nests one for an autolink inside link text).
     std::vector<MdLinkKind> linkKinds;
@@ -405,7 +408,7 @@ inline bool ConsumeNonEmittedMdText(MdEngineState& st, const char* engine, MD_TE
 /// Any other href is an ordinary link (returns false; the caller opens its mark or tag).
 inline bool BeginLinkSpan(MdEngineState& st, const std::string& href, bool isAutolink) {
     const bool mentionHref = smatchet::ui::mention::HasMentionScheme(href);
-    if (st.mention.active || (mentionHref && (isAutolink || !st.linkKinds.empty()))) {
+    if (st.mention.active || ((mentionHref || isAutolink) && !st.linkKinds.empty()) || (mentionHref && isAutolink)) {
         st.linkKinds.push_back(MdLinkKind::Suppressed);
         return true;
     }
@@ -451,6 +454,27 @@ inline bool CaptureMentionText(MdEngineState& st, MD_TEXTTYPE type, const MD_CHA
 }
 
 // ---- Markdown -> ADF (Atlassian Document Format JSON) ----
+/// The marker that starts a list item in a table cell: "- ", or up to nine digits and ". ".
+struct CellListMarker {
+    std::size_t Length = 0; ///< 0: no marker; else it ends with one marker character and one space
+    int Number = 0;         ///< ordered items only
+    bool Ordered = false;
+};
+
+inline CellListMarker MatchCellListMarker(const char* text, std::size_t size) {
+    CellListMarker marker;
+    std::size_t digits = 0;
+    while (digits < size && digits < 9 && text[digits] >= '0' && text[digits] <= '9') {
+        marker.Number = marker.Number * 10 + (text[digits] - '0');
+        ++digits;
+    }
+    marker.Ordered = digits != 0;
+    if (size - digits >= 2 && text[digits] == (marker.Ordered ? '.' : '-') && text[digits + 1] == ' ') {
+        marker.Length = digits + 2;
+    }
+    return marker;
+}
+
 struct AdfBuilder : MdEngineState {
     json doc;
     /// Stack of pointers into `doc` — each entry is the `content` array of the currently-open
@@ -462,6 +486,11 @@ struct AdfBuilder : MdEngineState {
     /// orderedList — nested blockquote is a schema violation. Flatten nested quotes into the outer
     /// blockquote by suppressing inner wrappers; depth tracks pairing so leave-block pops correctly.
     int blockquoteDepth = 0;
+    /// The open table cell: how many finished blocks its content starts with (the inline nodes after them belong to
+    /// the paragraph or list item being read), and the list marker that one started with.
+    std::size_t cellBlocks = 0;
+    CellListMarker cellMarker;
+    int cellNextNumber = 0; ///< the number that continues the ordered list the cell's last block is
 
     AdfBuilder() : doc({{"type", "doc"}, {"version", 1}, {"content", json::array()}}) {
         contentStack.push_back(&doc["content"]);
@@ -488,6 +517,8 @@ struct AdfWalkState {
     /// Per-ordered-list counter so we emit "1.", "2.", ...
     std::vector<int> orderedCounters;
     bool insideBlockquote = false;
+    /// Bytes of list indent that the lines of all quotes may still take.
+    std::size_t quoteIndentBudget = 1024 * 1024;
     /// ADF block-nesting depth — bounded in EmitAdfBlock so server-supplied,
     /// deeply-nested ADF can't stack-overflow the mutually-recursive walk.
     int depth = 0;
@@ -530,7 +561,33 @@ int SpanOutsideImageDescription(MD_SPANTYPE type, void* detail, void* userdata) 
 void EmitAdfBlock(const json& node, AdfWalkState& s);
 /// Per-thread switch read by the mention emitter: true while an AdfToMarkdown call with emitMentionTokens runs.
 bool& EmitMentionTokensFlag();
-std::string HtmlToMarkdown(const std::string& html, bool* outFellBack);
+std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting);
+
+// Readers of server-sent ADF and HTML that never throw on an odd value (defined in AdfToMarkdown.cpp):
+std::string StringField(const json& obj, const char* key);
+const json& AttrsOf(const json& node);
+const json& ContentOf(const json& node);
+int IntAttr(const json& node, const char* key, int def);
+std::string DecodeHtmlEntities(const std::string& s);
+/// A web address that Markdown links whole when it stands alone in the text.
+bool IsWholeWebAddress(const std::string& url);
+/// An `http://` or `https://` address, whatever follows.
+bool IsWebAddress(const std::string& url);
+/// `url` as it is written between the parentheses of a link or an image, so that all of it is the address and nothing
+/// after it is. Line breaks and tabs are left out, as a browser does.
+std::string MdDestination(const std::string& url);
+/// MdDestination for a link, or "" when the link cannot be written: it has no address, or one that reads back as a
+/// mention.
+std::string MdLinkDestination(const std::string& href);
+int HtmlNumberOr1(const std::string& value);
+
+// Formatting that Markdown cannot write (defined in MarkdownLostFormatting.cpp):
+/// Adds `name` to a list for the user, once. Ticket content names these, so the list is kept short.
+void AddLostFormatting(std::vector<std::string>& lost, const std::string& name);
+void CollectLostAdfFormatting(const json& adf, std::vector<std::string>& lost);
+/// Adds what one attribute of the HTML element `tag` sets.
+void CollectLostHtmlAttribute(const std::string& tag, const std::string& name, const std::string& rawValue,
+                              std::vector<std::string>& lost);
 
 } // namespace md_detail
 } // namespace MarkdownConvert

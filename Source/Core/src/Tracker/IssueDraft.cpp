@@ -36,6 +36,24 @@ bool IsHardMinimumEmpty(const IssueDraft& draft, const std::string& fieldId) {
 
 namespace IssueDraftHelpers {
 
+RequiredFieldSet RequiredFieldsOf(const std::vector<TrackerIssueTypeCreateMeta>& issueTypes,
+                                  const std::string& projectKey, const std::string& issueTypeId,
+                                  const std::string& issueTypeName) {
+    RequiredFieldSet result;
+    const auto it = std::find_if(issueTypes.begin(), issueTypes.end(), [&](const TrackerIssueTypeCreateMeta& meta) {
+        if (!meta.ProjectKey.empty() && !projectKey.empty() && meta.ProjectKey != projectKey) {
+            return false;
+        }
+        return (!issueTypeId.empty() && meta.IssueTypeId == issueTypeId) ||
+               (!issueTypeName.empty() && meta.IssueTypeName == issueTypeName);
+    });
+    if (it != issueTypes.end()) {
+        result.FieldIds = it->RequiredFieldIds;
+        result.IsSubtask = it->IsSubtask;
+    }
+    return result;
+}
+
 std::vector<std::string> DefaultNewIssueInheritFieldIds() { return DefaultNewIssueInheritFieldIdsList(); }
 
 bool IsCreateSuppressedFieldId(const std::string& fieldId) {
@@ -359,6 +377,9 @@ std::string ScrubFreshCreatePayload(const std::string& payload, std::string& out
     IssueDraft draft;
     if (!FromJson(payload, draft, outParseError)) {
         return payload; // verbatim — replay tick terminally dead-letters real garbage
+    }
+    if (!UpdatedIssueKey(draft).empty()) {
+        return payload; // an update stays one: without its key the replay would file a second issue (#2938)
     }
     std::string account = std::move(draft.QueuedAccount);
     MakeFreshCreate(draft);

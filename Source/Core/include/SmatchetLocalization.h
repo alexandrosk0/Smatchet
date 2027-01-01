@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CompilerAttributes.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -40,13 +42,13 @@ const char* TranslateSource(const char* englishSource);
 /// override when the specifiers match, `englishSource` itself otherwise — mirrors `Format`'s
 /// existing specifier-match guard (CPP_CODE_AUDIT.md #7: `Format`'s guard covers keyed
 /// translations but not this `TranslateSource` path, a distinct set of sinks).
-const char* TranslateSourceAsFormat(const char* englishSource);
+const char* TranslateSourceAsFormat(const char* englishSource) SMATCHET_FORMAT_ARG(1);
 
 const char* Label(const char* key, const char* englishFallback, const char* stableId);
 const char* WindowTitle(const char* key, const char* englishFallback, const char* stableId);
 const char* LabelFromSource(const char* label);
 const char* WindowTitleFromSource(const char* title);
 
-const char* Format(const char* key, const char* englishFallbackFmt, ...);
+const char* Format(const char* key, const char* englishFallbackFmt, ...) SMATCHET_PRINTF_LIKE(2, 3);
 
 } // namespace SmatchetLocalization

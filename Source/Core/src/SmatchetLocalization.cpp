@@ -61,6 +61,11 @@ const TranslationEntry kEntries[] = {
     {"toast.comment_posted", "Comment Posted", u8"Commentaire publié"},
     {"toast.comment_failed", "Comment Failed", u8"Échec du commentaire"},
     {"toast.queued_offline", "Queued Offline", u8"Mis en file hors ligne"},
+    {"toast.edits_kept_on_suspend", "Edits kept", u8"Modifications conservées"},
+    {"toast.edits_kept_on_suspend_detail",
+     "Edits not sent yet were saved on this device. They are sent from the offline queue.",
+     u8"Les modifications non envoyées ont été enregistrées sur cet appareil. Elles sont envoyées depuis la file "
+     u8"hors ligne."},
 
     // remove-global-project-key.md: badge for dead-letter rows whose draft
     // was missing a project after the legacy-project sweep.
@@ -257,16 +262,18 @@ const TranslationEntry kEntries[] = {
     {"prefs.local_data.file_label", "Cache file:", u8"Fichier de cache :"},
     {"prefs.local_data.recreate", "Recreate database...", u8"Recréer la base..."},
     {"prefs.local_data.recreate_tooltip",
-     "Permanently delete the local cache file and downloaded attachment copies and icons, and start with an empty "
-     "database.",
-     u8"Supprime définitivement le fichier de cache local, les pièces jointes et icônes téléchargées, et repart "
-     u8"d'une base vide."},
+     "Permanently delete the local cache file, with the saved assistant conversation, and downloaded attachment "
+     "copies and icons, and start with an empty database.",
+     u8"Supprime définitivement le fichier de cache local, avec la conversation enregistrée de l'assistant, les "
+     u8"pièces jointes et icônes téléchargées, et repart d'une base vide."},
     {"prefs.local_data.confirm_title", "Delete local database?", u8"Supprimer la base locale ?"},
     {"prefs.local_data.confirm_body",
-     "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
-     "stored on this machine. It does not delete anything on the tracker. Continue?",
-     u8"Cela supprime les tickets mis en cache, les pièces jointes et icônes téléchargées, et les écritures "
-     u8"hors ligne en file sur cet ordinateur. Rien n'est supprimé sur le suivi. Continuer ?"},
+     "This removes cached issues, downloaded attachment copies and icons, any queued offline writes, and the "
+     "saved assistant conversation, pinned messages included, stored on this machine. It does not delete anything "
+     "on the tracker. Continue?",
+     u8"Cela supprime les tickets mis en cache, les pièces jointes et icônes téléchargées, les écritures hors "
+     u8"ligne en file et la conversation enregistrée de l'assistant, messages épinglés compris, sur cet "
+     u8"ordinateur. Rien n'est supprimé sur le suivi. Continuer ?"},
     {"prefs.local_data.confirm_go", "Delete and recreate", u8"Supprimer et recréer"},
     {"toast.local_db_recreated", "Local database recreated; refreshing issues.",
      u8"Base locale recréée ; actualisation des tickets."},
@@ -322,6 +329,22 @@ const TranslationEntry kEntries[] = {
     {"prefs.date_absolute_friendly", "Absolute Friendly", u8"Absolu lisible"},
     {"prefs.compact_threshold", "Compact Relative Threshold (Days)", u8"Seuil relatif compact (jours)"},
     {"prefs.duration_suggestions", "Duration Suggestions", u8"Suggestions de durée"},
+    {"prefs.bare_duration", "A number without a unit means", u8"Un nombre sans unité signifie"},
+    {"prefs.bare_duration.minutes", "Minutes", u8"Minutes"},
+    {"prefs.bare_duration.hours", "Hours", u8"Heures"},
+    {"prefs.bare_duration.tooltip",
+     "How a time typed or pasted without a unit is read. With Minutes, 90 is 1h 30m; with Hours, 2 is 2h. A time "
+     "with a unit, like 45m, is not affected.",
+     u8"Comment lire une durée saisie ou collée sans unité. Avec Minutes, 90 vaut 1h 30m ; avec Heures, 2 vaut 2h. Une "
+     u8"durée avec une unité, comme 45m, n'est pas concernée."},
+    {"assistant.swap.no_primary",
+     "This layout has no primary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale principale où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
+    {"assistant.swap.no_secondary",
+     "This layout has no secondary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale secondaire où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
     {"prefs.time_estimates", "Time Estimates", u8"Estimations de temps"},
     {"prefs.work_log_templates", "Work Log Templates", u8"Modèles de journal de travail"},
     {"prefs.quick_comments", "Quick Comments", u8"Commentaires rapides"},
@@ -406,7 +429,7 @@ const TranslationEntry kEntries[] = {
      u8"OFF (défaut) : seuls le fichier global et le chemin projet explicite sont utilisés. "
      u8"ON : remonte la chaîne de répertoires à la recherche d'agents.md / AGENTS.md."},
     {"prefs.assistant.saved_title", "Assistant settings", u8"Paramètres de l'assistant"},
-    {"prefs.assistant.saved_body", "Saved to disk.", u8"Enregistré sur le disque."},
+    {"prefs.assistant.saved_body", "Settings saved.", u8"Paramètres enregistrés."},
     {"prefs.assistant.unsaved", "Unsaved changes", u8"Modifications non enregistrées"},
     {"prefs.assistant.no_changes", "No unsaved changes", u8"Aucune modification non enregistrée"},
 
@@ -426,11 +449,12 @@ const TranslationEntry kEntries[] = {
     {"prefs.local_data.recreate_intro.short", "Local SQLite cache: tickets, offline queues, pending edits.",
      u8"Cache SQLite local : tickets, files hors-ligne, modifications en attente."},
     {"prefs.local_data.recreate_intro.help",
-     "Stored tickets, offline create queues, and pending field edits live in a "
+     "Stored tickets, offline create queues, pending field edits, and the assistant conversation live in a "
      "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
      "and icons; tracker credentials and views are not removed. A full issue refresh runs afterward.",
-     u8"Les tickets stockés, les files de création hors-ligne et les modifications de champs en "
-     u8"attente vivent dans un fichier SQLite local. Le recréer efface ces données ainsi que les "
+     u8"Les tickets stockés, les files de création hors-ligne, les modifications de champs en "
+     u8"attente et la conversation de l'assistant vivent dans un fichier SQLite local. Le recréer efface ces données "
+     u8"ainsi que les "
      u8"pièces jointes et icônes téléchargées ; les identifiants du tracker et les vues sont "
      u8"conservés. Un rafraîchissement complet des tickets s'exécute ensuite."},
     {"prefs.local_data.storage_unreal.help",
@@ -820,6 +844,8 @@ const TranslationEntry kEntries[] = {
      "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
      u8"vérifiez Préférences -> Général -> Base locale."},
+    {"offline.draft_is_update", "This entry changes %s. It cannot be opened as a new issue; retry it or discard it.",
+     u8"Cette entrée modifie %s. Elle ne peut pas être ouverte comme nouveau ticket ; réessayez-la ou abandonnez-la."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
@@ -878,11 +904,72 @@ const TranslationEntry kEntries[] = {
      "now. Restart Smatchet to move it.",
      u8"Cette session utilise le fichier de cache laissé à l'emplacement %s, car il n'a pas pu être copié vers "
      u8"l'emplacement actuel pour l'instant. Redémarrez Smatchet pour le déplacer."},
-    {"prefs.local_db.imported_from", "Copied from the cache file left at %s. That file was not changed.",
-     u8"Copié depuis le fichier de cache laissé à l'emplacement %s. Ce fichier n'a pas été modifié."},
-    {"prefs.local_db.other_caches", "Another older cache file was found at %s and was not used. It was not changed.",
-     u8"Un autre ancien fichier de cache a été trouvé à l'emplacement %s et n'a pas été utilisé. Il n'a pas été "
-     u8"modifié."},
+    {"cache.notice.older_queue",
+     "An older version of Smatchet left {rows} unsent change(s) in {path}. Open Preferences > General and choose "
+     "\"Take "
+     "over unsent changes\" to send them from this version.",
+     u8"Une version antérieure de Smatchet a laissé {rows} modification(s) non envoyée(s) dans {path}. Ouvrez "
+     u8"Préférences > Général et choisissez « Reprendre les modifications non envoyées » pour les envoyer depuis cette "
+     u8"version."},
+    {"cache.notice.older_not_told",
+     "The older cache file {path} could not be changed. Do not go back to an older version of Smatchet for now: it "
+     "would send changes again that this version has taken over.",
+     u8"L'ancien fichier de cache {path} n'a pas pu être modifié. Ne revenez pas à une version antérieure de Smatchet "
+     u8"pour l'instant : elle enverrait une seconde fois des modifications reprises par cette version."},
+    {"cache.handed_over_note",
+     "A newer version of Smatchet took this change over into the database '{path}' and sends it from there. Restore it "
+     "here only if you do not use that version any more, and check the tracker first.",
+     u8"Une version plus récente de Smatchet a repris cette modification dans la base de données « {path} » et "
+     u8"l'envoie "
+     u8"depuis celle-ci. Ne la restaurez ici que si vous n'utilisez plus cette version, et vérifiez d'abord dans le "
+     u8"tracker."},
+    {"cache.take_over.busy", "The local cache is busy; try again in a moment.",
+     u8"Le cache local est occupé ; réessayez dans un instant."},
+    {"cache.take_over.none", "There are no changes to take over.", u8"Il n'y a aucune modification à reprendre."},
+    {"cache.take_over.failed", "The unsent changes could not be taken over: %s",
+     u8"Les modifications non envoyées n'ont pas pu être reprises : %s"},
+    {"cache.take_over.in_use",
+     "The older cache file %s is in use or cannot be read right now. Close the older version of Smatchet and try "
+     "again.",
+     u8"L'ancien fichier de cache %s est utilisé ou illisible pour le moment. Fermez la version antérieure de Smatchet "
+     u8"et réessayez."},
+    {"cache.take_over.unreadable",
+     "Not every unsent change in the older cache file %s could be taken over. The rest stays in that file.",
+     u8"Certaines modifications non envoyées de l'ancien fichier de cache %s n'ont pas pu être reprises. Elles restent "
+     u8"dans ce fichier."},
+    {"cache.take_over.parked",
+     "%lld change(s) may have been sent already. They are in the failed list; check the tracker before you restore "
+     "them.",
+     u8"%lld modification(s) ont peut-être déjà été envoyées. Elles sont dans la liste des échecs ; vérifiez dans "
+     u8"l'outil de suivi avant de les restaurer."},
+    {"prefs.local_db.older_unreadable",
+     "The older cache file %s could not be checked for unsent changes. Starting Smatchet once with the setup that used "
+     "this file can recover them.",
+     u8"Impossible de vérifier si l'ancien fichier de cache %s contient des modifications non envoyées. Démarrer une "
+     u8"fois Smatchet avec la configuration qui utilisait ce fichier peut permettre de les récupérer."},
+    {"cache.take_over.done", "%lld unsent change(s) are in the offline queue now.",
+     u8"%lld modification(s) non envoyée(s) sont maintenant dans la file hors ligne."},
+    {"prefs.local_db.older_not_told",
+     "The older cache file %s could not be changed. Do not go back to an older version of Smatchet for now: it would "
+     "send changes again that this version has taken over.",
+     u8"L'ancien fichier de cache %s n'a pas pu être modifié. Ne revenez pas à une version antérieure de Smatchet pour "
+     u8"l'instant : elle enverrait une seconde fois des modifications reprises par cette version."},
+    {"prefs.local_db.older_queue",
+     "An older version of Smatchet left %lld unsent change(s) in %s. Only that version sends them, unless you take "
+     "them over.",
+     u8"Une version antérieure de Smatchet a laissé %lld modification(s) non envoyée(s) dans %s. Seule cette ancienne "
+     u8"version les envoie, sauf si vous les reprenez."},
+    {"prefs.local_db.take_over", "Take over unsent changes", u8"Reprendre les modifications non envoyées"},
+    {"prefs.local_db.taking_over", "Taking over the changes...", u8"Reprise des modifications..."},
+    {"prefs.local_db.take_over_tooltip",
+     "Move them to this version's offline queue, which sends them. The older version lists them as failed and does not "
+     "send them.",
+     u8"Les déplacer dans la file hors ligne de cette version, qui les envoie. La version antérieure les affiche comme "
+     u8"échouées et ne les envoie pas."},
+    {"prefs.local_db.imported_from", "Copied from the cache file left at %s.",
+     u8"Copié depuis le fichier de cache laissé à l'emplacement %s."},
+    {"prefs.local_db.other_caches", "Another older cache file was found at %s and was not used.",
+     u8"Un autre ancien fichier de cache a été trouvé à l'emplacement %s et n'a pas été utilisé."},
     {"prefs.local_db.recreate_unavailable",
      "Unavailable while the database cannot be opened: there is no file to recreate.",
      u8"Indisponible tant que la base de données ne peut pas être ouverte : il n'y a aucun fichier à recréer."},
@@ -1066,6 +1153,13 @@ const TranslationEntry kEntries[] = {
     {"user_info.offline", "Not available offline \xE2\x80\x94 the tracker is unreachable.",
      u8"Indisponible hors ligne — le tracker est injoignable."},
     {"user_info.retry", "Retry", u8"Réessayer"},
+    {"user_info.reload_members", "Reload", u8"Recharger"},
+    {"user_info.not_loaded", "(not loaded)", u8"(non chargé)"},
+    {"user_info.other_site",
+     "This user is from another tracker site than the grid in use now. What was loaded stays here; open a user "
+     "from the grid to look up someone on its site.",
+     u8"Cet utilisateur vient d'un autre site que la grille utilisée maintenant. Ce qui a été chargé reste ici ; "
+     u8"ouvrez un utilisateur depuis la grille pour consulter son site."},
 
     // issue-comments PR-A — backend-agnostic comments read/post modal + grid cell.
     {"comments.title", "Comments", u8"Commentaires"},
@@ -1134,6 +1228,7 @@ const TranslationEntry kEntries[] = {
      u8"Vider la zone et revenir à la requête enregistrée de la vue (Échap dans la zone)"},
     {"views.next_view_key", "Next view:", u8"Vue suivante :"},
     {"views.previous_view_key", "Previous view:", u8"Vue précédente :"},
+    {"grid.sort_by.tooltip", "Sort by", u8"Trier par"},
     {"grid.view_selector.tooltip", "Switch active grid view", u8"Changer la vue active de la grille"},
     {"comments.unknown_author", "(unknown)", u8"(inconnu)"},
     {"comments.posting_title", "Posting comment", u8"Publication du commentaire"},
@@ -1146,15 +1241,61 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.account.send", "Send with the current key...", u8"Envoyer avec la clé actuelle..."},
+    {"offline.account.send_short", "Send...", u8"Envoyer..."},
+    {"offline.account.title", "Send this change?", u8"Envoyer cette modification ?"},
+    {"offline.account.body", "It will be sent to the Linear workspace \"%s\". Check that the issue belongs to it.",
+     u8"Elle sera envoyée à l'espace de travail Linear « %s ». Vérifiez que le ticket en fait partie."},
+    {"offline.account.issue", "Issue", u8"Ticket"},
+    {"offline.account.team", "New issue in team", u8"Nouveau ticket dans l'équipe"},
+    {"offline.account.value", "New value", u8"Nouvelle valeur"},
+    {"offline.account.own_team", "the team set in Preferences", u8"l'équipe définie dans les préférences"},
+    {"offline.account.content", "Content", u8"Contenu"},
+    {"offline.account.empty", "(empty)", u8"(vide)"},
+    {"offline.account.watch", "Watch this issue", u8"Suivre ce ticket"},
+    {"offline.account.confirm", "Send", u8"Envoyer"},
+    {"offline.account.not_sent", "Not sent", u8"Non envoyé"},
+    {"offline.account.changed", "The Linear key or account changed. Nothing was sent.",
+     u8"La clé ou le compte Linear a changé. Rien n'a été envoyé."},
+    {"offline.account.gone", "This change was modified or removed meanwhile. Nothing was sent.",
+     u8"Cette modification a été changée ou supprimée entre-temps. Rien n'a été envoyé."},
+    {"offline.account.failed", "This change could not be read or saved in the local database. Nothing was sent.",
+     u8"Cette modification n'a pas pu être lue ou enregistrée dans la base locale. Rien n'a été envoyé."},
+    {"offline.account.cannot_show",
+     "Smatchet cannot show what this change would write, so it does not send it. Open a view of its workspace, or "
+     "discard it.",
+     u8"Smatchet ne peut pas afficher ce que cette modification écrirait et ne l'envoie donc pas. Ouvrez une vue de "
+     u8"son espace de travail ou abandonnez-la."},
+    {"offline.account.checking", "Checking which Linear account this API key belongs to.",
+     u8"Vérification du compte Linear auquel appartient cette clé API."},
+    {"offline.account.hidden", "Saved issues are hidden until then.",
+     u8"Les tickets enregistrés sont masqués d'ici là."},
+    {"offline.account.wait", "Your changes wait until Linear answers.",
+     u8"Vos modifications attendent la réponse de Linear."},
+    {"offline.hold.waiting", "Waiting", u8"En attente"},
+    {"offline.hold.held", "Held", u8"Retenu"},
+    {"offline.hold.no_key", "No Linear API key is set.", u8"Aucune clé API Linear n'est définie."},
+    {"offline.hold.not_identified", "Linear has not said yet which workspace and user the current API key belongs to.",
+     u8"Linear n'a pas encore indiqué à quel espace de travail et à quel utilisateur appartient la clé API actuelle."},
+    {"offline.hold.other_workspace",
+     "Written for another Linear workspace. An API key of that workspace sends it; Discard deletes it.",
+     u8"Écrit pour un autre espace de travail Linear. Une clé API de cet espace l'envoie ; Abandonner le supprime."},
+    {"offline.hold.other_user", "Written by another Linear user. An API key of that user sends it; Discard deletes it.",
+     u8"Écrit par un autre utilisateur Linear. Une clé API de cet utilisateur l'envoie ; Abandonner le supprime."},
+    {"offline.hold.unknown_account",
+     "Smatchet does not know which Linear account this was written with. \"Send with the current key\" shows it to you "
+     "first; Discard deletes it.",
+     u8"Smatchet ne sait pas avec quel compte Linear ceci a été écrit. « Envoyer avec la clé actuelle » vous le montre "
+     u8"d'abord ; Abandonner le supprime."},
     {"offline.waits_for_site",
-     "Not sent: the settings name another server than this issue's. It waits in the offline queue until those settings "
+     "Not sent: the settings name another site than this issue's. It waits in the offline queue until those settings "
      "are back.",
-     u8"Non envoyé : les paramètres désignent un autre serveur que celui de ce ticket. L'élément attend dans la file "
+     u8"Non envoyé : les paramètres désignent un autre site que celui de ce ticket. L'élément attend dans la file "
      u8"hors ligne jusqu'au retour de ces paramètres."},
     {"offline.waits_for_key",
-     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
-     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
-     u8"retour de cette clé."},
+     "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.",
+     u8"Non envoyé : le compte de la clé API a changé ou n'est pas encore connu. L'envoi attend dans la file "
+     u8"hors ligne."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1221,8 +1362,8 @@ const TranslationEntry kEntries[] = {
      u8"modifiez ; Enregistrer et synchroniser ne sert qu'aux modifications de la connexion au tracker, du serveur "
      u8"MCP et de l'Assistant."},
     {"toast.jira_extra_rejected", "Jira site not saved", u8"Site Jira non enregistré"},
-    {"toast.jira_extra_rejected.body", "Empty or duplicate extra Jira domains were dropped.",
-     u8"Les domaines Jira supplémentaires vides ou en double ont été ignorés."},
+    {"toast.jira_extra_rejected.body", "Empty, invalid or duplicate extra Jira domains were not saved.",
+     u8"Les domaines Jira supplémentaires vides, invalides ou en double n'ont pas été enregistrés."},
     {"worklog.toast.review_title", "Worklog may already be logged", u8"Le travail est peut-être déjà enregistré"},
     {"worklog.toast.review_body",
      "The tracker did not answer, so the worklog may already be logged. Check the issue, then send or discard it "
@@ -1429,8 +1570,8 @@ const TranslationEntry kEntries[] = {
     {"whisper.preferences.autoSend.label", "Auto-send AI chat on punctuation (\".\", \"!\", \"?\")",
      u8"Envoi automatique du chat IA sur ponctuation (« . », « ! », « ? »)"},
     {"whisper.preferences.rerunSetup.button", "Re-run setup banner", u8"Relancer la bannière de configuration"},
-    {"whisper.preferences.rerunSetup.tooltip", "Forces WhisperSetupCompleted=false; banner appears next launch",
-     u8"Force WhisperSetupCompleted=false ; la bannière réapparaît au prochain lancement"},
+    {"whisper.preferences.rerunSetup.tooltip", "Shows the voice dictation setup banner again",
+     u8"Affiche de nouveau la bannière de configuration de la dictée vocale"},
     {"whisper.preferences.testE2E.hint",
      "(records 4 s; the cloud route uploads audio to OpenAI, the local route stays on-device)",
      u8"(enregistre 4 s ; la voie cloud envoie l'audio à OpenAI, la voie locale reste sur l'appareil)"},
@@ -1447,9 +1588,9 @@ const TranslationEntry kEntries[] = {
     {"toast.apply_queued_failed", "Failed to apply queued field edit.",
      u8"Impossible d'appliquer la modification de champ en file."},
     {"toast.field_edit_waits_for_key",
-     "Not sent: the API key was changed after this edit was made. It waits in the offline queue.",
-     u8"Non envoy\u00e9 : la cl\u00e9 API a chang\u00e9 apr\u00e8s cette modification. Elle attend dans la file hors "
-     u8"ligne."},
+     "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.",
+     u8"Non envoyé : le compte de la clé API a changé ou n'est pas encore connu. L'envoi attend dans la file "
+     u8"hors ligne."},
     {"toast.field_edit_will_sync", "Field edit will sync when Tracker is reachable.",
      u8"La modification du champ se synchronisera quand le suivi sera joignable."},
     {"toast.save_error", "Save Error", u8"Erreur d'enregistrement"},
@@ -1606,6 +1747,26 @@ const TranslationEntry kEntries[] = {
     {"quickcreate.needs_summary", "Type a summary to create the issue.", u8"Saisissez un résumé pour créer le ticket."},
     {"quickcreate.needs_project", "Pick a project to create the issue.",
      u8"Choisissez un projet pour créer le ticket."},
+    {"quickcreate.needs_own_tracker",
+     "Go back to the grid this issue was started on, or move the issue to the active tracker.",
+     u8"Revenez à la grille où ce ticket a été commencé, ou déplacez le ticket vers le tracker actif."},
+    {"draft.still_creating", "The issue is still being created. The result will be shown here.",
+     u8"Le ticket est encore en cours de création. Le résultat s'affichera ici."},
+    {"draft.field_full", "This field is full. Longer text was cut.",
+     u8"Ce champ est plein. Le texte plus long a été coupé."},
+    {"newissue.create_failed", "The issue was not created: %s", u8"Le ticket n'a pas été créé : %s"},
+    {"newissue.queue_failed", "The issue could not be saved to the offline queue: %s",
+     u8"Le ticket n'a pas pu être enregistré dans la file hors ligne : %s"},
+    {"newissue.text_kept", "+ New Issue brings your text back.", u8"+ New Issue restaure votre texte."},
+    {"draft.other_site", "This issue is for %s. Go back to a grid of that tracker to create it.",
+     u8"Ce ticket est destiné à %s. Revenez à une grille de ce tracker pour le créer."},
+    {"draft.wait_for_create", "Wait until the issue being created is done.",
+     u8"Attendez la fin de la création du ticket en cours."},
+    {"draft.other_pane", "A new issue is open in another grid pane. Create or cancel it there first.",
+     u8"Un nouveau ticket est ouvert dans un autre volet. Créez-le ou annulez-le d'abord là-bas."},
+    {"quickcreate.other_tracker", "This issue was started for %s, but the active grid uses another tracker.",
+     u8"Ce ticket a été commencé pour %s, mais la grille active utilise un autre tracker."},
+    {"quickcreate.move_to_tracker", "Move to the active tracker", u8"Déplacer vers le tracker actif"},
     {"quickcreate.keep_editing", "Keep editing", u8"Continuer la saisie"},
     {"newissue.create_another", "Create another", u8"En créer un autre"},
     {"newissue.create_another_tooltip",
@@ -1642,6 +1803,7 @@ const TranslationEntry kEntries[] = {
      u8"Ajouter une condition à la requête de cette vue"},
     {"gridfacet.remove", "Remove this condition (Delete)", u8"Retirer cette condition (Suppr)"},
     {"gridfacet.custom_query", "Custom query", u8"Requête personnalisée"},
+    {"gridfacet.fixed_issues", "Fixed list of issues", u8"Liste fixe de tickets"},
     {"gridfacet.one_more", "1 more condition", u8"1 autre condition"},
     {"gridfacet.n_more", "%d more conditions", u8"%d autres conditions"},
     {"gridfacet.ignored_short", "Partly ignored", u8"En partie ignorée"},
@@ -1661,6 +1823,8 @@ const TranslationEntry kEntries[] = {
      u8"Une requête de vue Plane ne filtre que par clé de ticket : elle n'accepte pas de condition de filtre."},
     {"gridfacet.block.no_view", "This pane's view is not loaded yet.",
      u8"La vue de ce volet n'est pas encore chargée."},
+    {"gridfacet.block.fixed_issues", "This view lists fixed issues, so it takes no filter conditions.",
+     u8"Cette vue liste des tickets fixes et n'accepte donc aucune condition de filtre."},
     {"gridfacet.block.custom",
      "This tracker would drop the parentheses a new condition needs around this query. Edit it in the search box.",
      u8"Ce tracker supprimerait les parenthèses qu'une nouvelle condition exige autour de cette requête. "
@@ -1988,6 +2152,8 @@ const TranslationEntry kEntries[] = {
      u8"La connectivité n'a pas encore été testée."},
     {"panel.release_to_hide", "Release to hide the panel", u8"Relâchez pour masquer le panneau"},
     {"panel.drag_to_open", "Drag up to open the panel", u8"Faites glisser vers le haut pour ouvrir le panneau"},
+    {"panel.drag_to_open_right", "Drag left to open the panel",
+     u8"Faites glisser vers la gauche pour ouvrir le panneau"},
     {"panel.release_to_hide_side", "Release to hide the side panel", u8"Relâchez pour masquer le panneau latéral"},
     {"panel.drag_to_open_side", "Drag left to open the side panel",
      u8"Faites glisser vers la gauche pour ouvrir le panneau latéral"},
@@ -2038,6 +2204,59 @@ const TranslationEntry kEntries[] = {
      u8"Entrée pour exécuter · Échap pour fermer · Haut/Bas pour naviguer"},
     {"cmdpalette.set_shortcut", "Set shortcut...", u8"Définir le raccourci..."},
     {"cmdpalette.run_failed", "Could not run: %s", u8"Exécution impossible : %s"},
+    {"cmdpalette.users_none", "Nobody found.", u8"Aucun résultat."},
+    {"cmdpalette.users_found", "%d found: %s", u8"%d résultat(s) : %s"},
+    {"cmdpalette.preview_title", "Attachment preview", u8"Aperçu de la pièce jointe"},
+    {"cmdpalette.preview_done", "Downloaded %s", u8"%s téléchargé"},
+    {"cmdpalette.fields_refreshed", "%d fields loaded.", u8"%d champs chargés."},
+    {"cmdpalette.update_available", "Version %s is available.", u8"La version %s est disponible."},
+    {"cmdpalette.update_none", "No newer version.", u8"Aucune version plus récente."},
+    {"cmdpalette.ai_title", "AI provider", u8"Fournisseur d'IA"},
+    {"cmdpalette.ai_reachable", "%s answered.", u8"%s a répondu."},
+    {"cmdpalette.offline_title", "Offline queue", u8"File hors ligne"},
+    {"cmdpalette.offline_pending", "Queued: %d new issues, %d field edits.",
+     u8"En attente : %d nouveaux tickets, %d modifications de champ."},
+    {"cmdpalette.replay_nothing", "Nothing is queued.", u8"Rien n'est en attente."},
+    {"cmdpalette.replay_no_tracker", "No tracker is connected.", u8"Aucun suivi n'est connect\u00e9."},
+    {"cmdpalette.replay_read_only", "Read-only mode is enabled in Preferences.",
+     u8"Le mode lecture seule est activ\u00e9 dans les pr\u00e9f\u00e9rences."},
+    {"cmdpalette.replay_token", "The tracker site changed: enter its token in Preferences first.",
+     u8"Le site du suivi a chang\u00e9 : saisissez d'abord son jeton dans les pr\u00e9f\u00e9rences."},
+    {"cmdpalette.replay_held",
+     "The queued changes belong to another tracker or account, wait for your review in the Offline Queue panel, or are "
+     "open as a new-issue draft.",
+     u8"Les modifications en attente concernent un autre suivi ou compte, attendent votre v\u00e9rification dans le "
+     u8"panneau de la file hors ligne, ou sont ouvertes comme brouillon de ticket."},
+    {"cmdpalette.replay_offline", "The tracker cannot be reached. The changes are sent once it answers.",
+     u8"Le suivi est injoignable. Les modifications seront envoy\u00e9es d\u00e8s qu'il r\u00e9pondra."},
+    {"cmdpalette.replay_no_cache", "The local database is not open.",
+     u8"La base de donn\u00e9es locale n'est pas ouverte."},
+    {"cmdpalette.offline_replay", "To send: %d new issues, %d field edits, %d other changes.",
+     u8"À envoyer : %d nouveaux tickets, %d modifications de champ, %d autres changements."},
+    {"cmdpalette.offline_prune_preview", "Would delete %d failed new issues and %d failed field edits.",
+     u8"Supprimerait %d nouveaux tickets et %d modifications de champ en échec."},
+    {"cmdpalette.offline_pruned", "Deleted %d failed new issues and %d failed field edits.",
+     u8"%d nouveaux tickets et %d modifications de champ en échec supprimés."},
+    {"cmdpalette.run_done", "Done: %s", u8"Terminé : %s"},
+    {"cmdpalette.ticket_saved", "Saved: %s", u8"Enregistré : %s"},
+    {"cmdpalette.ticket_partly_saved", "%s: some fields were not saved: %s",
+     u8"%s : certains champs n'ont pas été enregistrés : %s"},
+    {"cmdpalette.ticket_review", "%s: the tracker may have received it. Check the issue, then the Offline Queue panel.",
+     u8"%s : le suivi l'a peut-être reçu. Vérifiez le ticket, puis le panneau File hors ligne."},
+    {"toolbar.confirm_command.body", "This command can change or delete something and may not be undoable.",
+     u8"Cette commande peut modifier ou supprimer quelque chose et n'est peut-être pas annulable."},
+    {"toolbar.confirm_command.counts", "%d failed, %d queued, %d skipped",
+     u8"%d en échec, %d en file d'attente, %d ignorés"},
+    {"toolbar.confirm_command.queued", "Queued", u8"Mis en file d'attente"},
+    {"toolbar.confirm_command.review", "Check whether it was done", u8"Vérifiez si c'est fait"},
+    {"toolbar.confirm_command.review_body",
+     "The tracker did not answer. Check the issue, then send or discard it in the Offline Queue panel.",
+     u8"Le tracker n'a pas répondu. Vérifiez le ticket, puis envoyez ou abandonnez l'action dans le panneau de la "
+     u8"file d'attente hors ligne."},
+    {"toolbar.confirm_command.done", "Command finished", u8"Commande terminée"},
+    {"toolbar.confirm_command.running", "Running command", u8"Commande en cours"},
+    {"toolbar.confirm_command.title", "Run this command?", u8"Exécuter cette commande ?"},
+    {"toolbar.confirm_command.run", "Run", u8"Exécuter"},
     {"cmdpalette.run_failed_unknown", "The command failed without an error message.",
      u8"La commande a échoué sans message d'erreur."},
     {"cmdpalette.destructive_blocked", "This command is destructive: press Shift+Enter, or Shift+click it, to run it.",
@@ -2101,10 +2320,23 @@ const TranslationEntry kEntries[] = {
     {"mobile.page.settings", "Settings", u8"Paramètres"},
     {"mobile.page.ai", "AI", u8"IA"},
     {"mobile.drawer.pages", "Pages", u8"Pages"},
+    {"mobile.first_run.title", "Connect your tracker", u8"Connectez votre suivi"},
+    {"mobile.first_run.blurb", "Smatchet shows your tickets in a fast grid. Sign in once and they appear here.",
+     u8"Smatchet affiche vos tickets dans une grille rapide. Connectez-vous une fois et ils apparaissent ici."},
+    {"mobile.first_run.step_backend", "1. Choose your tracker", u8"1. Choisissez votre suivi"},
+    {"mobile.first_run.step_credentials", "2. Enter your sign-in details", u8"2. Saisissez vos identifiants"},
+    {"mobile.first_run.step_connect", "3. Connect", u8"3. Connecter"},
+    {"mobile.first_run.next",
+     "Connect checks the sign-in, saves it on this device and loads your tickets. Nothing in your tracker is changed.",
+     u8"Connecter vérifie les identifiants, les enregistre sur cet appareil et charge vos tickets. Rien n'est "
+     u8"modifié dans votre suivi."},
+    {"mobile.first_run.skip", "Look around first (read-only)", u8"Explorer d'abord (lecture seule)"},
+    {"mobile.first_run.skip.toast_body", "Open Settings and choose Tracker when you are ready.",
+     u8"Ouvrez Paramètres et choisissez Suivi quand vous serez prêt."},
     {"window.details", "Details", u8"Détails"},
     {"mobile.grid.no_pane", "No grid pane.", u8"Aucun panneau de grille."},
-    {"mobile.grid.select_ticket", "Select a ticket to see its details.",
-     u8"Sélectionnez un ticket pour voir ses détails."},
+    {"mobile.grid.open_details", "Open details", u8"Ouvrir les détails"},
+    {"mobile.new_issue.attach", "Attach...", u8"Joindre..."},
     {"mobile.grid.no_tickets", "No tickets loaded.", u8"Aucun ticket chargé."},
     {"mobile.grid.ticket_not_in_view", "Selected ticket is not in the current view.",
      u8"Le ticket sélectionné n'est pas dans la vue actuelle."},
@@ -2125,6 +2357,7 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.scope", "Scope:", u8"Portée :"},
     {"toolbar.editor.scope_global", "Global", u8"Globale"},
     {"toolbar.editor.scope_tracker", "Current tracker: %s", u8"Suivi actuel : %s"},
+    {"toolbar.editor.scope_tracker_loading", "Current tracker: %s (loading...)", u8"Suivi actuel : %s (chargement...)"},
     {"toolbar.editor.scope_tracker_none", "Current tracker: (none)", u8"Suivi actuel : (aucun)"},
     {"toolbar.editor.scope_tracker_unreadable", "Current tracker: %s (saved buttons could not be read)",
      u8"Suivi actuel : %s (les boutons enregistrés n'ont pas pu être lus)"},
@@ -2331,6 +2564,10 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.row_bad_args", "(args not valid)", u8"(arguments non valides)"},
     {"toolbar.editor.save_blocked_args_row", "Row %d (%s) has args that are not a valid JSON object. Fix them to save.",
      u8"La ligne %d (%s) a des arguments qui ne sont pas un objet JSON valide. Corrigez-les pour enregistrer."},
+    {"toolbar.editor.save_blocked_args_other_scope",
+     "In the other scope, row %d (%s) has args that are not a valid JSON object. Fix them to save.",
+     u8"Dans l'autre portée, la ligne %d (%s) a des arguments qui ne sont pas un objet JSON valide. "
+     u8"Corrigez-les pour enregistrer."},
     {"toolbar.menu.set_shortcut_bad_args", "Fix this button's args in Customize Toolbar first.",
      u8"Corrigez d'abord les arguments de ce bouton dans Personnaliser la barre d'outils."},
     {"whisper.fail.busy.body",
@@ -2344,7 +2581,7 @@ const TranslationEntry kEntries[] = {
      u8"Smatchet n'a pas pu ouvrir le micro. Vérifiez qu'un micro est branché et que Windows autorise les applications "
      u8"à l'utiliser (Paramètres > Confidentialité > Microphone)."},
     {"whisper.fail.capture.title", "Microphone unavailable", u8"Micro indisponible"},
-    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Tap the dictation key to go on.",
+    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Press the dictation key to go on.",
      u8"L'enregistrement a atteint la durée maximale. Appuyez sur la touche de dictée pour continuer."},
     {"whisper.fail.clip_limit.title", "Recording stopped", u8"Enregistrement arrêté"},
     {"whisper.fail.consent_off.body",
@@ -2446,6 +2683,10 @@ const TranslationEntry kEntries[] = {
      u8"« %s » n'est pas un champ de ce tracker. Vérifiez l'orthographe, ou choisissez-en un dans les suggestions."},
     {"parse.query.rejected_by_tracker", "The tracker did not run this query: %s.",
      u8"Le tracker n'a pas exécuté cette requête : %s."},
+    {"parse.query.fixed_list",
+     "This view lists fixed issues, so its query cannot be changed. With this text the view will show nothing.",
+     u8"Cette vue liste des tickets fixes, sa requête ne peut donc pas être modifiée. Avec ce texte, la vue "
+     u8"n'affichera rien."},
     {"parse.query.clauses_dropped", "This tracker will ignore part of the query: %s.",
      u8"Ce tracker ignorera une partie de la requête : %s."},
     {"parse.conflict.sprint", "That sprint was not found, or several have that name. Enter a sprint's name or its id.",
@@ -2603,6 +2844,40 @@ const TranslationEntry kEntries[] = {
      u8"Impossible de vérifier quel site Jira a le projet %s (la recherche n'a pas abouti). Réessayez quand le "
      u8"suivi est en ligne."},
     {"link_gesture.toast.keys_looking_up", "Looking up the project of %s\xE2\x80\xA6", u8"Recherche du projet de %s…"},
+    {"link_gesture.toast.title_any", "Issue links", u8"Liens de tickets"},
+    {"link_gesture.toast.place_changed",
+     "The tracker settings changed in the meantime, so the links were not opened. Try again.",
+     u8"Les réglages du suivi ont changé entre-temps, les liens n'ont donc pas été ouverts. Réessayez."},
+    {"link_gesture.toast.gap_repository",
+     "%d GitHub link(s) were not opened: set the owner and the repository in Preferences > Tracker.",
+     u8"%d lien(s) GitHub non ouvert(s) : renseignez le propriétaire et le dépôt dans Préférences > Suivi."},
+    {"link_gesture.toast.gap_workspace",
+     "%d Linear link(s) were not opened: Smatchet does not know yet which workspace the API key belongs to. Refresh "
+     "a Linear view while online, then try again.",
+     u8"%d lien(s) Linear non ouvert(s) : Smatchet ne sait pas encore à quel espace de travail appartient la clé "
+     u8"d'API. Actualisez une vue Linear en ligne, puis réessayez."},
+    {"link_gesture.toast.gap_team", "%d Linear link(s) were not opened: set the team key in Preferences > Tracker.",
+     u8"%d lien(s) Linear non ouvert(s) : renseignez la clé de l'équipe dans Préférences > Suivi."},
+    {"link_gesture.toast.other_trackers",
+     "%d link(s) of another tracker were not opened. To open them, click a pane of that tracker and paste again.",
+     u8"%d lien(s) d'un autre outil de suivi non ouvert(s). Pour les ouvrir, cliquez sur un volet de cet outil et "
+     u8"collez à nouveau."},
+    {"link_gesture.toast.outside",
+     "%d link(s) were not opened: they are for another server, repository, workspace or team than the one in "
+     "Preferences > Tracker.",
+     u8"%d lien(s) non ouvert(s) : ils concernent un autre serveur, dépôt, espace de travail ou équipe que celui de "
+     u8"Préférences > Suivi."},
+    {"link_gesture.toast.unreadable", "%d link(s) could not be read as an issue link.",
+     u8"%d lien(s) n'ont pas pu être lus comme lien de ticket."},
+    {"link_gesture.toast.not_issue", "%d link(s) were not links of an issue.",
+     u8"%d lien(s) n'étaient pas des liens de ticket."},
+    {"link_gesture.toast.account_rejected",
+     "%s did not accept the saved account, so the issues could not be read. Check it in Preferences > Tracker.",
+     u8"%s n'a pas accepté le compte enregistré, les tickets n'ont donc pas pu être lus. Vérifiez-le dans "
+     u8"Préférences > Suivi."},
+    {"link_gesture.toast.found_named",
+     "%s returned %d of the %d issues asked for. The others do not exist there, or this account may not see them.",
+     u8"%s a renvoyé %d des %d tickets demandés. Les autres n'y existent pas, ou ce compte ne peut pas les voir."},
     {"link_gesture.view_name_prefix", "Links: ", u8"Liens : "},
     {"link_gesture.site.title", "Open Jira links", u8"Ouvrir des liens Jira"},
     {"link_gesture.site.host_label", "Site in the link:", u8"Site du lien :"},
@@ -2796,6 +3071,11 @@ const TranslationEntry kEntries[] = {
      "through: check the tracker before creating it again.",
      u8"Votre ticket non enregistré a été restauré. Sa dernière création a peut-être abouti : vérifiez dans le suivi "
      u8"avant de le créer à nouveau."},
+    {"quickcreate.draft_saved_by_command",
+     "A command saved this issue, for example from a script or a connected program. Read all of it before you create "
+     "it.",
+     u8"Une commande a enregistré ce ticket, par exemple depuis un script ou un programme connecté. Lisez-le en "
+     u8"entier avant de le créer."},
     {"quickcreate.draft_restored", "Restored your unsaved issue.", u8"Votre ticket non enregistré a été restauré."},
     {"quickcreate.draft_clear", "Clear", u8"Effacer"},
     {"toast.undo", "Undo", u8"Annuler"},
@@ -2832,8 +3112,8 @@ const TranslationEntry kEntries[] = {
     {"keybindings.fixed.zen_exit", "Exit Zen mode", u8"Quitter le mode Zen"},
     {"keybindings.fixed.toast_undo", "Undo the action of the newest notification",
      u8"Annuler l'action de la notification la plus récente"},
-    {"keybindings.fixed.jira_links_paste", "Open the Jira links on the clipboard",
-     u8"Ouvrir les liens Jira du presse-papiers"},
+    {"keybindings.fixed.jira_links_paste", "Open the issue links on the clipboard",
+     u8"Ouvrir les liens de tickets du presse-papiers"},
     {"keybindings.fixed.window_close", "Close a small tool window (Annotate, user profile)",
      u8"Fermer une petite fenêtre d'outil (Annoter, profil utilisateur)"},
     {"keybindings.fixed.app_exit", "Quit (standalone app)", u8"Quitter (application autonome)"},
@@ -3313,31 +3593,28 @@ const char* WindowTitleFromSource(const char* title) { return BuildLabelFromSour
 // be unit- and fuzz-tested in isolation; SECURITY_AUDIT.md #1 / CPP_CODE_AUDIT.md #7.
 using smatchet::l10n::FormatSpecifiersMatch;
 
+namespace {
+
+// SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable. It may serve as a printf-family format
+// only when its conversion-specifier sequence is identical to the trusted English literal the caller passed; otherwise
+// a crafted override (e.g. "%s %s %n") would read/write varargs that don't exist. On a mismatch the English literal is
+// returned, which the caller's varargs always match. That guarantee is what SMATCHET_FORMAT_ARG tells the compiler.
+SMATCHET_FORMAT_ARG(2)
+const char* TrustedFormat(const char* translated, const char* english) {
+    return translated == english || FormatSpecifiersMatch(translated, english) ? translated : english;
+}
+
+} // namespace
+
 const char* TranslateSourceAsFormat(const char* englishSource) {
     if (!englishSource) {
         return "";
     }
-    const char* translated = TranslateSource(englishSource);
-    // SECURITY: same guard as Format() (CPP_CODE_AUDIT.md #7) — TranslateSource's override
-    // is attacker-influenceable and this call's result is about to be handed to a printf-
-    // family sink (SmatchetLocalizedImGui's Text*/SetTooltip/SliderInt wrappers). Only use it
-    // as the format string when its conversion-specifier sequence is identical to the trusted
-    // englishSource; otherwise fall back to englishSource itself, whose specifiers the caller's
-    // varargs always match.
-    if (translated == englishSource || FormatSpecifiersMatch(translated, englishSource)) {
-        return translated;
-    }
-    return englishSource;
+    return TrustedFormat(TranslateSource(englishSource), englishSource);
 }
 
 const char* Format(const char* key, const char* englishFallbackFmt, ...) {
-    const char* translated = T(key, englishFallbackFmt);
-    // SECURITY: a locale override (Locales/<lang>.json) is attacker-influenceable.
-    // Only use it as the vsnprintf format when its conversion-specifier sequence is
-    // identical to the trusted English literal the caller passed; otherwise a crafted
-    // override (e.g. "%s %s %n") would read/write varargs that don't exist. On
-    // mismatch, fall back to the caller's literal — the varargs always match it.
-    const char* fmt = FormatSpecifiersMatch(translated, englishFallbackFmt) ? translated : englishFallbackFmt;
+    const char* const fmt = TrustedFormat(T(key, englishFallbackFmt), englishFallbackFmt);
 
     va_list args;
     va_start(args, englishFallbackFmt);

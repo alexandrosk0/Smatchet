@@ -1,4 +1,4 @@
-// AppController::ResyncPanesOffActiveJiraSite (#2446): after the active Jira site switches, every pane context still on
+// AppController::ResyncPanesOffActiveSite (#2446): after the active Jira site switches, every pane context still on
 // the previous Jira site is re-armed to sync again on the new one, so no pane keeps one site's rows while its field
 // catalog and lookups follow the other. Panes of another tracker, panes
 // already on the active site and (when asked) the focused pane are left alone, and nothing is cleared here: the
@@ -12,6 +12,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "BackendAuditTrail.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "ConfigManager.h"
@@ -22,12 +23,17 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "JiraClient.h"
+#include "Persistence/FieldEditAuditSource.h"
+#include "Ui/GuardedFutureGet.h"
+
+#include <SQLiteCpp/SQLiteCpp.h>
 
 #include <ghc/filesystem.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <memory>
@@ -92,7 +98,7 @@ TEST_CASE("Jira site switch (#2446): a non-focused pane on the previous Jira sit
     // The stale pane's last session failed on the old site: its retry window must not delay the new site's sync.
     stale->syncRetryAfter = std::chrono::steady_clock::now() + std::chrono::hours(1);
 
-    CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/true) == 1u);
+    CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/true) == 1u);
 
     // The pane on the previous site syncs again next frame (EnsurePaneLiveSyncStarted kicks an un-latched pane).
     CHECK_FALSE(stale->initialSyncKicked);
@@ -119,7 +125,7 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
         GridLiveContext* const focused = SyncedPane(app, "focused-jira", "Jira", oldSite);
         app.SetFocusedPane("focused-jira");
         // The caller syncs the focused pane itself (switchActiveJiraSite's SyncWithBackend): not re-armed twice.
-        CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/true) == 0u);
+        CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/true) == 0u);
         CHECK(focused->initialSyncKicked);
     }
     {
@@ -127,7 +133,7 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
         GridLiveContext* const focused = SyncedPane(app, "focused-jira", "Jira", oldSite);
         app.SetFocusedPane("focused-jira");
         // A switch that does not sync the focused pane (it was not a Jira pane when asked) re-arms it like the rest.
-        CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/false) == 1u);
+        CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/false) == 1u);
         CHECK_FALSE(focused->initialSyncKicked);
     }
 }
@@ -147,15 +153,19 @@ class TokenKeepingClient : public smatchet_tests::FakeTrackerClient {
 class RecordingJiraFactory : public ITrackerBackendFactory {
   public:
     std::vector<TokenKeepingClient*> Built;
+    bool IssuesFail = false; ///< the clients built from now on get no issues, as offline
     std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
         std::unique_ptr<TokenKeepingClient> client = std::make_unique<TokenKeepingClient>();
+        if (IssuesFail) {
+            client->SetFetchIssuesResult({}, /*fullSyncCompleted=*/false, "not reachable");
+        }
         Built.push_back(client.get());
         return std::unique_ptr<ITrackerBackend>(std::move(client));
     }
 };
 
 /// Starts `app` on first.atlassian.net and returns its factory, which has built the startup client.
-RecordingJiraFactory* StartOnFirstSite(AppController& app) {
+RecordingJiraFactory* StartOnFirstSite(AppController& app, const std::string& dbPath = ":memory:") {
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Jira";
     cfg.Domain = "first.atlassian.net";
@@ -167,7 +177,7 @@ RecordingJiraFactory* StartOnFirstSite(AppController& app) {
     RecordingJiraFactory* const factory = owned.get();
     app.SetBackendFactory(std::move(owned));
     app.SetLegacyCacheImportEnabled(false);
-    app.Initialize(":memory:", "Jira");
+    app.Initialize(dbPath, "Jira");
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     REQUIRE(factory->Built.size() == 1u);
     return factory;
@@ -190,6 +200,39 @@ TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the
     const ViewsStore views;
     app.SyncWithBackend(&live, &views);
     CHECK(factory->Built.size() == expected);
+}
+
+TEST_CASE("Jira site switch: offline, the pane shows the saved rows of the site it switched to, both ways") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    RecordingJiraFactory* const factory = StartOnFirstSite(app);
+    factory->IssuesFail = true;
+    const TrackerConfig first = ConfigManager::Load();
+    TrackerConfig second = first;
+    second.Domain = "second.atlassian.net";
+    GridContextDepsAdapter deps(app);
+    for (const TrackerConfig* cfg : {&first, static_cast<const TrackerConfig*>(&second)}) {
+        CachedTicket row;
+        row.id = cfg == &first ? "ONE-1" : "TWO-1";
+        deps.CacheShared()->SaveTicket(smatchet::cache_keys::TrackerCacheBackendKey(*cfg), row);
+    }
+    const ViewsStore views;
+    for (const TrackerConfig* cfg : {static_cast<const TrackerConfig*>(&second), &first}) {
+        const std::string expected = cfg == &first ? "ONE-1" : "TWO-1";
+        CAPTURE(expected);
+        app.SyncWithBackend(cfg, &views);
+        std::shared_ptr<const std::vector<CachedTicket>> rows;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        do {
+            app.mainThreadDispatcher.Drain();
+            app.TickAllContexts();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            rows = app.GetActiveTicketsSnapshot();
+            // The sync of the site before ends first, and shows that site's row until then.
+        } while ((rows->empty() || (*rows)[0].id != expected) && std::chrono::steady_clock::now() < end);
+        REQUIRE(rows->size() == 1u);
+        CHECK((*rows)[0].id == expected);
+    }
 }
 
 TEST_CASE("Jira site switch: after it, a write target names the new client and the new site") {
@@ -296,7 +339,7 @@ TEST_CASE("Jira site switch (#2871): a write or replay latched on another thread
             if (!target.Backend || target.Backend->Connectivity().GetTrackerType() != target.BackendKey) {
                 ++mixed;
             }
-            const LatchedReplayBackend replay = adapter.LatchReplayBackend(); // offline.replay_now over MCP
+            const LatchedReplayBackend replay = adapter.LatchReplayTargets().front(); // offline.replay_now over MCP
             const auto* const client = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(replay.Mutations.get());
             if (client == nullptr || client->GetTrackerType() != replay.CacheKey) {
                 ++mixed;
@@ -323,6 +366,7 @@ namespace {
 class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
   public:
     std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
+    std::function<void()> OnCreate;    ///< runs on the worker, while the tracker creates the issue
     const std::shared_ptr<std::atomic<int>> Rereads = std::make_shared<std::atomic<int>>(0); ///< outlives the client
     SwitchingCreateClient() : FakeTrackerClient("Jira") {
         SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
@@ -335,6 +379,12 @@ class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
             act();
         }
         return FakeTrackerClient::Mutations();
+    }
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
+        if (OnCreate) {
+            OnCreate();
+        }
+        return FakeTrackerClient::CreateIssue(fields);
     }
     Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
                                                                        const std::vector<std::string>& issueKeys,
@@ -404,25 +454,61 @@ TEST_CASE("Issue create: a failed create belongs to the Linear account it was su
     const std::string eng = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
     const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, eng);
     SwitchDuringCreate pane(*app, eng, eng);
-    // The settings change while the create starts, after the submit.
-    pane.First->OnMutations = [cfg]() mutable {
+    const auto switchKey = [cfg]() mutable {
         cfg.LinearApiKey = "lin_api_second_workspace";
         ConfigManager::Save(cfg);
     };
-    pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+    std::size_t sent = 1;
+    bool queuedByTheCreate = false;
+    const auto switchWhileSending = [&]() {
+        pane.First->OnCreate = switchKey;
+        pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+    };
+    const auto switchBeforeSending = [&]() { // then it is not sent as the other account
+        pane.First->OnMutations = switchKey;
+        sent = 0;
+    };
+    SUBCASE("changed while it is sent, queued by the create") {
+        switchWhileSending();
+        queuedByTheCreate = true;
+    }
+    SUBCASE("changed while it is sent, queued by the caller") { switchWhileSending(); }
+    SUBCASE("changed before it is sent, queued by the create") {
+        switchBeforeSending();
+        queuedByTheCreate = true;
+    }
+    SUBCASE("changed before it is sent, queued by the caller") { switchBeforeSending(); }
 
     // A field edit takes its account here too, when the user makes it (#2922).
     CHECK(app->LatchPendingActionTarget().QueuedAccount == mark);
 
-    SUBCASE("queued by the create itself") {
-        REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
+    if (queuedByTheCreate) {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        const IssueCreateResult result = app->CreateOrQueueIssueAsync(DraftForCreate()).get();
+        REQUIRE(result.QueuedOfflineId > 0);
+        CHECK(result.HeldForAccount); // the toast says that it waits for the settings, not for the network
+        CHECK_FALSE(result.HeldForSite);
+        // Queued on the create's own worker, and still the MCP client's.
+        REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+        std::ifstream audit(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
+        int rows = 0;
+        for (std::string line; std::getline(audit, line);) {
+            if (line.find("\"offline_queue_create\"") != std::string::npos) {
+                ++rows;
+                CAPTURE(line);
+                CHECK(line.find("\"source\":\"mcp\"") != std::string::npos);
+            }
+        }
+        CHECK(rows == 1);
         const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();
         REQUIRE(queued.size() == 1u);
         CHECK(queued[0].Payload.find(mark) != std::string::npos);
+    } else { // the caller may queue it afterwards
+        const IssueCreateResult result = app->CreateIssueAsync(DraftForCreate()).get();
+        CHECK(result.QueuedAccount == mark);
+        CHECK(IsOfflineQueueableFailure(result));
     }
-    SUBCASE("queued by the caller afterwards, as Quick Create does") {
-        CHECK(app->CreateIssueAsync(DraftForCreate()).get().QueuedAccount == mark);
-    }
+    CHECK(pane.First->CreateIssueCallCount() == sent);
     CHECK(ConfigManager::Load().LinearApiKey == "lin_api_second_workspace");
 }
 
@@ -443,6 +529,29 @@ TEST_CASE(
     }
     CHECK(pane.First->Rereads->load() == 1);
     CHECK(pane.Second->Rereads->load() == 0);
+}
+
+TEST_CASE("Issue create (#2900): an issue that was created is reported so when the local refresh fails") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string path = env.DirWithSep() + "create_refresh.db";
+    AppController app;
+    StartOnFirstSite(app, path);
+    std::unique_ptr<SwitchingCreateClient> owned = std::make_unique<SwitchingCreateClient>();
+    owned->EnqueueCreateIssueSuccess("PROJ-9");
+    // The refresh after the create reads this table, and throws without it.
+    owned->OnMutations = [&path]() {
+        SQLite::Database other(path, SQLite::OPEN_READWRITE);
+        other.setBusyTimeout(5000);
+        other.exec("ALTER TABLE tickets_v2 RENAME TO tickets_away");
+    };
+    GridContextDepsAdapter(app).SetBackend(std::move(owned), "site-a");
+
+    std::future<IssueCreateResult> created = app.CreateIssueAsync(DraftForCreate());
+    const IssueCreateResult result =
+        smatchet::ui::GetFutureOr(created, smatchet::ui::CreateResultForFailedTask); // as the windows take it
+    INFO("create error: ", result.Error);
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "PROJ-9");
 }
 
 TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name another team than the ticket's") {
@@ -466,8 +575,12 @@ TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name
         rereads = 1;
     }
     TrackerConfig saved = ConfigManager::Load();
-    saved.LinearTeamKey = savedTeam;
+    saved.LinearTeamKey = "ENG";
     ConfigManager::Save(saved);
+    pane.First->OnCreate = [&saved, savedTeam]() { // a create for another team than the settings name is not sent
+        saved.LinearTeamKey = savedTeam;
+        ConfigManager::Save(saved);
+    };
     CachedTicket answer;
     answer.id = "ENG-9";
     answer.fieldValues["summary"] = "from the read-back";
@@ -512,9 +625,11 @@ TEST_CASE("the offline queue waits only while the tracker is known to be down (#
     GridContextDepsAdapter adapter(app);
     const IOfflineQueueDeps& queueDeps = adapter;
     using State = ITicketSyncDeps::ConnectivityState;
+    const std::string key = adapter.CacheBackendKey();
     const auto waitsIn = [&](State state) {
+        adapter.NoteTrackerAnswered(key);
         adapter.SetLastTrackerConnectivityState(state);
-        return queueDeps.IsTrackerKnownDown();
+        return queueDeps.AskReplayGate(key) == smatchet::sync::ReplayGate::Wait;
     };
     CHECK(waitsIn(State::TransportDown));
     CHECK(waitsIn(State::ServiceUnavailable));

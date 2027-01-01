@@ -2,6 +2,7 @@
 
 #include "SmatchetActiveProjectGridUi_Internal.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
 #include "Ui/GridReadOnlyPure.h"
@@ -71,7 +72,7 @@ void DrawReadOnlyCellCue(const ActiveProjectDrawCtx& ctx, const TicketGridColumn
     }
     // Added to the tooltip the cell opened this frame (its full text), if any.
     if (ImGui::BeginTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+        ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 28.0f));
         ImGui::TextUnformatted(ReasonText(reason));
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();

@@ -19,6 +19,8 @@
 // The non-MCP in-process runner + public entry points stay in the spine and are not
 // re-exposed here (they call the promoted helpers via `using namespace detail;`).
 
+#include "CliMcpTokenPolicy.h"
+
 #include <functional>
 #include <string>
 
@@ -47,6 +49,7 @@ struct ParsedArgs {
     int timeoutMs = 0;                              ///< --timeout=<ms> → passed as __timeout_ms; 0=no cap
     std::string mcpHost;                            ///< empty -> default
     int mcpPort = 0;                                ///< 0 -> resolve from env / default
+    bool mcpSendToken = false;                      ///< --mcp-send-token -> DecideMcpToken sends to any address
     nlohmann::json args = nlohmann::json::object(); ///< collected --key=value arguments
 };
 
@@ -103,6 +106,19 @@ SpawnShutdown AwaitSpawnedChildExit(const std::function<SpawnedChildStatus(int&)
 
 /// The exit code of a --spawn run whose command succeeded and whose child then ended this way. Only a crash fails it.
 int ExitCodeForSpawnShutdown(SpawnShutdown shutdown);
+
+/// Why the child did not take the parent's app.quit: "HTTP 401" (it no longer accepts the parent's token), or the error
+/// code of its answer. Empty when it took it, and when there was no answer (`httpStatus` 0): a child that ends or hangs
+/// while it is asked has refused nothing.
+std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope);
+
+/// What the parent does after it asked its child to quit.
+enum class SpawnQuitStep {
+    Leave,    ///< It took the request, did not answer, or has ended by itself: its exit code still counts.
+    AskAgain, ///< Rate-limited: it still accepts the parent, only not this soon.
+    Stop      ///< It refused, so it was never asked to end.
+};
+SpawnQuitStep NextSpawnQuitStep(const std::string& refusal, bool askedAgain, bool childExited);
 
 /// Remembers how a child exited, because POSIX hands out an exit status only once.
 class ChildExitMemory {
@@ -162,8 +178,18 @@ SpawnedChildStatus PollSpawnedChild(SpawnedChild& child, int& outExitCode);
 /// handle/pid + the child's stdout/stderr capture path) when non-null.
 bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild* outChild,
                              const std::string& authToken);
-void PostAppQuitBestEffort(httplib::Client& cli);
-void PostAppQuitBestEffort(const std::string& host, int port, const std::string& authToken);
+/// Returns the AppQuitRefusal; never throws.
+std::string PostAppQuitBestEffort(httplib::Client& cli);
+/// Asks the child to quit, and stops it when it refuses: it was then never asked to end and would run on, hidden, for
+/// good. That happens when the command changed the MCP token, because the app then rightly refuses the parent's
+/// one-time token (#3479). A child that takes the request, does not answer or has already exited is left alone. Returns
+/// whether it was stopped.
+bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child);
+bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child);
+/// The same after the command ran out of time. With SMATCHET_SPAWN_KEEP_REFUSING_APP=1 an app that refuses is left
+/// running and its process id is printed: it may hang, and the caller (scripts/ci/ui-monkey-soak.sh) takes a dump of it
+/// and ends it.
+void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child);
 std::string SwapOutLogForConfineSafeBasename(nlohmann::json& args);
 void RelocateChildOutLog(const std::string& requestedOutLog, const std::string& childResolvedOutLog);
 
@@ -172,10 +198,10 @@ nlohmann::json ExtractEnvelopeFromMcpResult(const nlohmann::json& body);
 int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nlohmann::json& argsToSendRaw);
 
 // -------- MCP-only RunCmdAttach phase helpers (defined in CliHelpAndAttach.cpp) -------
-bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::string& outHost, int& outPort);
+bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, McpEndpoint& outEndpoint);
 bool RunCmdAttachHandleHelp(const ParsedArgs& pa, const std::string& host, int port, std::string& outToolName,
                             nlohmann::json& outArgs);
-int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port, const std::string& toolName,
+int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, const std::string& toolName,
                          const nlohmann::json& argsToSend, nlohmann::json& outEnvelope, bool& outSpawnHandled);
 int RunCmdAttachProcessResult(const ParsedArgs& pa, const nlohmann::json& envelope, bool doTokenEstimate);
 #endif // SMATCHET_WITH_MCP

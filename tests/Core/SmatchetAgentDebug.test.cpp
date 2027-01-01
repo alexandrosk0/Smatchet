@@ -150,8 +150,8 @@ TEST_CASE("V7.4 — concurrency under 2 threads (1000 interleaved calls, no torn
     smatchet_agent_debug::ResetForTest();
     smatchet_agent_debug::SetTargetPath(path, /*fsync_enabled=*/false);
 
-    const int kPerThread = 500;
-    auto worker = [kPerThread](int tag) {
+    static constexpr int kPerThread = 500;
+    auto worker = [](int tag) {
         for (int i = 0; i < kPerThread; ++i) {
             nlohmann::json payload;
             payload["tag"] = tag;

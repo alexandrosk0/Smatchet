@@ -11,16 +11,19 @@
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
 #include "PlaneIssueMappingPure.h"
+#include "ScopedLimits.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -63,6 +66,23 @@ const std::string kItemsPath = std::string("/api/v1/workspaces/ws/projects/") + 
 void ScriptResolveAndStates(JiraCatalogHttpFixture& fx) {
     fx.ScriptJson(kProjectsPath, ProjectsBody());
     fx.ScriptJson(kStatesPath, StatesBody());
+}
+
+// Serves `total` work items, 100 to a page, chained by the cursors "1", "2", ...
+void ScriptPagedItems(JiraCatalogHttpFixture& fx, int total) {
+    fx.ScriptHandler(kItemsPath, [total](const httplib::Request& req) {
+        const std::string cursor = req.get_param_value("cursor");
+        const int page = cursor.empty() ? 0 : std::stoi(cursor);
+        const int last = std::min(total, (page + 1) * 100);
+        nlohmann::json answer = nlohmann::json::object();
+        answer["results"] = nlohmann::json::array();
+        for (int number = page * 100 + 1; number <= last; ++number) {
+            answer["results"].push_back(WorkItem(number, "issue"));
+        }
+        answer["next_page_results"] = last < total;
+        answer["next_cursor"] = std::to_string(page + 1);
+        return answer;
+    });
 }
 
 } // namespace
@@ -156,7 +176,7 @@ TEST_CASE("Plane fetch — a list that was not read to its end is not a full syn
     CHECK((byKey.has_value() || byKey.error().Kind == TrackerErrorKind::Parse));
 }
 
-TEST_CASE("Plane fetch — self-referential cursor is bounded by the 10-page cap (soft warning)") {
+TEST_CASE("Plane fetch — self-referential cursor is bounded by the 50-page cap (soft warning)") {
     JiraCatalogHttpFixture fx;
     ScriptResolveAndStates(fx);
     // A misbehaving server that always advertises the same next cursor. Without the
@@ -175,10 +195,61 @@ TEST_CASE("Plane fetch — self-referential cursor is bounded by the 10-page cap
     const std::vector<CachedTicket> tickets = client.FetchIssues(&fullSync, &cfg, nullptr, &fetchError, &warning);
 
     CHECK(fetchError.empty()); // partial success, not a fetch failure
-    CHECK(warning.find("outer page cap (10)") != std::string::npos);
+    CHECK(warning.find("outer page cap (50)") != std::string::npos);
     CHECK_FALSE(fullSync);
-    CHECK(tickets.size() == 10); // one ticket per page, capped
-    CHECK(fx.RequestCount(kItemsPath) == 10);
+    CHECK(tickets.size() == 50); // one ticket per page, capped
+    CHECK(fx.RequestCount(kItemsPath) == 50);
+}
+
+TEST_CASE("Plane fetch — a view loads 5,000 issues at the default limits, as v0.7.0 did") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    int total = 5000;
+    SUBCASE("a view of exactly that size is complete") {}
+    SUBCASE("a larger one stops there with one warning") { total = 5100; }
+    ScriptPagedItems(fx, total);
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    bool fullSync = false;
+    std::string fetchError;
+    std::string warning;
+    const std::vector<CachedTicket> tickets = client.FetchIssues(&fullSync, &cfg, nullptr, &fetchError, &warning);
+    CHECK(fetchError.empty());
+    CHECK(tickets.size() == 5000);
+    CHECK(fx.RequestCount(kItemsPath) == 50);
+    CHECK(fullSync == (total == 5000));
+    CHECK(warning.empty() == (total == 5000));
+    CHECK((total == 5000 || warning.find("result count reached 5000") != std::string::npos));
+    CHECK(warning.find("page cap") == std::string::npos);
+}
+
+TEST_CASE("Plane fetch — the background time limit ends a probe and a read by key, not a view load") {
+    // The first page takes longer than a background read may take.
+    const smatchet_tests::ScopedLimits limits(
+        [](smatchet::limits::LimitsConfig& l) { l.MembershipProbeMaxTotalSeconds = 1; });
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    ScriptPagedItems(fx, 200);
+    fx.SetRequestObserver([](const httplib::Request& req) {
+        if (req.path == kItemsPath && req.get_param_value("cursor").empty()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
+    });
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    SUBCASE("a probe") {
+        CHECK_FALSE(client.FetchIssueKeysForView(cfg, ViewsStore()).has_value());
+        CHECK(fx.RequestCount(kItemsPath) == 1);
+    }
+    SUBCASE("a read by key") {
+        CHECK_FALSE(client.FetchIssuesForKeys(cfg, {"SMT-1", "SMT-150"}, ViewsStore()).has_value());
+        CHECK(fx.RequestCount(kItemsPath) == 1);
+    }
+    SUBCASE("a view load") {
+        bool fullSync = false;
+        CHECK(client.FetchIssues(&fullSync, &cfg).size() == 200);
+        CHECK(fullSync);
+    }
 }
 
 TEST_CASE("Plane fetch — project-resolve failures surface before any work-items request") {

@@ -4,7 +4,7 @@
 # Helpers for release scripts that start the packaged app. Source this file; it sets nothing
 # and runs nothing by itself.
 #
-# Both helpers exist for the same reason: a release check must act on, and be answered by, the
+# The process helpers exist for one reason: a release check must act on, and be answered by, the
 # package under test only. The person running the script may have their own Smatchet open.
 
 # pids_started_from <exe>
@@ -46,6 +46,40 @@ kill_started_from() {
     MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
         "Get-CimInstance Win32_Process | Where-Object { \$_.ExecutablePath -eq '${native//\'/\'\'}' -and \$_.ProcessId -notin @($keep) } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" \
         >/dev/null 2>&1 || true
+}
+
+# wait_started_from_gone <exe> <ids that were already running> <seconds>
+# Waits until no process started from this exact file is left but the ones listed. An app that is
+# slow to exit may still write a sanitizer report; one that never exits is a finding. Prints and
+# returns: nothing and 0 when they are gone, the ids and 1 when some are still there after
+# <seconds>, `unknown` and 2 when they still cannot be listed then. One failed listing ends nothing;
+# an `unknown` list of the ones already running does, because nothing can be told from it.
+wait_started_from_gone() {
+    local began=$SECONDS now left id
+    if [ "$2" = unknown ]; then
+        echo unknown
+        return 2
+    fi
+    while :; do
+        now="$(pids_started_from "$1")"
+        left=""
+        for id in $now; do
+            case " $2 " in *" $id "*) ;; *) left="${left:+$left }$id" ;; esac
+        done
+        [ -n "$left" ] || return 0
+        if [ "$((SECONDS - began))" -ge "$3" ]; then # by the clock: a listing takes seconds on Windows
+            printf '%s\n' "$left"
+            [ "$left" != unknown ] || return 2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+# sanitizer_report_pattern
+# Prints the extended regular expression that matches a sanitizer's report in an app's output.
+sanitizer_report_pattern() {
+    printf '%s\n' 'ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 }
 
 # spawned_own_instance <cli-log>

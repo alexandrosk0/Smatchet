@@ -97,6 +97,7 @@ on:
       - Perf PR-fast
       - Pillar 2 scanner
       - Plan-lock gate
+      - Release differential
       - Release fixtures capture
       - Release upgrade matrix
       - Shell lint

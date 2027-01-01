@@ -2,6 +2,7 @@
 #include "PlaneClient_Internal.h"
 #include "PlaneCommentMappingPure.h"
 #include "PlaneHistoryPure.h"
+#include "ParentHierarchyPure.h"
 #include "PlaneIssueMappingPure.h"
 
 #include "BackendAuditTrail.h"
@@ -82,17 +83,10 @@ TrackerError NotSent(TrackerError error) {
     return error;
 }
 
-// Markdown (or the raw HTML the modal keeps when it cannot round-trip it) as the HTML subset Plane accepts. HTML is
-// sniffed by "starts with `<` and contains a closing tag", which is essentially never true for typed Markdown. See
-// docs/plans/rich-text-editing-v2-remaining.md.
+// Markdown, or the raw HTML the long-text editor keeps when it cannot round-trip it (MarkdownConvert::AsRawHtml), as
+// the HTML subset Plane accepts. See docs/plans/rich-text-editing-v2-remaining.md.
 std::string ToPlaneHtml(const std::string& text) {
-    if (text.empty()) {
-        return text;
-    }
-    const auto first =
-        std::find_if(text.begin(), text.end(), [](char c) { return std::isspace(static_cast<unsigned char>(c)) == 0; });
-    const bool rawHtml = first != text.end() && *first == '<' && text.find("</") != std::string::npos;
-    return rawHtml ? text : MarkdownConvert::MarkdownToHtml(text);
+    return text.empty() || MarkdownConvert::IsRawHtml(text) ? text : MarkdownConvert::MarkdownToHtml(text);
 }
 
 // The non-blank draft value of `fieldId`, or nullptr.
@@ -116,7 +110,7 @@ std::string UserLabel(const std::vector<TrackerUser>& users, const TrackerField&
     }
     const auto option = std::find_if(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
                                      [&value](const TrackerFieldOption& o) { return o.Id == value; });
-    // A catalog saved by an older version holds the names as Plane spells them.
+    // Rows hold the name in this form; one that has it already stays as it is.
     return option != field.AllowedValueOptions.end() ? smatchet::plane::PlanePersonLabel(option->Value) : value;
 }
 
@@ -745,7 +739,8 @@ TrackerError PlaneClient::AddDraftFields(const IssueDraft& draft, const std::vec
                  draft.IssueTypeName.empty() ? draft.IssueTypeId.c_str() : draft.IssueTypeName.c_str());
     }
     if (!draft.ParentKey.empty()) {
-        payload["parent"] = draft.ParentKey; // the sending call turns the key into the id
+        // The sending call turns the key into the id.
+        payload["parent"] = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
     }
     const std::string* const assignee = DraftValue(draft, "assignee");
     const std::string* const names = DraftValue(draft, "labels");

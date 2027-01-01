@@ -16,6 +16,7 @@
 #endif
 #include "ConfigManager.h"
 #include "Commands/Command.h"
+#include "ExclusiveListenSocket.h"
 #include "LocalCommandLineSession.h" // is this the instance the local command line started
 #include "Json/BoundedJsonParse.h"   // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
 #include "JsonParseUtil.h"           // ParseJsonIntFieldLoose — range-checked int reads of client JSON
@@ -26,6 +27,7 @@
 #include <cstdio>  // std::remove, std::fopen/fwrite/fclose
 #include <cstdlib> // std::getenv — spawn-token handshake (SMATCHET_MCP_SPAWN_TOKEN)
 #if !defined(_WIN32)
+#include <signal.h> // kill()
 #include <unistd.h> // getpid(), gethostname()
 #endif
 #include "Commands/CommandRegistry.h"
@@ -40,10 +42,15 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <random>
+#include <unordered_map>
 #include <utility>
 #include <mutex>
 
@@ -66,10 +73,122 @@ using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
 using ::smatchet::mcp::pure::TruncateOneLine;
 using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
+using ::smatchet::net::OwnPortExclusively;
 
+// The app's MCP activity panel exists only in a build with the server. The posix test lane compiles this file on its
+// own against a core without it, so these two calls are the only ones that need the flag.
+#if defined(SMATCHET_WITH_MCP)
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
         app->AppendMcpActivity(line);
+    }
+}
+void NoteClientActivity(AppController* app) {
+    if (app != nullptr) {
+        app->NotifyMcpClientHttpActivity();
+    }
+}
+#else
+void AppendMcpActivityLine(AppController*, const std::string&) {}
+void NoteClientActivity(AppController*) {}
+#endif
+
+long long CurrentPid() {
+#if defined(_WIN32)
+    return static_cast<long long>(GetCurrentProcessId());
+#else
+    return static_cast<long long>(getpid());
+#endif
+}
+
+struct FileCloser {
+    void operator()(std::FILE* f) const { std::fclose(f); }
+};
+using FileHandle = std::unique_ptr<std::FILE, FileCloser>; // custom-deleter
+
+FileHandle OpenFile(const std::string& path, const char* mode) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // fopen: cross-platform — fopen_s is MSVC-only
+#endif
+    return FileHandle(std::fopen(path.c_str(), mode));
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+}
+
+// {"pid", "port"} of the server that listens for this profile, so the CLI's attach mode finds it without
+// --mcp-host / --mcp-port. Best effort: without the file the CLI falls back to its flags and the default port.
+void WriteInstanceFile(const std::string& path, int port) {
+    nlohmann::json inst;
+    inst["pid"] = CurrentPid();
+    inst["port"] = port;
+    const std::string text = inst.dump();
+    const FileHandle f = OpenFile(path, "wb");
+    if (!f || std::fwrite(text.data(), 1, text.size(), f.get()) != text.size()) {
+        LOG_DEBUG("MCP: instance JSON write failed");
+    }
+}
+
+// The record as written by whichever Smatchet did so last; an empty object when there is none or it is damaged.
+nlohmann::json ReadInstanceFile(const std::string& path) {
+    std::string text;
+    {
+        const FileHandle f = OpenFile(path, "rb");
+        if (!f) {
+            return nlohmann::json::object();
+        }
+        char buf[512]; // the record is a few dozen bytes; a longer file is not ours
+        text.assign(buf, std::fread(buf, 1, sizeof(buf), f.get()));
+    }
+    std::string parseErr;
+    nlohmann::json inst = smatchet::json_safe::ParseBounded(text, parseErr, 512u);
+    return parseErr.empty() && inst.is_object() ? inst : nlohmann::json::object();
+}
+
+// EPERM on POSIX is a live process of another user.
+bool IsProcessAlive(long long pid) {
+#if defined(_WIN32)
+    if (pid <= 0 || pid > static_cast<long long>((std::numeric_limits<DWORD>::max)())) {
+        return false;
+    }
+    struct HandleCloser {
+        void operator()(void* h) const { CloseHandle(h); }
+    };
+    const std::unique_ptr<void, HandleCloser> process( // custom-deleter
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)));
+    DWORD exitCode = 0;
+    return process && GetExitCodeProcess(process.get(), &exitCode) != 0 && exitCode == STILL_ACTIVE;
+#else
+    if (pid <= 0 || pid > static_cast<long long>((std::numeric_limits<pid_t>::max)())) {
+        return false;
+    }
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#endif
+}
+
+// True when the record names another server that still listens: a second Smatchet on the profile (a `--spawn` child, or
+// one started with its own port) must not replace that record, nor remove it when it exits (#3055).
+bool AnotherServerIsPublished(const std::string& path, int ownPort) {
+    const nlohmann::json inst = ReadInstanceFile(path);
+    const int port = ParseJsonIntFieldLoose(inst, "port");
+    const int pid = ParseJsonIntFieldLoose(inst, "pid");
+    if (port < 1 || port > 65535 || port == ownPort || pid == CurrentPid() || !IsProcessAlive(pid)) {
+        return false; // this server just took `ownPort`, so whoever wrote that is gone
+    }
+    httplib::Server probe;
+    probe.set_socket_options(OwnPortExclusively);
+    const bool isFree = probe.bind_to_port(SmatchetDefaults::Mcp::kBindLocalhost, port);
+    probe.stop();
+    return !isFree;
+}
+
+// Removes the file only while it names this process: another Smatchet on the same profile may have written it since.
+void RemoveOwnInstanceFile(const std::string& path) {
+    const nlohmann::json inst = ReadInstanceFile(path);
+    const auto pid = inst.find("pid");
+    if (pid != inst.end() && pid->is_number_integer() && pid->get<long long>() == CurrentPid()) {
+        std::remove(path.c_str()); // best-effort; ignore failure
     }
 }
 
@@ -95,6 +214,33 @@ void DenyRequest(AppController* app, const httplib::Request& req, httplib::Respo
     LOG_WARN("MCP: auth denied remote=%s status=%d reason=%s", req.remote_addr.c_str(), status, reason);
     AppendMcpActivityLine(app, "MCP: auth denied remote=" + req.remote_addr + " status=" + std::to_string(status) +
                                    " reason=" + reason);
+}
+
+} // namespace
+
+namespace {
+
+// 128 random bits. Not a credential (every route still checks the token), but one client must not guess another's.
+std::string NewSseSessionId() {
+    std::random_device random;
+    char hex[33] = {};
+    for (int i = 0; i < 4; ++i) {
+        std::snprintf(hex + i * 8, 9, "%08x", static_cast<unsigned int>(random()));
+    }
+    return std::string(hex, 32);
+}
+
+// What waits to be written on one open SSE stream.
+struct SseOutbox {
+    std::deque<std::string> Replies;
+    std::size_t Bytes = 0;
+    std::size_t Running = 0; ///< requests let in whose reply is not here yet
+};
+
+void RefuseSseRequest(httplib::Response& res, int status, const char* why) {
+    res.status = status;
+    res.set_content(smatchet::cmd::DumpWireJson({{"jsonrpc", "2.0"}, {"error", {{"code", -32000}, {"message", why}}}}),
+                    "application/json");
 }
 
 } // namespace
@@ -134,13 +280,17 @@ struct McpPlugin::Impl {
     std::mutex shutdownMutex;
     std::condition_variable shutdownCv;
     std::atomic<bool> shuttingDown{false};
-    std::atomic<bool> listenEnded{false}; ///< McpServerStatus::ListenEnded; written by the listen thread
+    /// McpServerStatus::ListenEnded: this server serves nobody, so the next settings change replaces it (#3056).
+    std::atomic<bool> listenEnded{false};
     // Concurrent-SSE bound (security synthesis #20). Each accepted SSE stream parks a worker
     // in the heartbeat wait-loop; the httplib pool is 8, so this caps how many of those
     // workers SSE may hold (CanAcceptSseConnection) and rejects the rest with 503 instead of
     // letting them silently queue forever and exhaust the pool. Incremented on admit,
     // decremented when the chunked-content provider returns (stream closes).
     std::atomic<int> activeSseConnections{0};
+    /// Replies waiting to be written on each open SSE stream, by the session id in that stream's endpoint URL (#3057).
+    /// Guarded by shutdownMutex and signalled through shutdownCv, which the stream already waits on.
+    std::unordered_map<std::string, SseOutbox> sseOutboxes;
     httplib::Server svr;
     std::thread thread;
     bool routes_installed = false;
@@ -165,8 +315,17 @@ struct McpPlugin::Impl {
     smatchet::mcp::pure::McpToolsCallBucket toolsCallBucket;
     int toolsCallRateBurst = 0;
     int toolsCallRateRefillPerSec = 0;
-    /// Path to the instance.json written by OnStart and deleted by OnStop.
+    /// The instance.json this server wrote after its bind and removes when it stops; empty when it wrote none.
     std::string instanceJsonPath;
+    /// Orders the listen thread's bind (and the instance.json that follows it) against a stop: httplib's stop() does
+    /// nothing before the bind, so a stop that lost that race would leave a server nobody can stop (#3053). Guards
+    /// `instanceJsonPath`; `shuttingDown` is only set under it.
+    std::mutex lifecycleMutex;
+    /// A busy port is tried again, fast for 30 s and then every 5 s: a server that replaces another may find it held
+    /// for as long as the old one has a call in flight (on Windows an accepted connection keeps an exclusively bound
+    /// port taken after its listener is closed), and the other Smatchet or program that has it may be closing.
+    int bindAttempts = 120;
+    std::chrono::milliseconds bindRetryDelay{250};
 };
 
 McpPlugin::McpPlugin(int port) : port_(port), impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
@@ -205,6 +364,11 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+void McpPlugin::SetBindRetryForTest(int attempts, std::chrono::milliseconds delay) {
+    impl_->bindAttempts = attempts;
+    impl_->bindRetryDelay = delay;
 }
 
 McpAdoptedSpawnToken McpPlugin::AdoptedSpawnToken() const {
@@ -251,17 +415,21 @@ bool McpPlugin::NeedsRestart(const TrackerConfig& cfg) const {
         (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
     const std::string expectedBind =
         cfg.McpAllowRemote ? SmatchetDefaults::Mcp::kBindAny : SmatchetDefaults::Mcp::kBindLocalhost;
-    return st.ListenPort != expectedPort || st.BindHost != expectedBind || !AuthTokenMatches(cfg.McpAuthToken) ||
-           !LuaExecutionEnabledMatches(cfg.McpAllowLuaExecution) ||
+    return (impl_ && impl_->listenEnded.load()) || st.ListenPort != expectedPort || st.BindHost != expectedBind ||
+           !AuthTokenMatches(cfg.McpAuthToken) || !LuaExecutionEnabledMatches(cfg.McpAllowLuaExecution) ||
            (impl_ && impl_->require_token_on_loopback != cfg.McpRequireTokenOnLoopback) ||
            (impl_ && (impl_->toolsCallRateBurst != cfg.McpToolsCallRateBurst ||
                       impl_->toolsCallRateRefillPerSec != cfg.McpToolsCallRateRefillPerSec));
 }
 
 bool McpPlugin::Authorize(const httplib::Request& req, httplib::Response& res) {
-    if (impl_->app != nullptr) {
-        impl_->app->NotifyMcpClientHttpActivity();
+    // A request read on a kept-alive connection just as the server stops: the settings it would run under are gone.
+    if (impl_->shuttingDown.load()) {
+        res.status = 503;
+        res.set_content("The MCP server is stopping.", "text/plain");
+        return false;
     }
+    NoteClientActivity(impl_->app);
     // DNS-rebinding defence (security synthesis #4). When bound to loopback, the
     // only legitimate callers are local MCP clients, which send a loopback-literal
     // Host (`127.0.0.1:<port>` / `localhost`) and no (or a loopback) Origin. A
@@ -400,42 +568,6 @@ void McpPlugin::OnStart(AppController& app) {
     }
 
     // Limit request body and slow-read abuse when exposed on LAN.
-    // Write instance.json so CLI attach-mode can discover this MCP endpoint
-    // without needing explicit --mcp-host/--mcp-port flags.
-    // Format: { "pid": <int>, "port": <int> } — CLI verifies PID is still alive.
-    {
-        const std::string userDataDir = ConfigManager::GetUserDataDirectory();
-        const std::string instancePath = userDataDir + "instance.json";
-        try {
-            nlohmann::json inst;
-            inst["pid"] = static_cast<long long>(
-#if defined(_WIN32)
-                GetCurrentProcessId()
-#else
-                getpid()
-#endif
-            );
-            inst["port"] = port_;
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // fopen: cross-platform — fopen_s is MSVC-only
-#endif
-            std::FILE* f = std::fopen(instancePath.c_str(), "wb");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-            if (f) {
-                const std::string s = inst.dump();
-                std::fwrite(s.data(), 1, s.size(), f);
-                std::fclose(f);
-            }
-        } catch (...) {
-            // catch-all-ok: non-fatal — CLI can fall back to explicit flags.
-            LOG_DEBUG("MCP: instance JSON write failed");
-        }
-        impl_->instanceJsonPath = instancePath;
-    }
-
     impl_->svr.set_payload_max_length(1u * 1024u * 1024u);
     impl_->svr.set_read_timeout(10, 0);
     impl_->svr.set_write_timeout(30, 0);
@@ -487,7 +619,7 @@ void McpPlugin::HandleListTickets(const httplib::Request& req, httplib::Response
         }
         j.push_back({{"id", t.id}, {"fields", std::move(fields)}});
     }
-    res.set_content(j.dump(), "application/json");
+    res.set_content(smatchet::cmd::DumpWireJson(j), "application/json");
 }
 
 void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Response& res) {
@@ -555,6 +687,10 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
     bool sizeExceeded = false;
     std::string bodyAccum;
     bodyAccum.reserve(64 * 1024);
+    // A stop does not wait out the timeout below, whether the transfer is running or stalled (#3031).
+    const std::atomic<bool>& stopping = impl_->shuttingDown;
+    cpr::ProgressCallback progressCb{[&stopping](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                                 intptr_t) -> bool { return !stopping.load(); }};
     cpr::WriteCallback writeCb{[&](std::string data, intptr_t) -> bool {
         if (bodyAccum.size() + data.size() > kMaxAttachmentProxyBytes) {
             sizeExceeded = true;
@@ -563,8 +699,8 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
         bodyAccum.append(data);
         return true;
     }};
-    const auto resp =
-        cpr::Get(cpr::Url{targetUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{60000});
+    const auto resp = cpr::Get(cpr::Url{targetUrl}, headers, redirect, writeCb, progressCb, cpr::ConnectTimeout{5000},
+                               cpr::Timeout{60000});
     if (sizeExceeded) {
         res.status = 413;
         res.set_content("Attachment too large for proxy.", "text/plain");
@@ -626,7 +762,7 @@ void McpPlugin::HandleSearchTickets(const httplib::Request& req, httplib::Respon
             j.push_back({{"id", t.id}, {"fields", std::move(fields)}});
         }
     }
-    res.set_content(j.dump(), "application/json");
+    res.set_content(smatchet::cmd::DumpWireJson(j), "application/json");
 }
 
 void McpPlugin::RegisterToolsListRoute() {
@@ -666,8 +802,9 @@ bool McpPlugin::RestToolsCallWithinRateLimit(const std::string& name, const std:
                                       {{"code", "rate-limited"},
                                        {"message", "tools/call rate limit exceeded"},
                                        {"details", {{"retry_after_ms", retryAfterMs}}}}}};
-    res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
-                    "application/json");
+    res.set_content(
+        nlohmann::json{{"content", {{{"type", "text"}, {"text", smatchet::cmd::DumpWireJson(envelope)}}}}}.dump(),
+        "application/json");
     LOG_WARN("MCP: REST tools/call rate-limited tool=%s remote=%s", name.c_str(), remote.c_str());
     AppendMcpActivityLine(impl_->app, "MCP: REST tools/call " + name + " rate-limited remote=" + remote);
     return false;
@@ -686,10 +823,10 @@ void McpPlugin::DispatchRegistryToolsCall(const std::string& name, const nlohman
     cctx.TimeoutMs = ParseJsonIntFieldLoose(arguments, "__timeout_ms");
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
     const nlohmann::json envelope = cr.ToWireJson(name, cctx.DryRun);
-    const std::string envelopeStr = envelope.dump();
+    const std::string envelopeStr = smatchet::cmd::DumpWireJson(envelope);
     LOG_TRACE("MCP: REST tools/call registry tool=%s ok=%d", name.c_str(), cr.Ok ? 1 : 0);
     AppendMcpActivityLine(impl_->app, "MCP: REST tools/call " + name +
-                                          (cr.Ok ? " ok" : " FAIL(" + cr.Error.Message.substr(0, 80) + ")") +
+                                          (cr.Ok ? " ok" : " FAIL(" + TruncateOneLine(cr.Error.Message, 80) + ")") +
                                           " remote=" + remote);
     // Always HTTP 200: the envelope carries ok/error; isError=true only for
     // genuine tool-call failures, not for structured command errors.
@@ -706,8 +843,9 @@ void McpPlugin::EmitUnknownToolsCallEnvelope(const std::string& name, const nloh
     cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
     const nlohmann::json envelope = cr.ToWireJson(name, false);
-    res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
-                    "application/json");
+    res.set_content(
+        nlohmann::json{{"content", {{{"type", "text"}, {"text", smatchet::cmd::DumpWireJson(envelope)}}}}}.dump(),
+        "application/json");
     AppendMcpActivityLine(impl_->app, "MCP: REST tools/call " + name + " unknown-command remote=" + remote);
 }
 
@@ -728,7 +866,7 @@ void McpPlugin::HandleToolsCall(const httplib::Request& req, httplib::Response& 
         if (!parseErr.empty()) {
             LOG_WARN("MCP: REST tools/call rejected malformed/oversized body remote=%s", remote.c_str());
             res.status = 400;
-            res.set_content(nlohmann::json{{"isError", true}, {"error", parseErr}}.dump(), "application/json");
+            res.set_content(smatchet::cmd::DumpWireJson({{"isError", true}, {"error", parseErr}}), "application/json");
             AppendMcpActivityLine(impl_->app, "MCP: REST tools/call FAIL remote=" + remote +
                                                   " err=parse error: " + TruncateOneLine(parseErr, 200));
             return;
@@ -810,8 +948,10 @@ void McpPlugin::HandleToolsCall(const httplib::Request& req, httplib::Response& 
             cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
             smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
             const nlohmann::json envelope = cr.ToWireJson(name, false);
-            res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
-                            "application/json");
+            res.set_content(
+                nlohmann::json{{"content", {{{"type", "text"}, {"text", smatchet::cmd::DumpWireJson(envelope)}}}}}
+                    .dump(),
+                "application/json");
             return;
         }
 #endif
@@ -824,7 +964,7 @@ void McpPlugin::HandleToolsCall(const httplib::Request& req, httplib::Response& 
     } catch (const std::exception& e) {
         LOG_TRACE("MCP: REST tools/call parse_exception %s", e.what());
         res.status = 400;
-        res.set_content(nlohmann::json{{"isError", true}, {"error", e.what()}}.dump(), "application/json");
+        res.set_content(smatchet::cmd::DumpWireJson({{"isError", true}, {"error", e.what()}}), "application/json");
         AppendMcpActivityLine(impl_->app, "MCP: REST tools/call FAIL remote=" + remote +
                                               " err=parse error: " + TruncateOneLine(e.what(), 200));
     }
@@ -838,15 +978,17 @@ void McpPlugin::EmitToolsCallResult(httplib::Response& res, const std::string& n
     if (!error.empty()) {
         LOG_TRACE("MCP: REST tools/call error tool=%s %s", name.c_str(), error.c_str());
         res.status = (name == "run_lua" && !impl_->allow_lua_execution) ? 404 : 500;
-        res.set_content(nlohmann::json{{"isError", true}, {"content", {{{"type", "text"}, {"text", error}}}}}.dump(),
-                        "application/json");
+        res.set_content(
+            smatchet::cmd::DumpWireJson({{"isError", true}, {"content", {{{"type", "text"}, {"text", error}}}}}),
+            "application/json");
         if (!(name == "run_lua" && !impl_->allow_lua_execution)) {
             AppendMcpActivityLine(impl_->app, "MCP: REST tools/call " + (name.empty() ? "?" : name) +
                                                   " FAIL remote=" + remote + " err=" + TruncateOneLine(error, 200));
         }
     } else {
         LOG_TRACE("MCP: REST tools/call ok tool=%s result_len=%zu", name.c_str(), result.size());
-        res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", result}}}}}.dump(), "application/json");
+        res.set_content(smatchet::cmd::DumpWireJson({{"content", {{{"type", "text"}, {"text", result}}}}}),
+                        "application/json");
         const std::string summary =
             (name == "run_lua") ? BuildRunLuaSummary(arguments) : BuildToolCallSummary(name, arguments);
         AppendMcpActivityLine(impl_->app, "MCP: REST tools/call " + (name.empty() ? "?" : name) +
@@ -881,8 +1023,15 @@ void McpPlugin::RegisterSseRoute() {
             return; // sseGuard releases the reserved slot.
         }
 
-        // In a real implementation, we'd manage session IDs. For now, we use a single global
-        // endpoint.
+        const std::string sessionId = NewSseSessionId();
+        {
+            std::lock_guard<std::mutex> lk(impl->shutdownMutex);
+            impl->sseOutboxes[sessionId];
+        }
+        const std::shared_ptr<void> sessionGuard(static_cast<void*>(nullptr), [impl, sessionId](void*) {
+            std::lock_guard<std::mutex> lk(impl->shutdownMutex);
+            impl->sseOutboxes.erase(sessionId);
+        });
         res.set_header("Content-Type", "text/event-stream");
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
@@ -897,31 +1046,91 @@ void McpPlugin::RegisterSseRoute() {
             res.set_header("Vary", "Origin");
         }
 
-        std::string endpoint = "/mcp/messages";
+        const std::string endpoint = "/mcp/messages?sessionId=" + sessionId;
         std::string event = "event: endpoint\ndata: " + endpoint + "\n\n";
         res.set_chunked_content_provider(
             "text/event-stream",
-            [event, impl, sseGuard](size_t offset, httplib::DataSink& sink) {
+            [event, impl, sseGuard, sessionGuard, sessionId](size_t offset, httplib::DataSink& sink) {
                 if (offset == 0) {
                     // Initial endpoint event. `sink.write` returns false on client disconnect.
                     return sink.write(event.data(), event.size());
                 }
-                // Wait up to 1s for shutdown; return early (closing the stream)
-                // once the OnStop path flips shuttingDown. Without this early-out
-                // a server stop would block until every connected client's worker
-                // finished its current sleep — up to N seconds for N clients.
+                // Wait up to 1s for a reply to send or for shutdown, which closes the stream: without that
+                // early-out a server stop would wait out the sleep of every connected client.
+                std::deque<std::string> replies;
                 {
                     std::unique_lock<std::mutex> lk(impl->shutdownMutex);
-                    if (impl->shutdownCv.wait_for(lk, std::chrono::seconds(1),
-                                                  [impl] { return impl->shuttingDown.load(); })) {
+                    SseOutbox& outbox = impl->sseOutboxes[sessionId];
+                    impl->shutdownCv.wait_for(lk, std::chrono::seconds(1), [impl, &outbox] {
+                        return impl->shuttingDown.load() || !outbox.Replies.empty();
+                    });
+                    if (impl->shuttingDown.load()) {
                         return false;
                     }
+                    replies.swap(outbox.Replies);
+                    outbox.Bytes = 0;
+                }
+                for (const std::string& reply : replies) {
+                    if (impl->shuttingDown.load()) {
+                        return false; // a client that reads slowly must not hold up the exit
+                    }
+                    const std::string message = "event: message\ndata: " + reply + "\n\n";
+                    if (!sink.write(message.data(), message.size())) {
+                        return false;
+                    }
+                }
+                if (!replies.empty()) {
+                    return true;
                 }
                 constexpr char kSseHeartbeat[] = ": heartbeat\n\n";
                 return sink.write(kSseHeartbeat, sizeof(kSseHeartbeat) - 1);
             },
             nullptr);
     });
+}
+
+bool McpPlugin::AdmitSseRequest(const std::string& sessionId, bool wantsReply, httplib::Response& res) {
+    // Decided before the request runs: one that ran and is then refused would be sent again, and its write repeated.
+    // A client that posts without reading its stream must not grow the outbox without end.
+    constexpr std::size_t kMaxWaitingReplies = 64;
+    constexpr std::size_t kMaxWaitingBytes = 8u * 1024u * 1024u;
+    std::lock_guard<std::mutex> lk(impl_->shutdownMutex);
+    const auto it = impl_->sseOutboxes.find(sessionId);
+    if (it == impl_->sseOutboxes.end()) {
+        RefuseSseRequest(res, 404, "Unknown session: open GET /mcp/sse again. The request was not run.");
+        return false;
+    }
+    SseOutbox& outbox = it->second;
+    if (!wantsReply) {
+        return true;
+    }
+    if (outbox.Replies.size() + outbox.Running >= kMaxWaitingReplies || outbox.Bytes >= kMaxWaitingBytes) {
+        RefuseSseRequest(res, 503, "The session's stream is not being read. The request was not run.");
+        return false;
+    }
+    ++outbox.Running;
+    return true;
+}
+
+void McpPlugin::SendJsonRpcReply(const std::string& sessionId, const nlohmann::json& reply, httplib::Response& res) {
+    std::string text = smatchet::cmd::DumpWireJson(reply);
+    if (!sessionId.empty()) {
+        std::lock_guard<std::mutex> lk(impl_->shutdownMutex);
+        const auto it = impl_->sseOutboxes.find(sessionId);
+        if (it != impl_->sseOutboxes.end() && !impl_->shuttingDown.load()) {
+            SseOutbox& outbox = it->second;
+            const std::size_t bytes = text.size();
+            outbox.Replies.push_back(std::move(text));
+            outbox.Bytes += bytes;
+            --outbox.Running;
+            impl_->shutdownCv.notify_all();
+            res.status = 202;
+            res.set_content("Accepted", "text/plain");
+            return;
+        }
+        // The stream closed, or closes now, while the request ran: say here that it did, or the client would repeat it.
+    }
+    res.set_content(text, "application/json");
 }
 
 void McpPlugin::HandleJsonRpcRegistryCall(const std::string& name, const nlohmann::json& params,
@@ -941,7 +1150,7 @@ void McpPlugin::HandleJsonRpcRegistryCall(const std::string& name, const nlohman
     // MCP `result.content[0].text` carries the envelope as a string —
     // that's the standard MCP shape and what hosts know to parse. The
     // envelope itself stays the canonical JSON contract for agents.
-    jres["result"] = {{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}};
+    jres["result"] = {{"content", {{{"type", "text"}, {"text", smatchet::cmd::DumpWireJson(envelope)}}}}};
     AppendMcpActivityLine(impl_->app,
                           "MCP: JSON-RPC tools/call " + name + (cr.Ok ? " ok" : " FAIL") + " remote=" + rpcRemote);
 }
@@ -1012,7 +1221,8 @@ void McpPlugin::HandleJsonRpcToolsCall(const std::string& remote, const nlohmann
         nlohmann::json ticketIds = nlohmann::json::array();
         std::transform(ticketsPtr->begin(), ticketsPtr->end(), std::back_inserter(ticketIds),
                        [](const auto& t) { return t.id; });
-        jres["result"] = {{"content", {{{"type", "text"}, {"text", "Active Tickets: " + ticketIds.dump()}}}}};
+        jres["result"] = {
+            {"content", {{{"type", "text"}, {"text", "Active Tickets: " + smatchet::cmd::DumpWireJson(ticketIds)}}}}};
         AppendMcpActivityLine(impl_->app, "MCP: JSON-RPC tools/call list_active_tickets ok remote=" + rpcRemote +
                                               " count=" + std::to_string(ticketIds.size()));
     } else if (name == "search_active_tickets") {
@@ -1029,7 +1239,9 @@ void McpPlugin::HandleJsonRpcToolsCall(const std::string& remote, const nlohmann
             }
         }
         jres["result"] = {
-            {"content", {{{"type", "text"}, {"text", "Search Results for '" + query + "': " + matches.dump()}}}}};
+            {"content",
+             {{{"type", "text"},
+               {"text", "Search Results for '" + query + "': " + smatchet::cmd::DumpWireJson(matches)}}}}};
         AppendMcpActivityLine(impl_->app, "MCP: JSON-RPC tools/call search_active_tickets ok remote=" + rpcRemote +
                                               " query=" + TruncateOneLine(query, 80) +
                                               " matches=" + std::to_string(matches.size()));
@@ -1039,14 +1251,8 @@ void McpPlugin::HandleJsonRpcToolsCall(const std::string& remote, const nlohmann
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
         std::string argsStr = argObj.dump();
         std::string error;
-        std::string result = impl_->app->ExecuteLuaMcpTool(name, argsStr, error);
-        if (error.empty() && !result.empty()) {
-            jres["result"] = {{"content", {{{"type", "text"}, {"text", result}}}}};
-        } else if (!error.empty()) {
-            jres["error"] = {{"code", -32603}, {"message", error}};
-        } else {
-            jres["error"] = {{"code", -32601}, {"message", "Method not found"}};
-        }
+        const std::string result = impl_->app->ExecuteLuaMcpTool(name, argsStr, error);
+        smatchet::mcp::pure::SetLuaToolReply(jres, result, error);
 #else
         jres["error"] = {{"code", -32601}, {"message", "Method not found"}};
 #endif
@@ -1107,6 +1313,8 @@ void McpPlugin::RegisterJsonRpcRoutes() {
         if (!Authorize(req, res))
             return;
 
+        std::string sessionId; // set once the stream of the SSE client waits for this request's reply
+        nlohmann::json jres = {{"jsonrpc", "2.0"}};
         try {
             // Depth/node-bounded parse of the raw HTTP body (ATTACKER-CONTROLLED). A bare
             // json::parse recurses once per nesting level and stack-overflows on a hostile
@@ -1120,9 +1328,9 @@ void McpPlugin::RegisterJsonRpcRoutes() {
                 LOG_WARN("MCP: JSON-RPC rejected malformed/oversized body remote=%s", req.remote_addr.c_str());
                 res.status = 400;
                 res.set_content(
-                    nlohmann::json{{"jsonrpc", "2.0"},
-                                   {"error", {{"code", -32700}, {"message", std::string("Parse error: ") + parseErr}}}}
-                        .dump(),
+                    smatchet::cmd::DumpWireJson(
+                        {{"jsonrpc", "2.0"},
+                         {"error", {{"code", -32700}, {"message", std::string("Parse error: ") + parseErr}}}}),
                     "application/json");
                 AppendMcpActivityLine(impl_->app, std::string("MCP: JSON-RPC parse FAIL remote=") + req.remote_addr +
                                                       " err=" + TruncateOneLine(parseErr, 200));
@@ -1132,12 +1340,16 @@ void McpPlugin::RegisterJsonRpcRoutes() {
             const bool isNotification = !jreq.contains("id");
             LOG_TRACE("MCP: JSON-RPC remote=%s method=%s notification=%d body_len=%zu", req.remote_addr.c_str(),
                       method.c_str(), isNotification ? 1 : 0, req.body.size());
-            if (isNotification) {
-                res.status = 200;
+            const std::string requestedSession = req.get_param_value("sessionId");
+            if (!requestedSession.empty() && !AdmitSseRequest(requestedSession, !isNotification, res)) {
                 return;
             }
-            auto id = jreq["id"];
-            nlohmann::json jres = {{"jsonrpc", "2.0"}, {"id", id}};
+            if (isNotification) {
+                res.status = requestedSession.empty() ? 200 : 202;
+                return;
+            }
+            sessionId = requestedSession; // from here on the stream waits for a reply
+            jres["id"] = jreq["id"];
 
             if (method == "initialize") {
                 const auto initParams = jreq.value("params", nlohmann::json::object());
@@ -1188,14 +1400,21 @@ void McpPlugin::RegisterJsonRpcRoutes() {
                                                       " err=method not found");
             }
 
-            res.set_content(jres.dump(), "application/json");
+            SendJsonRpcReply(sessionId, jres, res);
         } catch (const std::exception& e) {
+            if (!sessionId.empty()) { // the client reads the stream, so the error goes there, with its id
+                jres.erase("result");
+                jres["error"] = {{"code", -32603}, {"message", std::string("Internal error: ") + e.what()}};
+                SendJsonRpcReply(sessionId, jres, res);
+                AppendMcpActivityLine(impl_->app, std::string("MCP: JSON-RPC FAIL remote=") + req.remote_addr +
+                                                      " err=" + TruncateOneLine(e.what(), 200));
+                return;
+            }
             res.status = 400;
-            res.set_content(
-                nlohmann::json{{"jsonrpc", "2.0"},
-                               {"error", {{"code", -32700}, {"message", std::string("Parse error: ") + e.what()}}}}
-                    .dump(),
-                "application/json");
+            res.set_content(smatchet::cmd::DumpWireJson(
+                                {{"jsonrpc", "2.0"},
+                                 {"error", {{"code", -32700}, {"message", std::string("Parse error: ") + e.what()}}}}),
+                            "application/json");
             AppendMcpActivityLine(impl_->app, std::string("MCP: JSON-RPC parse FAIL remote=") + req.remote_addr +
                                                   " err=" + TruncateOneLine(e.what(), 200));
         }
@@ -1224,78 +1443,119 @@ void McpPlugin::StartServerThread() {
         return new httplib::ThreadPool(8); // httplib owns the queue
     };
 
-    AppController* appPtr = impl_->app;
     // #987 review HIGH-2: guard the std::thread CONSTRUCTOR — it throws
     // std::system_error under the same thread-exhaustion pressure, and unguarded
     // it would escape StartServerThread() to std::terminate. The listen lambda's
     // own body is already guarded below; this covers the spawn itself.
     try {
-        impl_->thread = std::thread([this, appPtr]() {
-            try {
-                // `listen()` blocks until `stop()`, so activity would stay empty during normal use.
-                // Split bind vs accept loop so we can log as soon as the port is open.
-                if (appPtr != nullptr) {
-                    appPtr->AppendMcpActivity(std::string("MCP: binding ") + impl_->bind_host + ":" +
-                                              std::to_string(port_) + "...");
-                }
-                if (!impl_->svr.bind_to_port(impl_->bind_host.c_str(), port_)) {
-                    if (appPtr != nullptr) {
-                        appPtr->AppendMcpActivity("MCP: bind failed (port in use or permission denied).");
-                    }
-                    LOG_ERROR("MCP server: bind_to_port failed for %s:%d", impl_->bind_host.c_str(), port_);
-                    impl_->listenEnded.store(true);
-                    return;
-                }
-                if (appPtr != nullptr) {
-                    appPtr->AppendMcpActivity(std::string("MCP: listening on http://") + impl_->bind_host + ":" +
-                                              std::to_string(port_) + " (MCP routes ready).");
-                }
-                const bool ok = impl_->svr.listen_after_bind();
-                if (appPtr != nullptr) {
-                    appPtr->AppendMcpActivity(std::string("MCP: HTTP server stopped (listen returned ") +
-                                              (ok ? "true" : "false") + ").");
-                }
-            } catch (const std::exception& e) {
-                if (appPtr != nullptr) {
-                    appPtr->AppendMcpActivity(std::string("MCP: listen thread exception: ") + e.what());
-                }
-                LOG_ERROR("MCP server thread error: %s", e.what());
-            } catch (...) {
-                if (appPtr != nullptr) {
-                    appPtr->AppendMcpActivity("MCP: listen thread unknown exception.");
-                }
-                LOG_ERROR("MCP server thread unknown error");
-            }
-            impl_->listenEnded.store(true);
-        });
+        impl_->thread = std::thread([this]() { RunServer(); });
     } catch (const std::exception& e) {
-        if (appPtr != nullptr) {
-            appPtr->AppendMcpActivity(std::string("MCP: listen thread spawn failed: ") + e.what());
-        }
-        LOG_WARN("MCP server: listen thread spawn failed (%s); MCP server disabled this session", e.what());
+        AppendMcpActivityLine(impl_->app, std::string("MCP: listen thread spawn failed: ") + e.what());
+        LOG_WARN("MCP server: listen thread spawn failed (%s); saving the MCP settings again retries", e.what());
         impl_->svr.stop();
         impl_->listenEnded.store(true);
     }
+}
+
+bool McpPlugin::BindAndPublish() {
+    impl_->svr.set_socket_options(OwnPortExclusively);
+    AppendMcpActivityLine(impl_->app,
+                          std::string("MCP: binding ") + impl_->bind_host + ":" + std::to_string(port_) + "...");
+    constexpr std::chrono::seconds kSlowRetry(5);
+    // A server that `--ephemeral` starts tries its port once, and one that replaces it (it inherits the spawn token)
+    // stops after the quick tries: their parent waits for a limited time only.
+    const bool givesUp = impl_->accept_spawn_token || !impl_->adopted_spawn_token.empty();
+    const int quickTries = impl_->accept_spawn_token ? 1 : impl_->bindAttempts;
+    for (int attempt = 0;; ++attempt) {
+        {
+            std::lock_guard<std::mutex> lifecycle(impl_->lifecycleMutex);
+            if (impl_->shuttingDown.load()) {
+                return false;
+            }
+            if (impl_->svr.bind_to_port(impl_->bind_host, port_)) {
+                impl_->listenEnded.store(false);
+                // Only the instance that owns the port names itself: one that failed to bind must not hide the one
+                // still serving (#3055).
+                const std::string record = ConfigManager::GetUserDataDirectory() + "instance.json";
+                if (!AnotherServerIsPublished(record, port_)) {
+                    WriteInstanceFile(record, port_);
+                    impl_->instanceJsonPath = record;
+                }
+                return true;
+            }
+            impl_->svr.stop(); // clears the failed bind, which would refuse the next one
+        }
+        if (attempt == 0 && quickTries > 1) {
+            AppendMcpActivityLine(impl_->app, "MCP: the port is in use or not permitted; trying again for a while.");
+        }
+        const bool patient = attempt + 1 < quickTries;
+        if (attempt + 1 == quickTries) {
+            impl_->listenEnded.store(true);
+            AppendMcpActivityLine(impl_->app, std::string("MCP: bind failed (port in use or permission denied)") +
+                                                  (givesUp ? "." : "; still trying."));
+            LOG_ERROR("MCP server: bind_to_port failed for %s:%d", impl_->bind_host.c_str(), port_);
+            if (givesUp) {
+                return false;
+            }
+        }
+        // Any other server keeps trying: on Windows the port stays taken until the last call of a stopped server has
+        // ended.
+        const std::chrono::milliseconds delay = patient ? impl_->bindRetryDelay : kSlowRetry;
+        std::unique_lock<std::mutex> lk(impl_->shutdownMutex);
+        if (impl_->shutdownCv.wait_for(lk, delay, [this]() { return impl_->shuttingDown.load(); })) {
+            return false;
+        }
+    }
+}
+
+void McpPlugin::RunServer() {
+    try {
+        // `listen()` blocks until `stop()`, so activity would stay empty during normal use.
+        // Split bind vs accept loop so we can log as soon as the port is open.
+        if (!BindAndPublish()) {
+            impl_->listenEnded.store(true);
+            return;
+        }
+        AppendMcpActivityLine(impl_->app, std::string("MCP: listening on http://") + impl_->bind_host + ":" +
+                                              std::to_string(port_) + " (MCP routes ready).");
+        const bool ok = impl_->svr.listen_after_bind();
+        AppendMcpActivityLine(impl_->app, std::string("MCP: HTTP server stopped (listen returned ") +
+                                              (ok ? "true" : "false") + ").");
+    } catch (const std::exception& e) {
+        AppendMcpActivityLine(impl_->app, std::string("MCP: listen thread exception: ") + e.what());
+        LOG_ERROR("MCP server thread error: %s", e.what());
+    } catch (...) {
+        AppendMcpActivityLine(impl_->app, "MCP: listen thread unknown exception.");
+        LOG_ERROR("MCP server thread unknown error");
+    }
+    impl_->listenEnded.store(true);
+}
+
+void McpPlugin::BeginStop() {
+    if (!impl_) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lifecycle(impl_->lifecycleMutex);
+        {
+            std::lock_guard<std::mutex> lk(impl_->shutdownMutex);
+            impl_->shuttingDown.store(true);
+        }
+        impl_->svr.stop(); // closes the listen socket, so a replacement can take the port
+        // The CLI must not find a server that is gone. Before a replacement writes its own record.
+        if (!impl_->instanceJsonPath.empty()) {
+            RemoveOwnInstanceFile(impl_->instanceJsonPath);
+            impl_->instanceJsonPath.clear();
+        }
+    }
+    // Wake any SSE heartbeat lambdas blocked in shutdownCv.wait_for, so the join does not wait out their cycle.
+    impl_->shutdownCv.notify_all();
 }
 
 void McpPlugin::OnStop() {
     if (!impl_ || !impl_->thread.joinable()) {
         return;
     }
-    // Wake any SSE heartbeat lambdas blocked in shutdownCv.wait_for before
-    // asking httplib to stop — otherwise svr.stop() would block while each
-    // worker finishes its current heartbeat cycle.
-    {
-        std::lock_guard<std::mutex> lk(impl_->shutdownMutex);
-        impl_->shuttingDown.store(true);
-    }
-    impl_->shutdownCv.notify_all();
-    impl_->svr.stop();
+    BeginStop();
     impl_->thread.join();
-
-    // Delete instance.json so the CLI knows the server is gone.
-    if (!impl_->instanceJsonPath.empty()) {
-        std::remove(impl_->instanceJsonPath.c_str()); // best-effort; ignore failure
-        impl_->instanceJsonPath.clear();
-    }
 }

@@ -45,7 +45,8 @@ void DrawAppearanceTypographySection(UiDrawSession& d) {
     if (!d.prefsFilter.ShowSetting("appearance.theme_font.font")) {
         return;
     }
-    if (ImGui::Combo("Application Font", &currentFontIdx, fonts, 10)) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Application Font").c_str(), &currentFontIdx, fonts,
+                     10)) {
         d.cfg.SelectedFontName = fonts[currentFontIdx];
         MarkPrefsDirty(d);
         SmatchetRequestFontReload(d.cfg.SelectedFontName, static_cast<float>(d.cfg.FontSizePt));
@@ -63,6 +64,9 @@ void DrawAppearanceCjkRow(UiDrawSession& d) {
         return;
     }
     const bool available = SmatchetCjkFontsAvailable();
+    if (!available && !d.cfg.CjkGlyphs && SmatchetPreferencesUiDetail::PhoneFieldLayout()) {
+        return; // the fonts are those of Windows: a phone could only show a switch that never works
+    }
     ImGui::BeginDisabled(!available && !d.cfg.CjkGlyphs); // a saved "on" can always be switched off
     if (ImGui::Checkbox("Show Chinese, Japanese and Korean text", &d.cfg.CjkGlyphs)) {
         SmatchetSetCjkGlyphs(d.cfg.CjkGlyphs);
@@ -109,7 +113,8 @@ void DrawAppearanceUiModeSection(UiDrawSession& d) {
                            SmatchetLocalization::T("prefs.uimode.mobile", "Mobile"),
                            SmatchetLocalization::T("prefs.uimode.auto", "Auto (by width)")};
     int currentMode = static_cast<int>(d.cfg.UiMode);
-    if (ImGui::Combo("UI mode", &currentMode, modes, IM_ARRAYSIZE(modes))) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("UI mode").c_str(), &currentMode, modes,
+                     IM_ARRAYSIZE(modes))) {
         if (currentMode >= 0 && currentMode <= 2) {
             d.cfg.UiMode = static_cast<UiMode>(currentMode);
             MarkPrefsDirty(d);
@@ -119,12 +124,12 @@ void DrawAppearanceUiModeSection(UiDrawSession& d) {
                           "Auto switches by window width.");
 }
 
-// Desktop touchscreen block of Layout & density: Auto / On / Off plus the long-press hold time.
+// Touchscreen block of Layout & density: Auto / On / Off plus the long-press hold time.
 // The combo index maps 1:1 onto the TouchInputMode enum order (Auto=0/On=1/Off=2).
 void DrawAppearanceTouchSection(UiDrawSession& d) {
     const bool showMode = d.prefsFilter.ShowSetting("appearance.layout_density.touch_input");
     const bool showHold = d.prefsFilter.ShowSetting("appearance.layout_density.touch_long_press");
-    // Desktop hosts only: Android (no router) handles touch through the Mobile UI mode instead.
+    // Only where the host installed a touch router (desktop hosts and Android; a CLI context has none).
     if ((!showMode && !showHold) ||
         smatchet::ui::touch::TouchInputRouter::ForContext(ImGui::GetCurrentContext()) == nullptr) {
         return;
@@ -137,7 +142,8 @@ void DrawAppearanceTouchSection(UiDrawSession& d) {
                                SmatchetLocalization::T("prefs.touch.on", "On (always touch-sized)"),
                                SmatchetLocalization::T("prefs.touch.off", "Off (finger acts as a mouse)")};
         int current = static_cast<int>(d.cfg.TouchInput);
-        if (ImGui::Combo("Touch input", &current, modes, IM_ARRAYSIZE(modes))) {
+        if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Touch input").c_str(), &current, modes,
+                         IM_ARRAYSIZE(modes))) {
             if (current >= 0 && current <= 2) {
                 d.cfg.TouchInput = static_cast<TouchInputMode>(current);
                 MarkPrefsDirty(d);
@@ -149,7 +155,8 @@ void DrawAppearanceTouchSection(UiDrawSession& d) {
     if (showHold) {
         float hold = SmatchetTouchGesturePure::ClampLongPressSeconds(d.cfg.TouchLongPressSeconds);
         ImGui::BeginDisabled(d.cfg.TouchInput == TouchInputMode::Off);
-        if (ImGui::SliderFloat("Long-press delay", &hold, SmatchetTouchGesturePure::kMinLongPressSeconds,
+        if (ImGui::SliderFloat(SmatchetPreferencesUiDetail::PhoneFieldLabel("Long-press delay").c_str(), &hold,
+                               SmatchetTouchGesturePure::kMinLongPressSeconds,
                                SmatchetTouchGesturePure::kMaxLongPressSeconds, "%.2f s",
                                ImGuiSliderFlags_AlwaysClamp)) {
             d.cfg.TouchLongPressSeconds = hold;
@@ -292,7 +299,8 @@ void DrawMobileHomePageCombo(UiDrawSession& d, std::vector<std::string>& nav) {
         homeLabelPtrs.push_back(label.c_str());
     }
     if (!homeLabelPtrs.empty() &&
-        ImGui::Combo("Home page", &homeIdx, homeLabelPtrs.data(), static_cast<int>(homeLabelPtrs.size()))) {
+        ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Home page").c_str(), &homeIdx, homeLabelPtrs.data(),
+                     static_cast<int>(homeLabelPtrs.size()))) {
         if (homeIdx >= 0 && homeIdx < static_cast<int>(nav.size())) {
             d.cfg.MobileHomePage = nav[static_cast<std::size_t>(homeIdx)];
             ConfigManager::SanitizeMobileNav(d.cfg);
@@ -320,7 +328,11 @@ void DrawTrackerNotificationsSectionBody(UiDrawSession& d) {
         ImGui::BeginDisabled(!d.cfg.TicketChangeMonitorEnabled);
         // Typed, not a slider: 30..3600 s is too wide to set precisely by dragging (#84).
         if (SmatchetInput::BoundedInt(
-                "Grid refresh & notify interval (seconds)", d.cfg.TicketChangeMonitorIntervalSec, 30, 3600, 30,
+                SmatchetPreferencesUiDetail::PhoneFieldLabel(
+                    "Grid refresh & notify interval (seconds)",
+                    SmatchetPreferencesUiDetail::RangeTrailingWidth("(30-3600)"))
+                    .c_str(),
+                d.cfg.TicketChangeMonitorIntervalSec, 30, 3600, 30,
                 "How often to check tracked issues for updates. This refreshes the grid's data "
                 "and (if enabled above) raises a toast. Lower = faster updates, more requests.")) {
             MarkPrefsDirty(d);

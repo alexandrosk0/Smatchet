@@ -9,6 +9,7 @@
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <set>
@@ -146,10 +147,22 @@ inline void FlagSortSpecsForPanesOnSameView(std::vector<GridPane>& panes, const 
 } // namespace smatchet
 
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
+/// Closes the new-issue row because the grid under it changes, and says what became of its text.
 void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
+/// Keeps the open row with the pane it was opened in, or moves it when that pane is closed (#3178).
+void FollowNewIssueRowPane(const AppController& app, UiDrawSession& d);
+/// Whether a new view or query in the pane closes the open row: not a row of another pane, nor one waiting there for
+/// its own tracker.
+bool NewIssueRowClosesWithView(const AppController& app, const UiDrawSession& d, const std::string& paneId);
+/// No new row can open now, since a create still runs (also one whose row has closed) or the open row is for another
+/// tracker, or in another pane, than the focused one: says so in a toast and returns true.
+bool TellNewIssueRowIsBusy(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
-/// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
+/// ready. The focused pane calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
+/// The app closes: waits for a "+ New Issue" create still running and settles the kept draft with its result, which no
+/// frame reads any more. Draws and shows nothing. UI thread; needs no ImGui context.
+void SettleNewIssueCreateAtShutdown(UiDrawSession& d);
 /// True when the new-issue draft row holds user-entered work worth guarding: a
 /// non-whitespace summary or description, or staged attachments (P2-H4). Inherited
 /// seed fields (assignee, priority, ...) alone do not count as content.
@@ -158,10 +171,14 @@ bool NewIssueDraftHasUserContent(const UiDrawSession& d);
 /// The kept new-issue draft (SmatchetNewIssueDraftUi.cpp, INPUT_UX_AUDIT.md #51). The draft-store scope of
 /// the row's entry for the focused tracker connection.
 std::string NewIssueRowDraftScope(const AppController& app);
-/// Before a view change closes the row: stores its typed text one last time. True when that text is kept
-/// ("+ New Issue" brings it back); false for a row the offline queue loaded, an empty row, or one whose
-/// create is still running (that create's result settles the entry).
-bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
+/// What becomes of the new-issue row's text when something other than its own buttons closes it.
+enum class RowCloseOutcome {
+    Lost,         ///< a row the offline queue loaded, or an empty one
+    Kept,         ///< "+ New Issue" brings it back
+    StillCreating ///< its create runs on; the result settles the kept text and is told in a toast
+};
+/// Before a view change closes the row: stores its typed text one last time and says what becomes of it.
+RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
 /// The row was closed by something other than its own buttons: the next row decides afresh whether it is kept.
 void ForgetNewIssueRowDraft();
 /// Tests: the vertical extent of the file-drop zone the draft row registered on its last drawn frame. False before any.
@@ -194,8 +211,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
 /// are suppressed there.
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
-                           bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
-                           bool embedded);
+                           Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner, bool embedded);
 
 /// What the facet chip row reads from the app for one pane. The toolbar (SmatchetGridHeaderUi.cpp) adapts
 /// AppController to it, so the chip row's TU does not include AppController.h.
@@ -222,6 +238,12 @@ class GridFacetPaneSource {
 void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPane& pane,
                         const ViewDefinition* activeViewForGrid);
 
+/// Notes on each long-text save without a rich value what its field shows now, when a refresh changed it while the
+/// editor was open (PendingFieldEdit::ReplacedValue). An undo and the audit log then name the text the save really
+/// replaced; the conflict check keeps comparing with the text the editor opened with. Each edit must name its pane
+/// already.
+void StampReplacedLongText(AppController& app, std::vector<PendingFieldEdit>& edits);
+
 /// Enqueue half of the grid field-edit pipeline — called once per visible PANE per
 /// frame; folds the pane's freshly committed edits into the session queue
 /// (latest-per-cell). No dispatch / chip decay (review MEDIUM-1 split). Each edit should
@@ -244,6 +266,21 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
 /// inverses), and an in-flight one whose commit worker never started, to AppController::StashUnsentFieldEdits, which
 /// queues them offline after the commit workers are joined. Empties `d.queuedFieldEdits`. No SQLite here.
 void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d);
+
+/// The app is about to be suspended and may be killed without a clean exit (Android's APP_CMD_SAVE_STATE). UI thread.
+/// Every grid edit that waits to be sent, the ticks of a dropdown still open among them, is written to the offline
+/// queue on a worker, without being sent, and leaves `d.queuedFieldEdits`. The call waits up to `budget` for that
+/// worker and then applies the results as for any queued edit (local value, badge, undo history), so the saves that
+/// follow hold the new values. An edit the queue refuses goes back to `d.queuedFieldEdits`; one whose request has
+/// started is left to its own worker. True when nothing is left unwritten; false when the worker was still running
+/// (its results are then applied by a later frame, and no edit is sent meanwhile) or could not be started.
+bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget);
+
+/// What a host's suspend callback saves besides the debounced view layout: the attached ImGui layout file (the mobile
+/// shell's own when it is attached), the completions posted since the last frame, then the unsent grid edits through
+/// SaveUnsentGridFieldEditsBeforeSuspend, whose result it returns. UI thread; never throws.
+/// SmatchetUI::SaveBeforeSuspend is the host's entry.
+bool SaveLayoutAndUnsentEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget);
 
 /// Composed enqueue+pump for single-shot callers outside the pane-window loop
 /// (perf.grid_edit_pump command, UI tests); their edits go to the focused pane.

@@ -30,6 +30,7 @@
 #include "SmatchetResult.h"       // Result<>
 #include "TicketSyncMeta.h"       // TicketSyncMeta (the per-session version snapshot)
 #include "CachedTicketTypes.h"    // For CachedTicket inside StreamingSyncState (SQLite-free; ADR-0020).
+#include "NamedView.h"            // NamedView (a view that lists fixed issues)
 #include "Sync/RefusedKeysPure.h" // RefusedKeySet (the keys a tracker refused on a delta attempt)
 
 struct TrackerError;             // TrackerError.h — only named in the FetchHierarchyHop declaration
@@ -82,7 +83,9 @@ class TicketSyncService {
     /// The caller must follow with a `SyncWithBackend` right away (AppController::FinishCacheRecreate_ does, in the
     /// same call). A fold nobody consumed is dropped by the next `BeginCacheTeardown`, so it
     /// cannot turn an unrelated later refresh into a Full.
-    void EndCacheTeardown(bool foldIntoFollowUp = false);
+    /// True when the gate cut a running session off and no recorded request takes its place: a caller that starts no
+    /// sync of its own must let the pane sync again.
+    bool EndCacheTeardown(bool foldIntoFollowUp = false);
 
     /// True between `BeginCacheTeardown` and `EndCacheTeardown`. Any thread.
     bool IsCacheTeardownActive() const { return startsBlocked_.load(); }
@@ -239,6 +242,10 @@ class TicketSyncService {
         /// The kind of FetchError (None when it is empty) — written and read with FetchError under QueueMutex.
         TrackerErrorKind FetchErrorKind = TrackerErrorKind::None;
         std::string Warning;
+        /// TrackerIssueFetchSummary::UnansweredKeys, and whether the client held the read back because the view must
+        /// not be read with these settings (named_view::CheckNamedView); both guarded by QueueMutex.
+        std::vector<std::string> UnansweredKeys;
+        bool ViewRefused = false;
 
         mutable std::mutex QueueMutex;
         std::vector<SyncBatch> PendingBatches;
@@ -264,6 +271,12 @@ class TicketSyncService {
     /// False when a backend was needed but no factory can build it: the sync warning is set and the session must not
     /// start (it would run against the old tracker).
     bool SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy);
+    /// The kind of client `cfg` needs, "" when the live one already serves its tracker and `cacheKey`. `siteChange`: it
+    /// is the same kind for another site, account or workspace.
+    std::string BackendKindToCreate_(const TrackerConfig& cfg, const std::string& cacheKey, bool& siteChange);
+    /// Takes the rows of the site the pane left off the grid. A move inside one Linear team keeps the rows whose web
+    /// address names the workspace `cfg` names: they are the same issues.
+    void DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey);
 
     /// Background streaming-fetch worker body. Coordinates with the UI thread via FSM atomics
     /// + `QueueMutex`.
@@ -364,7 +377,7 @@ class TicketSyncService {
     /// `fetchErrorTransient` and `fetchErrorKind` are the worker's classification of `fetchError`, read beside it
     /// under QueueMutex.
     void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, TrackerErrorKind fetchErrorKind,
-                            bool fullSyncCompleted);
+                            bool completed);
 
     /// Phase 4c: converge this pane's in-memory roster onto exactly the ids its OWN query returned
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds`: the
@@ -376,6 +389,19 @@ class TicketSyncService {
     /// EmptyAnswerTrusted accepts, which empties the roster and records an empty set. UI thread, once per session.
     void ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted, const std::vector<std::string>& listed);
 
+    /// How a session of a view with fixed issues ended (Tracker/NamedIssueView.h).
+    struct NamedOutcome {
+        bool Failed = false;                 ///< No answer: the read failed, was refused, or threw.
+        bool Refused = false;                ///< Of these, held back: the view belongs to another place.
+        std::vector<std::string> Unanswered; ///< Named keys the tracker gave no answer for.
+        /// Every named issue was answered. No issue at all is no answer: a token without access gets the same.
+        bool Complete(std::size_t kept) const { return !Failed && kept != 0 && Unanswered.empty(); }
+    };
+    /// The counterpart of ConvergeActiveTicketsToSessionKeepSet for such a view: the pane keeps the issues that came
+    /// back and, for a named key without an answer, the row it shows. The pane's recorded ids change only when rows
+    /// came back. UI thread.
+    void ConvergeActiveTicketsToNamedIssues(const NamedOutcome& outcome);
+
     /// Phase 4d: hand `listed`, the ids the view's own query returned, to the deps once a COMPLETE session finished (a
     /// partial answer is not a listing of the view). UI thread, once per session.
     void PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed);
@@ -385,6 +411,8 @@ class TicketSyncService {
     std::atomic<std::uint64_t> sessionEpoch_{0};
     /// Raised by BeginCacheTeardown, lowered by EndCacheTeardown (the cache-recreate gate).
     std::atomic<bool> startsBlocked_{false};
+    /// UI thread: BeginCacheTeardown cancelled a session that was still running.
+    bool teardownCutSessionOff_ = false;
     /// Cleared by the destructor; a worker's UI-thread post checks it before touching the service.
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     /// Saved-views reads (SyncWithBackendLoadingViews_) still running on a worker; shared so the worker can lower it
@@ -396,8 +424,9 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
+    /// `accountAsked`: the worker has asked for the API key's account, so do not go back to it.
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode);
+                             smatchet::sync::SyncMode mode, bool accountAsked = false);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second
@@ -415,8 +444,10 @@ class TicketSyncService {
 
     bool hasPendingSyncRequest_ = false;
     smatchet::sync::SyncMode pendingMode_ = smatchet::sync::SyncMode::Delta;
-    /// Mode of the session started last (UI thread only); a later Delta request must not downgrade it while
-    /// its fetch is still running.
+    /// What the running session was asked for: a view that names its issues is always read in full, which must not make
+    /// the next view's sync a full one. A later Delta request must not downgrade it while the fetch runs. UI thread.
+    smatchet::sync::SyncMode requestedMode_ = smatchet::sync::SyncMode::Delta;
+    /// Mode of the session started last (UI thread only).
     smatchet::sync::SyncMode activeMode_ = smatchet::sync::SyncMode::Delta;
     /// What the current session asked for, latched in StartStreamingSync; UI thread. See ViewListingCompletion.
     TrackerConfig sessionCfg_;
@@ -428,6 +459,9 @@ class TicketSyncService {
     /// The query the current session sent: the config's `JqlQuery`, which callers set from the view's query before
     /// a sync. Latched in StartStreamingSync and copied into the session's stats; UI thread.
     std::string sessionQuery_;
+    /// Whether that query names a fixed list of issues. Latched in StartStreamingSync before the worker starts, which
+    /// reads it too.
+    smatchet::named_view::NamedView sessionNamedView_;
     /// False from a session's start until its ids were published as the pane's own set: a session that ended early
     /// leaves them unrecorded, so the next one on the same view does not forget them (#2987). UI thread.
     bool appliedIdsRecorded_ = true;
@@ -447,6 +481,14 @@ class TicketSyncService {
     smatchet::sync::RefusedKeySet refusedKeys_;
     /// The apply drain's id -> index map, kept for the whole session (UI thread).
     smatchet::sync::ActiveRowIndex mergeIndex_;
+    /// `ITicketSyncDeps::MarkLocalEdits` as the session started. A row edited here after it keeps the edit: what the
+    /// session fetched may be the row from before it. Written on the UI thread before the worker starts, then only
+    /// read.
+    std::uint64_t sessionEditMark_ = 0;
+    /// Worker, right after `stored` was written to the cache: has the rows edited in the pane since the check before
+    /// that write stored again, since theirs may have landed first. An edit made later is saved after it anyway. Done
+    /// here and not at the merge, because a superseded or cancelled session never merges.
+    void ResaveRowsEditedMeanwhile_(const std::vector<CachedTicket>& stored);
     /// Fills `sessionMeta_` from the cache (worker thread). Returns the error text when the read failed (the
     /// snapshot is then empty), empty on success.
     std::string LoadSessionMeta();

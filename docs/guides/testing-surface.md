@@ -28,7 +28,10 @@ counts below differ from it, the audit is newer.
 | Unit (doctest, pure C++14) | **156** | [`tests/Core`](../../tests/Core) | ctest (`ninja-test-msvc`) | **required** — `Windows + MSVC` |
 | Lua sandbox/timeout/bindings | 4 | [`tests/Lua`](../../tests/Lua) | ctest | **required** |
 | MCP dispatch/envelope/schema | 4 | [`tests/Plugins/Mcp`](../../tests/Plugins/Mcp) | ctest | **required** |
-| Contract snapshots (release gate R6) | 8 files | [`tests/contracts`](../../tests/contracts/README.md) | `SmatchetCommandsTests` (Linux, `Mobile — POSIX core compile gate (Linux clang)`) + `SmatchetLuaTests` (ctest) | **blocks** on any difference; regenerated only by `scripts/dev/update-contract-snapshots.sh` |
+| Contract snapshots (release gate R6) | 12 files | [`tests/contracts`](../../tests/contracts/README.md) | `SmatchetCommandsTests` (Linux, `Mobile — POSIX core compile gate (Linux clang)`) + `SmatchetLuaTests` (ctest) + `test-ui-contract-app-profile.sh` (bucket-E) | **blocks** on any difference; regenerated only by `scripts/dev/update-contract-snapshots.sh` |
+| In-app updater (release gate R8) | 2 files | [`tests/Core/AppUpdateCheck.test.cpp`](../../tests/Core/AppUpdateCheck.test.cpp), [`tests/Core/AppUpdateListing.test.cpp`](../../tests/Core/AppUpdateListing.test.cpp) | `SmatchetTests` (ctest, Windows: adds the download and launch cases) + `SmatchetCommandsTests` (Linux) | **required**. Stand-ins only: a string or a loopback server, never GitHub. The steps are reached through `Source/Core/src/AppUpdateInternal.h`, which no other product file may include (`scripts/dev/test-updater-seam.sh`). Not covered: the dialog and the installer wizard end to end |
+| Staged exposure (release gate R8) | 63 cases | [`tests/bats/release_promote.bats`](../../tests/bats/release_promote.bats) | `test-all.sh` (`test-release-promote-bats.sh`) | **required**. `release-gate.py exposure` and `promote` against a stand-in `gh`; the workflow wiring is held by `release_workflow_shape.bats`; taking an update back is proven by the "back to ..." rows of `upgrade-matrix.py` (`release_upgrade_matrix.bats`; with real installers, the installer lanes) |
+| Release escapes (release gate R9) | 34 + 16 cases | [`tests/bats/release_escapes.bats`](../../tests/bats/release_escapes.bats), the `escapes:` cases of [`tests/bats/release_gate.bats`](../../tests/bats/release_gate.bats) | `test-all.sh` (`test-release-escapes-bats.sh`, `test-release-gate-bats.sh`) | **required**. `release-escapes.py check` on stand-in trees and on the ledger as committed ([`tests/release-escapes/`](../../tests/release-escapes/README.md)), which is also what re-proves every recorded test on each pull request; `release-gate.py run` and `escapes` against a stand-in `gh`. The proof reads sources and does not run the recorded tests |
 | LuaConsole plugin | 1 | [`tests/Plugins/LuaConsole`](../../tests/Plugins/LuaConsole) | ctest | **required** |
 | Bucket-A CLI probe (`test-*.sh`) | 39 | [`scripts/dev`](../../scripts/dev) | `test-all.sh` | partial — non-UI subset in `Windows + MSVC` |
 | Bucket-E ImGui Test Engine | **58** (2026-08-29) | [`tests/ui`](../../tests/ui) | `ninja-ui-test-msvc` | **blocks** on broken harness AND on per-test failures (`status=fail` fails lane-integrity since 2026-08-29, PR #2161) |
@@ -158,11 +161,26 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
   (above), and the curated ImGui-free subset `SmatchetTsanTests`, built by
   `ninja-tsan-linux` (under TSan) and by `ninja-test-linux`
   (`SMATCHET_CORE_TEST_SUBSET=ON`, no sanitizer).
+- **One side of a comparison must not change what the other reads.**
+  `CHECK(rule.Filter(rows) == (rows.size() == 3))` passes with Clang and fails with MSVC,
+  because C++14 leaves the order of the two sides open. Store one side in a variable
+  first. `Mobile — POSIX core compile gate (Linux clang)` rejects it in the changed test
+  files it compiles; `tests/ui` and Windows-only tests are not checked, and the forms the
+  check does not see are listed in `scripts/dev/check-operand-order.query`. Locally:
+  `python3 scripts/dev/check-operand-order.py --base origin/develop`.
 - **Run.** `cmake --build --preset ninja-test-msvc --target SmatchetTests`, then
   `ctest --preset ninja-test-msvc` from the repo root (equivalent:
   `cd build/ninja-test-msvc && ctest --output-on-failure`, the form CI uses). In a Linux
   container: `cmake --preset ninja-test-linux && cmake --build --preset ninja-test-linux
   && ctest --preset ninja-test-linux`.
+- **Before a push from Linux**, run the whole unit suite too: the presets above leave most of it
+  out, and CI runs `SmatchetTests` on Windows only.
+  `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON && cmake --build --preset posix-core-check
+  --target SmatchetTests SmatchetCommandsTests`, then run both programs in
+  `build/posix-core-check/tests/` from the repo root. After a change under `tests/support/` or
+  `tests/ui/`, also run `bats tests/bats/ui_test_driver_lib.bats`: it checks the list of files a
+  UI-test exe is rebuilt for. An unused parameter stops only the MSVC build (C4100); compiling
+  the changed file with `-Wunused-parameter` finds it.
 
 ---
 

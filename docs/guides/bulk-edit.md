@@ -18,7 +18,7 @@ The selection survives the edit. When the grid re-sorts after the first save, th
 | Single choice | Assignee, Priority, Status, single-select custom fields | One value from a searchable list |
 | Multi choice | Components, Versions, multi-select custom fields | Tick-box list with **Replace / Add / Remove** |
 | Labels | Labels | Tick-box list with **Replace / Add / Remove** |
-| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates |
+| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates. A duration typed as a number alone is minutes, or hours when **Preferences > Editing > Time estimates** says so |
 
 Rich-text (ADF), cascading and special columns are not offered; the menu item does not appear for them.
 
@@ -64,10 +64,11 @@ A palette, Lua or MCP job (`ticket.set_field_bulk`) is reverted with `ticket.rev
 
 Bulk edit never bypasses the offline queue.
 
-- Online, rows are saved as normal ticket edits. On Linear, rows that get the same value go out together, up to 50 in one request, so a large selection saves much faster. Each row still gets its own result. On the other trackers each row is one request.
+- Online, rows are saved as normal ticket edits. On Linear, rows that get the same value go out together, up to 50 in one request, so a large selection saves much faster. On Jira Cloud (a site under `atlassian.net`) the same happens for 10 to 200 rows that get the same labels, priority, assignee, components, versions or select value; Jira works through them in the background, and Smatchet waits for its result. Clearing a value, and every other Jira field, is one request per row, and so is a Jira account without the "Make bulk changes" permission. Each row still gets its own result. On the other trackers each row is one request.
 - **Not confirmed** means that a row was sent together with others and the tracker's answer never arrived, so the row may or may not have been saved. It is not queued and not sent again, because that could overwrite a newer change. Check it after the next sync; if it still shows the old value, edit it again. The toast's entry in the Notification Center selects these rows together with the failed ones. Undo and `ticket.revert_bulk` do not cover them.
 - Offline, or when the tracker is unreachable, each row is **queued** and replayed when the connection returns. The toast counts these as *queued*, not *failed*.
-- Changing the Linear API key while a bulk edit runs stops it: the rows not sent yet wait in the offline queue until that key is back, because two Linear workspaces can have issues with the same keys.
+- While Jira works on a bulk edit, a later edit of one of its cells waits in the offline queue, so that the older value cannot overwrite it. It is sent once Jira is done; if the cell shows the bulk edit's value by then, you are asked which one to keep. If Jira is still working after a few minutes, or its answer was lost, the open rows are shown as not confirmed. After a lost answer, a later edit of any of its cells waits for three minutes.
+- Changing the Linear API key while a bulk edit runs stops it: the rows not sent yet go to the offline queue. A new key of the same Linear user and workspace sends them; with a key of another user or workspace they wait, because two Linear workspaces can have issues with the same keys.
 - If someone changed a row's value after you selected it, a queued row that replays later raises the usual edit conflict instead of overwriting their change.
 - Every row writes its own audit entry, visible in the backend audit trail.
 
@@ -86,6 +87,6 @@ The same job runs from the command registry as `ticket.set_field_bulk`: at most 
 - Undo history and job ids are not kept across a restart.
 - Offline, a row whose queued edit is still waiting while a sync shows the old value may be taken as changed and left out of a revert.
 - No cancel button for a running job.
-- Outside Linear, rows are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
+- Rows that are not sent together (see *Offline and failures*) are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
 
-Design and status: [plans/active/bulk-edit-rows.md](../plans/active/bulk-edit-rows.md).
+Design and status: [bulk-edit-rows.md](../plans/shipped/bulk-edit-rows.md).

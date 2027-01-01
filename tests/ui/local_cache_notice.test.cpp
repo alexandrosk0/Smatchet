@@ -4,24 +4,33 @@
 // and the one-shot banner latch is re-armed, the way a fresh launch has them; both are put back afterwards. The same
 // handler's "Opening the local database..." cue is pinned to be timed from each open (#2607). The notice
 // wording is covered in tests/Core/LocalCacheStatusPure.test.cpp and the open itself in
-// tests/Core/AppControllerStartupCacheOpen.posix.test.cpp.
+// tests/Core/AppControllerStartupCacheOpen.posix.test.cpp. Also here: the Preferences row that offers the unsent
+// changes of an older version.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "FileInUse.h"
+#include "Persistence/LocalCacheManager.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame
+
+#include <ghc/filesystem.hpp>
 
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiWindow, ImHashStr
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <string>
+#include <system_error>
 #include <thread>
 
 namespace {
@@ -56,6 +65,17 @@ bool WaitForCacheOpen(ImGuiTestContext* ctx, const AppController& app) {
     }
     ctx->LogInfo("SKIP: the startup cache open has not finished");
     return false;
+}
+
+/// Yields (a few ms per frame) until the take-over that was just started has published its result, for up to 20 s.
+bool YieldUntilIdle(ImGuiTestContext* ctx, const AppController& app) {
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (app.IsTakingOverOlderQueues() && std::chrono::steady_clock::now() < deadline) {
+        ctx->Yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ctx->Yield(2);
+    return !app.IsTakingOverOlderQueues();
 }
 
 /// Publishes `status` with its notice armed, re-arms the one-shot banner latch and waits for the toast naming
@@ -191,12 +211,114 @@ void RegisterOpeningCuePerOpen(ImGuiTestEngine* engine) {
     };
 }
 
+/// The "Take over unsent changes" button in Preferences > General, by the id chain its draw code uses.
+ImGuiID TakeOverButtonId() {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    for (int i = 0; i < g->Windows.Size; ++i) {
+        const ImGuiWindow* win = g->Windows[i];
+        if (std::strstr(win->Name, "PrefsBody") != nullptr) {
+            const char* const label = SmatchetLocalization::T("prefs.local_db.take_over", "Take over unsent changes");
+            return ImHashStr(label, 0, ImHashStr("general.local_database", 0, win->ID));
+        }
+    }
+    return 0;
+}
+
+bool TakeOverButtonIsOff(ImGuiTestContext* ctx) {
+    const ImGuiTestItemInfo info = ctx->ItemInfo(ImGuiTestRef(TakeOverButtonId()), ImGuiTestOpFlags_NoError);
+    return info.ID != 0 && (info.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+}
+
+/// An empty cache file of an older version, removed with everything beside it.
+struct OlderCacheFile {
+    std::string Path;
+    OlderCacheFile()
+        : Path((ghc::filesystem::temp_directory_path() /
+                ("smatchet-ui-older-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                 ".sqlite"))
+                   .u8string()) {
+        const LocalCacheManager cache(Path);
+    }
+    ~OlderCacheFile() {
+        for (const char* const suffix :
+             {"", "-wal", "-shm", "-journal", ".queue-owed", ".queue-owed.lock", ".queue-copied", ".borrowed"}) {
+            std::error_code ec;
+            ghc::filesystem::remove(ghc::filesystem::u8path(Path + suffix), ec);
+        }
+    }
+    OlderCacheFile(const OlderCacheFile&) = delete;
+    OlderCacheFile& operator=(const OlderCacheFile&) = delete;
+};
+
+// The row that offers changes an older version queued: it is drawn, its button is off while a take-over runs, and it
+// goes away once nothing is left. The file is empty, so nothing gets into this app's own offline queue.
+void RegisterOlderQueueRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LocalCacheNotice", "OlderChangesRowTakesOverAndGoesAway");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) {
+        if (g_ui.showPreferences) {
+            prefs_test::ArmPreferencesFrame();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        if (!WaitForCacheOpen(ctx, *app)) {
+            return;
+        }
+        const OlderCacheFile older;
+        const smatchet::persistence::LocalCacheStatus before = app->GetLocalCacheStatus();
+        const std::string searchBefore = g_ui.prefsSearch;
+        const PreferencesCategory categoryBefore = g_ui.preferencesCategory;
+        ctx->PopupCloseAll();
+        const bool opened = prefs_test::OpenPreferences(ctx);
+        g_ui.prefsSearch.clear();
+        g_ui.preferencesCategory = PreferencesCategory::General;
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(opened);
+        IM_CHECK_NO_RET(!ctx->ItemExists(ImGuiTestRef(TakeOverButtonId()))); // nothing to offer yet
+
+        smatchet::persistence::LocalCacheStatus status = before;
+        status.State = smatchet::persistence::LocalCacheState::Ready;
+        smatchet::persistence::OlderQueue queue;
+        queue.Path = older.Path;
+        queue.Rows = 2;
+        status.OlderQueues.push_back(queue);
+        app->SetLocalCacheStatusForTest(status, false);
+        const bool shown = YieldUntil(ctx, [&] { return ctx->ItemExists(ImGuiTestRef(TakeOverButtonId())); });
+        IM_CHECK_NO_RET(shown);
+        if (opened && shown) {
+            IM_CHECK_NO_RET(!TakeOverButtonIsOff(ctx));
+            {
+                const BucketE::FileInUse busy(older.Path);
+                IM_CHECK_NO_RET(busy.Held);
+                ctx->ItemClick(ImGuiTestRef(TakeOverButtonId()));
+                IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return TakeOverButtonIsOff(ctx); }));
+                IM_CHECK_NO_RET(YieldUntilIdle(ctx, *app));
+            }
+            IM_CHECK_NO_RET(!TakeOverButtonIsOff(ctx)); // still offered, and it can be clicked again
+            ctx->ItemClick(ImGuiTestRef(TakeOverButtonId()));
+            IM_CHECK_NO_RET(YieldUntilIdle(ctx, *app));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !ctx->ItemExists(ImGuiTestRef(TakeOverButtonId())); }));
+        }
+        app->SetLocalCacheStatusForTest(before, false);
+        g_ui.prefsSearch = searchBefore;
+        g_ui.preferencesCategory = categoryBefore;
+        g_ui.showPreferences = false;
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine) {
     RegisterSessionOnlyNotice(engine);
     RegisterRebuiltNotice(engine);
     RegisterOpeningCuePerOpen(engine);
+    RegisterOlderQueueRow(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

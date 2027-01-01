@@ -5,6 +5,7 @@
 #include "Commands/FuzzyMatch.h"
 #include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "ConfigSaveWorker.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -147,6 +149,36 @@ std::vector<std::string> CommandRegistry::FuzzyMatch(const std::string& query, s
 
 namespace {
 
+// Nothing but whitespace after the number: "60min" is not 60 (#3110).
+bool OnlyWhitespaceFrom(const std::string& text, std::size_t pos) {
+    return text.find_first_not_of(" \t\r\n", pos) == std::string::npos;
+}
+
+// A number typed as text. `parse` is std::stoll or std::stod behind one signature; both throw on a text without one.
+template <typename Parse> bool CoerceNumberText(const std::string& text, Parse parse, nlohmann::json& out) {
+    try {
+        std::size_t end = 0;
+        const auto value = parse(text, &end);
+        if (!OnlyWhitespaceFrom(text, end)) {
+            return false;
+        }
+        out = value;
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_DEBUG("CommandRegistry: not a number: %s", ex.what());
+        return false;
+    }
+}
+
+// For a ParamSpec::JsonArray argument.
+bool CheckJsonArray(const nlohmann::json& value, bool orString, std::string& outErr) {
+    if (!value.is_array() && !(orString && value.is_string())) {
+        outErr = "expected a JSON array";
+        return false;
+    }
+    return true;
+}
+
 bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& out, std::string& outErr) {
     switch (type) {
     case ParamType::String: {
@@ -154,7 +186,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             out = in;
             return true;
         }
-        if (in.is_number_integer() || in.is_number_float() || in.is_boolean()) {
+        // A NaN (0/0 in Lua) would become the text "null".
+        const bool finite = !in.is_number_float() || std::isfinite(in.get<double>());
+        if ((in.is_number() && finite) || in.is_boolean()) {
             out = in.dump();
             return true;
         }
@@ -168,14 +202,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             return json_parse_util_detail::FitsInt64(in);
         }
         if (in.is_string()) {
-            try {
-                long long v = std::stoll(in.get<std::string>());
-                out = v;
-                return true;
-            } catch (...) { // catch-all-ok: stoi on user command arg
-                outErr = "expected integer (parse failed)";
-                return false;
-            }
+            outErr = "expected integer (parse failed)";
+            const auto parse = [](const std::string& s, std::size_t* end) { return std::stoll(s, end); };
+            return CoerceNumberText(in.get<std::string>(), parse, out);
         }
         if (in.is_number_float()) {
             // Casting a double outside long long's range (or NaN) is undefined behaviour.
@@ -196,14 +225,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             return true;
         }
         if (in.is_string()) {
-            try {
-                double v = std::stod(in.get<std::string>());
-                out = v;
-                return true;
-            } catch (...) { // catch-all-ok: stod on user command arg
-                outErr = "expected number (parse failed)";
-                return false;
-            }
+            outErr = "expected number (parse failed)";
+            const auto parse = [](const std::string& s, std::size_t* end) { return std::stod(s, end); };
+            return CoerceNumberText(in.get<std::string>(), parse, out);
         }
         outErr = "expected number";
         return false;
@@ -262,6 +286,11 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
                             CommandResult& outFailure) {
     argsResolved = (args.is_object() ? args : nlohmann::json::object());
     for (const ParamSpec& p : snapshot.Params) {
+        // An empty Lua table converts to {}. It counts as null, never as []: an empty list can mean "clear it".
+        if (p.JsonArray && argsResolved.contains(p.Name) && argsResolved[p.Name].is_object() &&
+            argsResolved[p.Name].empty()) {
+            argsResolved[p.Name] = nullptr;
+        }
         if (!argsResolved.contains(p.Name) || argsResolved[p.Name].is_null()) {
             if (p.Required) {
                 CommandResult r =
@@ -279,7 +308,8 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
         }
         nlohmann::json coerced;
         std::string err;
-        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err)) {
+        if (!CoerceJsonValue(argsResolved[p.Name], p.Type, coerced, err) ||
+            (p.JsonArray && !CheckJsonArray(coerced, p.JsonArrayOrString, err))) {
             CommandResult r = CommandResult::Failure(ErrorCode::ValidationError, "Argument '" + p.Name + "' for '" +
                                                                                      snapshot.Name + "': " + err + ".");
             r.Error.Details = std::make_shared<nlohmann::json>(nlohmann::json{{"param", p.Name}, {"reason", err}});
@@ -412,6 +442,10 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
     // (6) invoke (lock released).
     CommandResult r;
     try {
+        // The audit trail must not take what an MCP client writes for the user's own. A script has its own scope
+        // already.
+        const FieldEditAuditSource::ScopedOverride attribution(
+            ctx.Source == CommandSource::Mcp ? FieldEditAuditSource::kMcp : FieldEditAuditSource::Current());
         r = snapshot.Handler(argsResolved, ctx);
     } catch (const std::exception& e) {
         r = CommandResult::Failure(ErrorCode::HandlerError,

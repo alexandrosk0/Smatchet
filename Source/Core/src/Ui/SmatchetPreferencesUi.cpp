@@ -509,6 +509,11 @@ void UpdatePrefsOpenFocus(const UiDrawSession& d, bool openEdge) {
     s_prefsOpenFocus.searchBox = s_prefsOpenFocus.credentialBuf == nullptr;
 }
 
+// Labels above their fields (PhoneFieldLabel). Off outside the two phone pages.
+bool s_phoneFieldLayout = false;
+// The first-run page shows only what a connection needs; the optional rows stay in Settings.
+bool s_firstRunCompact = false;
+
 // Gives the keyboard to the widget submitted next when it edits this open's focus target.
 void FocusNextItemIfOpenTarget(const char* buf) {
     if (s_prefsOpenFocus.credentialBuf == buf) {
@@ -524,6 +529,8 @@ void FocusNextItemIfOpenTarget(const char* buf) {
 // `hint` is an example value shown in the empty field: data, so it is not translated.
 bool CredentialInputText(const char* label, char* buf, std::size_t bufSize, ImGuiInputTextFlags flags = 0,
                          const char* hint = nullptr) {
+    const std::string fieldLabel = SmatchetPreferencesUiDetail::PhoneFieldLabel(label, 0.0f);
+    label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     SmatchetInput::TextOptions opts;
     opts.hint = hint;
@@ -574,7 +581,7 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
     }
     if (!parse.Ok && buf[0] != '\0') {
         smatchet::ui::DrawInlineParseError(parse.Message);
-    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty()) {
+    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty() && g_siteRewriteNote.Text == buf) {
         ImGui::TextDisabled(
             "%s", SmatchetLocalization::Format("prefs.site.using", "Using %s", g_siteRewriteNote.Text.c_str()));
     }
@@ -584,6 +591,9 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
 
 // The masked variant of CredentialInputText.
 bool CredentialSecretInput(const char* label, char* buf, std::size_t bufSize) {
+    const std::string fieldLabel =
+        SmatchetPreferencesUiDetail::PhoneFieldLabel(label, SmatchetPreferencesUiDetail::SecretFieldTrailingWidth());
+    label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     bool enterPressed = false;
     SmatchetSecretInputText(label, buf, bufSize, nullptr, &enterPressed);
@@ -657,6 +667,20 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
     return currentItem;
 }
 
+// The site a Jira domain field names, read like the first site's: a pasted board URL gives its host. Text that is no
+// site gives "": stored as typed, "a.atlassian.net@other.example" would send the first site's token to the other
+// host.
+std::string JiraSiteFromField(const char* text) {
+    TrackerInputNormalise::SiteUrlParse site =
+        TrackerInputNormalise::NormaliseSiteField(text, TrackerInputNormalise::SiteField::JiraDomain);
+    return site.Ok ? std::move(site.Value) : std::string();
+}
+
+// True when an extra site's Domain field holds text that JiraSiteFromField refuses.
+bool JiraSiteRefused(const UiDrawSession::JiraBackendEditRow& row) {
+    return row.domain[0] != '\0' && JiraSiteFromField(row.domain).empty();
+}
+
 void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_extra_sites")) {
         ImGui::Spacing();
@@ -670,8 +694,8 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            SmatchetInput::TextBuf("Domain", row.domain, sizeof(row.domain),
-                                   SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
+            SiteInputText("Domain", row.domain, sizeof(row.domain), TrackerInputNormalise::SiteField::JiraDomain,
+                          "other.atlassian.net");
             SmatchetInput::TextBuf("Email", row.email, sizeof(row.email),
                                    SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
                                        "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
@@ -694,24 +718,33 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
         addOpts.trimOnCommit = true;
         addOpts.refocusAfterEnter = true;
         addOpts.flags = ImGuiInputTextFlags_CharsNoBlank;
+        SmatchetPreferencesUiDetail::NextFieldBesideButton(
+            SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site"), 0.0f);
         const bool enterAdds =
             SmatchetInput::TextBuf("##JiraAddDomain", d.extraJiraAddDomainBuf, sizeof(d.extraJiraAddDomainBuf), addOpts)
                 .enterCommitted;
         ImGui::SameLine();
         if (ImGui::Button(SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site")) || enterAdds) {
-            const std::string host = smatchet::jira_backends::NormalizeJiraHost(d.extraJiraAddDomainBuf);
-            bool dup = host.empty() || smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.domainBuf);
+            const std::string typed = JiraSiteFromField(d.extraJiraAddDomainBuf);
+            bool dup = smatchet::jira_backends::NormalizeJiraHost(typed).empty() ||
+                       smatchet::jira_backends::HostsMatch(typed, d.domainBuf);
             for (std::size_t i = 0; !dup && i < d.extraJiraRows.size(); ++i) {
-                if (smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.extraJiraRows[i].domain)) {
+                if (smatchet::jira_backends::HostsMatch(typed, d.extraJiraRows[i].domain)) {
                     dup = true;
                 }
             }
             if (!dup) {
                 UiDrawSession::JiraBackendEditRow row;
-                CopyStringToBuffer(row.domain, std::string(d.extraJiraAddDomainBuf));
+                CopyStringToBuffer(row.domain, typed);
                 d.extraJiraRows.push_back(row);
                 d.extraJiraAddDomainBuf[0] = '\0';
             }
+        }
+        // The reason a text is no site, while it is in the field.
+        const TrackerInputNormalise::SiteUrlParse addSite = TrackerInputNormalise::NormaliseSiteField(
+            d.extraJiraAddDomainBuf, TrackerInputNormalise::SiteField::JiraDomain);
+        if (!addSite.Ok && d.extraJiraAddDomainBuf[0] != '\0') {
+            smatchet::ui::DrawInlineParseError(addSite.Message);
         }
     }
 }
@@ -741,16 +774,20 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_api_token")) {
         enterPressed = CredentialSecretInput("API Token", d.tokenBuf, sizeof(d.tokenBuf)) || enterPressed;
     }
-    DrawTrackerJiraExtraBackends(d);
+    if (!s_firstRunCompact) {
+        DrawTrackerJiraExtraBackends(d);
+    }
     // A reveal request no row took (the site is not configured, or its rows are filtered out) ends here.
     d.preferencesRevealJiraHost.clear();
     // No "Project Key" preference row. Project is per-operation — picked
     // via the new-issue draft picker, derived from the active view's JQL, or supplied
     // on ticket.create. The "Recently used projects" section below surfaces cached
     // projects for visibility / Forget.
-    if (d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Jira)").c_str(),
+            d.newIssueInheritFieldsBuf);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_jira.help",
@@ -782,9 +819,11 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_api_key")) {
         enterPressed = CredentialSecretInput("API Key", d.planeApiKeyBuf, sizeof(d.planeApiKeyBuf)) || enterPressed;
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Plane)").c_str(),
+            d.newIssueInheritFieldsPlaneBuf);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_plane.help",
@@ -839,7 +878,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     if (d.githubProjectNumber < 0) {
         d.githubProjectNumber = 0; // no negative board numbers; 0 keeps the feature off
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.gh_project_number")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.gh_project_number")) {
         ImGui::InputInt("Project number", &d.githubProjectNumber);
         ImGui::SetItemTooltip("Projects v2 board number under Owner; 0 disables project fields.");
         ImGui::SameLine();
@@ -848,9 +887,11 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
                                    "When set, that board's custom fields appear as editable grid columns for "
                                    "issues on the board. 0 turns the feature off.");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (GitHub)").c_str(),
+            d.newIssueInheritFieldsGitHubBuf);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_github.help",
@@ -877,7 +918,7 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                        enterPressed;
         ImGui::SetItemTooltip("Team key, e.g. \"ENG\" (the TEAM-123 issue prefix).");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_team")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_team")) {
         enterPressed = CredentialInputText("Team", d.linearTeamIdBuf, sizeof(d.linearTeamIdBuf),
                                            ImGuiInputTextFlags_CharsNoBlank) ||
                        enterPressed;
@@ -888,14 +929,16 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                                            ImGuiInputTextFlags_CharsNoBlank, "https://api.linear.app/graphql") ||
                        enterPressed;
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
         SmatchetInput::TextBuf("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
                                SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
         ImGui::SetItemTooltip("Optional workspace URL / display hint.");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Linear)").c_str(),
+            d.newIssueInheritFieldsLinearBuf);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_linear.help",
@@ -971,8 +1014,12 @@ void DrawTrackerRecentProjects(UiDrawSession& d, int currentItem) {
         endpoint = std::string(d.githubBaseUrlBuf) + std::string("|") + std::string(d.githubOwnerBuf) +
                    std::string("/") + std::string(d.githubRepoBuf);
     } else if (currentItem == 3) {
-        backendKind = "Linear";
-        endpoint = std::string(d.linearBaseUrlBuf) + std::string("|") + std::string(d.linearTeamIdBuf);
+        backendKind = "Linear"; // its entries name the account too, which the settings know for the saved key only
+        TrackerConfig linear = d.cfg;
+        linear.TrackerType = backendKind;
+        linear.LinearBaseUrl = d.linearBaseUrlBuf;
+        linear.LinearTeamId = d.linearTeamIdBuf;
+        endpoint = FieldCatalogCache::BuildFieldCatalogIndexIdentity(linear).endpoint;
     } else {
         backendKind = "Jira";
         endpoint = std::string(d.domainBuf);
@@ -1029,7 +1076,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     // Each row below writes a session buffer; the dirty-compare at the end reads those
     // buffers, so a filtered-out row simply keeps its current value — no desync.
     if (d.prefsFilter.ShowSetting("connections.activity.git_repos")) {
-        SmatchetInput::Text("Git commit repos", d.gitCommitReposBuf);
+        SmatchetInput::Text(SmatchetPreferencesUiDetail::PhoneFieldLabel("Git commit repos").c_str(),
+                            d.gitCommitReposBuf);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.git_commit_repos.help",
                                    "Comma-separated owner/repo list the GitHub commit feed queries in the User "
@@ -1037,8 +1085,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        SmatchetInput::Text("Production group keyword", d.productionGroupKeywordBuf,
-                            SmatchetInput::ReplaceValueOptions());
+        SmatchetInput::Text(SmatchetPreferencesUiDetail::PhoneFieldLabel("Production group keyword").c_str(),
+                            d.productionGroupKeywordBuf, SmatchetInput::ReplaceValueOptions());
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1046,16 +1094,22 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     }
     if (d.prefsFilter.ShowSetting("connections.activity.day_window")) {
         // Clamped when the edit ends, not per keystroke: clearing the box to retype no longer snaps to 1 (#84).
-        SmatchetInput::BoundedInt("Activity day window", d.userActivityDayWindow, 1, 365, 1,
-                                  "How many days back the activity feed reaches.");
+        SmatchetInput::BoundedInt(SmatchetPreferencesUiDetail::PhoneFieldLabel(
+                                      "Activity day window", SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-365)"))
+                                      .c_str(),
+                                  d.userActivityDayWindow, 1, 365, 1, "How many days back the activity feed reaches.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.max_changes")) {
-        SmatchetInput::BoundedInt("Max changes per source", d.maxUserChanges, 1, 1000, 10,
-                                  "Max submitted changes fetched per VCS source.");
+        SmatchetInput::BoundedInt(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("Max changes per source",
+                                                         SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-1000)"))
+                .c_str(),
+            d.maxUserChanges, 1, 1000, 10, "Max submitted changes fetched per VCS source.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.vcs_layout")) {
         const char* kLayouts[] = {"unified", "separate"};
-        ImGui::Combo("VCS feed layout", &d.vcsFeedLayoutIndex, kLayouts, IM_ARRAYSIZE(kLayouts));
+        ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("VCS feed layout").c_str(), &d.vcsFeedLayoutIndex,
+                     kLayouts, IM_ARRAYSIZE(kLayouts));
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.vcs_layout.help",
                                    "unified: commits from all sources merged newest-first. separate: one "
@@ -1086,6 +1140,9 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
 // Jira sites. Cheap enough to run each frame the Tracker page draws (the #76 Connect gate and the
 // "Credentials changed since last test" cue), which the full copy is not.
 void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
+    using namespace SmatchetPreferencesUiDetail;
+    const bool hasOverrides = d.cfg.Overrides != nullptr;
+    const TrackerAddresses loaded = hasOverrides ? LoadedAddresses(d.cfg) : TrackerAddresses(); // `cfg` may be `d.cfg`
     cfg.Domain = d.domainBuf;
     cfg.Email = d.emailBuf;
     cfg.ApiToken = d.tokenBuf;
@@ -1104,9 +1161,13 @@ void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.LinearTeamKey = d.linearTeamKeyBuf;
     cfg.LinearTeamId = d.linearTeamIdBuf;
     cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
-    SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
-    SmatchetPreferencesUiDetail::NormaliseTrackerSiteFields(cfg);
-    SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced(cfg);
+    TrimTrackerCredentialFields(cfg);
+    if (hasOverrides) {
+        NormaliseTouchedSiteFields(loaded, {d.domainBuf, d.planeUrlBuf, d.githubBaseUrlBuf, d.linearBaseUrlBuf}, cfg);
+    } else {
+        NormaliseTrackerSiteFields(cfg);
+    }
+    ForgetWithheldTokensReplaced(cfg);
     if (cfg.GitHubBaseUrl.empty()) {
         cfg.GitHubBaseUrl = "https://api.github.com";
     }
@@ -1132,9 +1193,21 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
     previousHosts.reserve(d.extraJiraRows.size());
     for (std::size_t i = 0; i < d.extraJiraRows.size(); ++i) {
         JiraBackendInstance inst;
-        inst.Domain = d.extraJiraRows[i].domain;
+        inst.Domain = JiraSiteFromField(d.extraJiraRows[i].domain);
         inst.Email = d.extraJiraRows[i].email;
         inst.ApiToken = d.extraJiraRows[i].token;
+        if (JiraSiteRefused(d.extraJiraRows[i])) {
+            // A saved site keeps what it has, a new token included in the refusal; a new row is dropped, and so is
+            // a saved one whose own text is no site (stored before this check existed).
+            const std::string& saved = d.extraJiraRows[i].originalDomain;
+            const auto it =
+                std::find_if(cfg.JiraBackends.begin(), cfg.JiraBackends.end(), [&saved](const JiraBackendInstance& b) {
+                    return b.Domain == saved && !JiraSiteFromField(b.Domain.c_str()).empty();
+                });
+            if (it != cfg.JiraBackends.end()) {
+                inst = *it;
+            }
+        }
         extras.push_back(std::move(inst));
         previousHosts.push_back(d.extraJiraRows[i].originalDomain);
     }
@@ -1255,6 +1328,27 @@ void MissingFieldTooltip(const std::string& missingField) {
     ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
+// The verdict line of the last probe, in the colour of its kind, and a note once a field has moved on since.
+void DrawTrackerProbeVerdict(const UiDrawSession& d, const TrackerConfig& live) {
+    if (d.trackerPrefsTestResult.empty()) {
+        return;
+    }
+    const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
+    const ImVec4 col = d.trackerPrefsTestResultKind == 1
+                           ? sem.SuccessText
+                           : (d.trackerPrefsTestResultKind == 2 ? sem.WarningText : sem.ErrorText);
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::TextWrapped("%s", d.trackerPrefsTestResult.c_str());
+    ImGui::PopStyleColor();
+    // The verdict describes the values that were probed; once a field moved on, say so, or a
+    // green line sits over a token that was never tested (#76).
+    if (!d.trackerPrefsTestInFlight && !d.trackerPrefsTestProbedFingerprint.empty() &&
+        TrackerSetupPure::CredentialFingerprint(live) != d.trackerPrefsTestProbedFingerprint) {
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("prefs.tracker.test.changed", "Credentials changed since last test."));
+    }
+}
+
 // "Test connection" probe row for the Tracker tab (P2-M12): probes the CURRENT BUFFER
 // credentials (not the saved cfg) with a throwaway backend on a worker, then renders a
 // verdict line - the same pattern the Assistant and Whisper tabs already use. First-run
@@ -1309,22 +1403,7 @@ void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterR
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.test.testing", "Testing..."));
     }
-    if (!d.trackerPrefsTestResult.empty()) {
-        const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
-        const ImVec4 col = d.trackerPrefsTestResultKind == 1
-                               ? sem.SuccessText
-                               : (d.trackerPrefsTestResultKind == 2 ? sem.WarningText : sem.ErrorText);
-        ImGui::PushStyleColor(ImGuiCol_Text, col);
-        ImGui::TextWrapped("%s", d.trackerPrefsTestResult.c_str());
-        ImGui::PopStyleColor();
-        // The verdict describes the values that were probed; once a field moved on, say so, or a
-        // green line sits over a token that was never tested (#76).
-        if (!d.trackerPrefsTestInFlight && !d.trackerPrefsTestProbedFingerprint.empty() &&
-            TrackerSetupPure::CredentialFingerprint(live) != d.trackerPrefsTestProbedFingerprint) {
-            ImGui::TextDisabled(
-                "%s", SmatchetLocalization::T("prefs.tracker.test.changed", "Credentials changed since last test."));
-        }
-    }
+    DrawTrackerProbeVerdict(d, live);
 }
 
 // True when any field the Tracker tab edits differs between its stack buffer and the
@@ -1461,6 +1540,8 @@ void SavePrefsStagedEdits(SmatchetUI& ui, AppController& app, UiDrawSession& d) 
 #endif
 }
 
+constexpr const char* kPrefsCloseGuardPopup = "Unsaved changes###PrefsTrackerCloseGuard";
+
 // Ctrl+S while the Preferences window (or one of its child panes) holds keyboard focus.
 bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
     // The close gate armed the guard modal earlier this frame; it opens further down, so the
@@ -1475,6 +1556,26 @@ bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
         return false;
     }
     return ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S);
+}
+
+// Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
+// fields still hold the values that were verified; an edit during the probe leaves the green
+// verdict, the "changed since last test" line and the Save & Sync button to the user.
+// Not under the close guard: "Discard" there must still have something to discard. prefsTrackerCloseGuardOpen
+// only asks for the dialog and is cleared as it opens, so an open dialog is asked for by name.
+void ApplyVerifiedConnectSave(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
+    if (!d.trackerPrefsConnectSavePending) {
+        return;
+    }
+    d.trackerPrefsConnectSavePending = false;
+    const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
+    if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
+        TrackerConfig toSave = d.cfg;
+        CopyTrackerBuffersToConfig(d, toSave);
+        if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
+            SavePrefsStagedEdits(ui, app, d);
+        }
+    }
 }
 
 // First-run explainer for the Tracker tab (dev-onboarding-first-run-quickstart, slice 2).
@@ -1520,6 +1621,41 @@ void DrawTrackerFirstRunExplainer(UiDrawSession& d) {
 
 namespace SmatchetPreferencesUiDetail {
 
+std::string PhoneFieldLabel(const char* label, float trailingWidth) {
+    if (!s_phoneFieldLayout) {
+        return label;
+    }
+    ImGui::TextUnformatted(label);
+    if (trailingWidth < 0.0f) {
+        trailingWidth = ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x;
+    }
+    ImGui::SetNextItemWidth(trailingWidth > 0.0f ? -trailingWidth : -FLT_MIN);
+    return std::string("##") + label;
+}
+
+bool PhoneFieldLayout() { return s_phoneFieldLayout; }
+
+void NextFieldBesideButton(const char* buttonLabel, float desktopWidth) {
+    if (s_phoneFieldLayout) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(SmatchetLocalization::TranslateSource(buttonLabel)).x +
+                                  style.FramePadding.x * 2.0f + style.ItemSpacing.x));
+    } else if (desktopWidth > 0.0f) {
+        ImGui::SetNextItemWidth(desktopWidth);
+    }
+}
+
+float SecretFieldTrailingWidth() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    return ImGui::CalcTextSize("Show").x + style.FramePadding.x * 2.0f + ImGui::CalcTextSize("(000 chars)").x +
+           style.ItemSpacing.x * 2.0f;
+}
+
+float RangeTrailingWidth(const char* range) {
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    return gap + ImGui::CalcTextSize(range).x + gap + ImGui::CalcTextSize("(?)").x;
+}
+
 bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
     // A green Test connection pin counts as work only while it would unlock first-run setup:
     // saving unchanged credentials that were just verified is how read-only mode clears. On an
@@ -1542,6 +1678,104 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
 
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
     SavePrefsStagedEdits(ui, app, d);
+}
+
+namespace {
+
+// Step 1 of the phone first-run page: the four trackers as two rows of finger-sized buttons. Writes the same
+// d.trackerTypeBuf the Settings picker does. Returns the chosen index.
+int DrawFirstRunBackendButtons(UiDrawSession& d) {
+    const char* items[] = {"Jira", "Plane", "GitHub", "Linear"};
+    int currentItem = TrackerBackendIndexFromBuf(d);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float buttonW = (ImGui::GetContentRegionAvail().x - spacing) * 0.5f;
+    const float buttonH = ImGui::GetFrameHeight() * 1.5f;
+    for (int i = 0; i < IM_ARRAYSIZE(items); ++i) {
+        if ((i % 2) != 0) {
+            ImGui::SameLine();
+        }
+        const bool selected = (i == currentItem);
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        }
+        // Tracker names are product names: not translated.
+        const bool clicked = ::ImGui::Button(items[i], ImVec2(buttonW, buttonH));
+        if (selected) {
+            ImGui::PopStyleColor();
+        }
+        if (clicked && !selected) {
+            currentItem = i;
+            CopyStringToBuffer(d.trackerTypeBuf, items[i]);
+        }
+    }
+    return currentItem;
+}
+
+// Step 3: one full-width Connect. A touch screen has no hover, so the blank field that keeps it disabled is named
+// in a line under it, not in a tooltip.
+void DrawFirstRunConnect(AppController& app, UiDrawSession& d, bool enterRequested) {
+    const TrackerConfig& live = LiveCredentialConfig(d);
+    const std::string missingField = TrackerSetupPure::FirstMissingCredentialField(live);
+    // Latched for the Begin/EndDisabled pair: the click below sets the in-flight flag mid-frame.
+    const bool disabledThisFrame = d.trackerPrefsTestInFlight || !missingField.empty();
+    if (disabledThisFrame) {
+        ImGui::BeginDisabled();
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool clicked = ImGui::Button(SmatchetLocalization::T("prefs.tracker.connect.button", "Connect"),
+                                       ImVec2(-FLT_MIN, ImGui::GetFrameHeight() * 1.5f));
+    ImGui::PopStyleColor();
+    if (disabledThisFrame) {
+        ImGui::EndDisabled();
+    }
+    if (!disabledThisFrame && (clicked || enterRequested)) {
+        StartTrackerProbe(app, d, /*connect=*/true);
+    }
+    if (!missingField.empty()) {
+        const std::string need =
+            std::string(SmatchetLocalization::T("prefs.tracker.test.fill_field", "Fill in this field first: ")) +
+            SmatchetLocalization::TranslateSource(CredentialFieldLabel(missingField));
+        ImGui::TextDisabled("%s", need.c_str());
+    }
+    if (d.trackerPrefsTestInFlight) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.test.testing", "Testing..."));
+    }
+    DrawTrackerProbeVerdict(d, live);
+}
+
+} // namespace
+
+void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
+    struct LayoutScope {
+        LayoutScope() { s_phoneFieldLayout = s_firstRunCompact = true; }
+        ~LayoutScope() { s_phoneFieldLayout = s_firstRunCompact = false; }
+    } layoutScope;
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_backend", "1. Choose your tracker"));
+    const int currentItem = DrawFirstRunBackendButtons(d);
+    ImGui::Spacing();
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_credentials", "2. Enter your sign-in details"));
+    const bool enterInCredentials = DrawTrackerBackendConfig(d, currentItem);
+    ImGui::Spacing();
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_connect", "3. Connect"));
+    DrawFirstRunConnect(app, d, enterInCredentials);
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s", SmatchetLocalization::T("mobile.first_run.next",
+                                                     "Connect checks the sign-in, saves it on this device and loads "
+                                                     "your tickets. Nothing in your tracker is changed."));
+    ImGui::Spacing();
+    if (ImGui::Button(SmatchetLocalization::T("mobile.first_run.skip", "Look around first (read-only)"),
+                      ImVec2(-FLT_MIN, 0.0f))) {
+        d.trackerSetupSkipped = true;
+        // A check still running must not save on its own later, after the user chose not to connect now.
+        d.trackerPrefsConnectAfterProbe = false;
+        d.trackerPrefsConnectSavePending = false;
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.tracker_setup_skipped", "Read-only until you connect"),
+            SmatchetLocalization::T("mobile.first_run.skip.toast_body",
+                                    "Open Settings and choose Tracker when you are ready."),
+            ToastType::Info, 4000);
+    }
+    ApplyVerifiedConnectSave(ui, app, d);
 }
 
 } // namespace SmatchetPreferencesUiDetail
@@ -1611,7 +1845,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
         ImGui::Checkbox("Enable MCP server", &d.mcpEnabled);
     }
     if (d.prefsFilter.ShowSetting("connections.mcp.port")) {
-        ImGui::InputInt("MCP Port", &d.mcpPort);
+        ImGui::InputInt(SmatchetPreferencesUiDetail::PhoneFieldLabel("MCP Port", 0.0f).c_str(), &d.mcpPort);
         // Safe at the call site: InputInt wraps its input + step buttons in a group, and
         // EndGroup() copies a contained ActiveId onto the group so IsItemActive() sees it.
         portEditing = ImGui::IsItemActive();
@@ -1634,8 +1868,10 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("connections.mcp.auth_token")) {
         // Reported by the widget, not sampled here: it is compound, so the last submitted item
         // at this point is its Show/Hide button or char-count label, not the input.
-        SmatchetSecretInputText("MCP auth token (optional)", d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf),
-                                &tokenEditing);
+        const std::string tokenLabel = SmatchetPreferencesUiDetail::PhoneFieldLabel(
+            "MCP auth token (optional)", SmatchetPreferencesUiDetail::SecretFieldTrailingWidth() +
+                                             ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x);
+        SmatchetSecretInputText(tokenLabel.c_str(), d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf), &tokenEditing);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.integrations.mcp_token.help",
                                    "Clients must send this value in the X-Smatchet-Token header. Without a token the "
@@ -1743,10 +1979,14 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     const bool connectionEdited =
         d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
     const std::size_t submittedExtras = d.extraJiraRows.size();
+    const bool extraRefused = std::any_of(d.extraJiraRows.begin(), d.extraJiraRows.end(), JiraSiteRefused);
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
+    const std::string previousLinearSiteKey = smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
     CopyTrackerBuffersToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
-    const bool jiraSiteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey;
+    FollowLinearUser(app, d); // before the notices below, which are for the new user
+    const bool siteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey ||
+                             smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear") != previousLinearSiteKey;
     const std::size_t acceptedExtras = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
     const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
@@ -1766,11 +2006,11 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         row.originalDomain = d.cfg.JiraBackends[i].Domain;
         d.extraJiraRows.push_back(row);
     }
-    if (acceptedExtras < submittedExtras) {
+    if (extraRefused || acceptedExtras < submittedExtras) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.jira_extra_rejected", "Jira site not saved"),
             SmatchetLocalization::T("toast.jira_extra_rejected.body",
-                                    "Empty or duplicate extra Jira domains were dropped."),
+                                    "Empty, invalid or duplicate extra Jira domains were not saved."),
             ToastType::Warning, 2500);
     }
     // First-run unlock: clear read-only AND latch reachability ONLY when the credentials being
@@ -1859,17 +2099,19 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
             d.cfg.SelectedFields = activeView->Fields;
         }
     }
-    if (jiraSiteChanged) {
+    if (siteChanged) {
         // Removing the active extra site, or editing the active site's host or account, moves the active Jira site.
         // Jira lookups that take no configuration read the saved one, so persist before any pane syncs (the debounced
         // save would leave them on the previous site for a while), as switchActiveJiraSite does (#2446).
-        LOG_INFO("Preferences: active Jira site changed on save; saving now and syncing every pane on it (#2446)");
+        // A Linear API key is asked for its account by workers that read the saved settings (#3421).
+        LOG_INFO("Preferences: active Jira or Linear site changed on save; saving now and syncing its panes (#2446)");
         ConfigManager::Save(d.cfg);
     }
     app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
-    if (jiraSiteChanged) {
-        // The focused pane was just synced; every other Jira pane still on the previous site syncs again on this one.
-        app.ResyncPanesOffActiveJiraSite(d.cfg, /*skipFocused=*/true);
+    if (siteChanged) {
+        // The focused pane was just synced; every other Jira or Linear pane still on the previous site syncs again on
+        // this one.
+        app.ResyncPanesOffActiveSite(d.cfg, /*skipFocused=*/true);
     }
 }
 
@@ -1918,7 +2160,12 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
     if (!boundKey.empty()) {
         hint += " (" + boundKey + ")";
     }
-    ImGui::SetNextItemWidth(280.0f);
+    if (d.effectiveUiMode == EffectiveUiMode::Mobile) {
+        // The phone's row holds nothing else: the box takes it, less the cross that clears a query.
+        ImGui::SetNextItemWidth(d.prefsSearch.empty() ? -FLT_MIN : -ImGui::GetFrameHeight());
+    } else {
+        ImGui::SetNextItemWidth(280.0f);
+    }
     const bool enter = SmatchetInput::GrowingTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearch,
                                                           ImGuiInputTextFlags_EnterReturnsTrue);
     s_prefsSearchInputId = ImGui::GetItemID();
@@ -2068,6 +2315,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // child; skip the show-gate + beginPreferencesWindow/End chrome. Desktop path below is
     // byte-identical to the pre-slice-4 flow.
     NotePrefsOpenIntent(d, embedded);
+    s_phoneFieldLayout = embedded;
     if (!embedded) {
         if (!d.showPreferences) {
             // P2-H3: the Tracker tab is buffer-staged (unlike the mostly-autosaving
@@ -2159,7 +2407,17 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
         ImGui::SameLine();
     }
     if (ImGui::BeginChild("PrefsBody", ImVec2(0.0f, paneHeight))) {
+        static PreferencesCategory s_phoneCategory = PreferencesCategory::General; // UI thread only
+        if (embedded && s_phoneCategory != d.preferencesCategory) {
+            s_phoneCategory = d.preferencesCategory;
+            ImGui::SetScrollY(0.0f); // a page opens at its top, not where the page before it was scrolled to
+        }
+        ImGui::PushTextWrapPos(embedded ? 0.0f : -1.0f); // a phone line is short: long notes wrap (-1: no wrap)
         drawPreferencesCategoryBody(app, d);
+        ImGui::PopTextWrapPos();
+        if (embedded && SmatchetHostKeyboardHeight() > 0.0f) {
+            ImGui::Dummy(ImVec2(0.0f, SmatchetHostKeyboardHeight())); // the last rows scroll clear of the keyboard
+        }
     }
     ImGui::EndChild();
     if (saveShortcut) {
@@ -2179,21 +2437,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
                 ToastType::Info, 1500);
         }
     }
-    // Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
-    // fields still hold the values that were verified; an edit during the probe leaves the green
-    // verdict, the "changed since last test" line and the Save & Sync button to the user.
-    // Not under the close guard: "Discard" there must still have something to discard.
-    if (d.trackerPrefsConnectSavePending) {
-        d.trackerPrefsConnectSavePending = false;
-        if (!d.prefsTrackerCloseGuardOpen && d.preferencesBuffersLoaded &&
-            !d.trackerPrefsTestVerifiedFingerprint.empty()) {
-            TrackerConfig toSave = d.cfg;
-            CopyTrackerBuffersToConfig(d, toSave);
-            if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
-                SavePrefsStagedEdits(*this, app, d);
-            }
-        }
-    }
+    ApplyVerifiedConnectSave(*this, app, d);
     // The open-focus target is good for one frame: a credential row that did not draw (its
     // section just collapsed, the page changed) must not take the keyboard on some later frame.
     s_prefsOpenFocus.credentialBuf = nullptr;
@@ -2208,12 +2452,12 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // with the dirty state resolved (resetPreferencesWindowState drops the buffers, so
     // the gate's re-check short-circuits instead of reopening the modal forever).
     if (d.prefsTrackerCloseGuardOpen) {
-        ImGui::OpenPopup("Unsaved changes###PrefsTrackerCloseGuard");
+        ImGui::OpenPopup(kPrefsCloseGuardPopup);
         d.prefsTrackerCloseGuardOpen = false;
     }
     // Keys: smatchet::ui::ConfirmFooter. Saving is not destructive, so Enter saves; Esc keeps editing.
     static smatchet::ui::DialogScopeState s_closeGuardDialog;
-    if (smatchet::ui::BeginDialog(s_closeGuardDialog, "Unsaved changes###PrefsTrackerCloseGuard", nullptr,
+    if (smatchet::ui::BeginDialog(s_closeGuardDialog, kPrefsCloseGuardPopup, nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         // Name the domain that is actually dirty: the Tracker wording is kept verbatim for the
         // Tracker-only case; an uncommitted MCP field (#2133) and the Assistant's staged edits
@@ -2237,6 +2481,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
         smatchet::ui::EndDialog(s_closeGuardDialog);
     }
 
+    s_phoneFieldLayout = false;
     if (!embedded) {
         ImGui::End();
     }

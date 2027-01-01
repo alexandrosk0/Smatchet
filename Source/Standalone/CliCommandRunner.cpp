@@ -12,6 +12,7 @@
 #include "Commands/Scenarios/SpawnOutLogBasename.h"
 #include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
+#include "Platform/ExecutablePath.h"
 #include "SmatchetDefaults.h"
 
 #include <nlohmann/json.hpp>
@@ -47,9 +48,6 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
-#if defined(__APPLE__)
-#include <mach-o/dyld.h> // _NSGetExecutablePath (CPP_CODE_AUDIT.md #33g — was only transitively included)
-#endif
 #if defined(__linux__)
 #include <cerrno>
 #include <sys/random.h> // getrandom — spawn-token CSPRNG (backlog 2026-06-28)
@@ -308,26 +306,7 @@ int RunCmdInProcessImpl(int argc, char** argv) {
 namespace detail {
 
 /// Return the path to the running executable (for relaunching as a spawned instance).
-std::string GetExePath() {
-    // clang-format off
-    // SMATCHET_DEVIATION(rule=duplication; reason=the platform exe-path idiom (GetModuleFileNameA / readlink /proc/self/exe / _NSGetExecutablePath) is a pre-existing clone of SmatchetPreferencesUi_Local.cpp's GetCurrentExePath that the god-file-split merely relocated within CliCommandRunner.cpp; a shared os-exe-path leaf is tracked separately; owner=orchestrator; revisit=when that leaf lands)
-    // clang-format on
-#if defined(_WIN32)
-    char buf[4096] = {};
-    DWORD n = GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf)));
-    return (n > 0 && n < sizeof(buf)) ? std::string(buf) : std::string();
-#elif defined(__linux__)
-    char buf[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    return (n > 0) ? std::string(buf, static_cast<size_t>(n)) : std::string();
-#elif defined(__APPLE__)
-    char buf[4096] = {};
-    uint32_t sz = sizeof(buf);
-    return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
-#else
-    return std::string();
-#endif
-}
+std::string GetExePath() { return smatchet::platform::ExecutablePath(); }
 
 } // namespace detail
 
@@ -360,15 +339,14 @@ int RunCmdAttach(int argc, char** argv) {
     try {
         // Phase 1: parse args and discover host/port.
         ParsedArgs pa;
-        std::string host;
-        int port = 0;
-        if (!RunCmdAttachResolveHostPort(argc, argv, pa, host, port))
+        McpEndpoint endpoint;
+        if (!RunCmdAttachResolveHostPort(argc, argv, pa, endpoint))
             return kExitValidation;
 
         // Phase 2: resolve tool name/args and handle --help early-exit.
         std::string toolName;
         nlohmann::json argsToSend;
-        if (RunCmdAttachHandleHelp(pa, host, port, toolName, argsToSend))
+        if (RunCmdAttachHandleHelp(pa, endpoint.host, endpoint.port, toolName, argsToSend))
             return kExitOk;
 
         const bool doTokenEstimate = pa.tokens && !pa.wantHelp;
@@ -376,7 +354,7 @@ int RunCmdAttach(int argc, char** argv) {
         // Phase 3: POST command and extract envelope.
         nlohmann::json envelope;
         bool spawnHandled = false;
-        const int dispatchResult = RunCmdAttachDispatch(pa, host, port, toolName, argsToSend, envelope, spawnHandled);
+        const int dispatchResult = RunCmdAttachDispatch(pa, endpoint, toolName, argsToSend, envelope, spawnHandled);
         // --spawn is terminal: SpawnAndRun already emitted the result envelope and computed the
         // final exit code. Return it directly — `envelope` is empty on this path, so feeding it to
         // RunCmdAttachProcessResult would mis-map a clean ok:true child to kExitHandler (exit 4).

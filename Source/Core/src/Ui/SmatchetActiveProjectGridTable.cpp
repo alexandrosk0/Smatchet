@@ -28,6 +28,7 @@
 #include "TicketGridFilterPure.h"
 #include "TicketGridModel.h"
 #include "Tracker/ParentHierarchyPure.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
 #include "UiPerfMonitor.h"
 
@@ -611,7 +612,8 @@ static int RequestedColumnIndex(const GridPane& pane, const GridColumnRequest& r
 // pane's own view as the request asks, and autosaves as those drags do. The request is dropped while a cell
 // editor is open, so a column never moves from under it.
 static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane& pane,
-                                   const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView) {
+                                   const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView,
+                                   float columnScale, bool phone) {
     const GridColumnRequest request = pane.columnRequest;
     pane.columnRequest.Frame = -1;
     ImGuiTable* table = ImGui::GetCurrentTable();
@@ -646,8 +648,13 @@ static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane&
             return;
         }
         const float em = ImGui::GetFontSize();
-        it->Width = StepColumnWidth(table->Columns[index].WidthGiven,
-                                    request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1, em * 2.0f, em * 3.0f);
+        it->Width = ColumnWidthToStore(StepColumnWidth(smatchet::ui::GridColumnWidthBeforeCap(*table, index),
+                                                       request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1,
+                                                       em * 2.0f, em * 3.0f),
+                                       columnScale);
+        if (phone) {
+            it->Width = PhoneResizedWidth(it->Key, it->Width);
+        }
     }
     if (isActiveColumn && gs.ActiveRow >= 0) {
         gs.ScrollToRow = gs.ActiveRow; // the column the keyboard is on stays in view
@@ -729,7 +736,12 @@ namespace {
 // table so the headers and the inline "+ new issue" row stay usable.
 
 // Begin a horizontally-centered fixed-width child for a state block. Pair with EndChild.
-bool BeginCenteredGridStateBlock(const char* id, float blockW) {
+// `phone`: the mobile shell draws this block. blockW is in desktop px and a phone's text is larger by the host
+// density, so the block takes the width there is.
+bool BeginCenteredGridStateBlock(const char* id, float blockW, bool phone = false) {
+    if (phone) {
+        blockW = ImGui::GetContentRegionAvail().x;
+    }
     const float avail = ImGui::GetContentRegionAvail().x;
     if (avail > blockW) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - blockW) * 0.5f);
@@ -744,7 +756,7 @@ bool BeginCenteredGridStateBlock(const char* id, float blockW) {
 // choices with token deep-links, and the path forward (Preferences > Tracker).
 void DrawGridWelcomeState(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (!BeginCenteredGridStateBlock("##GridWelcomeState", 560.0f)) {
+    if (!BeginCenteredGridStateBlock("##GridWelcomeState", 560.0f, d.effectiveUiMode == EffectiveUiMode::Mobile)) {
         ImGui::EndChild();
         return;
     }
@@ -813,11 +825,16 @@ void DrawGridLoadingState() {
     ImGui::EndChild();
 }
 
+void RequestGridLoadRetry(UiDrawSession& d) {
+    d.triggerCatalogRefetch = true;
+    d.connectivityRecoveryTicketResyncPending = true;
+}
+
 // H1 (error) — the backend errored and nothing is cached: surface the connectivity
 // reason (same text as the status bar / banner) plus an explicit Retry.
 void DrawGridErrorState(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (!BeginCenteredGridStateBlock("##GridErrorState", 480.0f)) {
+    if (!BeginCenteredGridStateBlock("##GridErrorState", 480.0f, d.effectiveUiMode == EffectiveUiMode::Mobile)) {
         ImGui::EndChild();
         return;
     }
@@ -829,8 +846,7 @@ void DrawGridErrorState(ActiveProjectDrawCtx& ctx) {
     }
     ImGui::Spacing();
     if (ImGui::Button(SmatchetLocalization::T("grid.state.error.retry", "Retry"))) {
-        d.triggerCatalogRefetch = true;
-        d.connectivityRecoveryTicketResyncPending = true;
+        RequestGridLoadRetry(d);
     }
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::T("grid.state.error.open_prefs", "Open Preferences"))) {
@@ -891,6 +907,59 @@ static void ApplyRowHoverHighlight(float rowHeight) {
     }
 }
 
+// One line above the table of a pane with no rows, in place of the loading or error state while a draft keeps the table
+// up: why there are no issues, and the retry.
+void DrawGridNoAnswerStrip(ActiveProjectDrawCtx& ctx, bool syncLoading) {
+    ImGui::AlignTextToFramePadding();
+    if (syncLoading) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("grid.state.loading", "Loading issues"));
+        return;
+    }
+    ImGui::TextColored(SmatchetTheme::Colors::StatusBlocked, "%s",
+                       SmatchetLocalization::T("grid.state.error", "Couldn't load issues"));
+    if (!ctx.trackerBanner.Message.empty() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", ctx.trackerBanner.Message.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(SmatchetLocalization::T("grid.state.error.retry", "Retry"))) {
+        RequestGridLoadRetry(ctx.d);
+    }
+}
+
+// The grid body of a pane with no rows. True when a loading or error state was drawn in place of the table; false when
+// the table is still to be drawn, under a one-line strip that says why it is empty.
+bool DrawGridNoRowsState(ActiveProjectDrawCtx& ctx) {
+    UiDrawSession& d = ctx.d;
+    // P2-M9: the session-scoped flags below only track the INITIAL sync; every pane
+    // runs its own live sync, so a pane mid-first-fetch (sync live, no snapshot rows
+    // published yet) must read as loading too — not "No issues match this view."
+    const bool paneFirstFetchLoading = ctx.pane.snapshotRevision == 0 && ctx.app.IsPaneSyncLive(ctx.pane.id);
+    const bool syncLoading = d.initialTicketSyncLoading || d.fieldCatalogLoading ||
+                             ctx.app.IsFieldCatalogRestoring(ctx.pane.id) || d.connectivityRecoveryTicketFetchLoading ||
+                             !d.initialTicketSyncStarted || paneFirstFetchLoading;
+    const bool noAnswerYet = syncLoading || ctx.trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error;
+    // The new-issue row is the table's last row, so a draft keeps the table up in place of these states.
+    const bool draftRowOpen = ctx.pane.focused && d.newIssueDraftActive && !ctx.columns.empty() &&
+                              smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode);
+    if (noAnswerYet && !draftRowOpen) {
+        ctx.pane.filteredIndices.clear();
+        ctx.pane.gridFilterCloseMatches = false;
+        ctx.pane.gridState.RectSel.ClearAll();
+        if (syncLoading) {
+            DrawGridLoadingState();
+        } else {
+            DrawGridErrorState(ctx);
+        }
+        return true;
+    }
+    if (noAnswerYet) {
+        DrawGridNoAnswerStrip(ctx, syncLoading);
+    } else {
+        DrawGridZeroResultsStrip(ctx, /*viewIsEmpty=*/true);
+    }
+    return false;
+}
+
 } // namespace
 
 // The TicketGrid BeginTable block: the five grid section helpers plus the post-layout inside-table
@@ -925,25 +994,9 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
         return;
     }
     if (ctx.tickets.empty()) {
-        // P2-M9: the session-scoped flags below only track the INITIAL sync; every pane
-        // runs its own live sync, so a pane mid-first-fetch (sync live, no snapshot rows
-        // published yet) must read as loading too — not "No issues match this view."
-        const bool paneFirstFetchLoading = ctx.pane.snapshotRevision == 0 && ctx.app.IsPaneSyncLive(ctx.pane.id);
-        const bool syncLoading =
-            d.initialTicketSyncLoading || d.fieldCatalogLoading || ctx.app.IsFieldCatalogRestoring(ctx.pane.id) ||
-            d.connectivityRecoveryTicketFetchLoading || !d.initialTicketSyncStarted || paneFirstFetchLoading;
-        if (syncLoading || ctx.trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error) {
-            ctx.pane.filteredIndices.clear();
-            ctx.pane.gridFilterCloseMatches = false;
-            ctx.pane.gridState.RectSel.ClearAll();
-            if (syncLoading) {
-                DrawGridLoadingState();
-            } else {
-                DrawGridErrorState(ctx);
-            }
+        if (DrawGridNoRowsState(ctx)) {
             return;
         }
-        DrawGridZeroResultsStrip(ctx, /*viewIsEmpty=*/true);
     } else if (ctx.pane.filteredIndices.empty() && GridSearchFiltersRows(ctx.pane)) {
         // Loaded rows exist but the search box's filter hides them all (filteredIndices lags one
         // frame behind the projection rebuild inside the table — fine for a hint strip).
@@ -1043,9 +1096,19 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // column per frame, AND is what drawActiveProjectGridPost compares its post-layout readback
     // against — see ActiveProjectDrawCtx::requestedColumnWidths.
     std::vector<float> colWidths(columns.size());
+    ctx.columnScale = ctx.embedded ? ImGui::GetFontSize() / 16.0f : 1.0f;
+    // What two columns can fill: the table less its scrollbar and their cell padding and borders.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float phoneAvail = ColumnWidthToStore(ImGui::GetCurrentTable()->OuterRect.GetWidth() - style.ScrollbarSize -
+                                                    (style.CellPadding.x * 2.0f + 1.0f) * 2.0f,
+                                                ctx.columnScale);
     for (size_t ci = 0; ci < columns.size(); ++ci) {
         colWidths[ci] = widthsArePanesOwn ? EffectiveColumnWidth(*activeViewForGrid, columns[ci].Key)
                                           : DefaultColumnWidthPx(columns[ci].Key);
+        if (ctx.embedded) {
+            colWidths[ci] = ImTrunc(
+                ColumnWidthOnScreen(PhoneColumnWidth(columns[ci].Key, colWidths[ci], phoneAvail), ctx.columnScale));
+        }
     }
     for (size_t ci = 0; ci < columns.size(); ++ci) {
         ImGui::TableSetupColumn(columns[ci].Label.c_str(), ImGuiTableColumnFlags_WidthFixed, colWidths[ci]);
@@ -1293,6 +1356,11 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
                                pane.filteredIndices.end());
     const bool rowsShrunk = pane.filteredIndices.size() != oldFilteredCount;
     const std::vector<size_t>& indicesToUse = pane.filteredIndices;
+    std::string& boundKey = pane.gridState.BoundBackendKey;
+    if (boundKey != ctx.cacheBackendKey &&
+        smatchet::cache_keys::IsSameLinearSiteIdentified(ctx.d.cfg, boundKey, ctx.cacheBackendKey)) {
+        boundKey = ctx.cacheBackendKey; // the same rows under their final key: an open editor keeps its text
+    }
     pane.gridState.BindBackend(ctx.cacheBackendKey);
     RemapGridSelectionIdentity(pane, tickets, columns, gridSortSig, rowsShrunk);
 
@@ -1440,7 +1508,8 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
             if (table) {
                 for (int i = 0; i < static_cast<int>(columns.size()); ++i) {
                     const std::string& key = columns[static_cast<size_t>(i)].Key;
-                    const float given = (i < table->ColumnsCount) ? table->Columns[i].WidthGiven : 0.0f;
+                    // Not WidthGiven: that is also smaller while the frozen Key column has too little room (#3535).
+                    const float given = smatchet::ui::GridColumnWidthBeforeCap(*table, i);
                     const float requested = (static_cast<size_t>(i) < ctx.requestedColumnWidths.size())
                                                 ? ctx.requestedColumnWidths[static_cast<size_t>(i)]
                                                 : given;
@@ -1448,7 +1517,10 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
                         auto it = std::find_if(mutableActive->Columns.begin(), mutableActive->Columns.end(),
                                                [&](const ViewColumn& c) { return c.Key == key; });
                         if (it != mutableActive->Columns.end()) {
-                            it->Width = given;
+                            it->Width = ColumnWidthToStore(given, ctx.columnScale);
+                            if (ctx.embedded) {
+                                it->Width = PhoneResizedWidth(key, it->Width);
+                            }
                             widthChanged = true;
                         }
                     }
@@ -1464,7 +1536,7 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
             CaptureHeaderDragColumnOrder(d, ViewState, columns, *mutableActive);
 
             // After the captures, which compare against this frame's layout.
-            ApplyGridColumnRequest(d, ViewState, ctx.pane, columns, *mutableActive);
+            ApplyGridColumnRequest(d, ViewState, ctx.pane, columns, *mutableActive, ctx.columnScale, ctx.embedded);
         }
     }
 }

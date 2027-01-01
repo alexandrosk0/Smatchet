@@ -63,11 +63,13 @@ struct ActiveProjectDrawCtx {
     int currentRowDepth = 0;
     // The width EACH column was asked to render at this frame (drawActiveProjectGridSetup's
     // TableSetupColumn argument, one entry per `columns[i]`) — set once at table setup, read
-    // back by drawActiveProjectGridPost so a resize is captured only when ImGui's WidthGiven
-    // actually diverges from what we requested, not from the stored/default value. On an
+    // back by drawActiveProjectGridPost so a resize is captured only when the column's own width
+    // (GridColumnWidthBeforeCap) actually diverges from what we requested, not from the stored/default value. On an
     // untouched column these are equal, which is the direct fix for the phantom "unsaved
     // layout" strip on every launch (column-view-save-simplification).
     std::vector<float> requestedColumnWidths{};
+    // Screen pixels per stored column pixel (ViewColumnsPure.h): 1 except on the phone, where the text is larger.
+    float columnScale = 1.0f;
     // The pane's cache namespace (AppController::PaneCacheBackendKey), resolved ONCE per window: the key every
     // offline-queue row of this pane's tracker is stored under, and so the first part of the pending-overlay lookup.
     std::string cacheBackendKey{};

@@ -1,22 +1,31 @@
 package com.smatchet.mobile;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
@@ -52,6 +61,9 @@ public class SmatchetActivity extends NativeActivity {
     private volatile int insetTop = 0;
     private volatile int insetRight = 0;
     private volatile int insetBottom = 0;
+    // Height the soft keyboard covers at the bottom of the window (0 while it is down). Kept apart
+    // from the insets above: the layout does not shrink for the keyboard, the native loop moves the frame up.
+    private volatile int keyboardInset = 0;
 
     // Hidden focusable view that owns the IME InputConnection. NativeActivity's content is a native
     // surface view that can't be a text editor, so the soft keyboard is targeted at this instead.
@@ -60,6 +72,11 @@ public class SmatchetActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // NativeActivity sets "state unspecified" in its own onCreate (the manifest value does not survive it),
+        // and with that the system raises the keyboard by itself when the app opens with the hidden text view
+        // focused. The keyboard is the native side's to raise, when a text field takes the caret.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         installWindowInsetsListener();
         installImeCaptureView();
     }
@@ -116,11 +133,21 @@ public class SmatchetActivity extends NativeActivity {
                     top = bars.top;
                     right = bars.right;
                     bottom = bars.bottom;
+                    keyboardInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 } else {
                     left = insets.getSystemWindowInsetLeft();
                     top = insets.getSystemWindowInsetTop();
                     right = insets.getSystemWindowInsetRight();
                     bottom = insets.getSystemWindowInsetBottom();
+                    // Before Android 11 the keyboard is part of the system window inset; the stable inset is
+                    // the bars alone. Report the keyboard apart, as above, so the layout does not shrink for it.
+                    final int stableBottom = insets.getStableInsetBottom();
+                    if (bottom > stableBottom) {
+                        keyboardInset = bottom;
+                        bottom = stableBottom;
+                    } else {
+                        keyboardInset = 0;
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         DisplayCutout cutout = insets.getDisplayCutout();
                         if (cutout != null) {
@@ -152,6 +179,15 @@ public class SmatchetActivity extends NativeActivity {
                 | ((long) (insetTop & 0xFFFF) << 32)
                 | ((long) (insetRight & 0xFFFF) << 16)
                 | (long) (insetBottom & 0xFFFF);
+    }
+
+    /**
+     * Called from native code (JNI) each frame: the height in surface pixels that the soft keyboard
+     * covers at the bottom of the window, 0 while it is down. A cheap field read.
+     */
+    @SuppressWarnings("unused")
+    public int pollKeyboardInset() {
+        return keyboardInset;
     }
 
     /**
@@ -216,6 +252,60 @@ public class SmatchetActivity extends NativeActivity {
     public int pollUnicodeChar() {
         Integer codePoint = unicodeQueue.poll();
         return codePoint != null ? codePoint : 0;
+    }
+
+    // Called from native (SmatchetAndroidLinkBridge), on the render thread or a worker: opens a link from a ticket
+    // in the browser, or an email address in the mail app. Core has already run its link policy and encoded the
+    // URL; the scheme is checked again here so that nothing but a web or mail link can become an Intent (never
+    // intent:, content:, file: or a custom app scheme). A web link gets CATEGORY_BROWSABLE, so only an activity that
+    // declares itself safe to start from a link can take it. Returns false when the scheme is not allowed or no app
+    // can open the link; the caller then tells the user. The URL is not logged: it can hold a private address.
+    // Android drops an activity start from a backgrounded app without an error, so true means "asked", and a link
+    // opened by a background command while the app is not on screen may not appear. Keep this free of any wait on
+    // the main thread: the caller holds the bridge's lock.
+    @SuppressWarnings("unused")
+    public boolean openExternalUrl(byte[] utf8Url) {
+        if (utf8Url == null || utf8Url.length == 0) {
+            return false;
+        }
+        final String url;
+        try {
+            // Strict: an ill-formed sequence is refused, never decoded into a character Core's byte check did not see.
+            url = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(utf8Url)).toString();
+        } catch (CharacterCodingException e) {
+            Log.w("Smatchet", "openExternalUrl: the link is not valid UTF-8");
+            return false;
+        }
+        // Lower-case scheme in the Intent itself: Android matches a scheme exactly, so "HTTPS://" would find no
+        // browser, or only an app that declared that spelling.
+        final Uri uri = Uri.parse(url).normalizeScheme();
+        final String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+        final Intent intent;
+        if (scheme.equals("https") || scheme.equals("http")) {
+            final String host = uri.getHost();
+            if (!uri.isHierarchical() || host == null || host.isEmpty() || uri.getUserInfo() != null) {
+                Log.w("Smatchet", "openExternalUrl: not a plain web address");
+                return false;
+            }
+            intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        } else if (scheme.equals("mailto")) {
+            intent = new Intent(Intent.ACTION_SENDTO, uri);
+        } else {
+            Log.w("Smatchet", "openExternalUrl: scheme not allowed");
+            return false;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w("Smatchet", "openExternalUrl: no app could open the link (" + e.getClass().getSimpleName() + ")");
+            return false;
+        }
     }
 
     /**

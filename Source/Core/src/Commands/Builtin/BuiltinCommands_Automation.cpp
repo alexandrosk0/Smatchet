@@ -11,9 +11,11 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
+#include "JsonParseUtil.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,10 +28,11 @@ using builtin_detail::PString;
 
 namespace {
 
-std::vector<std::string> ExtractIdsArray(const nlohmann::json& args) {
-    std::vector<std::string> out;
+// Reads `ids` into `out`. False when something was passed that names no ticket: running on an empty selection instead
+// would, with process_all, change every ticket and not the ones the caller meant.
+bool ExtractIds(const nlohmann::json& args, std::vector<std::string>& out) {
     if (!args.is_object() || !args.contains("ids")) {
-        return out;
+        return true;
     }
     const nlohmann::json& ids = args["ids"];
     if (ids.is_array()) {
@@ -37,8 +40,13 @@ std::vector<std::string> ExtractIdsArray(const nlohmann::json& args) {
         for (const auto& v : ids) {
             if (v.is_string()) {
                 out.push_back(v.get<std::string>());
-            } else if (v.is_number_integer()) {
+            } else if (v.is_number_integer() && json_parse_util_detail::FitsInt64(v)) {
                 out.push_back(std::to_string(v.get<long long>()));
+            } else if (v.is_number_float() && json_parse_util_detail::TruncatesIntoInt64(v.get<double>()) &&
+                       std::trunc(v.get<double>()) == v.get<double>()) {
+                out.push_back(std::to_string(static_cast<long long>(v.get<double>()))); // Lua's numbers arrive so
+            } else {
+                return false;
             }
         }
     } else if (ids.is_string()) {
@@ -58,30 +66,41 @@ std::vector<std::string> ExtractIdsArray(const nlohmann::json& args) {
         if (!cur.empty()) {
             out.push_back(cur);
         }
+        return s.empty() || !out.empty();
     }
-    return out;
+    return true;
 }
 
 void RegisterAutomationRunScriptCommand(CommandRegistry& reg, IAppAutomation& app) {
-    Command c = MakeCommand("automation.run-script",
-                            "Queue a Lua automation script for execution on the given ticket IDs "
-                            "(equivalent of LuaConsolePlugin 'Run on selected' button).",
-                            [&app](const nlohmann::json& args, const CommandContext&) {
-                                const std::string script = args.value("script", std::string());
-                                if (script.empty()) {
-                                    return CommandResult::Failure(ErrorCode::MissingRequiredArg,
-                                                                  "missing required 'script' parameter");
-                                }
-                                const std::vector<std::string> ids = ExtractIdsArray(args);
-                                const bool processAll = args.value("process_all", false);
-                                app.RunAutoScript(script, ids, processAll);
-                                nlohmann::json out;
-                                out["queued"] = true;
-                                out["script"] = script;
-                                out["idCount"] = ids.size();
-                                out["processAll"] = processAll;
-                                return CommandResult::Success(std::move(out));
-                            });
+    Command c = MakeCommand(
+        "automation.run-script",
+        "Queue a Lua automation script for execution on the given ticket IDs "
+        "(equivalent of LuaConsolePlugin 'Run on selected' button).",
+        [&app](const nlohmann::json& args, const CommandContext&) {
+            const std::string script = args.value("script", std::string());
+            if (script.empty()) {
+                return CommandResult::Failure(ErrorCode::MissingRequiredArg, "missing required 'script' parameter");
+            }
+            std::vector<std::string> ids;
+            if (!ExtractIds(args, ids)) {
+                return CommandResult::Failure(ErrorCode::ValidationError, "'ids' must be a JSON array of ticket ids.");
+            }
+            bool processAll = args.value("process_all", false);
+            if (processAll && ids.empty() && args.contains("ids") && !args["ids"].is_array()) {
+                // Null, {} or "": a Lua value that cannot be converted looks like this, a ticket object for one.
+                return CommandResult::Failure(ErrorCode::ValidationError, "'ids' names no ticket.",
+                                              "To run on every loaded ticket, pass process_all without ids.");
+            }
+            // Named tickets win, as the parameter's help says: the engine itself would ignore them.
+            processAll = processAll && ids.empty();
+            app.RunAutoScript(script, ids, processAll);
+            nlohmann::json out;
+            out["queued"] = true;
+            out["script"] = script;
+            out["idCount"] = ids.size();
+            out["processAll"] = processAll;
+            return CommandResult::Success(std::move(out));
+        });
     c.Idempotent = false;
     c.AsyncSafe = true;
     c.Params = {
@@ -93,6 +112,8 @@ void RegisterAutomationRunScriptCommand(CommandRegistry& reg, IAppAutomation& ap
                             "= the job refuses to run (Issue #824: no silent mass-modify, no silent no-op).";
             p.Required = false;
             p.Type = ParamType::Json;
+            p.JsonArray = true;
+            p.JsonArrayOrString = true; // comma-separated
             return p;
         }(),
         [] {

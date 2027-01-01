@@ -5,6 +5,7 @@
 #include "ITrackerIssueMutations.h"
 #include "IssueCreatePipelineHelpers.h"
 #include "TrackerFieldPayload.h"
+#include "TrackerFieldPayloadPure.h"
 
 #include "ISyncCache.h"
 #include "Logger.h"
@@ -25,12 +26,13 @@ const TrackerField* FindFieldById(const std::vector<TrackerField>& catalog, cons
     return it == catalog.end() ? nullptr : &(*it);
 }
 
-/** Synthesize a minimal field for fields that aren't in the catalog (unlikely, but safe). */
-TrackerField MakeSyntheticField(const std::string& id) {
+/** The status field when the catalog has none. Its family makes a picked id go out as an id, not as a name. */
+TrackerField MakeSyntheticStatusField() {
     TrackerField f;
-    f.Id = id;
+    f.Id = "status";
+    f.Name = "Status";
     f.Type = "string";
-    f.Family = TrackerFieldFamily::Text;
+    f.Family = TrackerFieldFamily::Status;
     return f;
 }
 
@@ -53,24 +55,43 @@ bool IsSprintCatalogFieldId(const std::string& fieldId, const std::vector<Tracke
     return TrackerFieldPayload::IsSprintField(*sprintField);
 }
 
-// Whether every member of `part` is in `whole` with the same value; false for an empty `part`.
-bool CarriesAll(const nlohmann::json& whole, const nlohmann::json& part) {
-    if (!whole.is_object() || !part.is_object() || part.empty()) {
+void AddFieldFailure(IssueCreateResult& result, const TrackerField& field, const std::string& value,
+                     const TrackerError& error, const std::string& fieldsPayloadJson) {
+    FieldStepFailure failure;
+    failure.FieldId = field.Id;
+    failure.FieldName = field.Name.empty() ? field.Id : field.Name;
+    failure.Value = value;
+    failure.ShownValue = TrackerFieldPayloadPure::ResolveDisplayValueForSubmittedSelection(field, value);
+    failure.Error = error;
+    failure.FieldsPayloadJson = fieldsPayloadJson;
+    result.FieldFailures.push_back(std::move(failure));
+}
+
+// For the offline queue. Never throws on a value that is not valid UTF-8: the issue already exists.
+std::string DumpPayload(const nlohmann::json& payload) {
+    return payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// True when the create or update request carried everything `update` holds.
+bool CarriesAll(const nlohmann::json& sent, const nlohmann::json& update) {
+    if (!sent.is_object() || !update.is_object() || update.empty()) {
         return false;
     }
-    for (auto it = part.begin(); it != part.end(); ++it) {
-        const auto found = whole.find(it.key());
-        if (found == whole.end() || *found != it.value()) {
+    for (auto it = update.begin(); it != update.end(); ++it) {
+        const auto found = sent.find(it.key());
+        if (found == sent.end() || *found != it.value()) {
             return false;
         }
     }
     return true;
 }
 
-// Apply the draft's "status" via UpdateIssueFields, unless `sent` (the fields already written) carries it. Returns
-// true when the issue has the status, letting the caller merge it into the cached ticket.
+// Apply the draft's "status" via UpdateIssueFields. Returns true on a successful
+// transition, letting the caller merge the new status into the cached ticket. `sent` is the create or update payload:
+// Plane and Linear take the status in it, and get no second request.
 bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string& issueKey, const IssueDraft& draft,
-                              const std::vector<TrackerField>& catalog, const nlohmann::json& sent) {
+                              const std::vector<TrackerField>& catalog, const nlohmann::json& sent,
+                              IssueCreateResult& result) {
     const auto statusIt = draft.FieldValues.find("status");
     if (statusIt == draft.FieldValues.end()) {
         return false;
@@ -82,7 +103,7 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
     const TrackerField* statusField = FindFieldById(catalog, "status");
     TrackerField statusSynthetic;
     if (!statusField) {
-        statusSynthetic = MakeSyntheticField("status");
+        statusSynthetic = MakeSyntheticStatusField();
         statusField = &statusSynthetic;
     }
     // The backend names its own status key and value (Jira a transition, GitHub `state`, Linear `stateId`).
@@ -90,6 +111,7 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
     if (!statusUpdate) {
         LOG_WARN("IssueCreatePipeline: issue %s: status payload invalid: %s", issueKey.c_str(),
                  statusUpdate.error().Detail.c_str());
+        AddFieldFailure(result, *statusField, statusRaw, statusUpdate.error(), std::string());
         return false;
     }
     if (CarriesAll(sent, statusUpdate.value())) {
@@ -99,6 +121,7 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
     if (!transitionErr.IsOk()) {
         LOG_WARN("IssueCreatePipeline: issue %s: status not applied: %s", issueKey.c_str(),
                  transitionErr.Detail.c_str());
+        AddFieldFailure(result, *statusField, statusRaw, transitionErr, DumpPayload(statusUpdate.value()));
         return false;
     }
     return true;
@@ -108,7 +131,7 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
 // Returns false if any segment failed to resolve / apply (so the caller withholds the merge).
 bool ApplySprintFieldSegments(ITrackerIssueMutations& client, const std::string& issueKey, const std::string& fieldId,
                               const TrackerField& jiraSprintField, const std::string& raw,
-                              std::unordered_set<std::string>& appliedSprintIds) {
+                              std::unordered_set<std::string>& appliedSprintIds, IssueCreateResult& result) {
     bool allOk = true;
     bool sprintSegmentSeen = false;
     for (const std::string& seg : TrackerFieldPayload::SplitCommaSeparatedValues(raw)) {
@@ -119,6 +142,7 @@ bool ApplySprintFieldSegments(ITrackerIssueMutations& client, const std::string&
             LOG_WARN("IssueCreatePipeline: issue %s: sprint segment could not be resolved to id "
                      "(field %s, value '%s').",
                      issueKey.c_str(), fieldId.c_str(), seg.c_str());
+            AddFieldFailure(result, jiraSprintField, seg, TrackerErrorInvalidRequest("Unknown sprint."), std::string());
             continue;
         }
         if (!appliedSprintIds.insert(sprintId).second) {
@@ -129,6 +153,8 @@ bool ApplySprintFieldSegments(ITrackerIssueMutations& client, const std::string&
             allOk = false;
             LOG_WARN("IssueCreatePipeline: issue %s: AddIssueToSprint failed: %s", issueKey.c_str(),
                      sprintErr.Detail.c_str());
+            AddFieldFailure(result, jiraSprintField, seg, sprintErr,
+                            DumpPayload(TrackerFieldPayloadPure::MakeSprintAddPayload(sprintId)));
         }
     }
     if (!sprintSegmentSeen) {
@@ -140,7 +166,7 @@ bool ApplySprintFieldSegments(ITrackerIssueMutations& client, const std::string&
 // Apply all sprint-typed draft fields. Returns true iff at least one sprint field did
 // work AND every segment resolved/applied cleanly (gating the cached-ticket merge).
 bool ApplyPostIssueSprintSteps(ITrackerIssueMutations& client, const std::string& issueKey, const IssueDraft& draft,
-                               const std::vector<TrackerField>& catalog) {
+                               const std::vector<TrackerField>& catalog, IssueCreateResult& result) {
     bool sprintWork = false;
     bool sprintAllOk = true;
     std::unordered_set<std::string> appliedSprintIds;
@@ -167,7 +193,7 @@ bool ApplyPostIssueSprintSteps(ITrackerIssueMutations& client, const std::string
             continue;
         }
         sprintWork = true;
-        if (!ApplySprintFieldSegments(client, issueKey, fieldId, jiraSprintField, raw, appliedSprintIds)) {
+        if (!ApplySprintFieldSegments(client, issueKey, fieldId, jiraSprintField, raw, appliedSprintIds, result)) {
             sprintAllOk = false;
         }
     }
@@ -244,8 +270,8 @@ PostIssueStepsOutcome ApplyPostIssueSteps(ITrackerIssueMutations& client, const 
                                           const nlohmann::json& sent, IssueCreateResult& result,
                                           const std::function<bool()>& mayUpload) {
     PostIssueStepsOutcome outcome;
-    outcome.mergeStatusFromDraft = ApplyPostIssueStatusStep(client, issueKey, draft, catalog, sent);
-    outcome.mergeSprintFieldsFromDraft = ApplyPostIssueSprintSteps(client, issueKey, draft, catalog);
+    outcome.mergeStatusFromDraft = ApplyPostIssueStatusStep(client, issueKey, draft, catalog, sent, result);
+    outcome.mergeSprintFieldsFromDraft = ApplyPostIssueSprintSteps(client, issueKey, draft, catalog, result);
     ApplyPostIssueAttachmentStep(client, issueKey, draft, result, mayUpload);
     return outcome;
 }
@@ -269,30 +295,77 @@ void MergePostStepDraftIntoCachedTicket(CachedTicket& ticket, const IssueDraft& 
     }
 }
 
+// The issue as the cache holds it, before any request: the status requests can take a minute, and a sync that stores
+// somebody's change meanwhile must not become the base. Empty when it is not cached.
+CachedTicket ReadCachedTicketNoThrow(ISyncCache* cache, const std::string& cacheBackendKey,
+                                     const std::string& issueKey) {
+    CachedTicket ticket;
+    if (cache == nullptr) {
+        return ticket;
+    }
+    try {
+        if (cache->TryGetTicket(cacheBackendKey, issueKey, ticket)) {
+            return ticket;
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("IssueCreatePipeline: cache read failed issue=%s err=%s", issueKey.c_str(), ex.what());
+    }
+    return CachedTicket();
+}
+
+// Gives each failed field the value it had. A draft that adds several sprints gives none: the first one added would
+// read as somebody else's change when the next is resent.
+void AddOriginalValues(const CachedTicket& before, const IssueDraft& draft, std::vector<FieldStepFailure>& failures) {
+    for (FieldStepFailure& failure : failures) {
+        const auto sent = draft.FieldValues.find(failure.FieldId);
+        if (failure.FieldId != "status" && sent != draft.FieldValues.end() &&
+            TrackerFieldPayload::SplitCommaSeparatedValues(sent->second).size() > 1) {
+            continue;
+        }
+        const auto it = before.fieldValues.find(failure.FieldId);
+        if (it != before.fieldValues.end()) {
+            failure.HasOriginalValue = true;
+            failure.OriginalValue = it->second;
+        }
+    }
+}
+
+constexpr std::size_t kMaxReasonChars = 200;
+
 } // namespace
 
 std::string AttachmentFailureSummary(const IssueCreateResult& result) {
     if (result.AttachmentFailures.empty()) {
         return std::string();
     }
-    constexpr size_t kMaxReasonChars = 200;
     const auto& first = result.AttachmentFailures.front();
     std::string name =
         smatchet::attachments::SanitizeFileName(ghc::filesystem::u8path(first.first).filename().u8string());
-    std::string reason = first.second;
-    if (reason.size() > kMaxReasonChars) {
-        size_t cut = kMaxReasonChars;
-        while (cut > 0 && (static_cast<unsigned char>(reason[cut]) & 0xC0) == 0x80) {
-            --cut; // never split a UTF-8 sequence
-        }
-        reason = reason.substr(0, cut) + "...";
-    }
-    std::string text =
-        std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name + ": " + reason;
+    std::string text = std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name +
+                       ": " + TruncateUtf8WithEllipsis(first.second, kMaxReasonChars);
     if (result.AttachmentsQueued > 0) {
         text += " Waiting in the offline queue to be sent: " + std::to_string(result.AttachmentsQueued) + ".";
     }
     return text;
+}
+
+std::string PartialFailureSummary(const IssueCreateResult& result) {
+    const std::string files = AttachmentFailureSummary(result);
+    if (result.FieldFailures.empty()) {
+        return files;
+    }
+    constexpr std::size_t kMaxValueChars = 60;
+    const FieldStepFailure& first = result.FieldFailures.front();
+    std::string text = std::to_string(result.FieldFailures.size()) + " field(s) not set: " + first.FieldName + " (" +
+                       TruncateUtf8WithEllipsis(first.ShownValue, kMaxValueChars) +
+                       "): " + TruncateUtf8WithEllipsis(first.Error.Detail, kMaxReasonChars);
+    if (result.FieldsQueued > 0) {
+        text += " Waiting in the offline queue to be sent: " + std::to_string(result.FieldsQueued) + ".";
+    }
+    if (result.FieldsInFailedList > 0) {
+        text += " In the failed list: " + std::to_string(result.FieldsInFailedList) + ".";
+    }
+    return files.empty() ? text : text + " " + files;
 }
 
 namespace IssueCreatePipeline {
@@ -359,11 +432,17 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
     }
     nlohmann::json fields = std::move(updatePayloadResult.value());
 
+    const CachedTicket before = ReadCachedTicketNoThrow(cache, cacheBackendKey, issueKey);
     if (!fields.empty()) {
         const TrackerError updateErr = client.UpdateIssueFields(issueKey, fields);
         if (!updateErr.IsOk()) {
             result.Error = updateErr.Detail.empty() ? "Update failed." : updateErr.Detail;
             result.ErrorTransient = updateErr.IsRetryable(); // N12 item 13b — kind, not text
+            result.ErrorWaits = updateErr.WaitsForSetup;
+            if (result.ErrorWaits) { // the queue asks again on every pass
+                LOG_INFO("IssueCreatePipeline: the update of %s waits: %s", issueKey.c_str(), result.Error.c_str());
+                return result;
+            }
             LOG_ERROR("IssueCreatePipeline: UpdateIssue failed: %s", result.Error.c_str());
             return result;
         }
@@ -373,6 +452,7 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
     result.IssueKey = issueKey;
     const PostIssueStepsOutcome postOutcome =
         ApplyPostIssueSteps(client, issueKey, draft, catalog, fields, result, mayUpload);
+    AddOriginalValues(before, draft, result.FieldFailures);
 
     // SaveTicket replaces all `ticket_field_values` for the id — merge only fields from the successful PUT and,
     // separately, status/sprint after transition/sprint APIs succeed (they are not in the PUT payload).
@@ -450,7 +530,7 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
     result.IssueKey = issueKey;
 
     const PostIssueStepsOutcome postOutcome =
-        ApplyPostIssueSteps(client, issueKey, work, catalog, nlohmann::json::object(), result, mayUpload);
+        ApplyPostIssueSteps(client, issueKey, work, catalog, fields, result, mayUpload);
 
     result.SeededTicket = SeedCachedTicketFromDraft(work, catalog, issueKey);
     MergePostStepDraftIntoCachedTicket(result.SeededTicket, work, catalog, postOutcome);

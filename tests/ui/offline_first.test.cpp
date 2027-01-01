@@ -16,24 +16,33 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "DataFreshnessCue.h"
+#include "DraftStore.h" // drafts::Erase — the kept new-issue row
 #include "PendingActionTypes.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
-#include "LocalCacheManager.h"               // enqueue rows for another site directly
-#include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
-#include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
-#include "SmatchetGridUiSupport.h"           // ProcessGridFieldEdits — the real grid commit pipeline
-#include "SmatchetProjectPicker.h"           // StartAllProjectsFetch — the picker's "All projects" load
+#include "GridContextDepsAdapter.h"
+#include "LinearAccount.h"
+#include "LocalCacheManager.h"       // enqueue rows for another site directly
+#include "LookupPayloadsPure.h"      // SerializeUsers — the saved roster payload
+#include "SmatchetCommentsModalUi.h" // OpenCommentsModal + GetCommentsModalSnapshotForTests
+#include "SmatchetGridUiSupport.h"   // ProcessGridFieldEdits — the real grid commit pipeline
+#include "IconsFontAwesome6.h"       // the header's icon-only "+ New Issue" button
+#include "SmatchetProjectPicker.h"   // StartAllProjectsFetch — the picker's "All projects" load
+#include "ToastHistoryTestHelpers.h"
 #include "SmatchetUiSession.h"               // g_ui, PendingFieldEdit
 #include "Tracker/TrackerGridFieldDisplay.h" // the watchers cell + window, driven with a test-owned state
 #include "Types/ConnectivityTypes.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Types/TransitionsTypes.h"
+#include "Ui/PendingActionSubmitAsync.h"      // WaitsForSettingsText
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
-#include "UiTestWriteScope.h"                 // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
+#include "Ui/SmatchetUserInfoUi.h"
+#include "two_tracker_panes.h"
+#include "UiTestWriteScope.h" // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
 
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName — the real-window probe
@@ -46,6 +55,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -54,7 +64,7 @@
 namespace {
 
 // True when the app was booted with the offline-first fixture; otherwise logs a SKIP.
-bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
+const char* OfflineFixturePath() {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
@@ -63,11 +73,22 @@ bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+    return fixture;
+}
+
+bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
+    const char* fixture = OfflineFixturePath();
     if (fixture != nullptr && std::strstr(fixture, "offline-first") != nullptr) {
         return true;
     }
     ctx->LogInfo("SKIP: offline-first fixture not active");
     return false;
+}
+
+// offline-first-empty.json: the same tracker with no issues.
+bool EmptyOfflineFixture() {
+    const char* fixture = OfflineFixturePath();
+    return fixture != nullptr && std::strstr(fixture, "offline-first-empty") != nullptr;
 }
 
 // Yield one frame at a time until `done()` holds or `maxFrames` pass; returns the final `done()`.
@@ -345,6 +366,78 @@ static void RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(ImGuiTestEngi
     };
 }
 
+// OfflineFirst/RawHtmlEdit_IsSentAsHtml (#3314): a description edited in raw mode goes out marked as HTML even when it
+// starts with text, both in the offline queue and in the replay of it.
+static void RegisterOfflineFirstRawHtmlEditIsSentAsHtml(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "RawHtmlEdit_IsSentAsHtml");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK_NO_RET(app != nullptr);
+        const std::shared_ptr<ITrackerBackend> backend = app ? app->BackendShared() : nullptr;
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::TransportDown));
+        const std::size_t updatesBefore = fake->UpdateIssueFieldsCallCount();
+
+        TrackerField description;
+        description.Id = "description";
+        description.Name = "Description";
+        description.Type = "string";
+        description.Family = TrackerFieldFamily::Text; // the offline queue takes known families only
+        PendingFieldEdit edit;
+        edit.IssueId = "OFF-1";
+        edit.Field = description;
+        edit.Values = {"Note: <b>a</b>"};
+        edit.Preformatted = true;
+        edit.OriginalValue = "";
+        edit.HasOriginalValue = true;
+        g_ui.gridEditError.clear();
+        ProcessGridFieldEdits(*app, g_ui, {edit}, false);
+
+        // The fake's BuildFieldPayload encodes the edit as {"values": [...]}.
+        const nlohmann::json expected = nlohmann::json::array({"<div>Note: <b>a</b></div>"});
+        const bool queued = YieldUntil(ctx, 120, [app]() {
+            return FindQueuedEdit(app->GetPendingFieldEdits(), "OFF-1", "description") != nullptr;
+        });
+        if (!queued) {
+            ctx->LogError("the edit was not queued: in_flight=%d error='%s'", g_ui.hasInFlightEdit ? 1 : 0,
+                          g_ui.gridEditError.c_str());
+        }
+        IM_CHECK_NO_RET(queued);
+        const std::vector<PendingFieldEditRecord> rows = app->GetPendingFieldEdits();
+        const PendingFieldEditRecord* row = FindQueuedEdit(rows, "OFF-1", "description");
+        if (row) {
+            nlohmann::json payload;
+            payload["values"] = expected;
+            IM_CHECK_STR_EQ_NO_RET(row->FieldsPayloadJson.c_str(), payload.dump().c_str());
+        }
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        const bool drained = YieldUntil(ctx, 900, [app]() {
+            return FindQueuedEdit(app->GetPendingFieldEdits(), "OFF-1", "description") == nullptr;
+        });
+        IM_CHECK_NO_RET(drained);
+        if (!drained && row) {
+            app->DeletePendingFieldEdits({row->Id}); // never leak the row into a retry or a later test
+        }
+        IM_CHECK_NO_RET(fake->UpdateIssueFieldsCallCount() == updatesBefore + 1);
+        if (fake->UpdateIssueFieldsCallCount() > updatesBefore) {
+            IM_CHECK_NO_RET(fake->UpdateIssueFieldsCalls().back().Fields.value("values", nlohmann::json()) == expected);
+        }
+    };
+}
+
 // OfflineFirst/Comments_OfflineShowsCachedThread: the thread a sync or an online modal fetch saved
 // with the ticket is what the comments modal shows offline — at once, marked as saved data, with no
 // request made (it used to sit on "Loading comments..." and then say "No comments yet.").
@@ -468,6 +561,53 @@ static void RegisterOfflineFirstCommentsPostedOfflineReplays(ImGuiTestEngine* en
             IM_CHECK_NO_RET(fake->AddCommentCalls().back().Body == "offline hello");
         }
         CloseCommentsModalWithEscape(ctx);
+    };
+}
+
+// OfflineFirst/Comments_OfUnfocusedPaneReplay (#3303): a comment queued in one pane is posted while a pane on another
+// tracker has the focus.
+static void RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_OfUnfocusedPaneReplay");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope; // the queue write must land: a rejected write would pass vacuously
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+        auto* const jira = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK_NO_RET(jira != nullptr);
+        IM_CHECK_NO_RET(app->GetPendingActionsSnapshot()->Pending.empty());
+        if (!jira) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        PendingActionTarget jiraPane = app->LatchPendingActionTarget();
+        two_tracker::GitHubPane gitHub;
+        const bool opened = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            const std::size_t postsBefore = jira->AddCommentCalls().size();
+            jiraPane.Connectivity = TrackerConnectivityState::TransportDown; // so the comment is queued, not sent
+            const PendingActionSubmitResult queued =
+                app->SubmitOrQueueComment(jiraPane, "OFF-1", "from the other pane");
+            IM_CHECK_NO_RET(queued.K == PendingActionSubmitResult::Kind::Queued);
+            app->RetryOfflineQueuesNow();
+            const bool drained =
+                YieldUntil(ctx, 600, [app]() { return app->GetPendingActionsSnapshot()->Pending.empty(); });
+            IM_CHECK_NO_RET(drained);
+            IM_CHECK_NO_RET(g_ui.focusedPaneId == gitHub.Id());
+            IM_CHECK_NO_RET(jira->AddCommentCalls().size() == postsBefore + 1);
+            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCalls().empty());
+            if (!drained && queued.QueueId > 0) {
+                app->DiscardPendingActions({queued.QueueId}); // never leak the row into a retry or a later test
+            }
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
     };
 }
 
@@ -953,6 +1093,94 @@ bool ItemPresent(ImGuiTestContext* ctx, const char* ref) {
 
 } // namespace
 
+// OfflineFirst/UserInfo_ForgetsThePersonOfAnotherLinearUser: a person opened from the rows of one Linear user, and what
+// the tracker said about them, is gone once the settings name another user: from the open window, from a closed one
+// that is opened again, and from a request the window has not taken yet (ADR 0028).
+static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "UserInfo_ForgetsThePersonOfAnotherLinearUser");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        UserInfoSessionGuard guard;
+        const TrackerConfig savedCfg = g_ui.cfg;
+        const TrackerConfig savedDisk = ConfigManager::Load();
+        GridContextDepsAdapter deps(*app); // the fixture's pane, as if its rows were the first user's
+        const std::string savedKey = deps.CacheBackendKey();
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        g_ui.cfg.LinearTeamKey = "ENG";
+        const auto account = [](const char* apiKey, const char* user) {
+            smatchet::linear_account::LinearAccount known;
+            known.KeyHash = smatchet::linear_account::KeyHashOf(apiKey);
+            known.Host = "api.linear.app";
+            known.WorkspaceHash = smatchet::linear_account::IdHashOf("workspace", "org-1");
+            known.UserHash = smatchet::linear_account::IdHashOf("user", user);
+            return known;
+        };
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(account("uitest-key", "user-1")));
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(account("uitest-other", "user-2")));
+        g_ui.cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+        const auto useKey = [](const char* apiKey) { // saved too: a lookup reads the saved settings
+            g_ui.cfg.LinearApiKey = apiKey;
+            ConfigManager::Save(g_ui.cfg);
+        };
+        const char* const group = "//User Info/$$0/offline-devs";
+        const auto open = [] {
+            SmatchetUserInfoUi::Open(g_ui, g_ui.focusedPaneId, "Offline User", "offline.user@example.com",
+                                     "acc-offline-user");
+        };
+        const auto showWindow = [ctx] {
+            return YieldUntil(ctx, 300, [] {
+                g_ui.showUserInfo = true;
+                g_ui.requestUserInfoFocus = true;
+                return WindowIsLive("User Info");
+            });
+        };
+        for (const bool closedFirst : {false, true}) {
+            useKey("uitest-key");
+            deps.SetCacheBackendKey(smatchet::cache_keys::ResolvePaneCacheKey(g_ui.cfg, "Linear"));
+            ctx->Yield(2);
+            open();
+            IM_CHECK_NO_RET(YieldUntil(ctx, 300, [ctx, group] {
+                g_ui.requestUserInfoFocus = true;
+                return ItemPresent(ctx, group);
+            }));
+            if (closedFirst) {
+                g_ui.showUserInfo = false;
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(showWindow());
+                IM_CHECK_NO_RET(ItemPresent(ctx, group)); // the same user finds it again
+                g_ui.showUserInfo = false;
+                ctx->Yield(3);
+            }
+            useKey("uitest-other");
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.showUserInfo);
+            IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
+            IM_CHECK_NO_RET(showWindow());
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!ItemPresent(ctx, group));
+            g_ui.showUserInfo = false;
+            ctx->Yield(3);
+        }
+        open(); // the pane still has the first user's key
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.showUserInfo && !g_ui.userInfoRequestPending);
+        IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
+
+        ConfigManager::Save(savedDisk);
+        g_ui.cfg = savedCfg;
+        deps.SetCacheBackendKey(savedKey);
+        ctx->Yield(2);
+    };
+}
+
 // OfflineFirst/UserInfo_GroupsOfflineOfferRetry: opened offline, the User Info window sends no tracker
 // request for groups or activity; the Groups section says why and offers Retry, which loads the groups
 // once the tracker is back. A group expanded offline gets the same reason and Retry for its members.
@@ -1315,6 +1543,37 @@ bool FindActiveTicket(AppController& app, const char* issueId, CachedTicket& out
 
 } // namespace
 
+// OfflineFirst/QuickCreate_QueuedSaysWhyItWaits: a Quick Create that was not sent is queued. The toast tells an
+// unreachable tracker from settings that were changed before it was sent.
+static void RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "QuickCreate_QueuedSaysWhyItWaits");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        const char* const reasons[] = {nullptr, smatchet::ui::WaitsForSettingsText(true, false),
+                                       smatchet::ui::WaitsForSettingsText(false, true)};
+        for (const char* const reason : reasons) {
+            const bool held = reason != nullptr;
+            SmatchetToastManager::Instance().ClearHistory();
+            IssueCreateResult queued;
+            queued.QueuedOfflineId = 7;
+            queued.HeldForAccount = reason == reasons[1];
+            queued.HeldForSite = reason == reasons[2];
+            std::promise<IssueCreateResult> done;
+            done.set_value(queued);
+            g_ui.quickCreateFuture = done.get_future();
+            g_ui.quickCreateInFlight = true;
+            IM_CHECK_NO_RET(YieldUntil(ctx, 60, []() { return !g_ui.quickCreateInFlight; }));
+            const char* const text =
+                held ? reason
+                     : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
+            const ToastHistoryEntry* const toast = toast_ui_test::FindToast(text);
+            IM_CHECK_NO_RET(toast != nullptr && toast->Type == (held ? ToastType::Warning : ToastType::Info));
+        }
+    };
+}
+
 // OfflineFirst/UpdateTicket_ShowsNowAndSavesInOrder: UpdateTicket patches the grid row at once and writes
 // the local cache on a worker (Pillar 2: no SQLite on the UI thread). Two quick updates of one ticket land
 // in call order, and the saved row applied to the grid after the last save keeps the latest row.
@@ -1582,12 +1841,194 @@ static void RegisterOfflineFirstPendingCueGridRowShowsPending(ImGuiTestEngine* e
     };
 }
 
+namespace {
+
+constexpr const char* kGridWindow = "//Smatchet - Active Project";
+constexpr const char* kDraftRowCreate = "**/newissue_draft_id/Create";
+
+// The path of the grid header's "+ New Issue" button (its label is the icon when the icon font is loaded), or "".
+std::string HeaderNewIssueButton(ImGuiTestContext* ctx) {
+    const std::string window = kGridWindow;
+    for (const char* label : {ICON_FA_PEN_TO_SQUARE "##+ New Issue", "+ New Issue"}) {
+        const std::string path = window + "/" + label;
+        if (ctx->ItemExists(path.c_str())) {
+            return path;
+        }
+    }
+    return std::string();
+}
+
+// The full-pane "Couldn't load issues" state, drawn in place of the table; null while it is not shown.
+const ImGuiWindow* GridErrorStateWindow() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->WasActive && std::strstr(window->Name, "##GridErrorState") != nullptr) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+bool GridErrorStateShown() { return GridErrorStateWindow() != nullptr; }
+
+// The block's width is given in desktop pixels; the phone layout's larger text gets all the width there is. The
+// window is wider than that desktop width, or both layouts would look the same.
+void CheckErrorStateFillsThePhoneWidth(ImGuiTestContext* ctx) {
+    const UiMode before = g_ui.cfg.UiMode;
+    g_ui.cfg.UiMode = UiMode::Mobile;
+    ctx->Yield(12);
+    const bool shown = YieldUntil(ctx, 60, [] { return GridErrorStateShown(); });
+    const ImGuiWindow* block = GridErrorStateWindow();
+    const float width = block != nullptr ? block->Size.x : 0.0f;
+    const float room = block != nullptr ? block->ParentWindow->WorkRect.GetWidth() : 0.0f;
+    g_ui.cfg.UiMode = before;
+    ctx->Yield(12);
+    IM_CHECK_NO_RET(shown);
+    IM_CHECK_GT_NO_RET(room, 500.0f);
+    IM_CHECK_GE_NO_RET(width, room - 1.0f);
+}
+
+void CloseNewIssueRow(AppController& app) {
+    ImGui::ClearActiveID();
+    g_ui.newIssueDraftActive = false;
+    g_ui.newIssueDraft = IssueDraft{};
+    g_ui.newIssueDraftEditBufs.clear();
+    ForgetNewIssueRowDraft();
+    smatchet::drafts::Erase("newissue.row", NewIssueRowDraftScope(app));
+}
+
+} // namespace
+
+// OfflineFirst/NewIssue_UnderTheErrorBannerIsQueued: the red tracker-error banner stops grid edits, not a new issue.
+// The header button stays, a click opens the row, and Create with the tracker unreachable saves the draft to the
+// offline queue. The Read-only preference still takes the button and the row away; turned on while Create runs
+// (kReadOnlyMidCreate), it hides the row but the finished create still closes the draft.
+// The driver runs the first case a second time on a tracker with no issues, where the error state fills the pane: the
+// draft keeps the table up under a line that says why it is empty and offers Retry.
+template <bool kReadOnlyMidCreate>
+void RegisterOfflineFirstNewIssueUnderErrorBanner(ImGuiTestEngine* engine, const char* name) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", name);
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        const TrackerConfig cfg = ConfigManager::Load();
+        const auto bannerIsError = [app] {
+            return app->GetTrackerConnectivityBannerForUi(nullptr).Kind == TrackerConnectivityBannerForUi::Level::Error;
+        };
+        const auto refuseCatalog = [app] {
+            app->SetFieldCatalog(std::vector<TrackerField>(), std::vector<TrackerComponent>(),
+                                 "the tracker refused the field catalog", /*errorTransient=*/false);
+        };
+        struct BannerOff { // the first-run dictation banner covers the header button
+            bool Saved = g_ui.cfg.WhisperSetupCompleted;
+            BannerOff() { g_ui.cfg.WhisperSetupCompleted = true; }
+            ~BannerOff() { g_ui.cfg.WhisperSetupCompleted = Saved; }
+        } bannerOff;
+        CloseNewIssueRow(*app);
+        SmatchetToastManager::Instance().DismissAllLive();
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        IM_CHECK_NO_RET(app->GetPendingCreates().empty());
+        const bool noIssues = app->GetActiveTicketsSnapshot()->empty();
+        IM_CHECK_NO_RET(noIssues == EmptyOfflineFixture());
+        const std::string retry = std::string(kGridWindow) + "/Retry";
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        refuseCatalog();
+        g_ui.requestActiveProjectFocus = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(bannerIsError());
+        // A reload that still runs shows the loading state first.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return GridErrorStateShown() == noIssues; }));
+        if (noIssues) {
+            CheckErrorStateFillsThePhoneWidth(ctx);
+            g_ui.requestActiveProjectFocus = true;
+            ctx->Yield(5);
+        }
+
+        g_ui.cfg.ReadOnlyMode = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(HeaderNewIssueButton(ctx).empty());
+        g_ui.cfg.ReadOnlyMode = false;
+        ctx->Yield(3);
+
+        const std::string button = HeaderNewIssueButton(ctx);
+        IM_CHECK_NO_RET(!button.empty());
+        if (!button.empty()) {
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->ItemClick(button.c_str());
+        } else {
+            g_ui.newIssueDraftActive = true; // Ctrl+N opens the draft without the button: the row must show as well
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [] { return g_ui.newIssueDraftActive; }));
+        g_ui.newIssueScrollDraftRowIntoViewPending = true;
+        ctx->SetRef(kGridWindow);
+        const bool rowShown = YieldUntil(ctx, 120, [ctx] { return ctx->ItemExists(kDraftRowCreate); });
+        IM_CHECK_NO_RET(rowShown);
+        // Opening the row reloads the catalog, which offline turns the refusal into a softer notice: refuse again, so
+        // Create is pressed under the error banner.
+        ctx->Yield(30);
+        ImGui::ClearActiveID(); // the focused Summary box would write its empty text back
+        ctx->Yield(2);
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraft.IssueTypeName = "Task";
+        g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
+        g_ui.newIssueDraft.FieldValues["summary"] = "Drafted under the banner";
+        g_ui.newIssueDraftEditBufs.clear();
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { // a reload that is still running can answer after the refusal
+            refuseCatalog();
+            ctx->Yield(3);
+            return bannerIsError();
+        }));
+        IM_CHECK_NO_RET(!GridErrorStateShown());
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return ctx->ItemExists(retry.c_str()) == noIssues; }));
+        if (rowShown) {
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->ItemClick(kDraftRowCreate);
+            g_ui.cfg.ReadOnlyMode = kReadOnlyMidCreate;
+            const bool queued = YieldUntil(ctx, 600, [app] { return !app->GetPendingCreates().empty(); });
+            if (!queued) {
+                ctx->LogError("the draft was not queued: '%s'", g_ui.gridEditError.c_str());
+            }
+            IM_CHECK_NO_RET(queued);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 120, [] { return !g_ui.newIssueDraftActive; }));
+            g_ui.cfg.ReadOnlyMode = false;
+            IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { // back once the draft is gone
+                refuseCatalog();
+                ctx->Yield(3);
+                return GridErrorStateShown() == noIssues;
+            }));
+        }
+
+        // Never leak the row, the draft or the banner into a retry or a later test.
+        std::vector<std::int64_t> ids;
+        for (const PendingCreate& row : app->GetPendingCreates()) {
+            IM_CHECK_NO_RET(row.Payload.find("Drafted under the banner") != std::string::npos);
+            ids.push_back(row.Id);
+        }
+        app->DeletePendingCreates(ids);
+        CloseNewIssueRow(*app);
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(app->RefreshFieldCatalog(cfg));
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        IM_CHECK_NO_RET(!bannerIsError());
+    };
+}
+
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstCatalogSurvivesTransportDown(engine);
     RegisterOfflineFirstStatusComboOfflineShowsOptions(engine);
     RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(engine);
+    RegisterOfflineFirstRawHtmlEditIsSentAsHtml(engine);
     RegisterOfflineFirstCommentsOfflineShowsCachedThread(engine);
     RegisterOfflineFirstCommentsPostedOfflineReplays(engine);
+    RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(engine);
     RegisterOfflineFirstWorklogOfflineQueues(engine);
     RegisterOfflineFirstComponentsOfflineShowsSavedOptions(engine);
     RegisterOfflineFirstUsersRestoredFromSavedRoster(engine);
@@ -1595,12 +2036,16 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstProjectPickerOfflineShowsSavedProjects(engine);
     RegisterOfflineFirstWatchersOfflineKeepsSavedList(engine);
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);
+    RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(engine);
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
     RegisterOfflineFirstQueueActionButtonStaysWithItsRow(engine);
     RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
+    RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);
     RegisterOfflineFirstPendingCueGridRowShowsPending(engine);
+    RegisterOfflineFirstNewIssueUnderErrorBanner<false>(engine, "NewIssue_UnderTheErrorBannerIsQueued");
+    RegisterOfflineFirstNewIssueUnderErrorBanner<true>(engine, "NewIssue_ReadOnlyTurnedOnMidCreateStillSettles");
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

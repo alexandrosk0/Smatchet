@@ -11,6 +11,8 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/BuiltinCommands.h"
+#include "Commands/CommandRegistry.h"
 #include "ComponentOptionsPickPure.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -957,7 +959,7 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     // move-assigned a new vector over it, so a caller iterating the reference could read freed or half-written
     // memory. It now returns an immutable snapshot the caller keeps alive. Here the test thread plays the UI
     // thread, iterating snapshots with no lock while a worker refreshes the catalog between two generations; the
-    // same holds for the offline queue's read (GridContextDepsAdapter::AvailableFields). This TU builds only in the
+    // same holds for the offline queue's read (GridContextDepsAdapter::LatchReplayTargets). This TU builds only in the
     // Linux posix-core-check lane (SmatchetCommandsTests); TSan covers the same contract at the GridContextFieldCatalog
     // seam in AppControllerFieldCatalogLock.test.cpp.
     smatchet_tests::OfflineQueueTestEnvGuard env;
@@ -981,8 +983,8 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
         backendRaw->SetFieldCatalogResult(generation(nextMarker));
         nextMarker = nextMarker == 'a' ? 'b' : 'a';
     };
-    adapter.SetBackend(std::move(backend));
     const TrackerConfig cfg = ConfigManager::Load();
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 
     // One generation's own fields: every gen-prefixed id shares one marker and the count matches it. The synthetic
     // columns the Jira fixups add (history, comments) are not part of a generation.
@@ -1021,7 +1023,9 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     while (!writerDone.load() || reads < 200) {
         ++reads;
         const std::shared_ptr<const std::vector<TrackerField>> fields = app.GetAvailableFields();
-        const std::shared_ptr<const std::vector<TrackerField>> depsFields = adapter.AvailableFields();
+        const std::vector<LatchedReplayBackend> targets = adapter.LatchReplayTargets();
+        const std::shared_ptr<const std::vector<TrackerField>> depsFields =
+            targets.empty() ? nullptr : targets.front().Fields;
         if (!fields || !depsFields) {
             sawNull = true;
             continue;
@@ -2251,7 +2255,7 @@ TEST_CASE("Startup restore: a Plane catalog is installed as saved, with no fixup
 
 // ---------------------------------------------------------------------------------------------------------------
 // A global Jira site switch (#2446) re-syncs every pane off the active site
-// (AppController::ResyncPanesOffActiveJiraSite) so its rows and writes name the same site. These cases pin the
+// (AppController::ResyncPanesOffActiveSite) so its rows and writes name the same site. These cases pin the
 // races around that re-arm.
 
 namespace {
@@ -2275,7 +2279,7 @@ TEST_CASE("Jira site switch: the old site's catalog result in flight neither lan
     const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(SiteBConfig());
     REQUIRE(rig.Pane->CacheBackendKeyCopy() != siteBKey);
 
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true) == 1u);
     rig.Script->Release.store(true); // site A's result lands after the reset
     REQUIRE(PumpUntil(rig.App, [&]() { return !rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight; }));
 
@@ -2306,7 +2310,7 @@ TEST_CASE("Jira site switch: a first kick in flight for a pane with no site key 
     rig.App.EnsurePaneLiveSyncStarted(freshPane, PaneConfig(), std::string()); // prepared with site A
     REQUIRE(rig.App.IsPaneSyncLive(freshPane));
 
-    rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true);
     CHECK_FALSE(rig.App.IsPaneSyncLive(freshPane)); // re-armed with no key yet: its kick named site A
 
     // The site-A kick's main-thread apply lands now and must be dropped: no site-A backend swap stamps its key, and the
@@ -2324,7 +2328,7 @@ TEST_CASE("Jira site switch: a catalog fetch for the new site waits until that s
     REQUIRE(PumpUntil(rig.App, [&]() { return rig.App.IsPaneFieldCatalogPopulated(kPaneId); }));
     const TrackerConfig siteB = SiteBConfig();
     const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
-    rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true);
     const int fetchesBefore = rig.Script->Fetches.load();
 
     // Site B's kick runs while the pane still runs site A (its B sync is queued behind a running one): the catalog
@@ -2362,11 +2366,11 @@ TEST_CASE("Jira site switch: A -> B -> A drops a site-B catalog request parked w
     REQUIRE(siteAKey == smatchet::cache_keys::TrackerCacheBackendKey(PaneConfig()));
     const int fetchesBefore = rig.Script->Fetches.load();
 
-    rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true);  // A -> B
+    rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true);      // A -> B
     rig.App.KickPaneCatalogFetchForTest(kPaneId, siteB, std::string()); // B's kick: the pane still runs A, so it parks
     REQUIRE(rig.App.GetPaneCatalogFetchStatus(kPaneId).AwaitingBackend);
     // B -> A before B's backend is installed; the stamp still reads A.
-    rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true);
 
     // The parked site-B request is gone, so installing B's backend (the deferred B sync starting) resumes nothing.
     AppController::PaneCatalogFetchStatus status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
@@ -2396,13 +2400,13 @@ TEST_CASE("Jira site switch: A -> B -> A re-arms a pane still stamped A whose si
         }
     });
 
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true) == 1u); // A -> B
-    rig.App.EnsurePaneLiveSyncStarted(kPaneId, SiteBConfig(), std::string());               // B's kick starts
+    CHECK(rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true) == 1u); // A -> B
+    rig.App.EnsurePaneLiveSyncStarted(kPaneId, SiteBConfig(), std::string());           // B's kick starts
     REQUIRE(rig.App.IsPaneSyncLive(kPaneId));
 
     // B -> A while the pane is still stamped A: the stamp alone would leave the pane alone, and B's kick (or its sync
     // queued behind A's session) would later move it to B while writes go to A.
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId));
     REQUIRE(PumpUntil(rig.App, [&]() { return applies == 1; })); // B's kick applies now and is dropped
     CHECK(rig.Pane->CacheBackendKeyCopy() == siteAKey);
@@ -2424,7 +2428,7 @@ TEST_CASE("Jira site switch: a pane whose direct site-B sync is queued behind si
     REQUIRE(rig.Pane->CacheBackendKeyCopy() == siteAKey);
 
     // B -> A: the queued B sync would later move the pane to B while its writes go to A, so the pane is re-armed.
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId));
 }
 
@@ -2447,7 +2451,7 @@ TEST_CASE("Jira site switch offline: the cleared catalog comes back from the act
     REQUIRE(HasField(*rig.App.GetPaneAvailableFields(kPaneId), "customfield_pane"));
 
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneFieldCatalogPopulated(kPaneId)); // site A's catalog no longer answers for site B
 
     // Site B's kick parks until B's backend is installed; then its fetch fails offline and the saved copy answers.
@@ -2495,4 +2499,94 @@ TEST_CASE("A query's search page is the focused tracker's; an issue's query is i
     CHECK(AppController::BuildIssueKeyQuery("GitHub", "o/r#7") == "key = \"o/r#7\"");
     CHECK(AppController::BuildIssueKeyQuery("GitHub", "PROJ-1").empty());
     CHECK(AppController::BuildIssueKeyQuery("Plane", "PROJ-1") == R"({"key":"PROJ-1","project_id":"PROJ"})");
+}
+
+TEST_CASE("fields.list_available: no answer given while a catalog lands lacks History and Comments") {
+    // Clients ask from their own threads while fields.refresh_catalog's fetch lands again and again (#3482). A list
+    // published first and completed afterwards would show here as an answer with only the tracker's fields. The order
+    // of the other catalog writers is in FieldsListAvailableCatalogOrder.posix.test.cpp.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::size_t kServed = 200; // enough that completing a published list takes a while
+    const int kLandings = 400;
+    TrackerFieldCatalogResult served;
+    for (std::size_t i = 0; i < kServed; ++i) {
+        served.Fields.push_back(NamedField("cf_" + std::to_string(i), "Field"));
+    }
+    auto backend = std::make_unique<ScopedCatalogBackend>();
+    backend->SetFieldCatalogResult(served);
+
+    AppController app;
+    smatchet::cmd::CommandRegistry registry;
+    smatchet::cmd::RegisterBuiltinCommands(registry, app);
+    smatchet::cmd::CommandContext ctx;
+    ctx.ScenarioHost = &app;
+    ctx.Threading = &app;
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://acme.atlassian.net";
+    GridContextDepsAdapter adapter(app);
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+
+    std::atomic<bool> done{false};
+    std::atomic<int> answers{0};
+    std::atomic<int> incomplete{0};
+    std::atomic<int> failed{0};
+    const auto ask = [&]() {
+        try {
+            const smatchet::cmd::CommandResult result = registry.Dispatch("fields.list_available", {{"limit", 1}}, ctx);
+            if (result.Ok && result.Data != nullptr) {
+                const std::size_t total = result.Data->at("total").get<std::size_t>();
+                incomplete.fetch_add(total != 0 && total != kServed + 2 ? 1 : 0);
+                answers.fetch_add(1);
+                return total;
+            }
+        } catch (const std::exception&) { // counted below: leaving a client thread would end the process
+        }
+        failed.fetch_add(1);
+        return std::size_t{0};
+    };
+    int applied = 0;
+    {
+        // Several clients at once, as the MCP server's connections are: more answers show more of each landing.
+        std::vector<std::thread> clients;
+        struct JoinOnExit { // also when a landing or a thread start throws
+            std::atomic<bool>& Done;
+            std::vector<std::thread>& Threads;
+            ~JoinOnExit() {
+                Done.store(true);
+                for (std::thread& thread : Threads) {
+                    thread.join();
+                }
+            }
+        } joinOnExit{done, clients};
+        for (int i = 0; i < 4; ++i) {
+            clients.emplace_back([&] {
+                while (!done.load()) {
+                    ask();
+                }
+            });
+        }
+        for (int i = 0; i < kLandings; ++i) {
+            applied += app.RefreshFieldCatalog(cfg) ? 1 : 0;
+        }
+    }
+    CHECK(failed.load() == 0);
+    CHECK(incomplete.load() == 0);
+    CHECK(applied == kLandings);
+    CHECK(answers.load() > 0);
+    CHECK(ask() == kServed + 2);
+
+    // The two added fields come last, under the names and types a client is told.
+    const smatchet::cmd::CommandResult listed =
+        registry.Dispatch("fields.list_available", {{"limit", 2}, {"offset", kServed}}, ctx);
+    REQUIRE(listed.Ok);
+    REQUIRE(listed.Data != nullptr);
+    std::vector<std::string> added;
+    for (const nlohmann::json& item : listed.Data->at("items")) {
+        added.push_back(item.at("id").get<std::string>() + ":" + item.at("name").get<std::string>() + ":" +
+                        item.at("type").get<std::string>());
+    }
+    CHECK(added == std::vector<std::string>{"history:History:", "comments:Comments:number"});
+    SettleCatalogRestore(app);
 }

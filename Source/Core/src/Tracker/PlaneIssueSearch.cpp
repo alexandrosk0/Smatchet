@@ -8,6 +8,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Tracker/SearchFetchGuards.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
@@ -356,6 +357,9 @@ void AppendPlaneTruncationWarning(TrackerIssueFetchSummary& summary, const std::
     summary.AppendWarning(warning);
 }
 
+// This account may not read what was asked for. A rate limit, which can have the same status, is not that.
+bool MayNotBeRead(const TrackerError& error) { return error.Kind == TrackerErrorKind::Auth && error.HttpStatus == 403; }
+
 TrackerError ReadTookTooLong() { return TrackerErrorTransport("Reading these Plane issues took too long."); }
 
 // Whether the walk has used up its time or its pages. The rows fetched so far are valid, so this is a soft warning.
@@ -427,7 +431,7 @@ RunPlanePageLoop(const std::string& planeApi, const std::string& workspaceSlug, 
     // safety limits in JiraIssueSearch.cpp.
     const size_t kMaxTotalFetchBytes = caps.maxTotalFetchBytes;
     const size_t kMaxResultCount = caps.maxResultCount;
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline(caps.maxTotalSeconds);
     std::string listCursor;
     bool rowsSkipped = false;
     smatchet::plane::PlaneListProof proof;
@@ -532,10 +536,25 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamed(const BatchCallback& o
                                                           const CancelCallback& shouldCancel,
                                                           const TrackerConfig* configOverride,
                                                           const ViewsStore* viewsOverride) {
+    const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
+    const smatchet::named_view::NamedView named = smatchet::named_view::ReadNamedView("Plane", cfg.JqlQuery);
+    if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+            projectRefs_.clear(); // as every sync of a view does
+        }
+        TrackerIssueFetchSummary summary;
+        Result<smatchet::named_view::NamedIssueRead, TrackerError> read = ReadNamedIssues(cfg, named, shouldCancel);
+        if (read) {
+            AdoptProjectOfNamedView(cfg, named.Keys, read.value().Rows, shouldCancel);
+        }
+        smatchet::named_view::PublishNamedIssues(named.Keys, std::move(read), onBatch, summary);
+        return summary;
+    }
     // Public full-sync path: no server-side key narrowing (a sync needs every issue). The
     // sequence_id__in filter is B4-v2's targeted-fetch optimisation, applied only by
     // FetchIssuesForKeys via FetchIssuesStreamedImpl.
-    return FetchIssuesStreamedImpl(onBatch, shouldCancel, configOverride, viewsOverride, smatchet::plane::ListQuery());
+    return FetchIssuesStreamedImpl(onBatch, shouldCancel, &cfg, viewsOverride, smatchet::plane::ListQuery());
 }
 
 bool PlaneClient::ResolveFetchProject(const std::string& planeApi, const TrackerConfig& cfg,
@@ -643,12 +662,12 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
             IdentifierLookup(cfg, target, shouldCancel, projectsFailed);
 
         // Phases 4-6: drive the cursor-paginated work-items fetch/map/stream loop.
-        PlanePageLoopResult loop = RunPlanePageLoop(
-            planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, target.Identifier, headers, userLookup, identifierOf,
-            filteredOnBatch, shouldCancel, query, localKeyToId, summary,
-            // The background checks get the looser probe ceiling, so a large project is not rejected as a partial walk.
-            query.ChangedSinceSec > 0 || query.KeysOnly ? smatchet::search_guards::ProbeCaps()
-                                                        : smatchet::search_guards::PlaneCaps());
+        PlanePageLoopResult loop =
+            RunPlanePageLoop(planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, target.Identifier, headers, userLookup,
+                             identifierOf, filteredOnBatch, shouldCancel, query, localKeyToId, summary,
+                             // The background checks have caps of their own (see ProbeCaps).
+                             query.ChangedSinceSec > 0 || query.KeysOnly ? smatchet::search_guards::ProbeCaps()
+                                                                         : smatchet::search_guards::PlaneCaps());
         if (loop.HardFailed) {
             return summary;
         }
@@ -714,6 +733,13 @@ TrackerReachabilityProbeResult PlaneClient::ProbeReachability(const TrackerConfi
 Result<std::vector<CachedTicket>, TrackerError>
 PlaneClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
                                            const ViewsStore& /*views*/, const CancelCallback& shouldCancel) {
+    return ReadIssuesByKey(cfg, issueKeys, shouldCancel, nullptr);
+}
+
+Result<std::vector<CachedTicket>, TrackerError> PlaneClient::ReadIssuesByKey(const TrackerConfig& cfg,
+                                                                             const std::vector<std::string>& issueKeys,
+                                                                             const CancelCallback& shouldCancel,
+                                                                             std::vector<std::string>* outRefused) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     TrackerError error = issueKeys.empty() ? TrackerError::Ok() : CheckSite(cfg);
     if (issueKeys.empty() || !error.IsOk()) {
@@ -722,7 +748,7 @@ PlaneClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::
     std::vector<CachedTicket> outTickets;
     const auto cancelled = [&shouldCancel]() { return shouldCancel && shouldCancel(); };
     // The keys can name many projects, each with a list to walk.
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartProbeDeadline();
     const CancelCallback mustStop = [&cancelled, &deadline]() { return cancelled() || deadline.Expired(); };
 
     // One key is asked for directly: Plane CE ignores the list filter below, so the list would be walked page by
@@ -734,6 +760,10 @@ PlaneClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::
         Result<CachedTicket, TrackerError> row = FetchRowByKey(cfg, issueKeys.front(), mustStop);
         if (row) {
             outTickets.push_back(std::move(row.value()));
+            return FetchResult::Ok(std::move(outTickets));
+        }
+        if (outRefused != nullptr && MayNotBeRead(row.error()) && !cancelled()) {
+            outRefused->push_back(issueKeys.front());
             return FetchResult::Ok(std::move(outTickets));
         }
         if (row.error().Kind != TrackerErrorKind::NotFound) {
@@ -756,15 +786,18 @@ PlaneClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::
         if (groupError.IsOk()) {
             continue;
         }
-        if (groupError.Kind != TrackerErrorKind::Auth || groupError.HttpStatus != 403) {
+        if (!MayNotBeRead(groupError)) {
             return FetchResult::Err(cancelled() ? TrackerErrorCancelled() : std::move(groupError));
         }
         LOG_WARN("PlaneClient::FetchIssuesForKeys: %zu issue(s) left out: %s", group.second.size(),
                  groupError.Detail.c_str());
         ++refused;
+        if (outRefused != nullptr) {
+            outRefused->insert(outRefused->end(), group.second.begin(), group.second.end());
+        }
         error = std::move(groupError);
     }
-    if (refused == keysByProject.size()) {
+    if (refused == keysByProject.size() && outRefused == nullptr) {
         return FetchResult::Err(std::move(error)); // a project this account may not read hides only its own issues
     }
     return FetchResult::Ok(std::move(outTickets));
@@ -799,8 +832,7 @@ namespace {
 // What FetchRowsNotMet passes on. A 403 or a 400 is not: about a list it means that its issues can be left out, but
 // here the list was just read, so it only leaves open whether the issue exists.
 TrackerError FailureToPassOn(const TrackerError& error) {
-    const bool refused = error.Kind == TrackerErrorKind::Auth && error.HttpStatus == 403; // not a rate limit
-    if (refused || error.Kind == TrackerErrorKind::InvalidRequest) {
+    if (MayNotBeRead(error) || error.Kind == TrackerErrorKind::InvalidRequest) {
         LOG_WARN("PlaneClient::FetchIssuesForKeys: not known whether an issue exists: %s", error.Detail.c_str());
         return TrackerError::Ok();
     }
@@ -955,6 +987,10 @@ Result<std::vector<CachedTicket>, TrackerError> PlaneClient::FetchWholeList(cons
 Result<std::vector<CachedTicket>, TrackerError>
 PlaneClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& views, std::chrono::seconds window,
                                      const std::vector<std::string>& /*salientFields*/) {
+    const smatchet::named_view::NamedView named = smatchet::named_view::ReadNamedView("Plane", cfg.JqlQuery);
+    if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        return smatchet::named_view::RowsForMonitor(ReadNamedIssues(cfg, named, nullptr));
+    }
     smatchet::plane::ListQuery query;
     query.ChangedSinceSec =
         (std::max)(std::int64_t{1}, TimeNowPure::NowUnixSeconds() - static_cast<std::int64_t>(window.count()));
@@ -967,6 +1003,10 @@ PlaneClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore&
 
 Result<std::vector<std::string>, TrackerError> PlaneClient::FetchIssueKeysForView(const TrackerConfig& cfg,
                                                                                   const ViewsStore& views) {
+    const smatchet::named_view::NamedView named = smatchet::named_view::ReadNamedView("Plane", cfg.JqlQuery);
+    if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        return Result<std::vector<std::string>, TrackerError>::Err(smatchet::named_view::FixedListError());
+    }
     smatchet::plane::ListQuery query;
     query.KeysOnly = true;
     return smatchet::tracker::KeysOfRows(FetchWholeList(cfg, views, query, "key list"));

@@ -12,11 +12,18 @@
 
 #include "MarkdownPreviewRender.h"
 #include "SmatchetImGuiFonts.h"
+#include "Tracker/CommentBlobFormatPure.h"
+#include "GitHubCommentMappingPure.h"
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
+#include <cstdarg>
 #include <cstdint>
+#include <numeric>
 #include <string>
+#include <utility>
+#include <vector>
 
 // Test-only stubs — MarkdownPreviewRender.cpp's RenderPlan path references
 // these production symbols, but the pure-logic tests never invoke RenderPlan
@@ -31,6 +38,10 @@ const SmatchetPreviewFonts& SmatchetGetPreviewFonts() {
 void DrawColoredCppText(const char*) {
     // No-op — only called from RenderPlan which we don't exercise here.
 }
+
+namespace SmatchetLocalizedImGui {
+void SetWrappedTooltipV(const char*, va_list) {} // SmatchetPhoneText.cpp reads the UI session; only RenderPlan calls it
+} // namespace SmatchetLocalizedImGui
 
 namespace ExternalUrlOpen {
 // Link clicks happen only inside RenderPlan, which these tests never reach; refuse everything.
@@ -117,6 +128,37 @@ TEST_CASE("BuildPlan — fenced code block captured as kCode with lang tag") {
     CHECK(firstCodeKind == PreviewPlan::Block::kCode);
 }
 
+TEST_CASE("BuildPlan — a break in a table cell shows as a new line, not as its tag (#3293)") {
+    PreviewPlanPtr planPtr = MakePlan();
+    BuildPlan("| a<br>b<br/>c | \\<br> `<br>` |\n| --- | --- |\n\nout<br>side", *planPtr);
+    REQUIRE(planPtr->blocks.size() == 2);
+    const PreviewPlan::Block& table = planPtr->blocks[0];
+    REQUIRE(table.tableRows.size() == 1);
+    REQUIRE(table.tableRows[0].cells.size() == 2);
+    const auto textOf = [](const std::vector<StyledRun>& runs) {
+        return std::accumulate(runs.begin(), runs.end(), std::string(),
+                               [](std::string text, const StyledRun& run) { return std::move(text) + run.text; });
+    };
+    CHECK(textOf(table.tableRows[0].cells[0].runs) == "a\nb\nc");
+    CHECK(textOf(table.tableRows[0].cells[1].runs) == "<br> <br>");
+    CHECK(textOf(planPtr->blocks[1].runs) == "out<br>side");
+}
+
+TEST_CASE("BuildPlan — an escaped | in a table cell shows without its backslash, in code too") {
+    PreviewPlanPtr planPtr = MakePlan();
+    BuildPlan("| `a\\|b` | c\\|d |\n| --- | --- |\n\n`a\\|b`", *planPtr);
+    REQUIRE(planPtr->blocks.size() == 2);
+    REQUIRE(planPtr->blocks[0].tableRows.size() == 1);
+    const auto& cells = planPtr->blocks[0].tableRows[0].cells;
+    REQUIRE(cells.size() == 2);
+    REQUIRE(cells[0].runs.size() == 1);
+    CHECK(cells[0].runs[0].text == "a|b");
+    REQUIRE_FALSE(cells[1].runs.empty());
+    CHECK(cells[1].runs[0].text.find('\\') == std::string::npos);
+    REQUIRE(planPtr->blocks[1].runs.size() == 1);
+    CHECK(planPtr->blocks[1].runs[0].text == "a\\|b"); // outside a table it is part of the code
+}
+
 TEST_CASE("BuildPlan — idempotent on repeat calls (cache-rebuild contract)") {
     const std::string md = "# Heading\n\nBody.\n";
     PreviewPlanPtr p1 = MakePlan();
@@ -183,4 +225,57 @@ TEST_CASE("BuildPlan — a mention run keeps its href and is non-opening") {
     }
     CHECK(sawMention);
     CHECK(sawUrl);
+}
+
+// The whole way of a GitHub comment to the screen: mapped from the reply, made into Markdown, parsed by the preview.
+TEST_CASE("BuildPlan — a GitHub comment that holds HTML shows its text, not its markup (#3168)") {
+    nlohmann::json node = nlohmann::json::object();
+    node["id"] = 1;
+    node["body"] = "<!-- bot marker -->\r\n"
+                   "> [!IMPORTANT]\r\n> Read <b>this</b>\r\n\r\n"
+                   "<h3>Walkthrough</h3>\r\n"
+                   "<picture><source srcset=\"d.svg\"><img alt=\"logo\" src=\"l.svg\"></picture>\r\n"
+                   "<details>\r\n<summary>More</summary>\r\n\r\nfirst<br>second\r\n\r\n"
+                   "```html\r\n<p>kept</p>\r\n```\r\n</details>\r\n"
+                   "std::vector<int> stays, <script>inert()</script> too";
+    nlohmann::json reply = nlohmann::json::array();
+    reply.push_back(node);
+    const std::vector<TrackerIssueComment> comments = smatchet::github::MapGitHubIssueComments(reply);
+    REQUIRE(comments.size() == 1);
+
+    // The comments window shows the body, the tooltip the blob with its author line.
+    const std::string shown[] = {smatchet::tracker::CommentBodyDisplayMarkdown(comments[0]),
+                                 smatchet::tracker::FormatCommentBlob(comments)};
+    for (const std::string& markdown : shown) {
+        CAPTURE(markdown);
+        PreviewPlanPtr planPtr = MakePlan();
+        BuildPlan(markdown, *planPtr);
+        std::string prose;
+        std::string code;
+        std::string headings;
+        bool boldAlert = false;
+        for (const PreviewPlan::Block& block : planPtr->blocks) {
+            code += block.codeBuffer;
+            for (const StyledRun& run : block.runs) {
+                (block.kind == PreviewPlan::Block::kHeading ? headings : prose) += run.text;
+                boldAlert = boldAlert || (run.text == "Important" && (run.marks & kMarkBold) != 0);
+                CHECK(run.href.empty());
+            }
+            prose += '\n';
+        }
+        CAPTURE(prose);
+        CHECK(headings == "Walkthrough");
+        CHECK(boldAlert);
+        for (const char* const text :
+             {"Read this", "logo", "More", "first\nsecond", "std::vector<int> stays", "<script>inert()</script>"}) {
+            CAPTURE(text);
+            CHECK(prose.find(text) != std::string::npos);
+        }
+        for (const char* const markup :
+             {"bot marker", "<!--", "[!", "<b>", "<h3>", "<br>", "picture", "details", "summary"}) {
+            CAPTURE(markup);
+            CHECK(prose.find(markup) == std::string::npos);
+        }
+        CHECK(code.find("<p>kept</p>") != std::string::npos);
+    }
 }

@@ -27,6 +27,7 @@
 
 class IAppScenarioHost;
 class IAppThreading;
+struct PendingActionTarget;
 
 namespace smatchet {
 namespace cmd {
@@ -40,6 +41,12 @@ struct ParamSpec {
     std::string Description;
     std::shared_ptr<nlohmann::json> Default; ///< null ptr when no default
     std::vector<std::string> Enum;           ///< empty unless the param is enum-restricted
+    /// A ParamType::Json param whose value is a list: the published schema says "array", not "object".
+    /// The registry refuses anything else, so a handler never takes an unreadable list for one that was left out. Null
+    /// and {} count as left out: an empty Lua table converts to {}.
+    bool JsonArray = false;
+    /// With JsonArray: the handler also reads a string, so the registry lets one through.
+    bool JsonArrayOrString = false;
     /// Optional numeric bounds for Int/Number params (null ptr == unbounded). Enforced
     /// in ValidateAndResolveArgs after coercion; out-of-range yields ValidationError.
     std::shared_ptr<long long> MinInt;
@@ -93,6 +100,19 @@ struct CommandResult {
     /// independent of the registry's lookup state.
     nlohmann::json ToWireJson(const std::string& commandName, bool dryRun = false) const;
 };
+
+/// `wire` as text for a client. A byte sequence that is not UTF-8 (a log line cut inside a character, OS error text)
+/// becomes U+FFFD, where the plain `dump()` throws and the whole reply is lost (#3101).
+/// `indent` as in nlohmann's dump: -1 is one line.
+std::string DumpWireJson(const nlohmann::json& wire, int indent = -1);
+
+/// True when a command that returned Success says in its data that it failed (`ok: false`). `outError` gets the data's
+/// `error` text, which may be empty.
+bool ReportsFailure(const CommandResult& result, std::string& outError);
+
+/// The data of a result as one short line for a toast: `key: value, key: value`, with "..." after
+/// `maxBytes`.
+std::string AnswerAsText(const nlohmann::json& data, std::size_t maxBytes);
 
 enum class CommandSource { Cli, Palette, Mcp, Lua, Unreal, Internal };
 
@@ -193,6 +213,9 @@ struct CommandContext {
     /// Mcp and everything keyed on that is unchanged; this only says the caller is the person at the
     /// terminal, not a client of the user's open window.
     bool FromLocalCommandLine = false;
+    /// The pane that had the focus when the user said Run to a question, for a command that then runs on a worker. A
+    /// tracker write goes there or is refused, never to a pane focused since. Null: the pane focused when it runs.
+    std::shared_ptr<const PendingActionTarget> ConfirmedTarget;
 };
 
 /// True when the caller is an MCP client or a Lua script and not the user's own terminal: the callers
@@ -224,7 +247,8 @@ struct Command {
     /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
     /// unaffected.
     bool DeveloperOnly = false;
-    bool EvaluatesLua = false; ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
+    bool ResultIsAnswer = false; ///< asked for its result, so the palette shows that in a toast (#3109)
+    bool EvaluatesLua = false;   ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;

@@ -5,6 +5,7 @@
 #include "ITrackerActivity.h"
 #include "TrackerFieldSchema.h"
 #include "CancelToken.h"
+#include "Ui/GroupReloadMarks.h"
 #include "Ui/ShutdownCancelGate.h"
 #include "Ui/UserActivityPayload.h"
 #include "Vcs/VcsSubmission.h"
@@ -51,6 +52,10 @@ class SmatchetUserInfoUi {
     static void Open(UiDrawSession& d, const std::string& sourcePaneId, const std::string& displayName,
                      const std::string& email, const std::string& accountId);
 
+    /// Closes the window and forgets its person, or one whose request is still waiting, when they were opened from the
+    /// rows of a Linear user the settings no longer name (ADR 0028). Each frame, before the window is prepared.
+    void CloseForAnotherLinearUser(AppController& app, UiDrawSession& d, bool& open);
+
     /// Per-frame draw. The host (SmatchetUI::drawSecondaryWindows) does
     /// prepareTopLevelWindow + the focus latch; this does Begin/End, the
     /// lifecycle (Escape-to-close, close cleanup), and the sections.
@@ -80,6 +85,11 @@ class SmatchetUserInfoUi {
 
     // Lifecycle + fetch plumbing (SmatchetUserInfoUi.cpp).
     void adoptPendingRequest(AppController& app, UiDrawSession& d);
+    void followSite(const AppController& app, const UiDrawSession& d);
+    bool isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const;
+    /// Drops the person and everything loaded for them, also what is still on its way.
+    void forgetTarget(AppController& app, UiDrawSession& d);
+    void clearLists();
     /// Reloads the sections whose load a close cut short.
     void resumeInterruptedFetches(AppController& app, UiDrawSession& d);
     /// Launch now, or once the worker still winding down has drained.
@@ -123,6 +133,10 @@ class SmatchetUserInfoUi {
     bool supportsActivity_ = false;
     /// Bumped on every retarget and close; stale worker payloads (older Gen) are dropped.
     int generation_ = 0;
+    std::string siteKey_; ///< cache key of the site the shown user is from; every tracker lookup is tied to it
+    /// The pane (or the focused one, when it is closed) shows that site this frame. Otherwise nothing is asked of the
+    /// tracker, and what is on screen stays under a note (#2990).
+    bool onSite_ = true;
 
     /// Point cancelGate_'s IO-cancel hook at the current pane. Called whenever
     /// appForShutdownCancel_ / paneId_ are (re)latched; the hook itself re-reads
@@ -158,6 +172,7 @@ class SmatchetUserInfoUi {
     // Adopted (current-generation) payloads.
     VcsPayload vcs_;
     ActivityPayload activity_;
+    std::vector<int> shownActivity_; ///< indices into activity_.Entries the day filter keeps, filled in each frame
     GroupsPayload groups_;
     bool vcsLoaded_ = false;
     bool activityLoaded_ = false;
@@ -167,6 +182,7 @@ class SmatchetUserInfoUi {
     /// exactly one of the two maps once its fetch completes.
     std::map<std::string, std::vector<TrackerUser>> membersCache_;
     std::map<std::string, std::string> membersErrors_;
+    smatchet::ui::GroupReloadMarks membersReload_;
 
     /// Worker-incremented progress for the activity scan (non-copyable; the
     /// worker holds a pointer — safe because this object is app-lifetime and

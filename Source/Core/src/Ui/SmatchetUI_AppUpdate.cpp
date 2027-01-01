@@ -6,9 +6,12 @@
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of SmatchetUI.cpp, a companion TU whose update check and dialog call AppController methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
 #include "ConfigSaveWorker.h"
+#include "Interfaces/IAppMeta.h"
 #include "Logger.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
+#include "Ui/AsyncLoadGatePure.h"
 #include "Ui/SmatchetDialogScope.h"
 
 #include <chrono>
@@ -16,23 +19,40 @@
 #include <future>
 #include <string>
 
-static std::future<AppUpdateInfo> StartAppUpdateCheckAsync(AppController& app, const TrackerConfig& cfg) {
-    const bool includePrerelease = cfg.UpdateIncludePrerelease;
-    return std::async(std::launch::async,
-                      [&app, includePrerelease]() { return app.CheckForAppUpdate(includePrerelease); });
+static const char* UpdateCheckFailedText() {
+    return SmatchetLocalization::T("updates.check_failed",
+                                   "Update check failed — check your network connection and try again. You can "
+                                   "also download releases from the GitHub page.");
 }
 
 namespace smatchet {
 namespace ui_detail {
 
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual) {
-    if (d.appUpdateCheckInFlight) {
+void StartAppUpdateCheck(UiDrawSession& d, const IAppMeta& meta, bool manual) {
+    // The slot as well as the latch: a screenshot scenario clears the latch while its check still runs.
+    const bool running = d.appUpdateFuture.valid() &&
+                         d.appUpdateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
+    if (d.appUpdateCheckInFlight || running) {
+        return;
+    }
+    const bool includePrerelease = d.cfg.UpdateIncludePrerelease;
+    std::string error;
+    if (!smatchet::async_load::LaunchIntoSlot(
+            d.appUpdateFuture, d.appUpdateCheckInFlight,
+            [&meta, includePrerelease] {
+                return std::async(std::launch::async,
+                                  [&meta, includePrerelease] { return meta.CheckForAppUpdate(includePrerelease); });
+            },
+            error)) {
+        LOG_WARN("StartAppUpdateCheck: %s", error.c_str());
+        if (manual) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.updates", "Updates"),
+                                                  UpdateCheckFailedText(), ToastType::Error);
+        }
         return;
     }
     d.appUpdateActionStatus.clear();
     d.appUpdateCheckManual = manual;
-    d.appUpdateCheckInFlight = true;
-    d.appUpdateFuture = StartAppUpdateCheckAsync(app, d.cfg);
 }
 
 /// In an ephemeral CLI-spawned session (`d.ephemeralSession`) the "Update Available"
@@ -52,9 +72,7 @@ void DrainAppUpdateCheck(UiDrawSession& d) {
     }
 
     d.appUpdateCheckInFlight = false;
-    const char* const checkFailedMsg = SmatchetLocalization::T(
-        "updates.check_failed", "Update check failed — check your network connection and try again. You can "
-                                "also download releases from the GitHub page.");
+    const char* const checkFailedMsg = UpdateCheckFailedText();
     try {
         d.appUpdateInfo = d.appUpdateFuture.get();
     } catch (const std::exception& ex) {
@@ -91,8 +109,7 @@ void DrainAppUpdateCheck(UiDrawSession& d) {
     if (d.ephemeralSession) {
         return;
     }
-    d.appUpdateModalOpen = true;
-    ImGui::OpenPopup("Update Available###AppUpdateAvailable");
+    d.appUpdateModalOpen = true; // DrawAppUpdateModal shows it once no other dialog or popup is up
     if (d.appUpdateCheckManual) {
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.updates", "Updates"),
                                               SmatchetLocalization::T("updates.new_version", "New version found."),
@@ -103,11 +120,34 @@ void DrainAppUpdateCheck(UiDrawSession& d) {
 // Keys (smatchet::ui dialog contract): the dialog opens by itself, often while the user is typing, so the
 // keyboard starts on Later and Enter straight away installs nothing. Esc is Later.
 static smatchet::ui::DialogScopeState s_appUpdateDialog;
+static bool s_appUpdateShown = false; // on ImGui's popup stack since an earlier frame
+
+/// Puts the wanted update dialog on ImGui's popup stack once, when nothing else is there: opening it over another
+/// dialog would close that one and lose what was typed in it. Closed from outside (another window took the focus), it
+/// waits for the same quiet moment and comes back. False while it waits.
+static bool OpenAppUpdatePopupWhenQuiet() {
+    static const char* const kPopup = "Update Available###AppUpdateAvailable";
+    if (s_appUpdateShown && ImGui::IsPopupOpen(kPopup)) {
+        return true;
+    }
+    s_appUpdateShown = false;
+    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+        return false;
+    }
+    ImGui::OpenPopup(kPopup);
+    s_appUpdateShown = true;
+    return true;
+}
+
+/// Closing the dialog while the installer downloads stops the download: finished later, it would start the installer
+/// and quit the app under the user.
+static void CancelInstallerDownloadIfClosed(const UiDrawSession& d) {
+    if (!d.appUpdateModalOpen && d.installerDownloadInFlight && d.installerDownloadCancel) {
+        d.installerDownloadCancel->store(true, std::memory_order_release);
+    }
+}
 
 void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
-    if (d.appUpdateModalOpen) {
-        ImGui::OpenPopup("Update Available###AppUpdateAvailable");
-    }
     // appUpdateModalOpen is authoritative for SUBMISSION, not only for opening.
     // Clearing the flag alone does not close a popup that is already on ImGui's
     // popup stack — BeginPopupModal would keep returning true and keep painting
@@ -118,10 +158,15 @@ void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
     // Production behaviour is unchanged: every path that clears the flag (Skip
     // This Version / Later / the title-bar close) already closes the popup too.
     if (!d.appUpdateModalOpen) {
+        s_appUpdateShown = false;
+        return;
+    }
+    if (!OpenAppUpdatePopupWhenQuiet()) {
         return;
     }
     if (!smatchet::ui::BeginDialog(s_appUpdateDialog, "Update Available###AppUpdateAvailable", &d.appUpdateModalOpen,
                                    ImGuiWindowFlags_AlwaysAutoResize)) {
+        CancelInstallerDownloadIfClosed(d);
         return;
     }
 
@@ -203,6 +248,7 @@ void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
             d.appUpdateModalOpen = false; // ConfirmFooter closed the popup
         }
     }
+    CancelInstallerDownloadIfClosed(d);
     smatchet::ui::EndDialog(s_appUpdateDialog);
 }
 

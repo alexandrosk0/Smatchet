@@ -21,7 +21,9 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h> // GetACP
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -370,6 +372,21 @@ TEST_SUITE("FileIoAtomicWrite") {
         big[64 * 1024] = 'z'; // first byte of the second chunk
         CHECK_FALSE(FileContentEquals(path, big.data(), big.size()));
         CHECK_FALSE(FileContentEquals(path, big.data(), big.size() - 1));
+    }
+
+    TEST_CASE("PathToUtf8 keeps UTF-8 and converts a folder in the active code page (#3020)") {
+        const std::string utf8 = "C:/Users/J\xC3\xB6rg/";
+        CHECK(smatchet::fileio::PathToUtf8("").empty());
+        CHECK(smatchet::fileio::PathToUtf8("C:/Users/plain/") == "C:/Users/plain/");
+        CHECK(smatchet::fileio::PathToUtf8(utf8) == utf8);
+        const std::string legacy = "C:/Users/J\xF6rg/"; // Windows-1252
+#if defined(_WIN32)
+        if (::GetACP() == 1252) {
+            CHECK(smatchet::fileio::PathToUtf8(legacy) == utf8);
+        }
+#else
+        CHECK(smatchet::fileio::PathToUtf8(legacy) == legacy);
+#endif
     }
 
     TEST_CASE("FileContentEquals on a directory is false, not a crash") {

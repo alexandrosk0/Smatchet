@@ -13,11 +13,22 @@
 
 <!-- Latest first. Append on archival. -->
 
-- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
-  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
-  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
-  Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. Every grid cell now asks the drawing pane's tracker (`ResolveDrawingPaneDisplayValue`).
-  Last-reviewed: 2026-12-24
+- 2026-12-21 · attachments-s7b · [debt] · P3 — The orphan sweep cannot see files a kept comment draft names
+
+Details:
+Attachments S7b (`docs/plans/input-ux-w3-attachments-drop-paste.md`, item 30 and § Open questions 5) keeps the comment composer's staged files in the draft store under surface `"comments_attachments"`, beside the text, so a comment closed with files attached shows them again on the next open. The draft store (`Source/Core/include/DraftStore.h`) has `Put`, `Get`, `Erase`, `EraseIfText` and `EraseSurface`, and no call that lists a surface. So the staging store's sweep and its space eviction cannot count the staged ids a kept comment draft names as referenced:
+- the startup sweep removes such a file once it is older than the 7-day grace, and
+- space eviction (contract 14) can remove one from an earlier session sooner, when a new file needs room.
+
+The comment then opens with a failed chip, "The file is no longer available", that can only be removed, so nothing is uploaded wrongly. But a file the user attached is gone without a word until they reopen the comment.
+
+Concrete next action:
+Add `bool ListSurface(const std::string& surface, std::vector<std::pair<std::string, DraftEntry>>& out)` to the draft store, and have the staging store's referenced-ids provider (`AppController::Impl::CollectStagedReferences`, `Source/Core/src/AppController_LocalCacheDb.cpp`) add the `stagedId` of every entry in `"comments_attachments"` drafts. Cover it with a unit test that keeps a draft naming a staged id, runs the sweep past the grace, and finds the file still there.
+
+Status: applied (2026-12-30)
+Last-reviewed: 2026-12-30
+
+Resolution: `drafts::ListTexts` gives the texts of one surface. The sweep and the space eviction ask `CollectStagedReferencesForCleanup`, which adds the files kept comments name (`CollectStagedReferencesInDrafts`) to those of the queues. While the drafts file was not read nothing is deleted; the startup sweep waits up to 10 seconds for it. A file the user removes from a comment is still deleted at once. Tests: `PendingActionQueueService.test.cpp` and "the clean-up of old staged files keeps those a kept comment names" in `AppControllerStartupCacheOpen.posix.test.cpp`.
 
 - 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
 
@@ -2237,7 +2248,7 @@ VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack. No plan owns the re
 
 Concrete next action:
 Pick the next PR from the groups above. Delete each bullet as its PR lands, and update the Open rows in
-`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/active/tab-keys-wave.md`.
+`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/tab-keys-wave.md`.
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
@@ -2455,6 +2466,7 @@ composer's existing input callback in `SmatchetComposerAssist.cpp`.
 
 Status: applied (2026-12-24; was: open) — `FormatsText` in `Ui/ActionKeysPure.h` keeps the two chords from the keybinding dispatcher while a description or comment box has the caret, and `Ui/MarkdownFormatPure.h` wraps or unwraps the selection. Both keys are in `Config/FixedShortcuts.h` and `docs/guides/keyboard-shortcuts.md`.
 Last-reviewed: 2026-12-24
+
 - 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
 
 Details:
@@ -2565,6 +2577,44 @@ The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer
 Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
 
 Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
+Last-reviewed: 2026-12-25
+
+- 2026-12-17 · shortcut-parity · [debt] · P3 — `issue.new_draft` ignores the tracker-error banner
+
+Details:
+`issue.new_draft` (`Ctrl+N`, **File → New Issue**, palette, CLI, MCP, Lua) checks only the Read-only preference. A
+tracker-error banner hides the **+ New Issue** button, but the command still opens the draft row. Moved out of the shortcut-parity audit entry, which closed with `docs/plans/shipped/shortcut-fixed-keys-help.md`.
+
+Concrete next action:
+Decide whether the command should follow the button's gate (refuse with a message while the banner shows), then make
+both read one predicate.
+
+Resolution: The product decision is that a new issue can always be drafted; only Read-only refuses. The button, the draft row,
+**File → New Issue** and `issue.new_draft` all ask `smatchet::ui::NewIssueDraftAllowed` (`Ui/ActionKeysPure.h`). The draft row
+itself was hidden under the banner too, so the command used to open a row nobody could see. Covered by
+`OfflineFirst/NewIssue_UnderTheErrorBannerIsQueued`.
+Status: applied
+Last-reviewed: 2026-12-25
+
+- 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftover: a bare-number preference
+
+Details:
+`docs/plans/input-ux-w2-tolerant-parsing.md` (Wave 2 piece 4.5, PR #2441) left these out:
+
+- **Bare-number unit preference (#38):** `BareNumberUnit` is a parser parameter, and every caller passes
+  `Minutes`; a Preferences row would let a user pick hours.
+
+Already tracked elsewhere: the inline line under the grid search box (#63) is in
+`docs/plans/input-ux-w3-filter-without-jql.md`; the annotate checked-field UI cases are
+in place (group `TolerantParse`, archived 2026-12-22).
+
+Concrete next action:
+Add the preference when a user asks for it.
+
+Resolution: Preferences > Editing > Time estimates has "A number without a unit means": Minutes (default) or Hours
+(`TrackerConfig::BareDurationIsHours`). The grid cell, Log work, paste and fill down, bulk edit and the offline conflict
+resolver all pass it to the parser. Covered by `TolerantParse/DurationCell_BareNumberFollowsTheSetting` and unit tests.
+Status: applied
 Last-reviewed: 2026-12-25
 
 # The Whisper banner's "Download + enable" button has no bucket-E case
@@ -2700,6 +2750,89 @@ Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
 
+# Opening the cache while another process repairs it
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+A review with random overlapping runs (Linux) found a window that is older than #3487: one process repairs the local cache while another one has just opened the same file and holds no lock yet. `RebuildFreshAfterCorruption` moves the file aside, and the second process goes on in the renamed file (`LocalCacheManager::OpenAt_`), but SQLite looks for the `-wal` by the old name, which now belongs to the fresh file. Queued changes were then sent twice in some runs. Windows was not tested; an open file cannot be renamed there.
+
+## Proposed change
+
+After the first lock of an open, check that the path still names the file that was opened (device and inode), and open again if not. Test it with a second process that is stopped between its open and its first lock.
+
+## Resolution
+
+`lcm_detail::OpenDatabaseFile` takes the shared lock on the file handle before SQLite looks for a WAL, asks whether the file has moved, and opens the path again if so. The check comes before the first statement, not after it as proposed, because the first statement already reads the WAL. A related window in the repair is closed too: it no longer moves a `-wal` or `-shm` that a process made between its renames. Tests: "a database that is moved aside while it is being opened is not used any more" and "a session that starts between the two moves of a repair keeps what it queues" in `tests/Core/LocalCacheQueueSurvival.test.cpp`.
+
+# The test target does not define NOMINMAX
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+The product targets define `NOMINMAX` (`Source/Core/CMakeLists.txt`), `SmatchetTests` does not (`tests/CMakeLists.txt`). `std::min(` in two cache files therefore compiled in the product and failed in the Windows test build of #3487. The define inside such a file does not help when a header above it has included `windows.h` already. Linux builds cannot show it.
+
+## Proposed change
+
+Define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` for `SmatchetTests` on Windows, as the product targets do.
+
+## Resolution
+
+`tests/CMakeLists.txt` defines both for `SmatchetTests` on Windows.
+
+# The "Take over unsent changes" row: no drawn test, no busy cue
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-28
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+The review of the fix for #3454 and #3460 left two small points:
+
+1. **No test draws the row.** `DrawOlderQueueRow` (`Source/Core/src/Ui/SmatchetPreferencesUi_General.cpp`) offers the changes an older version queued. `AppControllerStartupCacheOpen.posix.test.cpp` covers the status and the function the click calls, but a change that stops the row from being drawn would pass every test, and the user would not be told of the changes.
+2. **The button stays enabled while a take-over runs.** A second click only gives the toast "The local cache is busy" (`takingOverOlderQueues_` refuses it, tested), and nothing on the row says that the first one is at work.
+
+## Proposed change
+
+A UI-engine (bucket-E) test that opens Preferences > General with an older file holding two queued changes, sees the row, clicks it and sees the row go. With it, disable the button and show a short text (English and French) while the take-over runs.
+
+## Resolution
+
+The button is off and "Taking over the changes..." stands beside it while `IAppSync::IsTakingOverOlderQueues()` holds. The UI test `LocalCacheNotice / OlderChangesRowTakesOverAndGoesAway` draws the row, clicks it with the older file in use and again when it is free, and sees it go. Its older file is empty, so that nothing gets into the test app's own queue; taking over real changes is covered by `AppControllerStartupCacheOpen.posix.test.cpp`.
+
+# Looking for later changes in an older cache can delete a stray WAL
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-30)
+- **Last-reviewed**: 2026-12-30
+
+## What happened
+
+SQLite deletes a WAL that lies beside an empty database at the first read, even of a read-only connection. The import and the open of the cache check for that (`WalBesideEmptyDatabase`). `CountUntakenRows` in `Source/Core/src/Persistence/LocalCacheOlderFile.cpp`, which later starts use to look for changes an older version queued, does not: a probe showed the WAL gone after it. Three read-only opens in `LocalCacheQueueCopy.cpp` follow the same pattern and were read, not probed. The state needs a repair that was killed between its two moves and a next open that was killed as well.
+
+## Proposed change
+
+One shared check before every read-only open of a cache file (regular file of this user, a journal of its own, no WAL beside an empty file), used by the import, `CountUntakenRows` and the opens in `LocalCacheQueueCopy.cpp`. Until the check passes, `CountUntakenRows` reports the number of rows as unknown.
+
+## Resolution
+
+`queue_detail::WhyNotOpened` (`LocalCacheQueueCopy.cpp`) is that check. `CountUntakenRows`, `OlderFile::Open` and the three opens in `LocalCacheQueueCopy.cpp` ask it first; the import has the same checks of its own. A session that uses an older cache as it is (`lcm_detail::OpenDatabaseFile`) refuses such a file as well. All six deleted the WAL before. One of them also took a copy that was only announced for one never made, so the older cache would have sent changes again whose receipt may be in that WAL; they go to the failed list now. The test is "no look at another database costs the WAL that lies beside it while it is empty" in `LocalCacheQueueSurvival.test.cpp`.
+
 # Nothing fails when the text table holds the same key twice
 
 - **Category**: test
@@ -2743,3 +2876,179 @@ Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)
 - `prove-commit` refuses a release while an earlier published one has no set in the tagged commit (`capture-release-fixtures.py published`).
 - The same capture (`scripts/publish/capture-built-release.sh`) runs on every develop commit in `windows-x64-installer`. Trying it on a current build found that `config.set` had come to need a confirmation, which would have stopped the next release at the capture; the script now confirms when the build asks.
 - Not needed yet: a reader for `smatchet_field_catalog_cache.json`. The Linear fixture backend still writes none, and `ReleaseFixturesCompat.test.cpp` fails on a file it has no reader for.
+
+# The daily sweep for red checks on `develop` stops at the first failed read
+
+- **Category**: infra
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Observed on**: #3443 (see its entry in `postmortems.md`)
+- **Status**: applied (2026-12-29): the sweep reads page by page with a time limit for each request, says why a read failed, and goes on without a commit it cannot read (agent-layer #82). The open question, how soon a compile error should get its Issue, has its own entry, `infra/2026-12-29-develop-red-sweep-runs-once-a-day.md`.
+
+## What happened
+
+`develop-red-sweep.yml` opens an Issue for a check that is red on `develop`. It is the only scheduled alarm for the jobs that run after a merge; the session-start note reads the newest commit only, and ignores jobs that still wait for a runner. Its runs of 2026-12-27 and 2026-12-28 failed with `cannot read develop's check runs` (runs 52125035337 and 52354613112), and nothing reported that either. The script asks for the check runs of up to 30 commits, and stops as a whole when one of these requests fails. The request's error text is thrown away (`2>/dev/null` in `_dt_api`), so the log does not say what failed. The likely cause is the time limit: `_dt_api` allows 10 seconds for all pages of a read together, and from this container the check runs of two of the last 30 commits took 10.4 s (`00cd9d84b`, 12 pages) and 16.1 s (`17054d52d`, 16 pages).
+
+The sweep also looks once a day, and opens an Issue only after three red runs. When `Windows x64 installer smoke` failed on `develop` from 02:06 UTC on 2026-12-29, the next sweep was hours away.
+
+## Concrete next action
+
+In `agent-layer/agents/scripts/core/develop-tip-required-green.sh`: apply the time limit to each page, or raise it; log why a request failed, a timeout (exit code 124) included; and when a commit still cannot be read, go on without it and name it in the log. Test it with a `gh` stub that fails for one commit. Then decide whether a compile error in a post-merge job should wait for three runs and for the next morning.
+- 2026-12-28 · orchestrator · [test] · P2 — A pull request that changes a contract snapshot can go stale while it waits, with every check green
+  Details: #3478 added `tests/contracts/commands-app.snap`. While it waited for runners, #3456 landed on `develop` and gave two arguments that file records (`ai.send-once timeout-ms`, `whisper.transcribe-once seconds`) a range. There was no text conflict, and the checks of #3478 had run against the `develop` from before #3456, so both pull requests could be green and `develop` red after the second merge. It was noticed by reading; no gate would have. The opposite order has the same gap: a pull request that changes a surface and branched before a snapshot of it existed holds no snapshot in its diff. The same holds for any snapshot that waits: `commands.snap`, `mcp-tools.snap`, `config-keys.snap`, `lua-api*.snap`, the tracker request files and the `*-app.snap` files.
+  Concrete next action: add a check that needs no build, before the merge and in the all-checks-green sweep. Take the `develop` commits between the one the pull request's tests ran against (first parent of the tested merge commit) and the tip. Block with "merge develop and run update-contract-snapshots.sh" in two cases: the pull request changes a `tests/contracts/*.snap` file and one of those commits touches a path the surfaces are built from; or the pull request touches such a path and one of those commits changes a `tests/contracts/*.snap` file. The enumerator is one list of paths kept in the check itself: `Source/Core/{include,src}/Commands/`, `Source/Core/{include,src}/Config/`, `Source/Core/{include,src}/Tracker/`, `Source/Core/src/AppController_LuaBindings*`, `Source/Core/include/Lua/`, `Source/Core/include/SmatchetDefaults.h`, `Source/Core/src/MarkdownToAdf.cpp`, `Source/Plugins/`, `tests/contracts/`, `tests/support/*Contract*`. Replay: for #3478 at `75d2dba0a`, `e70257e07` (#3456) touches `Source/Core/src/Commands/` and `Source/Plugins/Whisper/WhisperPlugin.cpp`, so the check blocks. Regenerating at the tip in the summary gate would be exact, but costs a build of both test binaries and, for the `*-app.snap` files, of the application. The path list is an approximation both ways: it also blocks on a commit that changes no surface (the cost is one merge of `develop`), and it misses a surface built from a path that is not on it.
+  Status: applied (2026-12-29)
+  Applied: `scripts/ci/stale-contract-snapshots.py`, started by `.github/workflows/stale-contract-snapshots.yml` when a push to `develop` touches a surface path or a snapshot. It publishes the status `Contract snapshots are current`, red on a stale head, which the merge gates block on like any other check. Two changes to the proposal. The tested `develop` commit is read from the creation time of the newest "Build and test" run, because GitHub does not keep the merge commit. The rule is narrower: a changed snapshot goes stale only when the same surface's snapshot changed on `develop`, and code only when `develop` got a NEW snapshot, since a pull request that changes a recorded surface is red in its own tests until it updates the file. A merge made before the workflow has run is still not stopped.
+  Last-reviewed: 2026-12-28
+
+# The release UI suite kills an app that is still shutting down, and its report with it
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`cmd ui_test.run --spawn` waits 10 s for the app to exit, then prints "still shutting down" and answers ok. `scripts/publish/run-release-ui-suite.sh` ends the app right after that and reads its log. A sanitizer report late in the shutdown, or an app that never exits, is then a pass. `sanitizer-nightly.yml` runs this script on both sanitizer builds.
+
+`scripts/ci/ui-monkey-soak.sh` and `ui_test_capture` (with `UI_TEST_CAPTURE_DIR`) already wait, and count an app that stays as a failure.
+
+## Proposed change
+
+Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and the sanitizer pattern into one shared file, so the three runners cannot differ. The rule for which CLI results may be tried again belongs there too. Cover it in `tests/bats/release_ui_suite.bats`.
+
+## Resolution
+
+`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` keeps its own copies until #3504, which changes the same lines, has landed; that is point 9 of `2026-12-28-release-soak-gate-follow-ups.md`.
+# The upgrade matrix cannot put a draft in the data it upgrades
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-26
+- **Status**: applied
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+Release gate R3 ([plan](../../plans/shipped/release-gate-r3-upgrade-matrix.md)) installs each published release, has that build create data through its command endpoint, installs the new build over it and checks the data. The audit's data set names drafts. No published build (v0.6.9, v0.7.0) has a drafts store, and no build, the current one included, has a command that writes `smatchet_drafts.json`: a draft is written only from the create and edit windows. So the matrix creates settings, a view, a layout, cached tickets, queued ticket creations and an edited Lua hook, and no draft. A release that loses or corrupts drafts on upgrade is not caught by it.
+
+The matrix does not write a drafts file by hand (that would test the test's idea of the format, not a build's). It reads each build's command list and fails a row when a build offers a `draft.*` command, with "this build can create drafts; add them to the data set", so the gap cannot stay open unnoticed once the command exists.
+
+Queued comments and transitions have the same limit. A queued field edit may be reachable (`ticket.set_field` exists in 0.6.9 and 0.7.0, but there it sends the edit straight to the tracker (`app.SubmitFieldEdit`, `Commands/Builtin/BuiltinCommands_TicketMutations.cpp:60` at both tags) and fails when the tracker is out of reach. In those builds only the grid queues an edit (`SmatchetGridFieldEditPipeline.cpp:50`), so `ticket.set_field` cannot put one in an old build's queue. `debug.grid.edit-burst` (`BuiltinCommands_Perf.cpp`, registered at both tags) goes through the grid path and may queue one with `count=1` once the Jira stand-in serves a field catalog and edit metadata; read in the source, not tried.)
+
+## Concrete next action
+
+1. Add a command that saves a draft the way the create window does (for example `draft.save` with the draft's fields, and `draft.list`), in `Source/Core/src/Commands/`, with its unit test.
+2. In `scripts/publish/upgrade-matrix.py`: replace the tripwire in `setup_session` with a step in `create_data` that saves a draft when the build has the command, read it back in `read_state`, and compare it in `check_intact` (present and equal after the upgrade; file untouched by the uninstaller). Add the matching fault to `tests/support/upgrade_matrix_stub.py` and a case to `tests/bats/release_upgrade_matrix.bats`.
+3. The first release that has the command is the first row that carries a draft; older rows keep running without one.
+
+## Resolution
+
+`draft.save` keeps an unsent issue where the Create issue window keeps its own, and never replaces a kept draft. `draft.list` says which drafts are kept (box, subject, size, time) and never returns a text. The upgrade matrix saves a draft with a build that has the commands and compares the listed sizes and the texts in `smatchet_drafts.json` after the upgrade, the downgrade, each quit and the uninstall. A build with a `draft.*` command the matrix does not use still fails its row. Until the next release is published only the downgrade row carries a draft, because v0.6.9 and v0.7.0 cannot make one.
+
+# A failed `ResizeBuffers` leaves the DX12 renderer without render targets
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`Dx12Bootstrap::Resize` (`Source/Standalone/Dx12Bootstrap.cpp`) releases the back buffers before `ResizeBuffers`. When that call fails, the render targets stay null and the next frame uses them.
+
+Found in the review of #3504.
+
+## Proposed change
+
+On failure recreate the targets of the old size, or skip frames until a later resize succeeds, and log the result once. Put the decision in `Dx12GpuWaitPure.h` and test it there.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): after a failed `ResizeBuffers` the renderer asks for the back buffers again, draws nothing when there are none, and retries on the next frame. A real failed call was not produced in a test.
+
+# No test covers the kept frame-latency signal in `Dx12Bootstrap::BeginFrame`
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+After a failed `Present` the renderer keeps the latency signal and must not wait for a new one. Removing the `!HoldsPacingSignal` condition fails no test; drawing could then stop again after repeated `Present` failures.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Add `grep -q '!CheckDeviceLost() && !HoldsPacingSignal' <<<"$all"` to `tests/bats/dx12_bounded_waits.bats`, or move the condition into `DecideFrame` and test it there.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): the check is in `tests/bats/dx12_bounded_waits.bats`.
+
+# Three paths of `QuitSpawnedChild` have no test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`scripts/dev/test-spawn-outcome.sh` covers a refused `app.quit` after a good run and after a timeout. The retry after `rate-limited`, the poll that keeps the exit code of a child that ended by itself, and the calls from the two `catch` blocks in `CliDispatch.cpp` were checked by reading only.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Put the decision (refusal, child state → retry, leave or stop) in a pure function in `Source/Standalone/CliSpawnExit.cpp` and test it in `tests/Core/CliSpawnExit.test.cpp`.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`, with tests. That the two `catch` blocks call the helper is still checked by reading only.
+
+# The recording Jira stand-in does not check that a request came from the client under test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-30
+
+## What happened
+
+The recording stand-in for Jira (`scripts/publish/lib/differential_jira.py`, used by the differential run of release gate R5 and by the request snapshots of gate R6) listens on a loopback port and records every request it receives. It does not check who sent one. Another process on the same machine that reaches the port during a run adds a request to the record. The effect is a false failure (a request one build "sent" and the other did not), or one more line in a snapshot that somebody regenerates locally. The review of #3468 named this; that pull request left it open, and no backlog entry was written then.
+
+On a hosted CI runner nothing else talks to the port, so the gate's verdicts there are not affected. The control today is the review of a regenerated file's diff.
+
+## Proposed change
+
+A marker per run on every client request: the run generates a random value, the client under test is started with it (a request header the stand-in requires, set through the per-source base URL or a test-only setting), and the stand-in refuses and counts a request without it. A refused request fails the run as a harness problem and is never recorded. This needs a way to make the published builds send the marker, which the old build of a pair does not have, so the first step is to find out whether the path of the base URL can carry it.
+
+## Resolution
+
+Applied 2026-12-30. The credential every client request already carries is the marker, so no product change was needed and the published builds send it too: `scripts/publish/differential-run.py` makes a new token for each run. The stand-in answers 401 to a request without it; the run then fails with a message that names the request, and the request stays out of the record. Tests: "a request without the run's credential fails the run and is no difference between the builds" and "the stand-in's credential is a new one in every run" in `tests/bats/release_differential.bats`.
+
+The request snapshots of gate R6 do not use this stand-in. They come from C++ tests with a recorder of their own (`tests/support/TrackerRequestRecorder.h`), where a stray request still shows as one failed local run.
+
+- 2026-12-23 · issue-2871-review · [debt] · P3 — A create replay takes the field catalog and required fields from the pane focused at that moment, not from the pane it replays for
+
+Details:
+Found by the review of the #2871 fix; it predates it. `OfflineQueueService::TickOfflineCreates` (`Source/Core/src/Sync/OfflineQueueService.cpp`) now takes the client, its cache key and the generation in one latch, but then reads `IOfflineQueueDeps::AvailableFields()` separately, and its worker calls `GetRequiredFieldSet()` once per row. The queue's adapter follows the focused pane, so after a focus change or a tracker switch a draft for one site can be checked against another site's required fields and built with its field shapes. The create still goes to the right client; it can be refused locally, or sent with a wrongly shaped field.
+
+Concrete next action:
+Take the catalog and the required-field source from the same pane as the latch (for example through `LatchedReplayBackend`), with a test that moves focus between the latch and the worker.
+
+Status: applied
+Last-reviewed: 2026-12-23
+
+## Resolution
+
+Applied 2026-12-30 (#3303, first part). `LatchedReplayBackend` now carries the field list and the issue types of the pane whose client was latched, so the whole pass reads them from there; `AvailableFields()` and `GetRequiredFieldSet()` are gone from `IOfflineQueueDeps`. A pane that changes tracker during the latch, or still has the lists of the site it left, gives neither, and the create waits. Tests: the "Replay trackers" cases, first "a queued create is checked by the rules of its own tracker, not the focused one" in `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.

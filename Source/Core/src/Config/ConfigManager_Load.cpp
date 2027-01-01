@@ -25,9 +25,11 @@
 #include <exception>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using smatchet::config_detail::GetCachedConfigRef;
@@ -1094,149 +1096,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     RepairMigratedChordCollisionsV1(j, cfg);
 }
 
-// Route SMATCHET_TRACKER_TOKEN / SMATCHET_TRACKER_BASE_URL to the active backend's
-// credential + origin-URL slots. All three non-Jira arms route off trackerTypeLower:
-// the in-app-persisted canonical value is PascalCase ("GitHub"/"Plane"/"Linear"), but
-// smatchet_config.json can be hand-edited with lowercase values — DefaultTrackerBackendFactory
-// already does a case-insensitive match when selecting the live backend (see
-// SmatchetPreferencesUi.cpp's "load path doesn't canonicalize" comment), so comparing raw
-// casing here silently fell through to the Jira/default slot for a hand-edited config, exactly
-// the CPP_CODE_AUDIT.md #2 class (originally reported for GitHub only; Plane has the same gap).
-// Extracted from ApplyOverridesAndClamps to keep that function under the branch cap.
-static void RouteTrackerEnvCredentials(TrackerConfig& cfg) {
-    std::string trackerTypeLower = cfg.TrackerType;
-    std::transform(trackerTypeLower.begin(), trackerTypeLower.end(), trackerTypeLower.begin(),
-                   [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-
-    // SMATCHET_TRACKER_TOKEN — tracker API credential (Jira ApiToken / Plane ApiKey / GitHub PAT / Linear key).
-    if (const char* envToken = std::getenv("SMATCHET_TRACKER_TOKEN")) {
-        if (envToken[0] != '\0') {
-            if (trackerTypeLower == "plane") {
-                cfg.PlaneApiKey = envToken;
-            } else if (trackerTypeLower == "github") {
-                cfg.GitHubPat = envToken;
-            } else if (trackerTypeLower == "linear") {
-                cfg.LinearApiKey = envToken;
-            } else {
-                cfg.ApiToken = envToken;
-            }
-        }
-    }
-
-    // SMATCHET_TRACKER_BASE_URL — tracker origin URL (Jira→Domain / Plane→PlaneUrl / GitHub→GitHubBaseUrl /
-    // Linear→LinearBaseUrl).
-    if (const char* envBase = std::getenv("SMATCHET_TRACKER_BASE_URL")) {
-        if (envBase[0] != '\0') {
-            if (trackerTypeLower == "plane") {
-                cfg.PlaneUrl = envBase;
-            } else if (trackerTypeLower == "github") {
-                cfg.GitHubBaseUrl = envBase;
-            } else if (trackerTypeLower == "linear") {
-                cfg.LinearBaseUrl = envBase;
-            } else {
-                cfg.Domain = envBase;
-            }
-        }
-    }
-}
-
-// Tri-state boolean env override: "true"/"1" enables, "false"/"0" disables, unset or
-// empty leaves `target` untouched, anything else warns and keeps the current value.
-// Factored out of ApplyOverridesAndClamps so a new boolean knob costs that function
-// no decision points — it sits against the 30-branch lint cap.
-static void ApplyEnvBoolOverride(const char* envName, bool& target, const char* keepMsg) {
-    const char* raw = std::getenv(envName);
-    if (!raw) {
-        return;
-    }
-    std::string s(raw);
-    if (s == "true" || s == "1") {
-        target = true;
-    } else if (s == "false" || s == "0") {
-        target = false;
-    } else if (!s.empty()) {
-        LOG_WARN("ConfigManager: ignoring invalid %s=%s (%s)", envName, s.c_str(), keepMsg);
-    }
-}
-
-// Env-var + CLI overrides applied post-disk-read, plus the final post-override safety clamps.
-void ApplyOverridesAndClamps(const ConfigManager::CliOverrides& cli, TrackerConfig& cfg) {
-    if (const char* envDbPath = std::getenv("SMATCHET_DB_PATH")) {
-        cfg.DbPath = envDbPath;
-    }
-    if (const char* envBackend = std::getenv("SMATCHET_BACKEND_TYPE")) {
-        cfg.TrackerType = envBackend;
-    } else if (const char* envTracker = std::getenv("SMATCHET_TRACKER_TYPE")) {
-        cfg.TrackerType = envTracker;
-    }
-    if (const char* envMcpPort = std::getenv("SMATCHET_MCP_PORT")) {
-        try {
-            cfg.McpPort = std::stoi(envMcpPort);
-        } catch (...) { // catch-all-ok: stoi on env var — keep default port
-        }
-    }
-    if (const char* envMcpRemote = std::getenv("SMATCHET_MCP_ALLOW_REMOTE")) {
-        std::string s(envMcpRemote);
-        cfg.McpAllowRemote = (s == "true" || s == "1");
-    }
-    // SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK — opt out of the tokenless-loopback
-    // 401 while keeping the secure default ON. Used by single-tenant CI runners
-    // that --spawn an ephemeral child and drive it over loopback MCP without
-    // provisioning a token; on a throwaway runner "any local process" is just the
-    // CI job itself, so the defence the default adds (a co-resident process
-    // reaching the registry) does not apply. This flag gates UNAUTHENTICATED
-    // local MCP access, so it fails CLOSED: only an explicit "false"/"0" disables
-    // it; an unset, empty, or malformed value preserves the secure default.
-    if (const char* envReqTok = std::getenv("SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK")) {
-        std::string s(envReqTok);
-        if (s == "true" || s == "1") {
-            cfg.McpRequireTokenOnLoopback = true;
-        } else if (s == "false" || s == "0") {
-            cfg.McpRequireTokenOnLoopback = false;
-        } else if (!s.empty()) {
-            LOG_WARN(
-                "ConfigManager: ignoring invalid SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=%s (keeping secure default)",
-                s.c_str());
-        }
-    }
-
-    // SMATCHET_UPDATE_CHECK=0 — opt the whole process out of the startup
-    // "check GitHub for a newer release" round-trip. The screenshot-diff driver
-    // (scripts/dev/test-screenshot-diff.sh) sets it for every bucket-C capture:
-    // the check is async and network-timed, so on some runs its completion lands
-    // between the child's first frame and the scenario's, painting the "Update
-    // Available" modal over the capture (whole-frame diff, plus release-note text
-    // that would rot on every release). The scenario-side quiesce suppresses the
-    // modal once it exists; this knob kills it at the source, so there is no
-    // completion frame to race at all. Only an explicit "false"/"0" disables the
-    // check; anything else keeps the default-on behaviour.
-    ApplyEnvBoolOverride("SMATCHET_UPDATE_CHECK", cfg.UpdateCheckEnabled, "keeping configured value");
-
-    // Route SMATCHET_TRACKER_TOKEN / SMATCHET_TRACKER_BASE_URL to the active backend's cfg slots.
-    RouteTrackerEnvCredentials(cfg);
-
-    // SMATCHET_LOG_LEVEL — minimum log verbosity: trace|debug|info|warn|error.
-    if (const char* envLog = std::getenv("SMATCHET_LOG_LEVEL")) {
-        if (envLog[0] != '\0') {
-            cfg.LogMinLevel = envLog;
-        }
-    }
-
-    // Option 4 overrides (CLI parameters) — win over env.
-    if (cli.HasDbPath) {
-        cfg.DbPath = cli.DbPath;
-    }
-    if (cli.HasBackendType) {
-        cfg.TrackerType = cli.BackendType;
-    }
-    if (cli.HasMcpPort) {
-        cfg.McpPort = cli.McpPort;
-    }
-    if (cli.HasMcpAllowRemote) {
-        cfg.McpAllowRemote = cli.McpAllowRemote;
-    }
-
-    // Post-override clamp and safety bounds checking.
+void ClampLoadedFields(TrackerConfig& cfg) {
     if (cfg.ImportMaxConcurrent < 1)
         cfg.ImportMaxConcurrent = 1;
     if (cfg.ImportMaxConcurrent > 32)
@@ -1412,6 +1272,7 @@ void LoadFieldGroups(const nlohmann::json& j, TrackerConfig& cfg, SecretMigratio
     loadGroup("secret fields", [&] { LoadSecretFields(j, cfg, migrate); });
     // A group of its own: it must run even when the one above stopped half way.
     loadGroup("secret sites", [&] { smatchet::config_detail::WithholdSecretsOfOtherSites(j, cfg); });
+    loadGroup("linear accounts", [&] { smatchet::config_detail::LoadLinearAccounts(j, cfg); });
     loadGroup("enum and clamped fields", [&] { LoadEnumAndClampedFields(j, cfg); });
 #if defined(SMATCHET_WITH_WHISPER)
     loadGroup("whisper fields", [&] { LoadWhisperFields(j, cfg); });
@@ -1471,12 +1332,18 @@ void ApplyNoSetupDefaults(const nlohmann::json& j, bool hasSetupConfig, bool unr
     }
 }
 
-/// The shared Load body. `forWriteLock` is set only by `LoadTrackerConfigForUpdate` (#2191), and
-/// turns off the two behaviors that are wrong for a read taken INSIDE the config write lock: the
-/// Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
+enum class LoadFor {
+    Use,       // what the process runs with
+    NextStart, // the file alone, with the overrides
+    Write,     // the file alone, without the overrides: what a save may write back (#3073)
+};
+
+/// The shared Load body. The two reads of the file alone may run INSIDE the config write lock (#2191), so they do
+/// without the Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
 /// of the non-recursive RMW mutex, i.e. a deadlock). See ConfigManager_Internal.h for why dropping
 /// that re-save loses nothing.
-TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock) {
+TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) {
+    const bool forWriteLock = purpose != LoadFor::Use;
     bool canUseCache = !forWriteLock && CliOverridesAllowCache(cli);
     std::uint64_t cacheGeneration = 0;
     if (canUseCache) {
@@ -1532,12 +1399,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     //   The re-save re-encrypts McpAuthToken into mcp_auth_token_enc on disk, which is the whole point of the
     //   migration.
     // - The env/CLI overrides DbPath, TrackerType, McpPort and McpAllowRemote are ephemeral and must NOT persist.
-    //   They are meant to take effect this process only. Re-saving AFTER overrides would write override values
-    //   back to disk and pollute the next launch when the env/CLI is no longer set.
-    // - Consequence: for the rest of this Load, in-memory cfg (and the cache filled at the bottom) hold
-    //   override-applied values while disk holds pre-override values. That divergence is intentional and matches
-    //   pre-split behavior. The standing limitation that any subsequent re-save with this cfg would write
-    //   override values to disk is a pre-existing concern outside the scope of this migration.
+    //   They are meant to take effect this process only, so this image is saved before they are laid over it.
     // With running values in `j` it is not the file's content: the migration waits for the next start.
     if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
@@ -1546,9 +1408,15 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     }
 #endif
 
-    // Env-var + CLI overrides (applied post-disk-read), then the final post-override clamps.
-    ApplyOverridesAndClamps(cli, cfg);
-    smatchet::config_detail::SettleWithheldSecrets(j, cfg, /*log=*/!forWriteLock);
+    std::shared_ptr<smatchet::config_detail::ConfigOverrides> overrides;
+    if (purpose != LoadFor::Write) {
+        overrides = smatchet::config_detail::ApplyOverrides(cli, cfg);
+    }
+    ClampLoadedFields(cfg);
+    smatchet::config_detail::RecordOverrides(std::move(overrides), cfg);
+    if (purpose != LoadFor::Write) { // it asks what the environment supplies
+        smatchet::config_detail::SettleWithheldSecrets(j, cfg, /*log=*/!forWriteLock);
+    }
     // Publish the tunable caps / timeouts so call sites without a config handle (pure helpers,
     // worker threads) read the same values via smatchet::limits::Get().
     smatchet::limits::Set(cfg.Limits);
@@ -1558,6 +1426,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         cfg.JiraBackends[0].ApiToken = cfg.ApiToken;
     }
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
+    smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
 
     if (canUseCache) {
         KeepLoadedImage(cfg, cacheGeneration);
@@ -1573,12 +1442,14 @@ std::uint64_t ConfigManager::ChangeCount() {
     return smatchet::config_detail::GetConfigCacheGenerationRef();
 }
 
-TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, /*forWriteLock=*/false); }
+TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, LoadFor::Use); }
 
 namespace smatchet {
 namespace config_detail {
 
-TrackerConfig LoadTrackerConfigForUpdate() { return LoadImpl(ConfigManager::CliOverrides(), /*forWriteLock=*/true); }
+TrackerConfig LoadTrackerConfigForUpdate() { return LoadImpl(ConfigManager::CliOverrides(), LoadFor::Write); }
+
+TrackerConfig LoadTrackerConfigOfNextStart() { return LoadImpl(ConfigManager::CliOverrides(), LoadFor::NextStart); }
 
 } // namespace config_detail
 } // namespace smatchet

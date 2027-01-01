@@ -47,6 +47,10 @@ argument debug.lua_log_test code => type=string required=yes
 argument debug.window.resize height => type=int required=yes default=0 min=-2147483648 max=2147483647
 argument debug.window.resize width => type=int required=yes default=0 min=-2147483648 max=2147483647
 argument debug.window.screenshot path => type=string required=yes
+argument draft.list limit => type=int required=no default=50 min=-2147483648 max=2147483647
+argument draft.list offset => type=int required=no default=0 min=-2147483648 max=2147483647
+argument draft.save description => type=string required=no
+argument draft.save summary => type=string required=no
 argument fields.get id => type=string required=yes
 argument fields.icon_for field => type=string required=yes
 argument fields.icon_for value => type=string required=yes
@@ -165,7 +169,7 @@ command debug.crash => category=debug flags=[destructive,asyncSafe,dryRun,localU
 command debug.dock.dump => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.dock.reset => category=debug flags=[destructive,idempotent,asyncSafe,developerOnly]
 command debug.dump_self => category=debug flags=[asyncSafe,dryRun,developerOnly]
-command debug.grid.edit-burst => category=debug flags=[asyncSafe,developerOnly]
+command debug.grid.edit-burst => category=debug flags=[asyncSafe,localUserOnly,developerOnly]
 command debug.log => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.log_tail => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.lua_eval => category=debug flags=[destructive,asyncSafe,localUserOnly,developerOnly,evaluatesLua]
@@ -174,6 +178,8 @@ command debug.mcp_status => category=debug flags=[idempotent,asyncSafe,developer
 command debug.thread_dump => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.window.resize => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.window.screenshot => category=debug flags=[asyncSafe,developerOnly]
+command draft.list => category=draft flags=[idempotent,asyncSafe]
+command draft.save => category=draft flags=[asyncSafe]
 command fields.get => category=fields flags=[idempotent,asyncSafe]
 command fields.icon_for => category=fields flags=[idempotent,asyncSafe]
 command fields.list_available => category=fields flags=[idempotent,asyncSafe]

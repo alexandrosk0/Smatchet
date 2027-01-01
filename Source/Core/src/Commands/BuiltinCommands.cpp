@@ -64,13 +64,14 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     RegisterFieldsCommands(reg, app);
     RegisterUsersCommands(reg, app);
     RegisterOfflineCommands(reg, app);
+    RegisterDraftCommands(reg);
     RegisterAttachCommands(reg, app);
     RegisterScenarioCommands(reg, app, app);
     RegisterUiTestCommands(reg, app, app);
     RegisterAiCommands(reg, app);
     RegisterAutomationCommands(reg, app, app);
     RegisterBugReportCommands(reg, app, app);
-    RegisterUiInteractionCommands(reg, app);
+    RegisterUiInteractionCommands(reg, builtin_detail::LiveConfig{app, g_ui.cfg, g_ui.cfgInitialized, nullptr});
 
     RegisterViewToggleCommands(reg, app);
     RegisterAppViewCommands(reg, app);

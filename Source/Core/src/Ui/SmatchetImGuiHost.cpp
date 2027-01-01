@@ -64,6 +64,7 @@
 #include "SmatchetInputModifierBridge.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/SmatchetUiSession.h"
 
 namespace {
 
@@ -122,7 +123,7 @@ struct PendingHostCommand {
 std::string MakeCommandFailureResultJson(const std::string& commandName, smatchet::cmd::ErrorCode code,
                                          const std::string& message, const std::string& hint, bool dryRun) {
     smatchet::cmd::CommandResult r = smatchet::cmd::CommandResult::Failure(code, message, hint);
-    return r.ToWireJson(commandName, dryRun).dump();
+    return smatchet::cmd::DumpWireJson(r.ToWireJson(commandName, dryRun));
 }
 
 void StoreCompletedHostCommandResult(std::unordered_map<std::uint64_t, std::string>& completed,
@@ -496,16 +497,7 @@ bool SmatchetImGuiHost::initImGuiContextAndBackend(const InitOptions& options, s
     // force-write the hardcoded default + persist new schema, then let ImGui
     // pick up the fresh file via io.IniFilename.
     // Every boot path that sets io.IniFilename runs this migration; list at ConfigManager::kCurrentLayoutSchemaVersion.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = ImplData->ImGuiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
@@ -1127,7 +1119,7 @@ void SmatchetImGuiHost::DrainCommandQueue(std::size_t maxCount) {
 
                 const smatchet::cmd::CommandResult result =
                     ImplData->App.Commands().Dispatch(req.CommandName, args, ctx);
-                resultJson = result.ToWireJson(req.CommandName, req.DryRun).dump();
+                resultJson = smatchet::cmd::DumpWireJson(result.ToWireJson(req.CommandName, req.DryRun));
             }
         } catch (const std::exception& ex) {
             // ParseBounded never throws (failures surface via parseErr above), so any

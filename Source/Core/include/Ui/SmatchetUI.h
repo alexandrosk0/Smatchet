@@ -24,9 +24,9 @@
 class AppController; // Forward declaration
 struct UiDrawSession;
 namespace smatchet {
-namespace jira_links {
-struct GesturePlan;
-} // namespace jira_links
+namespace linkgesture {
+struct OpenedView;
+} // namespace linkgesture
 } // namespace smatchet
 /// Opaque re-declaration of the SmatchetUiSession.h enum (layout-reset confirm flow) so
 /// the member signatures below can take it without pulling the full session header here.
@@ -104,6 +104,11 @@ void SmatchetUI_ResetLayoutToDefault(UiDrawSession& d);
  */
 void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d);
 
+/// Shows the Linear rows of the user `d.cfg` names and no other's. When that is another user than at the last call, it
+/// also takes away all notifications so far. Runs once per frame, and in a save of the settings before that raises its
+/// own notifications, so those stay. UI thread.
+void FollowLinearUser(AppController& app, UiDrawSession& d);
+
 class SmatchetUI {
   public:
     SmatchetUI() = default;
@@ -119,6 +124,16 @@ class SmatchetUI {
     /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
     /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
+    /// The phone's Back key: closes the topmost open thing or returns to the home page. False when the system should
+    /// take the key. Call between frames, on the UI thread.
+    bool HandleBack();
+    /// The host is about to be suspended and may be killed without a clean exit (Android's APP_CMD_SAVE_STATE): writes
+    /// what would otherwise only be written by a later frame or at exit. That is the ImGui layout (the mobile shell's
+    /// own file while it is attached), a layout edit still inside the autosave debounce, and the grid edits not sent
+    /// yet, which go to the offline queue (SaveUnsentGridFieldEditsBeforeSuspend; `budget` bounds that wait). UI
+    /// thread, between frames. False when the edits were not all written in time. Call
+    /// AppController::FlushPendingCacheWrites after it: the edits' local values are saved through that queue.
+    bool SaveBeforeSuspend(AppController& app, std::chrono::milliseconds budget);
 
     // Forwarding shims for split-TU helpers in SmatchetPreferencesUi_*.cpp.
     const ViewsStore& GetViewsStore() const { return ViewState.GetStore(); }
@@ -320,6 +335,9 @@ class SmatchetUI {
     // never learns about mobile mode — see the plan's "central architectural bet".
     void drawMobileShell(AppController& app, UiDrawSession& d);
     void drawMobileTopAppBar(AppController& app, UiDrawSession& d);
+    // Shown in place of the shell's bands until a tracker connection has worked once or the user chose to
+    // look around; the rule is FirstRunMenuLocked in TrackerSetupPure, the body is in SmatchetMobileFirstRunUi.
+    void drawMobileFirstRunPage(AppController& app, UiDrawSession& d);
     void drawMobilePageContent(AppController& app, UiDrawSession& d);
     void drawMobileBottomNav(AppController& app, UiDrawSession& d);
     void drawMobileDrawer(AppController& app, UiDrawSession& d);
@@ -342,6 +360,9 @@ class SmatchetUI {
     void drawEmbeddedFocusedGrid(AppController& app, UiDrawSession& d, GridPane& focused);
     void seedMobileGridDock(unsigned int gridDockId);
     void drawMobileGridDetail(AppController& app, UiDrawSession& d, GridPane* focused);
+    void drawMobileGridDetailBody(AppController& app, UiDrawSession& d, GridPane& pane, const std::string& activeId);
+    // Opens, follows and closes the Details pane; true while it is shown.
+    bool updateMobileDetailsOpen(UiDrawSession& d, GridPane* focused);
     void drawMobileEnsureIniAttached(UiDrawSession& d);
     void drawMobileRestoreDesktopIni(UiDrawSession& d);
     // The mobile drawer's saved-views section: the desktop sidebar (drawViewsSidebar), whose view pick also closes
@@ -392,6 +413,12 @@ class SmatchetUI {
     /// confirmed query and the unconfirmed one stays in memory for the strip's Save/Discard.
     /// Returns false (nothing written) when the confirmed query is unknown.
     bool saveViewsKeepingConfirmedQuery(UiDrawSession& d);
+    /// Writes the pane and view layout edits still inside their autosave debounce. `when` names the moment in the log.
+    void flushDebouncedLayoutSaves(const char* when);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    void serviceUiTestSuspendRequest(AppController& app); // SmatchetUiTestRequestSaveBeforeSuspend
+    void serviceUiTestBackRequest();                      // SmatchetUiTestRequestBack
+#endif
 
     /// Hoisted Draw-body function-local `static`s. Behaviour-identical for this single
     /// SmatchetUI instance; promoting to members removes the statics so the section
@@ -527,7 +554,7 @@ class SmatchetUI {
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
-    /// The Jira link gesture (work item 02, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
+    /// The link gesture (work items 02 and 04, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
     /// a pasted or dropped text, plans it, and moves the gesture through consent, the edit drain, the view and
     /// pane request and the wait for the pane. Defined in SmatchetLinkGestureUi.cpp.
     void applyPendingLinkGesture(AppController& app, UiDrawSession& d);
@@ -538,10 +565,10 @@ class SmatchetUI {
     /// drawn) and writes whether a dropped text is taken next. End of the desktop Draw. Defined in
     /// SmatchetLinkGestureUi.cpp.
     void noteLinkGesturePasteChord(UiDrawSession& d);
-    /// Adds the gesture's `key in (...)` view to the Jira views bucket without activating it, or finds the one
+    /// Adds the gesture's `key in (...)` view to its tracker's views bucket without activating it, or finds the one
     /// with that query (outReused). Top of Draw only: it can resize the views store. Defined in
     /// SmatchetViewsDashboardUi_LinkView.cpp.
-    std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::jira_links::GesturePlan& plan, bool& outReused);
+    std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::linkgesture::OpenedView& view, bool& outReused);
     /// True when no grid edit is queued for a Jira pane (or for no pane), none is in flight, no issue create is
     /// being sent and no bulk write waits for its confirm: the active Jira site may change without the
     /// result of one of them landing on a pane that already shows the new site. Defined in SmatchetGridPaneWindows.cpp.

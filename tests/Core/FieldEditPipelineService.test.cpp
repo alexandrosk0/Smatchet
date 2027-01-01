@@ -200,6 +200,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue saves a regular edit online a
     CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
     REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("summary") == "new summary");
+    CHECK_FALSE(rig.fieldDeps.LastUpdateWasQueued);
     CHECK(rig.fieldDeps.DeferredNotifyCalls >= 1);
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
@@ -355,6 +356,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForSite);
         CHECK_FALSE(held.HeldForAccount);
+        CHECK(held.Apply.Queued);
         CHECK_FALSE(held.QueuedAfterTransportFailure); // the tracker is not down: no probe
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == sends);
         REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
@@ -382,7 +384,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
         const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(edit);
         CHECK(refused.Kind == FieldEditCommitKind::Failed);
         CHECK_FALSE(refused.HeldForSite);
-        CHECK(refused.Error.find("another server") != std::string::npos);
+        CHECK(refused.Error.find("another site") != std::string::npos);
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
         CHECK(rig.fieldDeps.Enqueued.empty());
     }
@@ -458,6 +460,7 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(request);
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForAccount);
+        CHECK(held.Apply.Queued); // the tracker does not have it (#3497)
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
         // A field the queue cannot hold is refused with the reason.
         request.Field.Family = TrackerFieldFamily::Unknown;
@@ -478,6 +481,7 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForAccount);
+        CHECK(held.Apply.Queued); // the tracker does not have it (#3497)
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
     }
     SUBCASE("the API key changed and the app quits before the edit is sent") {
@@ -492,6 +496,51 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
     }
     REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
     CHECK(rig.fieldDeps.Enqueued.front().QueuedAccount == account);
+}
+
+TEST_CASE("FieldEditPipelineService: a GitHub host that changes between a refused send and its retry stops the retry" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+    rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
+        if (rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1) { // the read after the refusal
+            cfg.GitHubBaseUrl = "https://github.example.com/api/v3";
+            ConfigManager::Save(cfg);
+        }
+    });
+    const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
+    CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(held.HeldForSite);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+    REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+    CHECK(rig.fieldDeps.Enqueued.front().BackendKey == rig.fieldDeps.BackendKeyImpl);
+}
+
+TEST_CASE("FieldEditPipelineService: a GitHub Projects field waits when the owner changed, other fields are sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    CHECK(rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline)).Kind ==
+          FieldEditCommitKind::SavedOnline);
+    const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("pv2.sprint"), {"x"}, kOnline));
+    CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(held.HeldForSite);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
 }
 
 TEST_CASE("FieldEditPipelineService::CommitOrQueue when the assignees cannot be re-read" *
@@ -801,6 +850,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an estimate without sh
     CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
     CHECK(rig.Tracker->KeyedReads == 0); // offline: nothing is asked
     REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
+    CHECK(rig.fieldDeps.LastUpdateWasQueued);
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("timeestimate") == "2h");
     CHECK(rig.fieldDeps.UpdatedTickets.front().fieldValues.count("timeoriginalestimate") == 0);
 }
@@ -1406,6 +1456,28 @@ TEST_CASE("FieldEditPipelineService refuses a parent link to another site, onlin
         req.Values = {"https://acme.atlassian.net/browse/PROJ-7"};
         CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
         req.Values = {"PROJ-7"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
+}
+
+TEST_CASE("FieldEditPipelineService refuses a parent link to another Plane workspace") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"parent", true}});
+    client->Payload["parent"] = "WEB-7";
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req =
+            MakeCommit(MakeTextField("parent"), {"https://app.plane.so/other/browse/WEB-7/"}, connectivity);
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Plane@api.plane.so/acme";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("another site or workspace") != std::string::npos);
+
+        req.Values = {"https://app.plane.so/acme/browse/WEB-7/"};
         CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
     }
 }

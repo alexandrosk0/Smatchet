@@ -61,8 +61,10 @@ The CLI attaches to a **running** Smatchet instance over its MCP HTTP endpoint. 
 |---|---|
 | Explicit flags | `--mcp-host=<host> --mcp-port=<port>` |
 | Environment | `SMATCHET_MCP_HOST` / `SMATCHET_MCP_PORT` |
-| `instance.json` | `<userData>/instance.json` written by the app on startup; PID is verified alive before the port is trusted |
+| `instance.json` | `<userData>/instance.json` written once the MCP server has its port, unless another running Smatchet of the profile is named in it (this one then stays unlisted until its MCP server restarts); PID is verified alive before the port is trusted |
 | Default | `127.0.0.1:42360` |
+
+**The saved MCP token.** When the profile has an MCP token (`mcp_auth_token`), the CLI sends it only to `127.0.0.1` (or `localhost`), and only when the port comes from `instance.json` or you named it with a flag or environment variable. On the default port it is withheld, because any program may listen there. For another host, or to send it anyway, add `--mcp-send-token`: it travels over plain HTTP. If the server then refuses the call, the error hint says that the token was withheld. Name only a port that you know is Smatchet's.
 
 **Enable MCP in the app** by setting `"mcp_enabled": true` in `smatchet_config.json`, or via:
 
@@ -71,6 +73,8 @@ Smatchet.exe cmd config.set --key=mcpEnabled --value=true --spawn
 ```
 
 If no instance is reachable, the CLI exits with code **6** (`not-connected`) and prints a structured error to stderr.
+
+With `--spawn`, the CLI starts an instance of its own when nothing listens on the endpoint, and also when a program there gives no HTTP answer within 5 seconds; it names that endpoint in a `[spawn]` line on stderr. It does not check this when `instance.json` names the endpoint: a running app of the profile may only be busy, and is used.
 
 ---
 
@@ -88,6 +92,7 @@ All flags apply to every `cmd` invocation.
 | `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap; without a cap the CLI waits up to 10 minutes for the answer. |
 | `--mcp-host=<host>` | Override the MCP host (default: `127.0.0.1` / `SMATCHET_MCP_HOST`). |
 | `--mcp-port=<int>` | Override the MCP port (default: `SMATCHET_MCP_PORT` / `instance.json` / `42360`). |
+| `--mcp-send-token` | Send the saved MCP token to any address. See [Connection and discovery](#connection-and-discovery). |
 | `--help` / `-h` | After a command name: print human-readable schema. Without a name: print this flag summary. |
 
 ### Safe two-phase pattern for destructive commands
@@ -149,7 +154,7 @@ Agent discovery entry points.
 
 | Command | Params | Notes |
 |---|---|---|
-| `commands.list` | `category?`, `limit?`, `offset?` | Full catalog; filter by category name |
+| `commands.list` | `category?`, `limit?`, `offset?`, `full?` | Full catalog; filter by category name. With `--full`, a parameter that takes a JSON list has `"array": true` |
 | `commands.help` | `name` *(required)* | Full schema + helpText + examples |
 | `commands.search` | `query` *(required)*, `limit?` | Fuzzy match by name or summary |
 | `commands.recents` | `limit?` | Most recently dispatched names |
@@ -168,7 +173,7 @@ Smatchet.exe cmd commands.search --query=sync
 |---|---|---|
 | `app.version` | — | `{version, releaseRepo}` |
 | `app.quit` | — | Destructive (`--yes`). Requests graceful shutdown. |
-| `app.check_updates` | — | Queries GitHub for a newer release |
+| `app.check_updates` | — | Queries GitHub for a newer release. Prereleases count when "Include prerelease builds" is on; `includesPrereleases` in the answer says so |
 | `app.set_readonly` | `on` *(bool, required)* | Destructive (`--yes`). Persists to config. Dry-run supported. Turning it off is [local-user-only](#local-user-only-commands-and-settings). |
 
 ---
@@ -182,7 +187,7 @@ Smatchet.exe cmd commands.search --query=sync
 | `sync.stats` | — | What the last finished sync session cost: `{valid, requestId, mode (full/delta), rosterSize, bodiesFetched, unchanged, requests, downloadBytes, uploadBytes, durationMs, fallbackReason, completed, error, errorKind}`. `errorKind` is the kind of `error` (`ok` when `error` is empty; otherwise `transport`, `auth`, `rate_limited`, `not_found`, `invalid_request`, `server_error`, `parse`, `cancelled` or `unknown`). `requests`, `downloadBytes` and `uploadBytes` are approximate: they sample a traffic counter shared by every pane, so two panes syncing at once cross-count each other. |
 | `cache.recreate` | — | Destructive (`--yes`). Wipes the local cache database **including queued offline edits**, and the downloaded attachment copies and field icons, then re-fetches the active view in full. If the recreate fails it returns an error (`handler-error`) and no follow-up full re-fetch starts; the message says whether the cache files were already deleted ("was not recreated" means nothing changed, "was wiped" means the cached issues and queued edits are gone and the new database could not be set up — the panes and the queue view are refreshed, and `sync.full` or a restart refills them). A failure that did wipe the files still re-syncs every pane other than the focused one: each is re-read from the database that is open and re-armed to sync on its next frame, because a wiped cache is worth refilling; the focused pane is re-read too and starts no follow-up re-fetch, so run `sync.full` for it, except that a sync the focused pane itself requested while the recreate ran (a views load that finished meanwhile, for instance) is still replayed with the mode it asked for. A failure that wiped nothing re-arms nothing. The wipe runs on a worker behind a "recreating" gate: the UI thread never waits for a pane's in-flight sync (each is cancelled and joined on the worker, which takes up to one request timeout), a sync requested meanwhile (a pane opened during the recreate, for instance) is held back and runs when the new database is in place, other cache readers see no cache until then, and an edit, comment or new issue that would be queued offline in that window fails at once with a "being recreated, retry in a moment" message instead of being queued into the file that is about to be deleted (queued offline rows are wiped by the recreate by design). A second `cache.recreate` meanwhile is refused (`handler-error`, "already being recreated"). **Result:** a caller on another thread (CLI, MCP, Lua) waits off the UI thread for the outcome and gets the final result, `{triggered, completed: true, wiped}`; if the recreate is still running after the command timeout (`--timeout`, 5 minutes by default) it returns `{triggered, started: true, completed: false}` and the completion toast and the log report the rest. A caller already on the UI thread (the command palette) cannot wait, so it gets `{triggered, started: true, completed: false}` at once and a toast reports the outcome. The one-shot in-process CLI (`Smatchet.exe cmd cache.recreate --yes` in a build without MCP) runs the command on the UI thread but draws no frame, so it pumps the UI-thread queue itself until the recreate has finished and returns the final result `{triggered, completed: true, wiped}` (bounded by `--timeout`, 5 minutes by default; if it has not finished by then the command fails, because the process would abandon the recreate on exit). That one-shot process also exits before the follow-up re-fetch below runs (its config and views are read on a worker and the sync starts from a later UI-thread post, which a process that draws no frame never reaches), so it leaves the new cache empty and the next app start syncs. The follow-up full re-fetch of the focused pane is started by the recreate itself (on success only) when the new database is ready, not before, and a sync that pane had requested while the recreate ran (a views load that finished meanwhile, for instance) rides on that re-fetch with Full winning, so one session runs, not two; a failed recreate runs no follow-up re-fetch (see the failure paragraph above for which panes re-sync anyway). Dry-run supported. |
 | `sync.refresh_local` | — | Rebuild in-memory list from SQLite; no network. Fire-and-forget: returns `{triggered: true}` once the read is started, before the list is rebuilt; the grid updates when it lands. |
-| `sync.fetch_active_view` | — | Fetch active view inline (no cache write). Returns tickets directly. |
+| `sync.fetch_active_view` | — | Fetch active view inline (no cache write). Returns tickets directly. When nothing could be fetched it fails (`backend-error`, `details.transient` says whether a retry may help); a page that failed after others arrived returns those with `error`. |
 | `sync.tracker_status` | — | `{state, syncWarning, fieldCatalogError}` |
 
 In the one-shot in-process CLI (`Smatchet.exe cmd ...` in a build without MCP), `sync.incremental`, `sync.full` and the `view.*` commands that sync report `triggered`, but no sync starts before the process exits: the config or views are read on a worker and the sync starts from a later UI-thread post, which a process that draws no frame never reaches.
@@ -204,7 +209,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
-| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R) |
+| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R). `{triggered, full}`; `triggered` is false when the focus is about to move and no pane shows the active view: nothing runs then |
 | `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
 | `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
 | `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
@@ -262,6 +267,9 @@ Smatchet.exe cmd view.delete --id=high_priority --yes
 Scripts the dockable grid panes (multi-grid-tabs). Registered once grid panes are loaded
 (first render frame). All mutations route through the same request latches the pane UI uses,
 applied by the host on the next frame — so a `pane.new` / `pane.close` takes effect one frame later.
+A `view.create` or `view.activate` sent right after `pane.new`, `pane.reopen` or `pane.focus` applies to
+the pane that is about to get the focus, and a `view.refresh_active` after that refreshes it there. A view of
+another tracker than that pane's goes to the pane being left.
 
 | Command | Params | Notes |
 |---|---|---|
@@ -312,16 +320,20 @@ Read-only queries against the active view's loaded ticket cache.
 
 Mutations — all destructive (`--yes`), dry-run supported where noted.
 
+From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
+
+The audit trail names who made a field edit (a transition is one) or saved a write offline: `ui`, `lua` or `mcp`. A command line that is attached to an open window, or that runs with `--spawn`, works over MCP and is listed as `mcp`. A create that goes straight to the tracker is listed under the tracker client instead (for example `jira_client`), and so are a Jira comment, worklog and attachment. A comment that goes straight to GitHub, Linear or Plane is not listed. The replay of a queued write is listed under the replay (for example `offline_replay`).
+
 | Command | Params | Notes |
 |---|---|---|
-| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits for the API key it was made with, not for the tracker. |
-| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Dry-run supported. |
-| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
+| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits until the settings hold its API key or name its tracker site again, not for the tracker. |
+| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. A null value is refused before anything is written. Dry-run supported. |
+| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets, and on Jira Cloud up to 200, go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
 | `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. Saved offline it returns the same fields as `ticket.set_field`. |
 | `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. Saved offline it returns the same fields as `ticket.set_field`. |
-| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId}`). From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
+| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId, message?}`, as in `ticket.set_field`); a live create the tracker cannot be reached for is queued too. `error.details.mayHaveBeenCreated` means the tracker may have it: look before trying again. From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
 
 ```bash
 # Two-phase safe field edit
@@ -377,9 +389,18 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 | Command | Params | Notes |
 |---|---|---|
-| `offline.list_pending` | `limit?`, `offset?` | Lists queued creates + field edits separately |
-| `offline.replay_now` | — | Destructive (`--yes`). Replay all queued items now. Dry-run shows counts. |
+| `offline.list_pending` | `limit?`, `offset?` | Lists queued creates + field edits separately. From the palette it runs in the background and shows the totals as a toast, like the two below |
+| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for every open tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
 | `offline.prune_dead` | — | Destructive (`--yes`). Delete all dead-letter items. Dry-run shows counts. |
+
+---
+
+### draft
+
+| Command | Params | Notes |
+|---|---|---|
+| `draft.save` | `summary?`, `description?` *(at least one)* | Keep an unsent issue for the Create issue window, which shows it at once or when next opened, and says that a command saved it. Nothing is sent. Fails when the window already keeps a draft or the app keeps as many as it can: no draft this app keeps is replaced or dropped. A second running Smatchet keeps its own draft for its own Create issue window. |
+| `draft.list` | `limit?`, `offset?` | Which unsent texts the app keeps: `surface`, `scope`, `textBytes`, `updatedUnixMs`. Never the texts. Some entries are notes about another one, such as `quickcreate.saved_by_command`. |
 
 ---
 
@@ -463,7 +484,7 @@ A command line **attached to an open window** talks to that window over MCP, so 
 
 | Reserved | What |
 |---|---|
-| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
+| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `debug.grid.edit-burst`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
 | `bug.report` | Filing a report without showing the dialog |
 | `app.set_readonly` | Turning read-only mode **off** (turning it on is open to every caller) |
 | `config.set` | `domain`, `email`, `trackerType`, `planeUrl`, `planeWorkspaceSlug`, `mcpPort` (any value); turning **on** `mcpEnabled`, `mcpAllowRemote`, `mcpAllowLuaExecution`, `logTrackerHttpBodies`; turning **off** `readOnlyMode`. A `--dry-run` of one of these is refused the same way |
@@ -478,7 +499,7 @@ Smatchet.exe cmd config.set --key=mcpPort --value=8765 --spawn --yes
 
 ## Config overrides
 
-`config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
+`config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value for that run. Values from environment variables and from command-line options such as `--mcp-port` are never written to the file: when the app saves its settings, such a key keeps the value the file has, unless you change it in the app during the run.
 
 Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value. Editing one there before the restart keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file: an MCP setting counts on its own (changing only the port keeps a pending `mcpAllowLuaExecution`), while an edit of the tracker connection (site, login, type) counts for all of its keys, so new credentials never go to a site `config.set` left pending. A setting Preferences saves without an edit keeps the value `config.set` wrote.
 
@@ -492,6 +513,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once. Turning it on is [local-user-only](#local-user-only-commands-and-settings) and needs `--yes`; turning it off needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`), like `app.set_readonly`; turning it off is [local-user-only](#local-user-only-commands-and-settings) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
+| `bareDurationIsHours` | bool | `false` | A duration typed or pasted without a unit is hours instead of minutes (Preferences > Editing > Time estimates). Applies to the open window at once |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
 | `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |
@@ -508,7 +530,7 @@ Keys that require a plugin or app restart to take effect are noted.
 
 #### Changing the tracker site
 
-The app remembers which site (scheme, host and port) each stored Jira token and Plane API key was saved for. If `domain` or `planeUrl` names another site at the next start, the token is not sent there: the app starts without it and logs a warning. Enter the token again in **Preferences → Tracker** to use it with the new site. It stays in the file until then, so setting the old site back restores it at the next start. (Saving any setting while `SMATCHET_TRACKER_TOKEN` is set stores that token in its place.) A token from `SMATCHET_TRACKER_TOKEN` is always used as given, and a stored token is sent to the site `SMATCHET_TRACKER_BASE_URL` names. Queued offline changes wait until the token is entered. Extra Jira sites (`jira_backends`) keep their own tokens, since `config.set` cannot change those sites; an extra site without a token of its own uses the first site's, so it goes without one too. If you edit the config file by hand to change both the site and the token, also delete `token_site` (Jira) or `plane_api_key_site` (Plane), or the new token is left unused. A token saved by an older version has no recorded site; it gets one the next time the app saves its settings, or when `config.set` changes the site.
+The app remembers which site (scheme, host and port) each stored Jira token and Plane API key was saved for. If `domain` or `planeUrl` names another site at the next start, the token is not sent there: the app starts without it and logs a warning. Enter the token again in **Preferences → Tracker** to use it with the new site. It stays in the file until then, so setting the old site back restores it at the next start. A token from `SMATCHET_TRACKER_TOKEN` is always used as given, and a stored token is sent to the site `SMATCHET_TRACKER_BASE_URL` names. Queued offline changes wait until the token is entered. Extra Jira sites (`jira_backends`) keep their own tokens, since `config.set` cannot change those sites; an extra site without a token of its own uses the first site's, so it goes without one too. If you edit the config file by hand to change both the site and the token, also delete `token_site` (Jira) or `plane_api_key_site` (Plane), or the new token is left unused. A token saved by an older version has no recorded site; it gets one the next time the app saves its settings, or when `config.set` changes the site.
 
 **Credentials are not in this table** — pass them via environment variables (see below).
 

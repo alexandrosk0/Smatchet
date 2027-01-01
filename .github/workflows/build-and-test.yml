@@ -253,12 +253,19 @@ jobs:
           # run at the pre-push gate (test-all.sh, where bats is installed), NOT here.
           # CI enforces the gate itself (--diff above); the bats are the gate's unit tests.
 
+      - name: AppController gains no state and no public method
+        # The step above has fetched origin/develop with its history.
+        run: python3 scripts/dev/check-appcontroller-growth.py --base origin/develop
+
   windows-msvc:
     name: Windows + MSVC
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # With about 400 cache misses the test build takes 22 minutes, ctest 8 and the app build,
+    # most of which cannot be cached, 15: 45 cancelled three runs in the app build.
+    # A change of compiler flags or of a central header empties most of the cache: 60 cancelled a run with 990 misses.
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -486,7 +493,8 @@ jobs:
     # develop breakage per the strict-off backstop contract.
     if: ${{ vars.ENABLE_WIN_ARM64_RUNNER == 'true' && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
-    timeout-minutes: 60
+    # The slowest good run took 49 minutes.
+    timeout-minutes: 75
 
     env:
       SCCACHE_CACHE_SIZE: 1100M
@@ -815,8 +823,10 @@ jobs:
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
-    # matrix (three upgrade rows and a downgrade, ~30 min).
-    timeout-minutes: 120
+    # matrix (three upgrade rows, a downgrade, two rollback rows and a Linear row
+    # per release, ~30 min)
+    # + the differential draft (two builds driven through the whole script, the new one twice, ~20 min).
+    timeout-minutes: 150
     permissions:
       contents: read
 
@@ -828,6 +838,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+          # Whole history, as release.yml checks out: the build reports whether its
+          # checkout was shallow, and the differential draft below compares that.
+          fetch-depth: 0
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
@@ -864,6 +877,7 @@ jobs:
         uses: ./.github/actions/install-innosetup
 
       - name: Build x64 installer (release-github.sh)
+        id: build_installer
         shell: bash
         run: |
           # No --publish (no gh/secrets) and no --sign (no signing cert in CI) — an
@@ -917,6 +931,36 @@ jobs:
       - name: Capture the user data this build writes (capture-built-release.sh)
         shell: bash
         run: bash scripts/publish/capture-built-release.sh --assets out/x64-installer/assets --scratch /c/smatchet-fixture --no-checksums
+
+      # Release gate R5, as a draft, on every develop commit: the newest
+      # published release and the installer built above are sent the same steps
+      # and compared (scripts/publish/differential-run.py). `--draft` reports
+      # every difference from that release and writes the entry each would need
+      # in scripts/publish/differential-approved.json; it fails only when a
+      # build cannot be driven or a step does not do what the script expects.
+      # The deciding run is job verify-differential of release.yml. This is how
+      # the entries for the next release are known before its tag.
+      # It runs whenever the installer was built, also after a red step above
+      # (the package tests, the upgrade matrix, the capture): each of those is
+      # its own finding, and one red must not hide the list this step prints.
+      # The job stays red either way. The step has its own limit (the two
+      # builds take about 8 minutes): a build that stops answering must end as
+      # a failed step, not run the job into its limit.
+      # `--repeat-candidate` drives the new build a second time and warns about every
+      # place where it differs from itself: a race, which a later run would report as
+      # a change (4 more minutes).
+      - name: Differential run against the newest published release (draft)
+        if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
+        timeout-minutes: 45
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/differential-run.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/differential --approved scripts/publish/differential-approved.json \
+            --disposable-machine --draft --repeat-candidate
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -984,6 +1028,8 @@ jobs:
             out/x64-installer/screenshots/
             out/upgrade-matrix/
             !out/upgrade-matrix/installers/
+            out/differential/
+            !out/differential/installers/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -992,7 +1038,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 30
+    # The slowest good run took 25 minutes. Three quarters of the compiles cannot be cached.
+    timeout-minutes: 40
     permissions:
       contents: read
 
@@ -2081,6 +2128,8 @@ jobs:
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
       # test-ui-startup-config-toast starts the app on settings, views and panes files too large to open and checks
       # their warning toasts.
+      # test-ui-contract-app-profile compares the commands, MCP tools and settings keys that only the full application
+      # has with tests/contracts/*-app.snap.
       # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets, and
       # ScenarioLuaProvider, one case of which needs an app started outside its own folder.
       # test-ui-description-composer overrides the fixture below with offline-first.json, which its people and comments
@@ -2096,7 +2145,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-contract-app-profile test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2655,8 +2704,9 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    # An uncached build alone takes about 37 minutes, then ctest runs: 45 cancelled the job in the middle of its tests.
-    timeout-minutes: 70
+    # The build alone took up to 47 minutes and ctest 14; on a slow runner 70 cancelled a
+    # build that was still compiling after 65 minutes, with a tenth of its steps left.
+    timeout-minutes: 100
 
     steps:
       - name: Checkout
@@ -2765,10 +2815,12 @@ jobs:
     # the full set of static libraries (which would be ~15+ min, too heavy for
     # per-PR). A dry-run resolves all targets + dependency edges; a broken graph
     # (missing target, wrong dep) fails here. Actual library output is NOT
-    # produced — this is a graph-resolution smoke only.
+    # produced.
+    # It then compiles, without linking, what no other per-PR job compiles: the DX12
+    # host and the DX12 plugin libraries. #3443 broke the host and passed every check.
+    # The core library, SmatchetCore_DX12, is built by windows-msvc-light.
     #
-    # NOT a required branch-protection check (branch-protection changes are
-    # out-of-scope); it runs as a non-required advisory PR check.
+    # A required check: project.config.json lists its name under required_contexts.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
@@ -2820,12 +2872,17 @@ jobs:
       # the compiled output links correctly or that the packaged .lib files are
       # byte-valid. A full packaging build (SmatchetCore_DX12 + all deps) would
       # provide that guarantee but takes ~15+ min and would double CI cost per PR.
+      # The step after this one compiles the DX12 host and plugins.
       # The nightly sanitizer run and the publish preset provide the deeper gate
       # on develop-post-merge; this per-PR smoke closes the "graph silently broken"
       # gap at low cost.
       - name: Validate packaging graph (Ninja dry-run)
         shell: bash
         run: cmake --build --preset ninja-iter-unreal-msvc -- -n 2>&1 | head -200
+
+      - name: Compile the DX12 host and plugin libraries
+        shell: bash
+        run: bash scripts/ci/compile-dx12-only-objects.sh build/ninja-iter-unreal-msvc
 
       - name: Report sccache stats
         if: always()
@@ -2937,6 +2994,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          # The base commit too: the operand-order check compares with HEAD^1.
+          fetch-depth: 2
           persist-credentials: false
 
       # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
@@ -2949,7 +3008,7 @@ jobs:
       - name: Install clang + X11/GL dev headers (glfw configure-time deps)
         uses: ./.github/actions/apt-install
         with:
-          packages: clang lld xorg-dev libgl1-mesa-dev
+          packages: clang clang-tools lld xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent _deps (posix-core-check)
         uses: ./.github/actions/develop-cache
@@ -3001,6 +3060,31 @@ jobs:
           # the job's working dir is the repo root).
           ./build/posix-core-check/tests/SmatchetMonkeyCli --mode=handlers --seed=1 --steps=500 \
             --fixture=tests/fixtures/jira_backend/basic-grid.json
+
+      - name: Build + run the Lua tests under ASan+UBSan
+        # The UBSan lane builds without Lua, so undefined behaviour in the Lua layer (sol2
+        # included) first showed up in a release soak (#3481). A second build directory: only
+        # this one is instrumented. After the monkey: this configure rewrites a file in the shared
+        # dependency tree, so the first directory would configure again. The first report ends the run.
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake --preset posix-core-check -B build/posix-lua-ubsan -DSMATCHET_SANITIZER=asan \
+            -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON \
+            -DSMATCHET_WITH_LUA_AUTOMATION=ON -DSMATCHET_BUILD_LUA_TESTS=ON
+          cmake --build build/posix-lua-ubsan --target SmatchetLuaTests
+          grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
+            || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
+          ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
+
+      - name: Changed tests compare nothing that one side changes and the other reads
+        # MSVC and Clang run the two sides of a comparison in a different order, so such a CHECK
+        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit,
+        # and the previous commit on develop. Last: a header that does not compile is reported in
+        # full by the steps above.
+        run: |
+          python3 scripts/dev/check-operand-order.py --selftest
+          python3 scripts/dev/check-operand-order.py --base HEAD^1
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)

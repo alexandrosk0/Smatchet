@@ -21,6 +21,7 @@
 #include "RecentSelections.h"
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetUiSession.h"
 #include "StringUtil.h"
 #include "Views.h"
@@ -132,6 +133,9 @@ std::string OtherConditionsText(const std::string& query, bool hasDialect, qf::F
 
 // The read-only chip's text: "Custom query" for a query the chips cannot read, else how many conditions it holds.
 std::string OtherConditionsLabel(const qf::FacetParse& p) {
+    if (p.FixedIssues) {
+        return SmatchetLocalization::T("gridfacet.fixed_issues", "Fixed list of issues");
+    }
     if (!p.Chippable) {
         return SmatchetLocalization::T("gridfacet.custom_query", "Custom query");
     }
@@ -441,6 +445,9 @@ const char* MenuBlockReason(gf::FacetMenuBlock block) {
                                        "conditions.");
     case gf::FacetMenuBlock::NoView:
         return SmatchetLocalization::T("gridfacet.block.no_view", "This pane's view is not loaded yet.");
+    case gf::FacetMenuBlock::FixedIssues:
+        return SmatchetLocalization::T("gridfacet.block.fixed_issues",
+                                       "This view lists fixed issues, so it takes no filter conditions.");
     case gf::FacetMenuBlock::NotChippableSubset:
         return SmatchetLocalization::T("gridfacet.block.custom",
                                        "This tracker would drop the parentheses a new condition needs around this "
@@ -468,9 +475,9 @@ std::string DrawFacetMenu(const GridPane& pane, qf::FacetDialect dialect, int& c
         }
         ImGui::EndDisabled();
         if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("gridfacet.locked",
-                                                            "This query already has a condition on this field "
-                                                            "that the chips cannot edit"));
+            SmatchetLocalizedImGui::SetTooltip(
+                "%s", SmatchetLocalization::T("gridfacet.locked", "This query already has a condition on this field "
+                                                                  "that the chips cannot edit"));
         }
     }
     ImGui::EndPopup();
@@ -530,28 +537,32 @@ void KeepDeleteAfterRemoval(GridPane& pane) {
     }
 }
 
+// The chip row's small buttons. On the phone they are as high as the chip beside them, for a finger.
+bool ChipRowButton(const char* label, bool phone) { return phone ? ImGui::Button(label) : ImGui::SmallButton(label); }
+
 // One chip with its remove cross. Returns true when the chip asked to remove itself (the cross, or Delete while either
 // has keyboard focus); sets `open` when it was clicked.
-bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool& open) {
+bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool phone, bool& open) {
     const std::string& text = pane.facetChipText[i];
     const qf::FacetClause& c = pane.facetParse.Clauses[i];
     ImGui::PushID(static_cast<int>(i));
     open = ImGui::Button(text.c_str());
     if (ImGui::IsItemHovered() && c.At < query.size()) {
-        ImGui::SetTooltip("%s", query.substr(c.At, c.Len).c_str());
+        SmatchetLocalizedImGui::SetTooltip("%s", query.substr(c.At, c.Len).c_str());
     }
     TakeFocusAfterRemoval(pane, static_cast<int>(i));
     bool focused = ImGui::IsItemFocused();
     ImGui::SameLine(0.0f, 2.0f);
     const char* cross = SmatchetAreFaIconsLoaded() ? ICON_FA_XMARK "###facet_remove" : "x###facet_remove";
-    const bool crossClicked = ImGui::SmallButton(cross);
+    const bool crossClicked = ChipRowButton(cross, phone);
     focused = focused || ImGui::IsItemFocused();
     if (focused) {
         pane.gridState.DeleteKeyElsewhere = true; // Delete removes this chip, not the grid's cells
     }
     const bool remove = crossClicked || (focused && ImGui::IsKeyPressed(ImGuiKey_Delete, false));
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T("gridfacet.remove", "Remove this condition (Delete)"));
+        SmatchetLocalizedImGui::SetTooltip(
+            "%s", SmatchetLocalization::T("gridfacet.remove", "Remove this condition (Delete)"));
     }
     ImGui::PopID();
     return remove;
@@ -567,7 +578,7 @@ void DrawOtherConditionsChip(const GridPane& pane) {
     ImGui::Button(pane.facetOtherLabel.c_str());
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s", pane.facetOtherText.c_str());
+        SmatchetLocalizedImGui::SetTooltip("%s", pane.facetOtherText.c_str());
     }
     ImGui::SameLine();
 }
@@ -590,6 +601,8 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     const qf::FacetParse& parse = view != nullptr ? pane.facetParse : kNoParse;
     const gf::FacetMenuBlock block = gf::MenuBlockFor(hasDialect, view != nullptr, dialect, parse, query);
 
+    const bool phone = d.effectiveUiMode == EffectiveUiMode::Mobile;
+
     ImGui::PushID("facet_row");
     int removeChip = -1;
     int openChip = -1;
@@ -597,7 +610,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     if (view != nullptr && hasDialect) {
         for (std::size_t i = 0; i < pane.facetChipText.size() && i < parse.Clauses.size(); ++i) {
             bool open = false;
-            if (DrawFacetChip(pane, i, query, open)) {
+            if (DrawFacetChip(pane, i, query, phone, open)) {
                 removeChip = static_cast<int>(i);
             }
             if (open) {
@@ -611,15 +624,15 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     ImGui::BeginDisabled(block != gf::FacetMenuBlock::None);
     // A stable id under the localized label: tests and the command find the button in every language.
     const std::string addLabel = std::string(SmatchetLocalization::T("gridfacet.add", "+ Filter")) + "###facet_add";
-    const bool menuClicked = ImGui::SmallButton(addLabel.c_str());
+    const bool menuClicked = ChipRowButton(addLabel.c_str(), phone);
     ImGui::EndDisabled();
     TakeFocusAfterRemoval(pane, -1);
     KeepDeleteAfterRemoval(pane);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("%s",
-                          block == gf::FacetMenuBlock::None
-                              ? SmatchetLocalization::T("gridfacet.add_tooltip", "Add a condition to this view's query")
-                              : MenuBlockReason(block));
+        SmatchetLocalizedImGui::SetTooltip(
+            "%s", block == gf::FacetMenuBlock::None
+                      ? SmatchetLocalization::T("gridfacet.add_tooltip", "Add a condition to this view's query")
+                      : MenuBlockReason(block));
     }
     if (pane.gridFacetMenuFramesLeft > 0) {
         // grid.search.add_filter: open the menu once this pane can; the request expires after a few frames.

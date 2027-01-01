@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "issue": 3168,
+  "versions": [
+    "0.6.9",
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "GitHub comments that contain HTML show the markup as text in the comments tooltip and panel (comment markers, details and summary tags, line-break tags); comments written by bots are mostly unreadable. Seen in 0.7.0; the code of 0.6.9 is the same.",
+  "root_cause": "GitHub sends the Markdown source of a comment, HTML included, and the preview does not read HTML in Markdown, so it drew the tags as text. Read in GitHubCommentMappingPure.cpp and MarkdownPreviewRender.cpp, and in #3549, which turns that HTML into Markdown first.",
+  "gate": "none",
+  "gate_existed": false,
+  "fixed_by": [
+    3549
+  ],
+  "tests": [
+    {
+      "kind": "doctest",
+      "path": "tests/Core/MarkdownPreviewPlan.test.cpp",
+      "name": "BuildPlan — a GitHub comment that holds HTML shows its text, not its markup (#3168)"
+    }
+  ]
+}

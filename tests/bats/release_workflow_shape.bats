@@ -19,8 +19,12 @@ setup() {
     mkdir -p "$T/.github" "$T/scripts/publish"
     cp -R "$REPO_ROOT/.github/workflows" "$T/.github/workflows"
     cp "$REPO_ROOT/scripts/publish/release-gate.json" "$T/scripts/publish/"
+    # R8: the lint also reads the publish scripts (none may delete a release or replace public files).
+    cp "$REPO_ROOT"/scripts/publish/*.sh "$REPO_ROOT"/scripts/publish/*.py "$T/scripts/publish/"
     cp "$REPO_ROOT/CMakePresets.json" "$T/"
     RELEASE="$T/.github/workflows/release.yml"
+    PROMOTE="$T/.github/workflows/release-promote.yml"
+    RELEASE_SCRIPT="$T/scripts/publish/release-github.sh"
 }
 
 # _swap <file> <old> <new>: replace literal text; fails the test when <old> is not there exactly
@@ -45,21 +49,21 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
 }
 
 @test "publish no longer waiting for the upgrade matrix is refused (R3)" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
@@ -260,6 +264,13 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
     [[ "$output" == *"status function"* ]]
 }
 
+@test "a status function in another letter case is still refused (GitHub ignores the case)" {
+    _swap "$RELEASE" "if: \${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}" "if: \${{ (Success() || FAILURE ()) && needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"status function"* ]]
+}
+
 @test "making the release public from the build job is refused" {
     _swap "$RELEASE" '          bash scripts/publish/release-github.sh "${release_args[@]}"' '          bash scripts/publish/release-github.sh "${release_args[@]}"
           gh release edit "$PARAM_TAG" --draft=false'
@@ -359,14 +370,15 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-old = "    timeout-minutes: 15\n    permissions:\n      contents: write\n"
+old = ("    timeout-minutes: 15\n    permissions:\n      contents: write\n"
+       "      # R8: reads the release workflow's earlier runs for this tag.\n      actions: read\n")
 assert text.count(old) == 1
 open(path, "w", encoding="utf-8").write(text.replace(old, "    timeout-minutes: 15\n"))
 PY
@@ -552,6 +564,30 @@ PY
     [ "$status" -eq 1 ]
 }
 
+@test "the UI monkey's crash issue and its recurrence comment carry the dump note" {
+    _step_run ui-monkey-nightly.yml "Open or update bug issue on finding" > "$BATS_TEST_TMPDIR/step.sh"
+    mkdir -p "$BATS_TEST_TMPDIR/bin"
+    # `gh issue list` answers $FOUND; create and comment write down their arguments.
+    printf '%s\n' '#!/usr/bin/env bash' 'if [ "$2" = list ]; then echo "$FOUND"; else printf "%s\n" "$@" > "$GH_CALL"; fi' \
+        > "$BATS_TEST_TMPDIR/bin/gh"
+    chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+    export PATH="$BATS_TEST_TMPDIR/bin:$PATH" GH_CALL="$BATS_TEST_TMPDIR/gh.txt" SEED=7 TESTED=0 RUN_URL=run-url
+    cd "$BATS_TEST_TMPDIR"
+    for kind in crash hung; do
+        FOUND="" KIND="$kind" DUMP_NOTE="minidump of pid 520: x.dmp" run bash step.sh
+        [ "$status" -eq 0 ]
+        grep -q '^create$' "$GH_CALL"
+        grep -q '^Dump: minidump of pid 520: x.dmp' "$GH_CALL"
+    done
+    FOUND="" KIND=crash DUMP_NOTE="" run bash step.sh
+    grep -q '^Dump: no minidump was taken' "$GH_CALL"
+    FOUND=12 KIND=crash DUMP_NOTE="no dump: why" run bash step.sh
+    grep -q '^comment$' "$GH_CALL"
+    grep -q '^Dump: no dump: why$' "$GH_CALL"
+    FOUND=12 KIND=crash DUMP_NOTE="" run bash step.sh
+    ! grep -q '^Dump:' "$GH_CALL"
+}
+
 @test "perf-full's last step fails the run on a regression, a scenario that did not run, and no report" {
     _step_run perf-full.yml "Fail the run on a regression or a scenario that did not run" > "$BATS_TEST_TMPDIR/step.sh"
     REGRESSIONS=0 RUN_FAILURES=0 run bash "$BATS_TEST_TMPDIR/step.sh"
@@ -589,8 +625,188 @@ PY
     [[ "$output" == *"duplicate key"* ]]
 }
 
+# ---- R7: soak lanes and open findings ----
+
+MONKEY_WF() { echo "$T/.github/workflows/monkey-nightly.yml"; }
+
+@test "a soak lane without the soak input, or defaulting to release size, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "        options: [nightly, release]
+        default: nightly" "        options: [nightly, release]
+        default: release"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: a soak lane needs the dispatch input `soak`'* ]]
+}
+
+@test "a soak title that every run carries, or that is built from anything but the input, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "run-name: \${{ inputs.soak == 'release' && 'Monkey nightly [release soak]' || 'Monkey nightly' }}" "run-name: Monkey nightly [release soak]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: `run-name` must be'* ]]
+}
+
+@test "a soak title whose other branch also carries the marker is refused (R7)" {
+    _swap "$(MONKEY_WF)" "|| 'Monkey nightly' }}" "|| 'Monkey nightly [release soak]' }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: `run-name` must be'* ]]
+}
+
+@test "a soak lane that does not read its size from the manifest is refused (R7)" {
+    _swap "$(MONKEY_WF)" "python3 scripts/publish/soak-profile.py request --workflow monkey-nightly.yml | tee -a \"\$GITHUB_OUTPUT\"" "echo seeds=1 >> \"\$GITHUB_OUTPUT\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'runs `soak-profile.py request --workflow monkey-nightly.yml`'* ]]
+}
+
+@test "a proof job that runs on every run, or without waiting for the lane, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "    needs: monkey-nightly
+    if: inputs.soak == 'release'" "    needs: monkey-nightly
+    if: \${{ always() }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `Release soak proof (command monkey)` must have exactly `if: inputs.soak =='* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "    needs: monkey-nightly
+" ""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must need every other job (monkey-nightly)'* ]]
+}
+
+@test "a proof job that drops a measurement, takes it from elsewhere, or masks its exit code is refused (R7)" {
+    _swap "$(MONKEY_WF)" " \\
+            --measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" ""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must pass `--measured "handlers_seconds=${HANDLERS_SECONDS}"`'* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "          SEEDS: \${{ needs.monkey-nightly.outputs.seeds }}" "          SEEDS: \"3\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must pass `--measured "seeds=${SEEDS}"`'* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\" || true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'masks the exit code of its script'* ]]
+}
+
+@test "every soak lane in the manifest is held to the soak rules (R7)" {
+    for lane in ui-monkey-nightly.yml fuzz-smoke.yml perf-full.yml; do
+        cp "$REPO_ROOT/.github/workflows/$lane" "$T/.github/workflows/$lane"
+        _swap "$T/.github/workflows/$lane" "    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest" "    runs-on: ubuntu-latest"
+        _lint
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"$lane: job \`Release soak proof ("* ]]
+        cp "$REPO_ROOT/.github/workflows/$lane" "$T/.github/workflows/$lane"
+    done
+}
+
+@test "a required lane that files an issue the gate would not look for is refused (R7)" {
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'title="TSan Linux nightly failed' 'title="Thread sanitizer failed'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'tsan-linux-nightly.yml: job'*'files an issue titled "Thread sanitizer failed'*'title_prefixes'* ]]
+}
+
+@test "a manifest that no longer says which issues are findings is refused (R7)" {
+    python3 - "$T/scripts/publish/release-gate.json" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+manifest["finding_issues"]["title_prefixes"] = []
+json.dump(manifest, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`finding_issues` must name the `author`'* ]]
+}
+
+@test "prove-commit without the owed-escapes argument or its input, or a manifest without the date, is refused (R9)" {
+    _swap "$RELEASE" '          gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` no longer has the line `gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" 'PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}' 'PARAM_OWED_ESCAPES_REASON: "the owner knows about #1 and #2 and releases"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must set `PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    python3 - "$T/scripts/publish/release-gate.json" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+del manifest["release_escapes"]
+json.dump(manifest, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`release_escapes` must give `closed_since`'* ]]
+}
+
+@test "prove-commit without the open-findings argument, its input, or the right to list issues is refused (R7)" {
+    _swap "$RELEASE" '          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` no longer has the line `gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" 'PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}' 'PARAM_OPEN_FINDINGS_REASON: "the owner said it is fine to release"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must set `PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" '      issues: read
+    outputs:' '    outputs:'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` needs `issues: read`'* ]]
+}
+
+# ---- Issue #3461: the work-directory check compares whole path parts, without case ----
+
+@test "an upgrade matrix work directory under Installer in another letter case is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/X64-Installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/X64-Installer/upgrade-matrix`'* ]]
+    cp "$REPO_ROOT/.github/workflows/build-and-test.yml" "$T/.github/workflows/build-and-test.yml"
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/INSTALLER --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the work directory `out/INSTALLER`'* ]]
+}
+
+@test "an upgrade matrix work directory that only contains the word installer in a longer name is accepted (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/installer-logs/reinstaller/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"release-workflow-lint: OK"* ]]
+}
+
+@test "a proof job whose verify is followed by any fallback is refused (R7)" {
+    _swap "$(MONKEY_WF)" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\" || echo short"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'masks the exit code of its script'* ]]
+}
+
+@test "an issue title in single quotes, or passed straight to --title, is checked too (R7)" {
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'title="TSan Linux nightly failed (race, test or build break on develop)"' "title='Thread sanitizer failed'"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Thread sanitizer failed"'* ]]
+    cp "$REPO_ROOT/.github/workflows/tsan-linux-nightly.yml" "$T/.github/workflows/tsan-linux-nightly.yml"
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'gh issue create --title "$title"' 'gh issue create --title "Race found"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Race found"'* ]]
+}
+
 @test "publish no longer waiting for the release's fixture set is refused (R4)" {
-    _swap "$RELEASE" "verify-release-tests, verify-upgrade, capture-fixtures]" "verify-release-tests, verify-upgrade]"
+    _swap "$RELEASE" "verify-upgrade, capture-fixtures, verify-differential]" "verify-upgrade, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `capture-fixtures`'* ]]
@@ -739,4 +955,344 @@ _store() {
     run _store
     [ "$status" -eq 1 ]
     [[ "$output" == *"changes something besides it"* ]]
+}
+
+# ----------------------------------------------------------------------------- R5: the differential run
+
+DIFF_STEP='Compare the candidate with the newest published release'
+DIFF_RUN='          python scripts/publish/differential-run.py "${differential_args[@]}"'
+
+@test "publish no longer waiting for the differential run is refused (R5)" {
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `verify-differential`'* ]]
+}
+
+@test "a differential run that can be skipped, or whose failure is ignored, is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    if: \${{ needs.prove-commit.outputs.publish == 'true' }}"
+    _swap "$RELEASE" "      - name: $DIFF_STEP" "      - name: $DIFF_STEP
+        continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-differential` has an `if`'* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` has \`continue-on-error\`"* ]]
+}
+
+@test "a differential run whose job may fail without failing the release is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-differential` has `continue-on-error`'* ]]
+}
+
+@test "a differential run replaced by a no-op, or whose verdict is thrown away, is refused (R5)" {
+    _swap "$RELEASE" "$DIFF_RUN" "$DIFF_RUN || true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `python scripts/publish/differential-run.py'* ]]
+}
+
+@test "a differential run turned into a draft is refused (R5)" {
+    # --draft reports every difference and exits 0: every pinned line would still be in place.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--draft)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` passes `--draft`; a release run decides'* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` has a line that is not pinned: \`differential_args+=(--draft)\`"* ]]
+}
+
+@test "a differential run that treats the release candidate as a published release is refused (R5)" {
+    # Only then may an entry approve a regression, and a published build's known exit defect be accepted.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--candidate-is-published)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` passes `--candidate-is-published`'* ]]
+}
+
+@test "a differential run pointed at another approved-changes file or another old release is refused (R5)" {
+    _swap "$RELEASE" '--approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag' '--approved tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json --disposable-machine --candidate-tag'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `differential_args=(run --candidate-installer'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    # argparse takes the last value: every pinned line in place, and the run compares with a release nobody reviewed against.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--old-tag v0.6.9 --approved /dev/null)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has a line that is not pinned: \`differential_args+=(--old-tag v0.6.9 --approved /dev/null)\`"* ]]
+}
+
+@test "a differential run that no longer requires the newest release on a publishing run is refused (R5)" {
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi' '          if [ "$PARAM_PUBLISH" = "never" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi`'* ]]
+}
+
+@test "a differential run that is no longer told the proven commit is refused (R5)" {
+    _swap "$RELEASE" '--candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")' '--candidate-tag "$PARAM_TAG")'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line'* && "$output" == *'--candidate-commit "$PARAM_SHA")'* ]]
+}
+
+@test "a differential step with a changed environment, an added key or a second run of the script is refused (R5)" {
+    _swap "$RELEASE" '          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The candidate is the file' '          PARAM_TAG: "v0.0.0"
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python scripts/publish/differential-run.py "${differential_args[@]}"
+          # The candidate is the file'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"step \`$DIFF_STEP\`: its \`env\` is not the pinned one (DIFFERENTIAL_STEP_ENV)"* ]]
+    [[ "$output" == *'has `working-directory`; the step is pinned whole (DIFFERENTIAL_STEP_KEYS'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order (DIFFERENTIAL_STEP_RUN)'* ]]
+}
+
+@test "a differential step with a condition of its own, or another shell, is refused (R5)" {
+    _swap "$RELEASE" "      - name: $DIFF_STEP
+        shell: bash" "      - name: $DIFF_STEP
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash -c \"bash {0}; exit 0\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"step \`$DIFF_STEP\` has an \`if\`"* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` must run with \`shell: bash\`"* ]]
+}
+
+@test "a differential job that sets an environment, defaults or a container for its steps is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    env:
+      PYTHONPATH: /tmp/elsewhere
+    defaults:
+      run:
+        shell: bash"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` sets `env`; the step that runs the differential run is pinned whole and inherits nothing'* ]]
+    [[ "$output" == *'job `verify-differential` sets `defaults`'* ]]
+}
+
+@test "a differential job that does not test the proven commit or the built release is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release
+    needs: [prove-commit, release]" "    name: Differential run against the previous release
+    needs: [prove-commit]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` does not need `release`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    python3 - "$RELEASE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+head, job = text.split("  verify-differential:\n", 1)
+old = "          ref: ${{ needs.prove-commit.outputs.sha }}\n"
+assert old in job.split("\n  publish:\n")[0]
+open(sys.argv[1], "w", encoding="utf-8").write(head + "  verify-differential:\n" + job.replace(old, "          ref: develop\n", 1))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` does not check out the commit `prove-commit` resolved'* ]]
+}
+
+@test "the differential job removed altogether is refused (R5)" {
+    python3 - "$RELEASE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.index("  verify-differential:\n")
+end = text.index("  # The only place a release becomes public.")
+open(sys.argv[1], "w", encoding="utf-8").write(text[:start] + text[end:])
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'verify-differential'* ]]
+}
+
+@test "the pull-request lane of the differential run is classified, and removing its entry is refused (R5)" {
+    _swap "$T/scripts/publish/release-gate.json" '      "release-differential.yml": {},
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'release-differential.yml'* ]]
+}
+
+@test "a step before the comparison, which could rewrite the script or the approved file, is refused (R5)" {
+    _swap_refused "      - name: Compare the candidate with the newest published release" "      - run: cp other.json scripts/publish/differential-approved.json
+      - name: Compare the candidate with the newest published release" 'job `verify-differential`'
+}
+
+# ---- R8: staged exposure ----
+
+@test "a publish job that makes a full release without asking the gate script is refused (R8)" {
+    _swap "$RELEASE" '          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          gh api -X PATCH' '          prerelease=false
+          gh api -X PATCH'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` is not the reviewed one'* ]]
+}
+
+@test "a publish job that no longer asks for the exposure again is refused (R8)" {
+    _swap "$RELEASE" '--summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"' '--summary-file "$GITHUB_STEP_SUMMARY" || true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` is not the reviewed one'* ]]
+}
+
+@test "a commit proof whose exposure step defaults to a full release is refused (R8)" {
+    _swap "$RELEASE" '          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"' '          echo "prerelease=false" >> "$GITHUB_OUTPUT"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` is not the reviewed one'* ]]
+}
+
+@test "a missing promotion workflow is refused (R8)" {
+    rm "$PROMOTE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"release-promote.yml: the file is missing"* ]]
+}
+
+@test "a promotion that also starts on a schedule is refused (R8)" {
+    _swap "$PROMOTE" $'on:\n  workflow_dispatch:' $'on:\n  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"it must start by hand only"* ]]
+}
+
+@test "a promotion that applies unless told otherwise is refused (R8)" {
+    _swap "$PROMOTE" 'if [ "$INPUT_DRY_RUN" = "false" ]; then promote_args+=(--apply); fi' 'if [ "$INPUT_DRY_RUN" != "true" ]; then promote_args+=(--apply); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the workflow is not the reviewed one"* ]]
+    [[ "$output" == *'job `promote` no longer has the line `if [ "$INPUT_DRY_RUN" = "false" ]'* ]]
+}
+
+@test "a promotion started from any ref is refused (R8)" {
+    _swap "$PROMOTE" 'if [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then' 'if false; then'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `promote` no longer has the line `if [ "$GITHUB_REF"'* ]]
+}
+
+@test "a promotion with a second write scope, or a comment-only change, is refused (R8)" {
+    _swap "$PROMOTE" "      issues: read" "      issues: write"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'may write `contents` and nothing else (found contents, issues)'* ]]
+}
+
+@test "a promotion that edits the release itself instead of asking the gate script is refused (R8)" {
+    _swap "$PROMOTE" '          python3 scripts/publish/release-gate.py "${promote_args[@]}"' '          gh release edit "$INPUT_TAG" --prerelease=false'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `promote` no longer has the line `python3 scripts/publish/release-gate.py'* ]]
+}
+
+@test "a workflow that deletes a release or one of its files is refused, in each spelling (R8)" {
+    for command in 'gh release delete "$PARAM_TAG" --yes' 'gh release delete-asset "$PARAM_TAG" old.exe' \
+        'gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/123"' \
+        'gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/5"' \
+        'gh api "repos/${GITHUB_REPOSITORY}/releases/123" -XDELETE' \
+        'gh -R o/r release delete v0.7.0 --yes' 'gh api -X "DELETE" "repos/o/r/releases/123"' \
+        'gh api -X DELETE \
+            "repos/${GITHUB_REPOSITORY}/releases/123"'; do
+        cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+        _swap "$RELEASE" '          gh release upload "$PARAM_TAG" \' "          $command
+          gh release upload \"\$PARAM_TAG\" \\"
+        _lint
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"deletes a release or one of its files"* ]]
+    done
+}
+
+@test "a sentence about deleting, in a comment, is not a deletion (R8)" {
+    _swap "$T/.github/workflows/lock-cleanup.yml" '          # make this check always fail' '          # gh release delete is never used here
+          # make this check always fail'
+    _lint
+    [ "$status" -eq 0 ]
+}
+
+@test "another workflow that changes a release is refused (R8)" {
+    _swap "$T/.github/workflows/lock-cleanup.yml" '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"' '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"
+            gh release edit v0.7.0 --prerelease=false'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"lock-cleanup.yml"*"changes a release. Only release.yml and release-promote.yml may"* ]]
+}
+
+@test "another workflow that changes a release across two lines, or without naming a method, is refused (R8)" {
+    for command in 'gh api -X PATCH \
+              "repos/o/r/releases/123" -F prerelease=false' 'gh api "repos/o/r/releases/123" -F prerelease=false' \
+        'gh api repos/o/r/releases --input body.json' 'gh --repo o/r release edit v0.7.0 --prerelease=false'; do
+        cp "$REPO_ROOT/.github/workflows/lock-cleanup.yml" "$T/.github/workflows/lock-cleanup.yml"
+        _swap "$T/.github/workflows/lock-cleanup.yml" '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"' "            gh api -X DELETE \"repos/\${{ github.repository }}/git/refs/\${ref}\"
+            $command"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$command: $output"; false; }
+        [[ "$output" == *"lock-cleanup.yml"*"changes a release."* ]]
+    done
+}
+
+@test "a publish script in a subfolder that deletes a release is refused (R8)" {
+    mkdir -p "$T/scripts/publish/lib"
+    printf '%s\n' '_gh_plain(["release", "delete", tag, "--yes"], 60)' > "$T/scripts/publish/lib/tidy.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/lib/tidy.py: deletes a release"* ]]
+}
+
+@test "a publish script in Python that replaces release files is refused (R8)" {
+    printf '%s\n' 'run(["gh", "release", "upload", tag,' '     path, "--clobber"])' > "$T/scripts/publish/again.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/again.py: replaces release files"* ]]
+}
+
+@test "one more place that replaces release files is refused (R8)" {
+    _swap "$RELEASE" '            "out/release/assets/SHA256SUMS.txt" \' '            "out/release/assets/SHA256SUMS.txt" --clobber \'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `release` uses `--clobber` 3 time(s), 2 reviewed'* ]]
+}
+
+@test "a release script that replaces the files of a public release is refused (R8)" {
+    _swap "$RELEASE_SCRIPT" '[ "$is_draft" = "true" ] || die' '[ "$is_draft" = "true" ] || echo'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"release-github.sh: no longer has the line"* ]]
+}
+
+@test "a publish script that deletes a release is refused (R8)" {
+    printf '%s\n' '#!/usr/bin/env bash' 'gh release delete "$1" --yes --cleanup-tag' > "$T/scripts/publish/tidy.sh"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/tidy.sh: deletes a release"* ]]
+    # The argument list of a Python call, and the repository named after `release`.
+    for line in 'subprocess.run(["gh", "release", "delete", tag, "--yes"])' \
+        'gh_api(["-X", "DELETE", "repos/o/r/releases/1"])' 'gh_api(["--method=DELETE", "repos/o/r/releases/assets/1"])' \
+        'os.system("gh release -R o/r delete-asset v1 a.exe")' \
+        '_gh_plain(["release", "delete", tag, "--yes"], 60)' \
+        'gh_api(["-X", "DELETE",
+        "repos/o/r/releases/1"])' \
+        'gh_api(["repos/%s/releases/%d" % (repo, release_id),
+                 "--method", "DELETE"])'; do
+        rm -f "$T/scripts/publish/tidy.sh"
+        printf '%s\n' 'import os, subprocess' "$line" > "$T/scripts/publish/tidy.py"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$line: $output"; false; }
+        [[ "$output" == *"scripts/publish/tidy.py: deletes a release"* ]]
+    done
 }

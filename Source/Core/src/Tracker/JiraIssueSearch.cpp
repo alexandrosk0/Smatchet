@@ -47,7 +47,7 @@ bool JiraFetchIssueCommentsPages(const std::string& base, const cpr::Header& hea
                                         "&maxResults=" + std::to_string(maxResults);
         auto commentsResp = TrackerGetLogged("JiraClient", commentsUrl, headers);
         if (commentsResp.status_code != 200) {
-            LOG_WARN("JiraClient: failed to fetch comments for issue %s. HTTP %d", issueKey.c_str(),
+            LOG_WARN("JiraClient: failed to fetch comments for issue %s. HTTP %ld", issueKey.c_str(),
                      commentsResp.status_code);
             // Signal failure on a mid-stream page error rather than returning the pages gathered
             // so far — a partial-Ok would silently truncate the thread shown in the modal.
@@ -268,7 +268,7 @@ void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& ba
                  "identity.",
                  fetchedPages, who.c_str());
     } else {
-        LOG_WARN("JiraClient: API returned 0 issues and /myself was not authenticated (HTTP %d). "
+        LOG_WARN("JiraClient: API returned 0 issues and /myself was not authenticated (HTTP %ld). "
                  "This usually means the app sent invalid credentials (often a truncated API token). "
                  "Re-open Preferences → Tracker → Backend & credentials and paste the full API token.",
                  myselfResp.status_code);
@@ -330,7 +330,7 @@ std::string BuildParentInJql(const std::vector<std::string>& keys, std::size_t o
 
 // Log a non-200 page response and return the summary fetch-error string.
 std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
-    LOG_ERROR("JiraClient: failed to fetch issues page %d. HTTP %d, error code %d.", page, response.status_code,
+    LOG_ERROR("JiraClient: failed to fetch issues page %d. HTTP %ld, error code %d.", page, response.status_code,
               static_cast<int>(response.error.code));
     if (response.status_code == 401 || response.status_code == 403 ||
         (response.text.find("authenticated") != std::string::npos)) {
@@ -401,7 +401,8 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
     const int kMaxPages = caps.maxPages;
     const size_t kMaxTotalFetchBytes = caps.maxTotalFetchBytes;
     const size_t kMaxResultCount = caps.maxResultCount;
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline(caps.maxTotalSeconds);
+    bool guardWarned = false; // the size or count guard stopped the walk and said why, maybe on the last page
 
     for (int page = 1; page <= kMaxPages; ++page) {
         if (shouldCancel && shouldCancel()) {
@@ -448,6 +449,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
             AppendJiraTruncationWarning(summary, "Jira result size exceeded " +
                                                      std::to_string(kMaxTotalFetchBytes / 1024 / 1024) +
                                                      " MB; remaining issues not fetched. Narrow the view's JQL.");
+            guardWarned = true;
             result.endedCleanly = false;
             break;
         }
@@ -468,6 +470,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
         if (summary.FetchedCount >= kMaxResultCount && !outcome.Stop && !outcome.NextToken.empty()) {
             AppendJiraTruncationWarning(summary, "Jira result count reached " + std::to_string(kMaxResultCount) +
                                                      " issues; remaining issues not fetched. Narrow the view's JQL.");
+            guardWarned = true;
             result.endedCleanly = false;
             break;
         }
@@ -486,7 +489,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
     // Non-empty only when the loop broke before consuming a page's cursor (page cap, size/count
     // cap, pre-request cancel, HTTP error); every Stop outcome clears it.
     result.tokenLeftover = !nextPageToken.empty();
-    if (result.fetchedPages >= kMaxPages && result.tokenLeftover) {
+    if (!guardWarned && result.fetchedPages >= kMaxPages && result.tokenLeftover) {
         AppendJiraTruncationWarning(summary, "Jira pagination page cap (" + std::to_string(kMaxPages) +
                                                  ") reached; remaining issues not fetched. Narrow the view's JQL.");
     }
@@ -934,15 +937,16 @@ Result<TrackerRoster, TrackerError> JiraClient::FetchRosterForKeys(const Tracker
     roster.Complete = true;
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
+    const smatchet::search_guards::LoopCaps probe = smatchet::search_guards::ProbeCaps();
     for (std::size_t offset = 0; offset < deduped.size(); offset += kJiraRosterKeysPerRequest) {
         const std::size_t n = (std::min)(kJiraRosterKeysPerRequest, deduped.size() - offset);
         bool complete = false;
         std::string warning;
-        const TrackerError err = RunJiraRosterQuery(
-            base, headers, BuildKeyInJql(deduped, offset, n), static_cast<int>(n),
-            // One page of exactly `n` keys: never more pages or rows.
-            smatchet::search_guards::LoopCaps{1, n, smatchet::search_guards::ProbeMaxTotalFetchBytes()}, shouldCancel,
-            roster, complete, warning);
+        const TrackerError err =
+            RunJiraRosterQuery(base, headers, BuildKeyInJql(deduped, offset, n), static_cast<int>(n),
+                               // One page of exactly `n` keys: never more pages or rows.
+                               smatchet::search_guards::LoopCaps{1, n, probe.maxTotalFetchBytes, probe.maxTotalSeconds},
+                               shouldCancel, roster, complete, warning);
         if (!err.IsOk()) {
             return RosterResult::Err(err);
         }

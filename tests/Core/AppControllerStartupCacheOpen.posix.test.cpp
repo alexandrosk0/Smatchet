@@ -7,17 +7,23 @@
 #include <doctest/doctest.h>
 
 #include "../support/FakeTicketSyncDeps.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "AttachmentStagingStore.h"
+#include "CommentDraftKeys.h"
 #include "Commands/BuiltinCommands.h"
 #include "Commands/CommandRegistry.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "DraftStore.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "LeftViewHistoryService.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
+#include "Persistence/LocalCacheDbPathPure.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "Tracker/IssueDraft.h"
 
@@ -30,6 +36,7 @@
 #include <cstdio>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -174,7 +181,7 @@ TEST_CASE("startup cache open: destroying the controller during a contended open
     lock.Release();
 }
 
-TEST_CASE("startup cache open: an older cache file is copied to the new location and left untouched") {
+TEST_CASE("startup cache open: an older cache file is copied to the new location and its queue moves with it") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb legacy("startup_legacy_source.sqlite");
     TempDb target("startup_legacy_target.sqlite");
@@ -184,7 +191,6 @@ TEST_CASE("startup cache open: an older cache file is copied to the new location
         draft.ProjectKey = "PROJ"; // a draft with a project is left alone by the legacy-project sweep
         REQUIRE(old.EnqueuePendingCreate(kKey, IssueDraftHelpers::ToJson(draft)) > 0);
     }
-    const std::int64_t legacyBytes = static_cast<std::int64_t>(ghc::filesystem::file_size(legacy.Path));
     AppController app;
     std::vector<std::string> candidates;
     candidates.push_back(legacy.Path);
@@ -201,7 +207,63 @@ TEST_CASE("startup cache open: an older cache file is copied to the new location
     LocalCacheManager* const concrete = dynamic_cast<LocalCacheManager*>(cache.get());
     REQUIRE(concrete != nullptr);
     CHECK(concrete->LoadPendingCreates().size() == 1);
-    CHECK(static_cast<std::int64_t>(ghc::filesystem::file_size(legacy.Path)) == legacyBytes);
+    CHECK(status.OlderQueues.empty());
+    SQLite::Database older(legacy.Path, SQLite::OPEN_READONLY);
+    CHECK(older.execAndGet("SELECT COUNT(*) FROM pending_creates").getInt() == 0); // an older version sends nothing
+    CHECK(older.execAndGet("SELECT COUNT(*) FROM pending_creates_dead").getInt() == 1);
+}
+
+TEST_CASE("startup cache open: changes an older version queued later are announced and taken over on request (#3460)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::string focusedKey = kKey;
+    std::string takenKey = kKey;
+    SUBCASE("the focused site") {}
+    SUBCASE("a known Linear user: whose changes they are is not known, so they do not get that user's key") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamId = "team";
+        cfg.LinearApiKey = "lin_api_first_user";
+        ConfigManager::Save(cfg);
+        smatchet_tests::RememberTwoLinearUsers();
+        cfg = ConfigManager::Load();
+        focusedKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        takenKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, focusedKey);
+        REQUIRE(takenKey != focusedKey);
+    }
+    TempDb legacy("startup_older_queue_source.sqlite");
+    TempDb target("startup_older_queue_target.sqlite");
+    { LocalCacheManager planned(target.Path); }
+    {
+        LocalCacheManager old(legacy.Path);
+        IssueDraft draft;
+        draft.ProjectKey = "PROJ";
+        REQUIRE(old.EnqueuePendingCreate("", IssueDraftHelpers::ToJson(draft)) > 0);
+    }
+    { // a newer version had used that file as well, and an older one queued the row later, without a site
+        SQLite::Database raw(legacy.Path, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('pending_queue_backend_key_stamp_v1', '1')");
+        REQUIRE(raw.execAndGet("SELECT backend_key FROM pending_creates").getString().empty());
+    }
+    AppController app;
+    app.StartStartupCacheOpenForTest(target.Path, focusedKey, {legacy.Path});
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().OlderQueues.size() == 1);
+    CHECK(app.GetLocalCacheStatus().OlderQueues[0].Rows == 1);
+    CHECK(app.TakeLocalCacheStartupNotice().find(legacy.Path) != std::string::npos);
+    CHECK(app.TakeLocalCacheStartupNotice().empty());
+
+    CHECK_FALSE(app.IsTakingOverOlderQueues());
+    REQUIRE(app.StartTakeOverOlderQueues().has_value());
+    CHECK(app.IsTakingOverOlderQueues());                    // the button is off for as long as this holds
+    CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // one at a time
+    REQUIRE(PumpUntil(app, [&]() { return app.GetLocalCacheStatus().OlderQueues.empty(); }));
+    CHECK_FALSE(app.IsTakingOverOlderQueues());
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CHECK(cache->LoadPendingCreates().size() == 1);
+    CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // nothing is left
+    SQLite::Database taken(target.Path, SQLite::OPEN_READONLY);
+    CHECK(taken.execAndGet("SELECT backend_key FROM pending_creates").getString() == takenKey); // or it is never sent
 }
 
 TEST_CASE("startup cache open: another process holding the import lock defers: session-only, nothing created") {
@@ -533,4 +595,55 @@ TEST_CASE("startup cache open: the one-time Plane view check is not used up by a
     ghc::filesystem::resize_file(viewsPath, 2u);
     openOnce();
     CHECK(checkUsedUp());
+}
+
+TEST_CASE("startup cache open: the clean-up of old staged files keeps those a kept comment names") {
+    namespace drafts = smatchet::drafts;
+    namespace staging = smatchet::staging;
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_open_staged.sqlite");
+    drafts::Stop();
+    drafts::ResetForTests();
+    const std::string dataDir = ConfigManager::GetUserDataDirectory();
+    staging::AttachmentStagingStore store(dataDir, 1000);
+    store.SetOwner(smatchet::persistence::CacheFileOwnerId(db.Path, dataDir));
+    const auto stageLongAgo = [&store]() {
+        const staging::StageResult staged = store.StageFromBytes({1, 2, 3}, "a.png", staging::StageOrigin::Paste);
+        REQUIRE(staged.Ok);
+        const std::string metaPath =
+            (ghc::filesystem::path(store.RootDir()) / staged.StagedId / "staged.json").string();
+        staging::StagedMeta meta;
+        {
+            std::ifstream in(metaPath, std::ios::binary);
+            REQUIRE(staging::ParseStagedMeta(std::string(std::istreambuf_iterator<char>(in), {}), meta));
+        }
+        meta.CreatedAtSec = 1000;
+        std::ofstream(metaPath, std::ios::binary | std::ios::trunc) << staging::SerializeStagedMeta(meta);
+        return staged.StagedId;
+    };
+    const auto isThere = [&store](const std::string& id) {
+        std::string path;
+        std::uint64_t bytes = 0;
+        return store.Resolve(id, path, bytes);
+    };
+    const std::string inDraft = stageLongAgo();
+    const std::string unused = stageLongAgo();
+    IssueDraft files;
+    files.StagedAttachments.resize(1);
+    files.StagedAttachments[0].StagedId = inDraft;
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@test#1|ABC-1", IssueDraftHelpers::ToJson(files)));
+    {
+        AppController app;
+        app.StartStartupCacheOpenForTest(db.Path, kKey);
+        REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(isThere(unused)); // nobody knows yet what the kept comments name
+        drafts::Start(dataDir + "staged_drafts.json");
+        CHECK(PumpUntil(app, [&]() { return !isThere(unused); }));
+        CHECK(isThere(inDraft));
+    }
+    drafts::Stop();
+    drafts::ResetForTests();
+    store.Remove(inDraft);
+    std::remove((dataDir + "staged_drafts.json").c_str());
 }

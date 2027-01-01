@@ -94,6 +94,7 @@
 #include "Sync/PendingActionQueueService.h"
 
 #include "EditMetaCacheService.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "FieldEditPipelineService.h"
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
@@ -109,6 +110,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 
 #include "TicketSyncService.h"
+#include "Tracker/StreamedFetchCollect.h"
 
 #include "TrackerHttpUtils.h"
 
@@ -134,6 +136,10 @@
 #include "AiAssistantUiStateAdapter.h"
 #include "SmatchetChatPersistWorker.h"
 #include "SmatchetUiSession.h"
+#endif
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegration.cpp
 #endif
 
 namespace {
@@ -198,20 +204,18 @@ ILuaBindingHost* AppController::GetLuaBindingHost() {
 
 // The user's own work that is still pending when the app closes. Undoable actions still inside their undo
 // window (a cleared chat) become final now, while the workers they write through are
-// still running; then the typed-text drafts are written and their worker is joined
-// (docs/plans/input-ux-w2-drafts-undo.md). A discarded edit's kept text goes with the edit, so the discards run before
-// the drafts are written; what does not finish in time is flushed again with the ticket saves. All are no-ops when
-// nothing is pending.
+// still running. A discarded edit's kept text goes with the edit; what does not finish in time is flushed again with
+// the ticket saves. The typed-text drafts are written as always meanwhile, and a last time once the creates still
+// running have settled theirs (#3581, ~AppController). All are no-ops when nothing is pending.
 static void SettleUserWorkBeforeShutdown(smatchet::sync::QueuedRowDiscards* discards) {
     SmatchetToastManager::Instance().CommitPendingUndos();
     if (discards != nullptr && !discards->Flush(std::chrono::seconds(1))) {
         LOG_WARN("AppController shutdown: a discard is still running; the text kept for it can come back.");
     }
-    smatchet::drafts::Stop();
 }
 
-// Runs `queue`, the shutdown's queueing of the unsent field edits, on a worker (never the UI thread: it writes SQLite)
-// and joins it here while the cache is still alive. Called once every background worker is joined (see
+// Runs `queue`, the shutdown's queueing of the unsent field edits or other writes, on a worker (never the UI thread: it
+// writes SQLite) and joins it here while the cache is still alive. Called once every background worker is joined (see
 // QueueUnsentFieldEditsAfterJoin_). Nothing escapes: a throw out of ~AppController would terminate. A template, not a
 // std::function, so handing `queue` over allocates nothing outside the guarded calls below.
 template <typename Queue> static void QueueUnsentFieldEditsOnWorker(const Queue& queue) {
@@ -245,15 +249,43 @@ template <typename Queue> static void QueueUnsentFieldEditsOnWorker(const Queue&
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
 }
 
+// The comments, worklogs and creates whose task a quit destroyed unrun (#2826), each on its own: one that fails costs
+// that one only.
+static void QueueUnrunWrites(const std::vector<UnrunWrite>& writes) {
+    for (const UnrunWrite& write : writes) {
+        const FieldEditAuditSource::ScopedOverride attribution(
+            write.AuditSource != nullptr ? write.AuditSource : FieldEditAuditSource::kUi);
+        bool queued = false;
+        try {
+            queued = write.QueueOffline && write.QueueOffline();
+        } catch (const std::exception& ex) {
+            LOG_ERROR("cache.shutdown: queueing %s threw: %s", write.What.c_str(), ex.what());
+        }
+        if (queued) {
+            LOG_INFO("cache.shutdown: %s was cut off by the quit; it is in the offline queue or already sent",
+                     write.What.c_str());
+        } else {
+            LOG_ERROR("cache.shutdown: %s was cut off by the quit and could not be queued; it is lost",
+                      write.What.c_str());
+        }
+    }
+}
+
 // The grid edits a quit left unsent (#2448) and the rows of every field-edit job a quit destroyed unrun (#2700) go to
 // the offline queue, so they replay on the next start. Called once every background worker is joined: an in-flight
 // commit has queued or sent itself by then, so these land after it, and no job can still stash rows behind them.
 void AppController::QueueUnsentFieldEditsAfterJoin_() {
     std::vector<UnrunFieldEditJob> unrun;
+    std::vector<UnrunWrite> writes;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
         unrun.swap(impl_->unrunFieldEdits_);
+        writes.swap(impl_->unrunWrites_);
         impl_->unrunFieldEditsTaken_ = true;
+    }
+    if (!writes.empty()) {
+        // On their own worker, so the field edits below do not decide whether these are saved.
+        QueueUnsentFieldEditsOnWorker([&writes]() { QueueUnrunWrites(writes); });
     }
     UnsentFieldEdits& edits = impl_->unsentFieldEdits_;
     if (!edits.InFlightStarted && edits.Waiting.empty() && unrun.empty()) {
@@ -278,14 +310,28 @@ void AppController::QueueUnsentFieldEditsAfterJoin_() {
         // A job that never ran was dispatched in the last frames before the quit, so it is the newest work: its rows
         // go after the grid's (replay sends oldest first, so a later edit of the same cell lands last).
         if (!unrun.empty()) {
-            (void)QueueUnrunFieldEditJobs_(*service, unrun);
+            (void)QueueUnrunFieldEditJobs_(unrun);
         }
     });
 }
 
-std::size_t AppController::QueueUnrunFieldEditJobs_(FieldEditPipelineService& service,
-                                                    const std::vector<UnrunFieldEditJob>& jobs) {
-    UnsentFieldEdits rows; // no in-flight commit: Waiting only, in job then row order
+namespace {
+
+std::vector<UnrunFieldEditRow> RowsToQueue(const UnrunFieldEditJob& job) {
+    if (job.Replan) {
+        try {
+            return job.Replan();
+        } catch (const std::exception& ex) {
+            LOG_WARN("cache.shutdown: a field-edit job keeps the values planned when it started: %s", ex.what());
+        }
+    }
+    return job.Rows;
+}
+
+} // namespace
+
+std::size_t AppController::QueueUnrunFieldEditJobs_(const std::vector<UnrunFieldEditJob>& jobs) {
+    std::size_t queued = 0;
     std::size_t lost = 0;
     for (const UnrunFieldEditJob& job : jobs) {
         if (!job.Field) {
@@ -294,24 +340,35 @@ std::size_t AppController::QueueUnrunFieldEditJobs_(FieldEditPipelineService& se
             lost += job.Rows.size();
             continue;
         }
-        for (const UnrunFieldEditRow& row : job.Rows) {
+        const FieldEditAuditSource::ScopedOverride attribution(job.AuditSource != nullptr ? job.AuditSource
+                                                                                          : FieldEditAuditSource::kUi);
+        for (const UnrunFieldEditRow& row : RowsToQueue(job)) {
+            // Each row is queued before the next is built, which may edit the same ticket again and needs its base.
+            std::string error;
             try { // one row's failure costs that row only
-                rows.Waiting.push_back(BuildFieldEditRequest_(job.Target, row.IssueId, *job.Field, row.Values));
+                const PendingActionSubmitResult result =
+                    QueueFieldEditWithoutSending(job.Target, row.IssueId, *job.Field, row.Values);
+                if (result.K == PendingActionSubmitResult::Kind::Queued) {
+                    ++queued;
+                    continue;
+                }
+                error = result.Error;
             } catch (const std::exception& ex) {
-                LOG_ERROR("cache.shutdown: a row of a field-edit job that never ran could not be built and is lost: %s",
-                          ex.what());
-                ++lost;
+                error = ex.what();
             }
+            LOG_ERROR("cache.shutdown: the edit of %s by a job that never ran could not be queued and is lost: %s",
+                      row.IssueId.c_str(), error.c_str());
+            ++lost;
         }
     }
-    LOG_INFO("cache.shutdown: %zu row(s) of %zu field-edit job(s) that never ran go to the offline queue; %zu lost",
-             rows.Waiting.size(), jobs.size(), lost);
-    const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(service, rows);
-    return summary.Queued;
+    LOG_INFO("cache.shutdown: %zu row(s) of %zu field-edit job(s) that never ran are in the offline queue; %zu lost",
+             queued, jobs.size(), lost);
+    return queued;
 }
 
 void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
     const std::size_t rows = job.Rows.size();
+    job.AuditSource = FieldEditAuditSource::Current(); // the lane calls this under the submitter's
     bool lost = false;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
@@ -330,6 +387,25 @@ void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
              "joined",
              rows);
 }
+
+void AppController::StashUnrunWrite(UnrunWrite write) {
+    const std::string what = write.What;
+    write.AuditSource = FieldEditAuditSource::Current();
+    bool lost = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
+        lost = impl_->unrunFieldEditsTaken_;
+        if (!lost) {
+            impl_->unrunWrites_.push_back(std::move(write));
+        }
+    }
+    if (lost) {
+        LOG_ERROR("cache.shutdown: %s never ran and arrived after the shutdown queued the unsent writes; it is lost",
+                  what.c_str());
+    }
+}
+
+std::shared_ptr<smatchet::cmd::SerialWorkLane> AppController::TicketWriteLane() { return impl_->ticketWriteLane_; }
 
 void AppController::BeginClosing() {
     closing_.store(true);
@@ -355,7 +431,7 @@ AppController::~AppController() {
         mergeWatchNotifyServer_->Stop();
         mergeWatchNotifyServer_.reset();
     }
-    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close, typed-text drafts reach the disk
+    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close
 #if defined(SMATCHET_WITH_AI)
     // Drop the AI assistant first — its worker may still be inside SendStreaming. The
     // dtor flips the cancel atom + joins; only after the join can the main-thread
@@ -436,6 +512,7 @@ AppController::~AppController() {
     // Join UiDrawSession std::async futures that captured this controller (via static `g_ui`) before
     // tearing down members other threads may still touch.
     DrainUiDrawSessionFuturesBeforeAppTeardown(*this);
+    smatchet::drafts::Stop(); // only now: a create that ended in the drain has settled its kept draft (#3581)
 
     FlushQueuesBeforeShutdownFlag_(); // queued snapshot / ticket / left-view writes reach their files
     shuttingDown_.store(true);
@@ -463,32 +540,14 @@ AppController::~AppController() {
 }
 
 std::shared_ptr<const std::vector<CachedTicket>> AppController::GetActiveTicketsSnapshot() const {
-
     const GridLiveContext& ctx = focusedContext();
-
-    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-
-    if (!ctx.activeTicketsPublished_) {
-
-        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+    if (!ShowsRowsOf_(ctx.CacheBackendKeyCopy())) {
+        return std::make_shared<const std::vector<CachedTicket>>();
     }
-
-    return ctx.activeTicketsPublished_;
+    return ctx.ActiveTicketsSnapshot();
 }
 
-std::vector<CachedTicket> AppController::GetActiveTickets() const {
-
-    const GridLiveContext& ctx = focusedContext();
-
-    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-
-    if (!ctx.activeTicketsPublished_) {
-
-        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
-    }
-
-    return *ctx.activeTicketsPublished_;
-}
+std::vector<CachedTicket> AppController::GetActiveTickets() const { return *GetActiveTicketsSnapshot(); }
 
 void AppController::LaunchBackgroundTask(std::function<void()> task) {
 
@@ -519,7 +578,9 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
     // A task this worker skips (shutdown came first) is destroyed here, on the worker, before the thread exits, so
     // JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk job's
     // StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
-    std::thread worker([this, task = std::move(task), done]() mutable {
+    // The worker keeps the audit source of the thread that launched it: an MCP client's write stays that client's.
+    std::thread worker([this, task = std::move(task), done, source = FieldEditAuditSource::Current()]() mutable {
+        const FieldEditAuditSource::ScopedOverride attribution(source);
         if (!shuttingDown_.load()) {
             // An exception escaping a worker thread function calls std::terminate
             // (the UI-thread SEH guard does NOT cover worker threads) — a single
@@ -627,6 +688,13 @@ AppUpdateInfo AppController::CheckForAppUpdate(bool includePrerelease) const {
 
 VoidResult AppController::DownloadAndLaunchInstallerUpdate(const std::string& downloadUrl, const std::string& assetName,
                                                            std::shared_ptr<std::atomic<bool>> cancelFlag) const {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    // The installer starts before the app is asked to quit, and a held request would leave it running beside the app.
+    if (SmatchetUiTestQuitRequestsHeld()) {
+        RequestAppQuit(); // counted and dropped by the hold
+        return VoidResult::Err("A UI test holds the app: the update was not started.");
+    }
+#endif
     return attachmentAppUpdate_->DownloadAndLaunchInstallerUpdate(downloadUrl, assetName, cancelFlag);
 }
 
@@ -724,20 +792,29 @@ TrackerIssueFetchPack AppController::FetchIssuesForActiveView(const TrackerConfi
     // alive across the blocking FetchIssues call (ADR 0012).
     std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
     if (!backend || !std::atomic_load(&Cache)) {
-
+        // Said, not returned as an empty view (#3102).
+        pack.FetchError = !backend ? "No tracker is connected, so nothing was fetched."
+                                   : "The local ticket database is not open, so nothing was fetched.";
+        pack.FetchErrorTransient = backend != nullptr; // the database opens again in moments, after a rebuild too
         return pack;
     }
 
     std::lock_guard<std::mutex> lock(g_TrackerIssueFetchMutex);
 
     TrackerError fetchErrorStructured;
-    pack.Tickets = backend->Reader().FetchIssues(&pack.FullSyncCompleted, configOverride, viewsOverride,
-                                                 &pack.FetchError, &pack.Warning, &fetchErrorStructured);
+    // Quitting joins the thread that runs this, so the walk stops at its next page once the app is closing.
+    pack.Tickets = smatchet::tracker::FetchThroughStream(backend->Reader(), &pack.FullSyncCompleted, configOverride,
+                                                         viewsOverride, &pack.FetchError, &pack.Warning,
+                                                         &fetchErrorStructured, [this]() { return IsShuttingDown(); });
     // Classify at the composition seam (N12): the kind the backend classified at its own error
     // site (item 12). Every backend fills it whenever FetchError is set (Plane's
     // resolve/exception paths closed in slice 3); an unclassified error is a bug shape and lands
     // on the safe non-transient branch.
     pack.FetchErrorTransient = !pack.FetchError.empty() && fetchErrorStructured.IsRetryable();
+    if (pack.FetchError.empty() && !pack.FullSyncCompleted && IsShuttingDown()) {
+        pack.FetchError = "Smatchet is closing, so the fetch was stopped.";
+        pack.FetchErrorTransient = true;
+    }
 
     return pack;
 }

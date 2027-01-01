@@ -14,7 +14,8 @@
 #include "ConfigSaveWorker.h"
 #include "SmatchetUiSession.h"
 #include "Sync/SyncMode.h"
-#include "Ui/SmatchetGridUiSupport.h" // SyncWithCurrentView
+#include "Ui/SmatchetGridPaneWindows.h" // GiveViewToPendingPane
+#include "Ui/SmatchetGridUiSupport.h"   // SyncWithCurrentView
 #include "Ui/SmatchetUnsavedQuery.h"
 #include "ViewColumnsPure.h"
 #include "ViewCyclePure.h"
@@ -202,6 +203,31 @@ void AdoptActiveView(AppController& app, Views& views, bool sync) {
     }
 }
 
+// The mobile shell never moves the focus between panes: there a view command always means the pane on screen.
+bool HostMovesPaneFocus() { return g_ui.effectiveUiMode != EffectiveUiMode::Mobile && !g_ui.mobileDockSeeded; }
+
+// A script goes on with view.create or view.activate as soon as pane.new, pane.reopen or pane.focus has answered, and
+// the host moves the focus only in its next frame. The pane that is about to have it gets the view then, and runs its
+// query (#3525).
+bool GiveViewToPendingPane(const Views& views, const std::string& id) {
+    if (!HostMovesPaneFocus() ||
+        !SmatchetGridPaneWindows::detail::GiveViewToPendingPane(g_ui.gridPanes, g_ui.focusedPaneId, g_ui.paneAddRequest,
+                                                                g_ui.gridPaneFocusReassigned, id, views.Backend())) {
+        return false;
+    }
+    SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+    return true;
+}
+
+// The active view changes while another pane takes the new one, so nothing syncs the focused pane: when it still shows
+// `viewId`, whose unsaved query just ended, it owes a run of the saved one.
+void OweSavedQueryToFocusedPane(const std::string& viewId) {
+    GridPane* const focused = FindGridPaneById(g_ui.gridPanes, g_ui.focusedPaneId);
+    if (focused != nullptr && focused->viewId == viewId && focused->viewRunOwed == PaneViewRun::None) {
+        focused->viewRunOwed = PaneViewRun::Changed;
+    }
+}
+
 // The view.activate effect, shared by view.next / view.previous: switch, persist, sync. The view that is active
 // already stays as it is, an unsaved query included. UI thread only (the callers hop there first).
 CommandResult ActivateViewAndSync(AppController& app, Views& views, const std::string& id) {
@@ -210,13 +236,18 @@ CommandResult ActivateViewAndSync(AppController& app, Views& views, const std::s
     }
     nlohmann::json out;
     out["activated"] = id;
+    // Before the check below: a pane that is about to take the focus may show another view than the active one.
+    const bool given = GiveViewToPendingPane(views, id);
     if (views.GetStore().ActiveViewId == id) {
         out["unchanged"] = true;
         return CommandResult::Success(std::move(out));
     }
-    DropUnsavedQuery(app, g_ui, views);
+    const std::string leftView = views.GetStore().ActiveViewId;
+    if (DropUnsavedQuery(app, g_ui, views) && given) {
+        OweSavedQueryToFocusedPane(leftView);
+    }
     views.Activate(id);
-    AdoptActiveView(app, views, true);
+    AdoptActiveView(app, views, !given);
     return CommandResult::Success(std::move(out));
 }
 
@@ -381,6 +412,17 @@ void RegisterViewRefreshActiveCommand(AppController& app, Views& views, CommandR
         // fields into the config, then sync (which also pushes the navigation history and queues the config save).
         return RunOnUiThreadAsCommandResult(app, [&app, &views, full]() {
             const ViewDefinition* active = views.GetActiveView();
+            const PaneViewRun run = full ? PaneViewRun::Full : PaneViewRun::Changed;
+            if (active != nullptr && HostMovesPaneFocus()) {
+                using PendingRefresh = SmatchetGridPaneWindows::detail::PendingRefresh;
+                const PendingRefresh pending = SmatchetGridPaneWindows::detail::OweRefreshToPendingPane(
+                    g_ui.gridPanes, g_ui.focusedPaneId, g_ui.paneAddRequest, g_ui.gridPaneFocusReassigned, active->Id,
+                    views.Backend(), run);
+                if (pending != PendingRefresh::NoPendingPane) {
+                    const bool owed = pending == PendingRefresh::Owed;
+                    return CommandResult::Success({{"triggered", owed}, {"full", full}});
+                }
+            }
             if (active == nullptr) {
                 // No view to take a query from: re-sync with whatever the config holds.
                 app.SyncWithBackend(nullptr, &views.GetStore());
@@ -431,6 +473,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             ParamSpec p;
             p.Name = "fields";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "JSON array of field ids to display (default: empty). Superseded by "
                             "'columns' when both are given.";
             return p;
@@ -439,6 +482,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             ParamSpec p;
             p.Name = "columns";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement ORDERED column list: a JSON array of key strings "
                             "(\"id\", \"field:<id>\") or {\"key\":...} objects. Takes precedence "
                             "over 'fields' when both are given — this is the full column set,"
@@ -512,6 +556,7 @@ void RegisterViewCreateCommand(AppController& app, Views& views, CommandRegistry
                 return CommandResult::Success(std::move(wdOut));
             }
 
+            const std::string leftView = views.GetStore().ActiveViewId;
             const bool dropped = DropUnsavedQuery(app, g_ui, views); // Create leaves the active view, and saves it
             if (!views.Create(proto)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::Create() failed.");
@@ -527,7 +572,12 @@ void RegisterViewCreateCommand(AppController& app, Views& views, CommandRegistry
             if (bothGiven) {
                 out["warning"] = "Both 'fields' and 'columns' were given; 'columns' took precedence.";
             }
-            AdoptActiveView(app, views, triggerSync || dropped); // the grid still shows a dropped query's rows
+            const bool sync = triggerSync || dropped; // the grid still shows a dropped query's rows
+            const bool given = created != nullptr && GiveViewToPendingPane(views, created->Id);
+            if (given && dropped) {
+                OweSavedQueryToFocusedPane(leftView);
+            }
+            AdoptActiveView(app, views, sync && !given);
             if (triggerSync) {
                 out["syncTriggered"] = true;
             }
@@ -563,6 +613,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "fields";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement JSON array of field ids. Superseded by 'columns' when "
                             "both are given; a field kept from the current set retains its "
                             "column position and width.";
@@ -572,6 +623,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "columns";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement ORDERED column list: a JSON array of key strings "
                             "(\"id\", \"field:<id>\") or {\"key\":...} objects. Takes precedence"
                             " over 'fields' when both are given. To reorder or resize without "
@@ -713,6 +765,7 @@ void RegisterViewSetColumnOrderCommand(AppController& app, Views& views, Command
             ParamSpec p;
             p.Name = "order";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Required = true;
             p.Description = "JSON array of column keys (\"id\", \"field:<id>\") in the desired "
                             "display order.";

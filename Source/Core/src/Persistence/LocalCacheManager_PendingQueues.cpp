@@ -28,6 +28,7 @@ std::int64_t LocalCacheManager::EnqueuePendingCreate(const std::string& backendK
         insert.bind(3, epoch);
         return lcm_detail::StepReturningId(insert);
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("EnqueuePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::EnqueuePendingCreate failed err=%s", ex.what());
         throw;
     }
@@ -54,6 +55,7 @@ std::vector<PendingCreate> LocalCacheManager::LoadPendingCreates() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadPendingCreates", ex);
         LOG_ERROR("LocalCacheManager::LoadPendingCreates failed err=%s", ex.what());
         throw;
     }
@@ -69,6 +71,7 @@ void LocalCacheManager::UpdatePendingCreate(std::int64_t id, int attempts, const
         update.bind(3, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -131,6 +134,7 @@ void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::s
         update.bind(2, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingCreatePayload", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingCreatePayload failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -222,6 +226,7 @@ void LocalCacheManager::ArchivePendingCreate(std::int64_t id, const std::string&
             del.exec();
         });
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ArchivePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::ArchivePendingCreate failed id=%lld reason=%s err=%s", static_cast<long long>(id),
                   terminalReason.c_str(), ex.what());
         throw;
@@ -253,6 +258,7 @@ std::vector<DeadPendingCreate> LocalCacheManager::LoadDeadPendingCreates() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadDeadPendingCreates", ex);
         LOG_ERROR("LocalCacheManager::LoadDeadPendingCreates failed err=%s", ex.what());
         throw;
     }
@@ -269,6 +275,7 @@ size_t LocalCacheManager::GetDeadPendingCreateCount() {
         const int count = countQuery.getColumn(0).getInt();
         return count > 0 ? static_cast<size_t>(count) : 0u;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("GetDeadPendingCreateCount", ex);
         LOG_ERROR("LocalCacheManager::GetDeadPendingCreateCount failed err=%s", ex.what());
         throw;
     }
@@ -293,9 +300,8 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
                 const std::int64_t deadId = sel.getColumn(0).getInt64();
                 const std::string archivedPayload =
                     sel.getColumn(1).isNull() ? std::string() : std::string(sel.getColumn(1).getText());
-                // Fresh-create scrub applied to the archived payload INSIDE this transaction (the
-                // service used to pre-load + scrub outside it — an exception there could skip the
-                // scrub and restore a stale ExistingIssueKey verbatim). Unparseable payloads restore
+                // Fresh-create scrub applied to the archived payload INSIDE this transaction, so nothing
+                // can skip it; an update keeps its issue key (#2938). Unparseable payloads restore
                 // verbatim; the replay tick's parse path terminally dead-letters real garbage.
                 std::string parseErr;
                 const std::string payload = IssueDraftHelpers::ScrubFreshCreatePayload(archivedPayload, parseErr);
@@ -331,29 +337,48 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
                  static_cast<long long>(originalPendingId), static_cast<long long>(restoredDeadId));
         return true;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("RestoreDeadPendingCreate", ex);
         LOG_ERROR("LocalCacheManager::RestoreDeadPendingCreate failed original_id=%lld err=%s",
                   static_cast<long long>(originalPendingId), ex.what());
         throw;
     }
 }
 
-bool LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
-    try {
-        const ConnGuard guard(*this, "DeleteDeadPendingCreate");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_creates_dead WHERE dead_id = ?");
+namespace {
+
+// The caller's one transaction covers all rows: a commit per row is a disk write per row (#2985).
+std::vector<std::int64_t> DeleteDeadRows(SQLite::Database& db, const char* sql,
+                                         const std::vector<std::int64_t>& deadIds) {
+    std::vector<std::int64_t> removed;
+    removed.reserve(deadIds.size());
+    SQLite::Statement del(db, sql);
+    for (const std::int64_t deadId : deadIds) {
         del.bind(1, deadId);
-        const bool removed = del.exec() > 0;
-        if (!removed) {
-            LOG_WARN("LocalCacheManager::DeleteDeadPendingCreate: no row for dead_id=%lld",
-                     static_cast<long long>(deadId));
+        if (del.exec() > 0) {
+            removed.push_back(deadId);
+        } else {
+            LOG_WARN("LocalCacheManager: no failed row with dead_id=%lld to delete", static_cast<long long>(deadId));
         }
-        return removed;
+        del.reset();
+    }
+    return removed;
+}
+
+} // namespace
+
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadRows_(const char* op, const char* sql,
+                                                             const std::vector<std::int64_t>& deadIds) {
+    try {
+        return RunTxn_(
+            op, [sql, &deadIds](const ConnGuard&, SQLite::Database& db) { return DeleteDeadRows(db, sql, deadIds); });
     } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::DeleteDeadPendingCreate failed dead_id=%lld err=%s",
-                  static_cast<long long>(deadId), ex.what());
+        LOG_ERROR("LocalCacheManager::%s failed rows=%zu err=%s", op, deadIds.size(), ex.what());
         throw;
     }
+}
+
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadRows_("DeleteDeadPendingCreates", "DELETE FROM pending_creates_dead WHERE dead_id = ?", deadIds);
 }
 
 std::int64_t LocalCacheManager::AddPendingFieldEdit(const PendingFieldEditRecord& edit) {
@@ -385,6 +410,7 @@ std::int64_t LocalCacheManager::AddPendingFieldEdit(const PendingFieldEditRecord
         insert.bind(9, edit.QueuedAccount);
         return lcm_detail::StepReturningId(insert);
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("AddPendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::AddPendingFieldEdit failed err=%s", ex.what());
         throw;
     }
@@ -425,6 +451,7 @@ std::vector<PendingFieldEditRecord> LocalCacheManager::LoadPendingFieldEdits() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadPendingFieldEdits", ex);
         LOG_ERROR("LocalCacheManager::LoadPendingFieldEdits failed err=%s", ex.what());
         throw;
     }
@@ -440,6 +467,7 @@ void LocalCacheManager::UpdatePendingFieldEdit(std::int64_t id, int attempts, co
         update.bind(3, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -456,6 +484,7 @@ void LocalCacheManager::MarkFieldEditConflict(std::int64_t id, const std::string
         upd.bind(2, id);
         upd.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("MarkFieldEditConflict", ex);
         LOG_ERROR("LocalCacheManager::MarkFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -474,6 +503,7 @@ void LocalCacheManager::ResolveFieldEditConflict(std::int64_t id, const std::str
         upd.bind(2, id);
         upd.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ResolveFieldEditConflict", ex);
         LOG_ERROR("LocalCacheManager::ResolveFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -558,6 +588,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
             del.exec();
         });
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ArchivePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::ArchivePendingFieldEdit failed id=%lld reason=%s err=%s",
                   static_cast<long long>(id), terminalReason.c_str(), ex.what());
         throw;
@@ -592,6 +623,7 @@ std::vector<DeadPendingFieldEdit> LocalCacheManager::LoadDeadPendingFieldEdits()
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadDeadPendingFieldEdits", ex);
         LOG_ERROR("LocalCacheManager::LoadDeadPendingFieldEdits failed err=%s", ex.what());
         throw;
     }
@@ -666,27 +698,14 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
                  static_cast<long long>(originalPendingId), static_cast<long long>(restoredDeadId));
         return true;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("RestoreDeadPendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::RestoreDeadPendingFieldEdit failed original_id=%lld err=%s",
                   static_cast<long long>(originalPendingId), ex.what());
         throw;
     }
 }
 
-bool LocalCacheManager::DeleteDeadPendingFieldEdit(const std::int64_t deadId) {
-    try {
-        const ConnGuard guard(*this, "DeleteDeadPendingFieldEdit");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_field_edits_dead WHERE dead_id = ?");
-        del.bind(1, deadId);
-        const bool removed = del.exec() > 0;
-        if (!removed) {
-            LOG_WARN("LocalCacheManager::DeleteDeadPendingFieldEdit: no row for dead_id=%lld",
-                     static_cast<long long>(deadId));
-        }
-        return removed;
-    } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::DeleteDeadPendingFieldEdit failed dead_id=%lld err=%s",
-                  static_cast<long long>(deadId), ex.what());
-        throw;
-    }
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadRows_("DeleteDeadPendingFieldEdits", "DELETE FROM pending_field_edits_dead WHERE dead_id = ?",
+                           deadIds);
 }

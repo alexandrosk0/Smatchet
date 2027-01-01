@@ -14,6 +14,7 @@
 // Per-case isolation: every TEST_CASE constructs its own FakeTicketSyncDeps + FakeSyncCache +
 // fresh TicketSyncService. No statics, no shared world state, no order dependencies.
 
+#include "ScopedLimits.h"
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/ScriptedTrackerBackendFactory.h"
@@ -23,6 +24,7 @@
 #include "CachedTicketTypes.h"
 #include "ITicketSyncDeps.h"
 #include "TicketSyncService.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Sync/ChangeMonitorRosterProbe.h"
 #include "PaneSyncKickPolicy.h"
 #include "Sync/MonitorProbeConfigPure.h"
@@ -896,6 +898,29 @@ TEST_CASE("TicketSyncService site switch (#2871): the new client is installed to
     REQUIRE(deps.KeysAtInstall.size() == 2);
     CHECK(deps.KeysAtInstall[0] == keyA);
     CHECK(deps.KeysAtInstall[1] == keyB); // never site B's client under site A's key, not even for a moment
+}
+
+TEST_CASE("TicketSyncService a new pane's first client keeps its rows and ends its first load, rows or not") {
+    // The grid reads revision 0 as "the first load still runs": a first sync that brings nothing must not leave it so.
+    FakeTicketSyncDeps deps;
+    UseScriptedFactory(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "a.example.com";
+    deps.BackendImpl.reset(); // a new pane: its site is known, its client is not made yet
+    deps.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    SUBCASE("no cached rows") {}
+    SUBCASE("cached rows are shown already") { deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-1")); }
+    const std::size_t shown = deps.ActiveTicketsImpl.size();
+    TicketSyncService svc(deps);
+    const ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+
+    CHECK(CurrentBackendType(deps) == "Jira");
+    CHECK(deps.ActiveTicketsImpl.size() == shown);
+    CHECK(deps.ActiveTicketsRevisionImpl > 0); // before any answer, so a first sync that fails ends the load too
+
+    svc.CancelAndJoinActiveStreamingSync();
 }
 
 TEST_CASE("TicketSyncService same-kind config change performs no backend swap and keeps active tickets") {
@@ -2763,6 +2788,41 @@ TEST_CASE("Change monitor roster probe: a roster error skips the cycle") {
           smatchet::sync::RosterProbeOutcome::Skipped);
 }
 
+TEST_CASE("Change monitor roster probe: a walk that ran out of time is not tried again before the pane reloads") {
+    // Nothing but the time limit cancels this walk.
+    ProbeCountingClient fake;
+    fake.SetRosterSupported(true);
+    fake.SetRosterError(TrackerErrorCancelled());
+    TrackerConfig cfg;
+    std::vector<CachedTicket> fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> verdicts;
+    smatchet::sync::ChangeProbeCycleNotes notes;
+    smatchet::sync::RosterProbeContext context;
+    context.Notes = &notes;
+    CHECK(smatchet::sync::RunRosterProbe(fake, cfg, ViewsStore(), {{"A-1", "T1"}}, "pane", fetched, verdicts,
+                                         context) == smatchet::sync::RosterProbeOutcome::UseLegacy);
+    CHECK(notes.RosterIncomplete);
+    CHECK(fetched.empty());
+    CHECK(verdicts.empty());
+}
+
+TEST_CASE("Change monitor roster probe: the roster walk gets the background time limit") {
+    const smatchet_tests::ScopedLimits limits(
+        [](smatchet::limits::LimitsConfig& l) { l.MembershipProbeMaxTotalSeconds = 1; });
+    ProbeCountingClient fake;
+    fake.SetRosterSupported(true);
+    TrackerConfig cfg;
+    std::vector<CachedTicket> fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> verdicts;
+    bool stoppedAtOnce = true;
+    fake.SetOnRoster([&]() { stoppedAtOnce = fake.LastRosterCancel()(); });
+    smatchet::sync::RunRosterProbe(fake, cfg, ViewsStore(), {{"A-1", "T1"}}, "pane", fetched, verdicts);
+    CHECK_FALSE(stoppedAtOnce);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    REQUIRE(fake.LastRosterCancel());
+    CHECK(fake.LastRosterCancel()());
+}
+
 TEST_CASE("Change monitor roster probe: an incomplete roster asks for the legacy path and fetches/probes nothing") {
     ProbeCountingClient fake;
     fake.SetRosterSupported(true);
@@ -4069,6 +4129,35 @@ TEST_CASE("TicketSyncService: a sync queued before the recreate is replayed once
     CHECK(rig.fake->FetchIssuesCallCount() == 1);
 }
 
+TEST_CASE("TicketSyncService: a sync without a config takes the query of a view that names its issues (#3518)") {
+    // The settings file may still hold the query of the view shown before.
+    smatchet_tests::TestEnvGuard env;
+    FakeTicketSyncDeps deps;
+    TrackerConfig onDisk;
+    onDisk.TrackerType = "GitHub";
+    onDisk.JqlQuery = "is:open";
+    ConfigManager::Save(onDisk);
+    ViewDefinition view;
+    view.Id = "shown";
+    view.Name = "Shown";
+    view.Jql = "key in (\"acme/app#7\") AND place = \"github.com/acme/app\"";
+    std::string expected = view.Jql;
+    SUBCASE("such a view") {}
+    SUBCASE("an ordinary view: the settings count, as before") {
+        view.Jql = "is:closed";
+        expected = "is:open";
+    }
+    ViewsStore views;
+    views.Views.push_back(view);
+    views.ActiveViewId = view.Id;
+
+    TicketSyncService svc(deps);
+    svc.SyncWithBackend(nullptr, &views);
+    REQUIRE(deps.AskedViews.size() == 1u);
+    CHECK(deps.AskedViews.front().Jql == expected);
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
 TEST_CASE("TicketSyncService::SyncWithBackend without a config reads it on a worker, not on the calling thread") {
     // The recreate's follow-up and sync.full pass no config: parsing the file on the UI thread cost a frame.
     smatchet_tests::TestEnvGuard env;
@@ -4589,4 +4678,148 @@ TEST_CASE("A refused streaming sync reports its kind and says that the rows are 
     CHECK(deps.LastTrackerTicketSyncWarning.find("Showing cached issues") == 0u);
     CHECK(deps.LastTrackerTicketSyncWarning.find("The query is not valid") != std::string::npos);
     svc.CancelAndJoinActiveStreamingSync();
+}
+
+namespace {
+
+// The summary the pane shows / the cache holds for `id`, "" without the row.
+std::string ShownSummary(FakeTicketSyncDeps& deps, const std::string& id) {
+    std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutexImpl);
+    for (const CachedTicket& row : deps.ActiveTicketsImpl) {
+        if (row.id == id) {
+            return row.GetFieldValue("summary");
+        }
+    }
+    return std::string();
+}
+std::string CachedSummary(FakeTicketSyncDeps& deps, const std::string& id) {
+    CachedTicket row;
+    return deps.CacheImpl->TryGetTicket("Jira", id, row) ? row.GetFieldValue("summary") : std::string();
+}
+
+// ABC-1 cached and shown at T1 as "before".
+struct EditDuringSyncRig : DeltaRig {
+    EditDuringSyncRig() {
+        Seed({Stamped("ABC-1", "T1", "before")});
+        deps.ActiveTicketsImpl = {Stamped("ABC-1", "T1", "before")};
+    }
+    // A local edit whose cache write has landed too.
+    void EditAndSave() {
+        const CachedTicket edited = Stamped("ABC-1", "T1", "edited");
+        deps.EditShownRow(edited);
+        Seed({edited}); // still the version it was fetched at
+    }
+    std::string StoredVersion() { return deps.CacheImpl->GetTicketSyncMeta("Jira")["ABC-1"].RemoteUpdated; }
+};
+
+} // namespace
+
+TEST_CASE("Edit during a sync: a row fetched for a sync that started before the edit is not used") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    // A colleague's change at T2, from before the edit: the fetched copy does not have it.
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.fake->SetOnRoster([&rig]() { rig.EditAndSave(); });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(CachedSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(rig.StoredVersion() == "T1"); // so the next sync fetches the row
+    CHECK(rig.deps.OwnedIds == std::vector<std::string>{"ABC-1"});
+    CHECK(rig.deps.ResavedIds.empty());
+
+    rig.fake->SetOnRoster(std::function<void()>());
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T3"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T3", "edited on the tracker")});
+    rig.Sync();
+    REQUIRE(rig.Settle());
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited on the tracker"); // an edit from before a sync does not block it
+    CHECK(rig.StoredVersion() == "T3");
+}
+
+TEST_CASE("Edit during a sync: an edit made after the fetched row was stored stays on screen") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+
+    rig.Sync();
+    // No tick yet: the worker has stored the row, the grid has not taken it.
+    for (int i = 0; i < 1000 && rig.StoredVersion() != "T2"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(rig.StoredVersion() == "T2");
+    rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited"));
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+}
+
+TEST_CASE("Edit during a sync: a row edited while its fetched copy is stored is stored again, merged or not") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.deps.CacheImpl->RunBeforeNextSaveWithMeta(
+        [&rig]() { rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited")); });
+
+    rig.Sync();
+    for (int i = 0; i < 1000 && rig.StoredVersion() != "T2"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(rig.StoredVersion() == "T2");
+    rig.svc.CancelAndJoinActiveStreamingSync(); // nothing was merged: no tick ran
+
+    CHECK(rig.deps.ResavedIds == std::vector<std::string>{"ABC-1"});
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+}
+
+TEST_CASE("Edit during a sync: an edited row the pane does not show any more is taken from the sync") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.fake->SetOnRoster([&rig]() {
+        rig.EditAndSave();
+        std::lock_guard<std::mutex> lock(rig.deps.ActiveTicketsMutexImpl);
+        rig.deps.ActiveTicketsImpl.clear();
+        ++rig.deps.ActiveTicketsRevisionImpl;
+    });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited"); // the cached copy, which holds the edit
+}
+
+TEST_CASE("Edit during a sync: the cached copy of an unchanged row does not replace an edit not saved yet") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T1"}}));
+    rig.fake->SetOnRoster([&rig]() { rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited")); });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(rig.svc.LastSessionStats().Unchanged == 1);
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(rig.deps.ResavedIds.empty()); // the sync stored nothing
+}
+
+TEST_CASE("Edit during a sync: a refused key served by the fallback is asked for again, though its row was not used") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysRefusedKeys({"ABC-1"});
+    rig.fake->SetFetchIssuesResult({Stamped("ABC-1", "T2", "before")}, true);
+    rig.fake->SetOnRoster([&rig]() { rig.EditAndSave(); });
+    rig.Sync(); // refused, falls back to the full fetch, which serves the key
+    REQUIRE(rig.Settle());
+    REQUIRE(rig.svc.LastSessionStats().Mode == "full");
+    REQUIRE(ShownSummary(rig.deps, "ABC-1") == "edited");
+
+    rig.fake->SetOnRoster(std::function<void()>());
+    rig.fake->SetFetchIssuesForKeysRefusedKeys({});
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "with both changes")});
+    rig.Sync();
+    REQUIRE(rig.Settle());
+    CHECK(rig.svc.LastSessionStats().Mode == "delta");
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "with both changes");
 }

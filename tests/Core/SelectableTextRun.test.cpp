@@ -223,6 +223,19 @@ TEST_CASE("detail::HitTestSegmentIndex first-hit-wins and -1 on miss") {
     CHECK(HitTestSegmentIndex(ctx.segments, 100.0f, 100.0f) == -1); // outside both
 }
 
+TEST_CASE("detail: only the seen part of a line that is scrolled sideways can be hit (#3557)") {
+    Context ctx = MakeGeometryFixture();
+    ctx.segments[1].pos.x = -20.0f; // rect [-20..30], seen from 10 to 25
+    ctx.segments[1].clipMinX = 10.0f;
+    ctx.segments[1].clipMaxX = 25.0f;
+    CHECK(HitTestSegmentIndex(ctx.segments, 12.0f, 48.0f) == 1);
+    CHECK(HitTestSegmentIndex(ctx.segments, 5.0f, 48.0f) == -1);
+    CHECK(HitTestSegmentIndex(ctx.segments, 28.0f, 48.0f) == -1);
+    const BoundingBox bb = ComputeBoundingBox(ctx.segments);
+    CHECK(bb.min.x == doctest::Approx(10.0f));
+    CHECK(bb.max.x == doctest::Approx(40.0f)); // the other line
+}
+
 TEST_CASE("detail::ComputeSegmentSpan endpoints, middle, clamp, reverse") {
     // Selection (aSeg=0,aChar=2) .. (bSeg=2,bChar=4); current segLen = 6.
     // Middle segment (i=1) selects the whole segment [0,6].

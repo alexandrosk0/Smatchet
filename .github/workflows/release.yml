@@ -38,21 +38,52 @@ name: Release
 #
 #   R3, job verify-upgrade: each of the newest published releases is installed
 #   from its own installer, creates data with its own commands (settings, a
-#   view, a pane, cached issues, queued creates), and is then upgraded with the
-#   installer built by this run. The data must be intact, the queue must replay
-#   with the requests the old build sends, the layout must not be reset, and
-#   the uninstaller must remove the program and leave the data. One row
-#   downgrades to the newest published release and back
-#   (scripts/publish/upgrade-matrix.py).
+#   view, a pane, cached issues, queued creates, a queued field edit), and is
+#   then upgraded with the installer built by this run. The data must be
+#   intact, the queue must replay with the requests the old build sends, the
+#   layout must not be reset, and the uninstaller must remove the program and
+#   leave the data. One row
+#   downgrades to the newest published release and back. Two rows per release
+#   go back to it after the upgrade: nothing already delivered may be sent
+#   again, and what is queued there must be found. One row per release upgrades
+#   with a queue for Linear (scripts/publish/upgrade-matrix.py).
 #
 #   R4, job capture-fixtures: the build in the draft is run once and the user
 #   data it writes is kept as a fixture set that later code is tested against
 #   (tests/fixtures/releases/README.md). prove-commit refuses a release while
 #   an earlier one has no such set.
 #
+#   R5, job verify-differential: the newest published release and the installer
+#   built by this run are installed one after the other and sent the same
+#   steps (every command, the JSON-RPC envelope, the Lua bindings, the
+#   command-line client, the screenshot scenarios) against a Jira stand-in, and
+#   reads, writes and an offline queue against a GitHub, a Plane and a Linear one.
+#   What they answer, send, store and draw is compared, and every difference
+#   must be named by one entry of scripts/publish/differential-approved.json,
+#   which is reviewed with the release. An entry that names nothing fails too
+#   (scripts/publish/differential-run.py).
+#
 #   Only the job publish makes the draft public, and only when every job
 #   before it succeeded. store-fixtures runs after it and pushes the captured
 #   set to a branch. A failed check leaves a draft that was never visible.
+#
+#   R8, staged exposure: publish makes the release public as a PRERELEASE, so
+#   only users who turned on prerelease updates are offered it. The one way to
+#   a full release at once is a manual run with a written reason
+#   (allow_full_release). A tag is published once, and only when its version is
+#   above every public release. The separate workflow release-promote.yml turns
+#   the prerelease into a full release later, by changing its flag and nothing
+#   else (scripts/publish/release-gate.py, subcommands exposure and promote).
+#
+#   R9, release escapes: a defect that reached users in a published version
+#   leaves a record in tests/release-escapes/ naming the test that now fails
+#   on it. prove-commit refuses while an issue names a published version and
+#   has no record, while a record is still open, and when a recorded test is no
+#   longer run in the commit under release (scripts/publish/release-escapes.py;
+#   scripts/publish/SIGNING.md, "Release escapes"). Its waiver is a manual run
+#   with a written reason that names each issue (allow_owed_escapes); it does
+#   not cover a recorded test that is gone. allow_unproven_commit, the override
+#   of the whole commit proof, records what is owed and refuses nothing.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
@@ -98,10 +129,15 @@ on:
         required: false
         default: false
       prerelease:
-        description: "Mark the GitHub release as a prerelease"
+        description: "No longer needed: a publishing run always makes a prerelease (release gate R8, staged exposure) unless allow_full_release gives a reason. Kept so that a caller who passes it does not fail; true together with allow_full_release is refused."
         type: boolean
         required: false
         default: false
+      allow_full_release:
+        description: "DANGER: publish a FULL release at once, offered to every user of the in-app updater, instead of a prerelease that is promoted later (workflow 'Promote a prerelease'). Leave empty to keep staged exposure. To override, write the reason here: one sentence of 15 to 500 characters saying why this release cannot go out as a prerelease first (a bare true or yes fails the run). Manual runs only; the run summary records who asked and the reason. For a security fix that cannot wait."
+        type: string
+        required: false
+        default: ""
       allow_unsigned_publish:
         description: "DANGER: publish WITHOUT signing. Users get SmartScreen warnings and the in-app updater refuses unsigned installers. Only for a bootstrap release before a certificate exists."
         type: boolean
@@ -109,6 +145,16 @@ on:
         default: false
       allow_unproven_commit:
         description: "DANGER: release a commit whose other checks are NOT all proven green (overrides the prove-commit gate). Leave empty to keep the gate. To override, write the reason here: one sentence of 15 to 500 characters saying why the release cannot wait (a bare true or yes fails the run). Manual runs only; the run summary records who asked, the reason and what was unproven. The tests of the shipped packages still run and still block."
+        type: string
+        required: false
+        default: ""
+      allow_open_findings:
+        description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release and naming every issue it waives as #N (an issue it does not name still refuses; a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
+        type: string
+        required: false
+        default: ""
+      allow_owed_escapes:
+        description: "Release although a release escape is owed: an issue names a published version and has no record in tests/release-escapes, or its record is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters that names every owed issue as #N (a bare true or yes fails the run, and so does a reason that leaves one out). Does not waive a recorded test that is gone, nor the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
         type: string
         required: false
         default: ""
@@ -144,13 +190,15 @@ jobs:
       actions: write
       checks: read
       statuses: read
+      # R7: the gate lists the open issues the scheduled lanes filed.
+      issues: read
     outputs:
       tag: ${{ steps.params.outputs.tag }}
       sha: ${{ steps.commit.outputs.sha }}
       publish: ${{ steps.params.outputs.publish }}
       sign: ${{ steps.params.outputs.sign }}
       draft: ${{ steps.params.outputs.draft }}
-      prerelease: ${{ steps.params.outputs.prerelease }}
+      prerelease: ${{ steps.exposure.outputs.prerelease }}
       allow_unsigned: ${{ steps.params.outputs.allow_unsigned }}
       allow_unproven: ${{ steps.params.outputs.allow_unproven }}
       signing_method: ${{ steps.params.outputs.signing_method }}
@@ -164,7 +212,6 @@ jobs:
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_SIGN: ${{ github.event.inputs.sign }}
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           INPUT_ALLOW_UNSIGNED: ${{ github.event.inputs.allow_unsigned_publish }}
           INPUT_ALLOW_UNPROVEN: ${{ github.event.inputs.allow_unproven_commit }}
           INPUT_SIGNING_METHOD: ${{ github.event.inputs.signing_method }}
@@ -178,11 +225,10 @@ jobs:
           }
           # workflow_dispatch inputs arrive as strings; a tag push has no
           # inputs context at all, so default every switch to its tag-push
-          # behavior (publish+sign, not draft/prerelease) when unset.
+          # behavior (publish+sign, not draft) when unset.
           $publish = $env:INPUT_PUBLISH -ne 'false'
           $sign = $env:INPUT_SIGN -ne 'false'
           $draft = $env:INPUT_DRAFT -eq 'true'
-          $prerelease = $env:INPUT_PRERELEASE -eq 'true'
           # Unsigned publish is opt-in and manual-dispatch only: a tag push has
           # no inputs context, so INPUT_ALLOW_UNSIGNED is empty there and the
           # signed-publish requirement below still holds for every tag release.
@@ -198,7 +244,6 @@ jobs:
           "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "sign=$($sign.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "draft=$($draft.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "prerelease=$($prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "allow_unsigned=$($allowUnsigned.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Same rule as allow_unsigned_publish: a tag push carries no inputs, so
           # the override below can only ever come from a manual run.
@@ -232,7 +277,7 @@ jobs:
             exit 1
           }
           "signing_method=$signingMethod" >> $env:GITHUB_OUTPUT
-          Write-Host "tag=$tag publish=$publish sign=$sign signing_method=$signingMethod draft=$draft prerelease=$prerelease"
+          Write-Host "tag=$tag publish=$publish sign=$sign signing_method=$signingMethod draft=$draft"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -292,6 +337,37 @@ jobs:
             exit 1
           fi
 
+      # R8, staged exposure: a publishing run makes a prerelease. A manual run
+      # can ask for a full release at once with a written reason; anything that
+      # is not a sentence fails here, before the hours of waiting. A tag that an
+      # earlier run already made public, or whose version is not above every
+      # public release, is refused too. The publish job asks again and uses its
+      # own answer.
+      - name: Decide the exposure (a prerelease, unless a manual run says why not)
+        id: exposure
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          # Free text typed by the person starting the run: read only through
+          # the environment. Empty on every tag push (no inputs there).
+          PARAM_FULL_RELEASE_REASON: ${{ github.event.inputs.allow_full_release }}
+        run: |
+          set -euo pipefail
+          exposure_args=(exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}"
+            "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure"
+            --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}")
+          if [ "$PARAM_PUBLISH" = "true" ]; then
+            exposure_args+=(--repo "$GITHUB_REPOSITORY")
+          fi
+          python3 scripts/publish/release-gate.py "${exposure_args[@]}"
+          # Anything but an exact "false" is a prerelease.
+          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
       # R4: each release leaves a fixture set, merged from the branch that its
       # own run pushed (job store-fixtures). A release after one that was not
       # merged would leave that version's data format untested from then on.
@@ -321,6 +397,12 @@ jobs:
           # Free text typed by the person starting the run: read only through
           # the environment, never spliced into the script.
           PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}
+          # R7: the written reason for releasing with a lane's finding still open.
+          # Empty on every tag push (no inputs there), which keeps the check on.
+          PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}
+          # R9: the written reason for releasing with a release escape owed.
+          # Empty on every tag push, which keeps the check on.
+          PARAM_OWED_ESCAPES_REASON: ${{ github.event.inputs.allow_owed_escapes }}
         run: |
           set -euo pipefail
           gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
@@ -338,6 +420,12 @@ jobs:
             # publishing run would decide, start nothing, block nothing.
             gate_args+=(--mode report)
           fi
+          # R7: an empty reason keeps the open-findings check; release-gate.py
+          # refuses one that is not a sentence.
+          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
+          # R9: the same for release escapes. The ledger read is the one of the
+          # tagged commit, checked out above.
+          gate_args+=("--allow-owed-escapes=$PARAM_OWED_ESCAPES_REASON")
           python3 scripts/publish/release-gate.py "${gate_args[@]}"
 
   release:
@@ -984,18 +1072,86 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # R5: does the build about to be published behave like the release before it?
+  # The script installs the newest published release and then this run's
+  # installer for the runner's own user, sends both the same steps and compares
+  # what they answer, send to the tracker stand-in, store and draw. A difference
+  # passes only if scripts/publish/differential-approved.json names it; that
+  # file is part of the commit being released, so its entries were reviewed with
+  # it. It deletes that user's Smatchet data between builds
+  # (--disposable-machine), so it has a runner to itself. There is no flag that
+  # skips a step or a stream, and `--draft` (report without deciding) belongs
+  # to the installer lane of build-and-test.yml, never here.
+  verify-differential:
+    name: Differential run against the previous release
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Compare the candidate with the newest published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The candidate is the file the release job built: its checksum list is checked first.
+          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          # The x64 installer. The script downloads the previous release itself (digest-checked).
+          installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")
+          # A release tag names the version the candidate must report.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            differential_args+=(--candidate-version "${PARAM_TAG#v}")
+          fi
+          # A publishing run compares with the latest published release, and refuses
+          # when the approved-changes file still names an older one.
+          # It is started from the tag itself, so the candidate must say it was built from that ref.
+          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi
+          python scripts/publish/differential-run.py "${differential_args[@]}"
+
+      - name: Upload the records and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-differential-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/differential/
+            !${{ runner.temp }}/differential/installers/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the
   # release a draft nobody saw. Do not publish such a draft by hand
   # (scripts/publish/SIGNING.md, "When a release run fails").
   publish:
     name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]
     if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      # R8: reads the release workflow's earlier runs for this tag.
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1015,9 +1171,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
           PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
-          PARAM_PRERELEASE: ${{ needs.prove-commit.outputs.prerelease }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          # R8: the written reason for a full release. Empty on every tag push.
+          PARAM_FULL_RELEASE_REASON: ${{ github.event.inputs.allow_full_release }}
         run: |
           set -euo pipefail
+          # 0. R8, staged exposure, decided here again and not taken from an earlier job:
+          #    a prerelease, unless this manual run gave a written reason for a full release.
+          #    Refused when another run made this tag public meanwhile, or when its version
+          #    is not above every public release.
+          python3 scripts/publish/release-gate.py exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}" "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure" --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"
           # 1. The tag still points at the commit that was proven and tested.
           #    An annotated tag may point at another annotated tag: peel to the commit.
           tag_obj="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PARAM_TAG}" --jq '.object.sha + " " + .object.type')"
@@ -1049,6 +1212,9 @@ jobs:
           release = releases[0]
           if release.get("draft") is not True or not isinstance(release.get("id"), int):
               sys.exit("the release for tag %s is not a draft: it is already public, and this run does not change a public release" % sys.argv[2])
+          # Builds up to 0.7.0 fail their update check on a release whose notes are null.
+          if not isinstance(release.get("body"), str) or not release["body"].strip():
+              sys.exit("the draft for tag %s has no notes: write them on the releases page, then re-run this job" % sys.argv[2])
           json.dump(release.get("assets", []), open(sys.argv[3], "w", encoding="utf-8"))
           print(release["id"])
           PY
@@ -1058,11 +1224,12 @@ jobs:
           esac
           python3 scripts/publish/release-gate.py assets-match \
             --sums tested-assets/SHA256SUMS.txt --assets "$RUNNER_TEMP/assets.json"
-          # 3. Public. The pre-release flag is set from this run: a draft left by an earlier,
-          #    failed run may carry another value, and its files were replaced, not the release
-          #    itself. Title and notes of such a draft are kept (SIGNING.md).
-          prerelease=false
-          if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
+          # 3. Public, as a prerelease unless step 0 recorded a written reason. The flag is set
+          #    from this run: a draft left by an earlier, failed run may carry another value, and
+          #    its files were replaced, not the release itself. Title and notes of such a draft
+          #    are kept (SIGNING.md). Anything but an exact "false" from step 0 is a prerelease.
+          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent
 
   # R4, after the release is public: the captured set goes on a branch of its

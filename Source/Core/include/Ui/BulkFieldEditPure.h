@@ -73,8 +73,8 @@ struct BulkFieldEditJob {
     bool IsUndo = false;           ///< an undo's inverse job: it records no history entry and its toast reads "Undone"
     bool IsRedo = false;           ///< a redo's job: its toast reads "Redone" and offers Undo like a first-time job
     std::uint64_t UndoEntryId = 0; ///< the grid history entry of this job (0 = none); its summary toast offers Undo
-    bool HeldForAccount = false;   ///< a queued row waits for the API key it was written with, not for the tracker
-    bool HeldForSite = false;      ///< a queued row waits until the settings name its GitHub server again
+    bool HeldForAccount = false;   ///< a queued row waits for the account it was written with, not for the tracker
+    bool HeldForSite = false;      ///< a queued row waits until the settings name its tracker site again
     bool Reported = false;         ///< the summary toast of this job was shown (it is shown once)
 };
 
@@ -131,6 +131,12 @@ std::string MixedValueLabel(const BulkFieldEditJob& job);
 
 /// True when `rowCount` is above `threshold` (default kConfirmThreshold): the confirm step runs.
 bool NeedsConfirm(int rowCount, int threshold = kConfirmThreshold);
+
+/// True when writing `values` empties the field: nothing to write, or only blank text.
+bool ClearsField(const std::vector<std::string>& values);
+/// True when a row that will be written (Pending) loses the value it holds. `rowValues` is parallel to `job.Rows`, as
+/// PrepareBulkFieldEditJob fills it. The confirm of such a write opens on Cancel (#3302).
+bool EmptiesAnyCell(const BulkFieldEditJob& job, const std::vector<std::vector<std::string>>& rowValues);
 
 /// A row's current value in the form the editors write: option ids for a choice field (resolved from the cached
 /// display string), the trimmed label strings for labels, the text itself for an Unsupported kind (a free value).

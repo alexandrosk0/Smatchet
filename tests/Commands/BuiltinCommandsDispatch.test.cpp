@@ -13,22 +13,30 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h" // the edit-burst pass-budget seam
+
 #include "AppController.h"
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/SmatchetScenarioRegistry.h"
 #include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
 #include "Diagnostics/SelfDump.h" // dump_self path test installs a stub provider
 #include "Logger.h"               // debug.log_tail round-trip drives the Logger ring directly
+#include "SmatchetUiSession.h"    // g_ui.queuedFieldEdits
 #include "ToolbarConfig.h"        // toolbar-defaults-resolve test
+#include "Ui/ScreenshotRequest.h"
+#include "../support/TestEnvGuard.h"
 #include "Views.h"
 
+#include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <set>
 #include <string>
@@ -49,8 +57,14 @@ namespace {
 // One registry over a real (headless) AppController per test case. Registration itself
 // is the first assertion: CommandRegistry::Register throws on a duplicate name, so a
 // collision anywhere across the 24 builtin TUs fails construction loudly.
+// A controller that is never initialized counts every thread as a worker; OnUi makes this one the UI thread.
+struct ThreadChosenApp : AppController {
+    std::thread::id Ui;
+    bool IsOnUiThread() const override { return std::this_thread::get_id() == Ui; }
+};
+
 struct BuiltinsFixture {
-    AppController App;
+    ThreadChosenApp App;
     CommandRegistry Reg;
     CommandContext Ctx;
 
@@ -248,6 +262,45 @@ TEST_CASE("builtins — wrong-typed first param is a ValidationError before any 
         ++exercised;
     }
     CHECK(exercised >= 30);
+}
+
+TEST_CASE("builtins: a list argument that is no list is a ValidationError, and commands.list marks list arguments") {
+    BuiltinsFixture fx;
+    const CommandResult listed = fx.Reg.Dispatch("commands.list", {{"full", true}, {"limit", 500}}, fx.Ctx);
+    REQUIRE(listed.Ok);
+    int exercised = 0;
+    for (const nlohmann::json& command : (*listed.Data)["items"]) {
+        for (const nlohmann::json& param : command["params"]) {
+            const std::string name = command["name"].get<std::string>();
+            CAPTURE(name);
+            CAPTURE(param.dump());
+            const std::vector<Command> all = fx.Reg.All();
+            const auto cmd = std::find_if(all.begin(), all.end(), [&](const Command& c) { return c.Name == name; });
+            REQUIRE(cmd != all.end());
+            const auto spec = std::find_if(cmd->Params.begin(), cmd->Params.end(),
+                                           [&](const ParamSpec& p) { return p.Name == param["name"]; });
+            REQUIRE(spec != cmd->Params.end());
+            CHECK(param.value("array", false) == spec->JsonArray);
+            if (!spec->JsonArray) {
+                continue;
+            }
+            CHECK(param["type"] == "json"); // readers of the listing know this name
+            nlohmann::json args = nlohmann::json::object();
+            for (const ParamSpec& p : cmd->Params) {
+                if (p.Required) {
+                    args[p.Name] = p.Type == ParamType::Json ? nlohmann::json::array() : nlohmann::json("x");
+                }
+            }
+            args[spec->Name] = {{"key", "x"}};
+            const CommandResult r = fx.Reg.Dispatch(name, args, fx.Ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+            REQUIRE(r.Error.Details != nullptr);
+            CHECK((*r.Error.Details)["param"] == spec->Name);
+            ++exercised;
+        }
+    }
+    CHECK(exercised >= 3);
 }
 
 TEST_CASE("builtins — destructive-confirm gate fires for automation sources") {
@@ -553,6 +606,198 @@ TEST_CASE("builtins — diagnostics and test commands are marked developer-only,
     CHECK(marked > 0U);
 }
 
+TEST_CASE("builtins — debug.grid.edit-burst times every edit it was asked for, from a worker and on the UI thread") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const auto checkAnswer = [](const CommandResult& r, int count) {
+        REQUIRE(r.Ok);
+        REQUIRE(r.Data);
+        const nlohmann::json& d = *r.Data;
+        CHECK(d.value("iterations", -1) == count);
+        CHECK(d.value("issue", std::string()) == "SMATCHET-PERF-1");
+        CHECK(d.value("field", std::string()) == "summary");
+        for (const char* key : {"wall_clock_ms", "per_event_mean_ms", "per_event_p50_ms", "per_event_p95_ms",
+                                "per_event_p99_ms", "per_event_max_ms"}) {
+            CAPTURE(key);
+            REQUIRE(d.contains(key));
+            CHECK(d[key].is_number());
+            CHECK(d[key].get<double>() >= 0.0);
+        }
+        CHECK(d["per_event_p50_ms"].get<double>() <= d["per_event_max_ms"].get<double>());
+        CHECK(d["per_event_p99_ms"].get<double>() <= d["per_event_max_ms"].get<double>());
+        CHECK_FALSE(d.contains("truncated"));
+    };
+    checkAnswer(DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 40}}, fx.Ctx), 40);
+    checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 7}}, fx.Ctx), 7);
+    checkAnswer(fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 0}}, fx.Ctx), 1);
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst is for the person at this computer only") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const std::vector<Command> all = fx.Reg.All();
+    const auto it =
+        std::find_if(all.begin(), all.end(), [](const Command& c) { return c.Name == "debug.grid.edit-burst"; });
+    REQUIRE(it != all.end());
+    CHECK(it->LocalUserOnly);
+    CHECK(it->DeveloperOnly);
+    const auto dispatch = [&](CommandSource source, bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        return DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 3}}, ctx);
+    };
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        const CommandResult refused = dispatch(remote, false);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+    }
+    CHECK(dispatch(CommandSource::Mcp, true).Ok); // the instance the user's own command line started
+    CHECK(dispatch(CommandSource::Cli, false).Ok);
+    CHECK(dispatch(CommandSource::Internal, false).Ok); // the cell-edit-burst scenario
+
+    // The scenario runs the command as Internal, so it carries the same rule itself.
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = remote;
+        ctx.ConfirmedDestructive = true;
+        const CommandResult refused =
+            DispatchFromWorker(fx, "scenario.run", nlohmann::json{{"name", "cell-edit-burst"}, {"count", 3}}, ctx);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst on the UI thread stops at its time limit") {
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const auto start = std::chrono::steady_clock::now();
+    const CommandResult r = fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 100000}}, fx.Ctx);
+    const auto took = std::chrono::steady_clock::now() - start;
+    REQUIRE(r.Ok);
+    REQUIRE(r.Data);
+    CHECK(r.Data->value("truncated", false));
+    CHECK(r.Data->value("requested", -1) == 100000);
+    CHECK(r.Data->value("iterations", -1) >= 1);
+    CHECK(r.Data->value("iterations", -1) < 100000);
+    CHECK(r.Data->value("wall_clock_ms", 0.0) < 1000.0); // the limit is 50 ms; this leaves a loaded machine room
+    CHECK(took < std::chrono::seconds(5));
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst leaves an edit that is waiting in the grid alone") {
+    struct QueueGuard {
+        ~QueueGuard() { g_ui.queuedFieldEdits.clear(); }
+    };
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const QueueGuard guard;
+    PendingFieldEdit waiting;
+    waiting.IssueId = "PROJ-7";
+    TrackerField summary;
+    summary.Id = "summary";
+    waiting.Field = summary;
+    waiting.Values = std::vector<std::string>{"typed by the user"};
+    g_ui.queuedFieldEdits.push_back(waiting);
+
+    const CommandResult onUi = fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 5}}, fx.Ctx);
+    CHECK_FALSE(onUi.Ok);
+    const CommandResult fromWorker =
+        DispatchFromWorker(fx, "debug.grid.edit-burst", nlohmann::json{{"count", 5}}, fx.Ctx);
+    CHECK_FALSE(fromWorker.Ok);
+    // Nor is it taken for the command's own when the command is given the same issue: it has no pane yet.
+    const CommandResult sameIssue =
+        fx.Reg.Dispatch("debug.grid.edit-burst", nlohmann::json{{"count", 5}, {"issue", "PROJ-7"}}, fx.Ctx);
+    CHECK_FALSE(sameIssue.Ok);
+    REQUIRE(g_ui.queuedFieldEdits.size() == 1U);
+    CHECK(g_ui.queuedFieldEdits.front().IssueId == "PROJ-7");
+}
+
+TEST_CASE("builtins — debug.grid.edit-burst gives the frame back between passes") {
+    struct BudgetGuard {
+        explicit BudgetGuard(std::int64_t us) { smatchet::cmd::SetGridEditBurstPassBudgetForTests(us); }
+        ~BudgetGuard() { smatchet::cmd::SetGridEditBurstPassBudgetForTests(-1); }
+    };
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const BudgetGuard oneEditAPass(0);
+    const nlohmann::json args{{"count", 12}};
+
+    SUBCASE("a caller on the UI thread gets one bounded pass, and the answer says how far it got") {
+        const CommandResult r = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+        REQUIRE(r.Ok);
+        REQUIRE(r.Data);
+        CHECK(r.Data->value("iterations", -1) == 1);
+        CHECK(r.Data->value("truncated", false));
+        CHECK(r.Data->value("requested", -1) == 12);
+    }
+
+    SUBCASE("a worker's burst waits for the next frame after each pass, and still times every edit") {
+        fx.App.mainThreadDispatcher.Drain();
+        std::atomic<bool> done{false};
+        CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
+        std::thread worker([&] {
+            result = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+            done.store(true);
+        });
+        bool firstPassRan = false;
+        for (int i = 0; i < 5000 && !firstPassRan; ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            firstPassRan = fx.App.mainThreadDispatcher.LastDrainTaskCount() > 0U;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(firstPassRan);
+        // No frame is drawn here: a burst that ran in one piece would be over by now.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK_FALSE(done.load());
+        for (int i = 0; i < 5000 && !done.load(); ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!done.load()) { // break the promise the worker waits on, so the join cannot hang
+            fx.App.mainThreadDispatcher.BeginShutdown();
+            fx.App.mainThreadDispatcher.Drain();
+        }
+        worker.join();
+        REQUIRE(result.Ok);
+        REQUIRE(result.Data);
+        CHECK(result.Data->value("iterations", -1) == 12);
+        CHECK_FALSE(result.Data->contains("truncated"));
+    }
+
+    SUBCASE("a burst cut off by shutdown answers with the failure") {
+        std::atomic<bool> done{false};
+        CommandResult result = CommandResult::Success(nlohmann::json::object());
+        std::thread worker([&] {
+            result = fx.Reg.Dispatch("debug.grid.edit-burst", args, fx.Ctx);
+            done.store(true);
+        });
+        for (int i = 0; i < 5000 && fx.App.mainThreadDispatcher.LastDrainTaskCount() == 0U; ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        fx.App.mainThreadDispatcher.BeginShutdown();
+        for (int i = 0; i < 5000 && !done.load(); ++i) {
+            fx.App.mainThreadDispatcher.Drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        worker.join();
+        CHECK_FALSE(result.Ok);
+    }
+    for (int i = 0; i < 50; ++i) { // the commits end on workers and report back
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 TEST_CASE("builtins — the debug Lua commands: never for an MCP client or a script, for --spawn only with the setting") {
     BuiltinsFixture fx;
     for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
@@ -620,4 +865,96 @@ TEST_CASE("builtins — only the debug Lua commands evaluate Lua from their argu
     }
     std::sort(names.begin(), names.end());
     CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test"});
+}
+
+// #3100: the answer of debug.window.screenshot is the outcome of the capture, not of the request.
+TEST_CASE("builtins — debug.window.screenshot waits for the file and reports a capture that failed") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    std::atomic<bool> done{false};
+    CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
+    std::thread worker([&] {
+        result = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "new-folder/shot.png"}}, fx.Ctx);
+        done.store(true);
+    });
+    // This thread is the main loop: it drains, then takes the requested capture as the end of a frame does.
+    std::string captured;
+    const auto frame = [&](const char* error) {
+        fx.App.mainThreadDispatcher.Drain();
+        if (g_ui.requestScreenshot) {
+            CHECK_FALSE(done.load()); // the file does not exist yet, so the command has not answered
+            captured = g_ui.requestScreenshotPath;
+            g_ui.requestScreenshot = false;
+            smatchet::ui::FinishScreenshotRequest(g_ui, captured, error);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const char* error = "";
+    SUBCASE("written") {}
+    SUBCASE("not written") { error = "The PNG file could not be written."; }
+    for (int i = 0; i < 9000 && !done.load(); ++i) {
+        frame(error);
+    }
+    if (!done.load()) {
+        fx.App.mainThreadDispatcher.BeginShutdown();
+        fx.App.mainThreadDispatcher.Drain();
+    }
+    worker.join();
+    REQUIRE_FALSE(captured.empty());
+    const std::string folder = captured.substr(0, captured.find_last_of("/\\"));
+    CHECK(ghc::filesystem::is_directory(folder)); // the capture itself creates no folders
+    if (*error == '\0') {
+        REQUIRE(result.Ok);
+        CHECK((*result.Data)["path"] == captured);
+    } else {
+        REQUIRE_FALSE(result.Ok);
+        CHECK(result.Error.Message == error);
+    }
+}
+
+TEST_CASE("builtins — debug.window.screenshot on the UI thread answers pending and refuses a second one") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const CommandResult first = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "a.png"}}, fx.Ctx);
+    REQUIRE(first.Ok);
+    CHECK((*first.Data)["pending"] == true);
+    const CommandResult second = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "b.png"}}, fx.Ctx);
+    CHECK_FALSE(second.Ok); // it would have replaced the first one's file
+    CHECK(g_ui.requestScreenshotPath.find("a.png") != std::string::npos);
+    g_ui.requestScreenshot = false;
+
+    fx.App.SetNoFrameLoop(true); // a one-shot command: no frame will ever be captured
+    CHECK_FALSE(fx.Reg.Dispatch("debug.window.screenshot", {{"path", "c.png"}}, fx.Ctx).Ok);
+    CHECK_FALSE(g_ui.requestScreenshot);
+}
+
+// #3096: on the UI thread the frame's own settings save persists the flag, so the command must not write the file
+// there.
+TEST_CASE("builtins — perf.toggle_panel writes the settings file only off the UI thread") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const bool openBefore = g_ui.showPerformance;
+    const auto stored = []() { return ConfigManager::Load().ShowPerformanceWindow; };
+    REQUIRE_FALSE(stored());
+    const bool initializedBefore = g_ui.cfgInitialized;
+
+    g_ui.cfgInitialized = false; // no frame yet: the first one reads the flag from the file
+    REQUIRE(fx.Reg.Dispatch("perf.toggle_panel", {{"open", true}}, fx.Ctx).Ok);
+    CHECK(stored());
+    REQUIRE(fx.Reg.Dispatch("perf.toggle_panel", {{"open", false}}, fx.Ctx).Ok);
+    REQUIRE_FALSE(stored());
+
+    g_ui.cfgInitialized = true;
+    const CommandResult onUi = fx.Reg.Dispatch("perf.toggle_panel", {{"open", true}}, fx.Ctx);
+    REQUIRE(onUi.Ok);
+    CHECK(g_ui.showPerformance);
+    CHECK_FALSE(stored());
+
+    const CommandResult offUi = DispatchFromWorker(fx, "perf.toggle_panel", {{"open", true}}, fx.Ctx);
+    REQUIRE(offUi.Ok);
+    CHECK(stored());
+    g_ui.showPerformance = openBefore;
+    g_ui.cfgInitialized = initializedBefore;
 }

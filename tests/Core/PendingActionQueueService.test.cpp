@@ -8,14 +8,19 @@
 
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
+#include "../support/ScopedTempDir.h"
 
 #include "BackendAuditTrail.h"
+#include "CommentDraftKeys.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
+#include "DraftStore.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Sync/PendingActionQueueService.h"
 
 #include <doctest/doctest.h>
@@ -31,6 +36,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -107,6 +113,43 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue offline saves the comment wi
     CHECK(rig.svc.Snapshot()->Pending.size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService: the pass after a sent row is due within seconds, after a failure in 30 (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    Rig rig;
+    REQUIRE(rig.QueueComment("hello", "pending") > 0);
+    bool sent = false;
+    SUBCASE("sent") { sent = true; }
+    SUBCASE("not taken") { rig.Tracker().EnqueueAddCommentResult(TrackerErrorRateLimited("slow down")); }
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty() == sent);
+    const auto due = rig.svc.NextReplayAtForTest("Jira");
+    const auto now = std::chrono::steady_clock::now();
+    CHECK(due <= now + std::chrono::seconds(sent ? 6 : 31));
+    CHECK(due > now + std::chrono::seconds(sent ? 0 : 20));
+}
+
+TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment under the one who sent it") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        REQUIRE(rig.svc
+                    .SubmitOrQueue(PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::TransportDown),
+                                   "ABC-1", CommentPayload("hi"))
+                    .K == PendingActionSubmitResult::Kind::Queued);
+    }
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+    const std::vector<nlohmann::json> events = BackendAuditTrail::ReadRecentEvents(50).value_or({});
+    int rows = 0;
+    for (const nlohmann::json& event : events) {
+        if (event.value("action", std::string()) == "offline_queue_action") {
+            ++rows;
+            CHECK(event.value("source", std::string()) == "mcp");
+        }
+    }
+    CHECK(rows == 1);
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues nothing") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -118,6 +161,29 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues
     CHECK(rig.Tracker().AddCommentCalls()[0].Body == "hello");
     CHECK(rig.Cache().LoadPendingActions().empty());
     CHECK(rig.deps.DeferredLiveNotifyCalls == 1);
+}
+
+TEST_CASE("PendingActionQueueService: a live send credits the tracker it went to, not the focused one (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    rig.deps.CacheBackendKeyImpl = "Jira@focused-now"; // the focus moved after the click
+    REQUIRE(rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ABC-1", CommentPayload("hello")).K ==
+            PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.deps.AnsweredTrackers == std::vector<std::string>{target.BackendKey});
+}
+
+TEST_CASE("PendingActionQueueService: a quit ends a pass after the row being sent (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    REQUIRE(rig.QueueComment("first", "pending") > 0);
+    REQUIRE(rig.QueueComment("second", "pending") > 0);
+    rig.Tracker().OnAddComment = [&rig]() { rig.deps.ShuttingDownImpl = true; };
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
+    const std::vector<PendingActionRecord> left = rig.Cache().LoadPendingActions();
+    REQUIRE(left.size() == 1u);
+    CHECK(left[0].Attempts == 0);
 }
 
 TEST_CASE("PendingActionQueueService::SubmitOrQueue queues a send that may have landed as ambiguous") {
@@ -626,7 +692,7 @@ TEST_CASE("PendingActionQueueService replay never sends a comment discarded afte
     rig.QueueComment("keep", PendingActionState::kPending);
     const std::int64_t drop = rig.QueueComment("drop", PendingActionState::kPending);
     // Load the snapshot with replay held back, so the next load is the replay pass's own.
-    rig.svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    rig.svc.PushReplayTimersForward("Jira", std::chrono::steady_clock::now() + std::chrono::hours(1));
     rig.svc.RequestSnapshotRefresh();
     rig.svc.Tick();
     REQUIRE(rig.Tracker().AddCommentCalls().empty());
@@ -752,10 +818,11 @@ TEST_CASE("PendingActionQueueService a failed watch is retried as pending — wa
 TEST_CASE("PendingActionQueueService a Linear comment queued by team key waits when the API key changed" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     Rig rig;
     rig.deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -764,7 +831,7 @@ TEST_CASE("PendingActionQueueService a Linear comment queued by team key waits w
     REQUIRE(rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ENG-1", CommentPayload("hello")).K ==
             PendingActionSubmitResult::Kind::Queued);
 
-    cfg.LinearApiKey = "lin_api_second_workspace";
+    cfg.LinearApiKey = "lin_api_second_user";
     ConfigManager::Save(cfg);
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().empty());
@@ -774,7 +841,7 @@ TEST_CASE("PendingActionQueueService a Linear comment queued by team key waits w
     CHECK(held.Attempts == 0);
     CHECK(held.LastError.find("API key") != std::string::npos);
 
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
@@ -797,10 +864,11 @@ void SwitchLinearKey(const std::string& apiKey) {
 TEST_CASE("PendingActionQueueService a comment queued after a failed send belongs to the account it was sent with" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
-    SwitchLinearKey("lin_api_first_workspace");
+    smatchet_tests::RememberTwoLinearUsers();
+    SwitchLinearKey("lin_api_first_user");
     Rig rig;
     rig.deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
-    rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_workspace"); };
+    rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_user"); };
     TrackerError lost = TrackerErrorTransport("timeout");
     lost.RequestNotSent = true;
     rig.Tracker().EnqueueAddCommentResult(lost);
@@ -812,7 +880,7 @@ TEST_CASE("PendingActionQueueService a comment queued after a failed send belong
     rig.Tracker().OnAddComment = nullptr;
     rig.ReplayNow(); // now on the second account
     CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
-    SwitchLinearKey("lin_api_first_workspace");
+    SwitchLinearKey("lin_api_first_user");
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().size() == 2u);
     CHECK(rig.Cache().LoadPendingActions().empty());
@@ -821,26 +889,27 @@ TEST_CASE("PendingActionQueueService a comment queued after a failed send belong
 TEST_CASE("PendingActionQueueService a comment written for another account is kept for it, not sent" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
-    SwitchLinearKey("lin_api_first_workspace");
+    smatchet_tests::RememberTwoLinearUsers();
+    SwitchLinearKey("lin_api_first_user");
     Rig rig;
     const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
     rig.deps.CacheBackendKeyImpl = key;
     PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
     target.BackendKey = key;
     target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), key);
-    SwitchLinearKey("lin_api_second_workspace"); // before the worker starts
+    SwitchLinearKey("lin_api_second_user"); // before the worker starts
     const PendingActionSubmitResult held =
         rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ENG-1", CommentPayload("hello"));
     CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
     CHECK(held.HeldForAccount); // the toast names the reason
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().empty());
-    SwitchLinearKey("lin_api_first_workspace");
+    SwitchLinearKey("lin_api_first_user");
     rig.ReplayNow();
     REQUIRE(rig.Tracker().AddCommentCalls().size() == 1u);
-    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_workspace");
+    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_user");
 
-    SwitchLinearKey("lin_api_second_workspace"); // a comment that waits for its file says so too
+    SwitchLinearKey("lin_api_second_user"); // a comment that waits for its file says so too
     PendingAttachmentRef file;
     file.StagedId = "staged-1";
     file.FileName = "log.txt";
@@ -905,7 +974,8 @@ TEST_CASE("PendingActionQueueService a GitHub action while the settings name ano
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
-    SwitchLinearKey("lin_api_first_workspace");
+    smatchet_tests::RememberTwoLinearUsers();
+    SwitchLinearKey("lin_api_first_user");
     Rig rig;
     const TrackerConfig cfg = ConfigManager::Load();
     const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -914,7 +984,7 @@ TEST_CASE("PendingActionQueueService an account switch during the already-posted
                                      smatchet::pendingaction::WithQueuedAccount(
                                          CommentPayload("hello"), smatchet::cache_keys::QueuedAccountMark(cfg, key)),
                                      PendingActionState::kAmbiguous);
-    rig.Tracker().OnRereadBySync = [] { SwitchLinearKey("lin_api_second_workspace"); };
+    rig.Tracker().OnRereadBySync = [] { SwitchLinearKey("lin_api_second_user"); };
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().empty());
     REQUIRE(rig.Cache().LoadPendingActions().size() == 1u);
@@ -925,7 +995,8 @@ TEST_CASE("PendingActionQueueService an account switch during the already-posted
 TEST_CASE("PendingActionQueueService replay checks the account for each row and sends with the one it checked" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
-    SwitchLinearKey("lin_api_first_workspace");
+    smatchet_tests::RememberTwoLinearUsers();
+    SwitchLinearKey("lin_api_first_user");
     Rig rig;
     rig.deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
     const auto queue = [&rig](const char* body) {
@@ -934,16 +1005,27 @@ TEST_CASE("PendingActionQueueService replay checks the account for each row and 
                                    "ENG-1", CommentPayload(body))
                     .K == PendingActionSubmitResult::Kind::Queued);
     };
-    queue("first account");
-    SwitchLinearKey("lin_api_second_workspace");
-    queue("second account");
-    SwitchLinearKey("lin_api_first_workspace");
-    rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_workspace"); };
-    rig.ReplayNow(); // the switch lands while the first row is being sent
-    REQUIRE(rig.Tracker().AddCommentCalls().size() == 2u);
-    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_workspace");
-    CHECK(rig.Tracker().AddCommentCalls()[1].Body == "second account");
-    CHECK(rig.Tracker().AddCommentCalls()[1].LinearApiKey == "lin_api_second_workspace");
+    REQUIRE(ConfigManager::RememberLinearAccount(
+        smatchet_tests::KnownLinearAccount("lin_api_first_user_renewed", "org-1", "user-1")));
+    queue("first");
+    queue("second");
+    // The switch lands while the first row is being sent.
+    SUBCASE("a new API key of the same user sends the rest") {
+        rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_first_user_renewed"); };
+        rig.ReplayNow();
+        REQUIRE(rig.Tracker().AddCommentCalls().size() == 2u);
+        CHECK(rig.Tracker().AddCommentCalls()[1].Body == "second");
+        CHECK(rig.Tracker().AddCommentCalls()[1].LinearApiKey == "lin_api_first_user_renewed");
+    }
+    SUBCASE("another user sends none of it") {
+        rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_user"); };
+        rig.ReplayNow();
+        REQUIRE(rig.Tracker().AddCommentCalls().size() == 1u);
+        REQUIRE(rig.Cache().LoadPendingActions().size() == 1u);
+        CHECK(rig.Cache().LoadPendingActions()[0].Attempts == 0);
+    }
+    CHECK(rig.Tracker().AddCommentCalls()[0].Body == "first");
+    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_user");
 }
 
 TEST_CASE("PendingActionQueueService replay leaves another backend's rows queued") {
@@ -1350,6 +1432,30 @@ TEST_CASE("PendingActionQueueService attachments: a lease asked for during a del
     REQUIRE(removedWhenLeased.valid());
     CHECK(removedWhenLeased.get() == 1);
     CHECK(rig.deps.StagedLeases().Acquire({}) == nullptr);
+}
+
+TEST_CASE("StagedCopyLeases: a lease taken without waiting during a deletion still keeps its copy") {
+    smatchet::staging::StagedCopyLeases leases;
+    smatchet::staging::StagedCopyLeases::Lease lease;
+    std::vector<std::string> removed;
+    const auto deleteBoth = [&](bool leaseMeanwhile) {
+        removed.clear();
+        return leases.DeleteUnused(
+            {kIdA, kIdB},
+            [&](std::set<std::string>&) { // the leases were read before this
+                if (leaseMeanwhile) {
+                    lease = leases.AcquireWithoutWaiting({kIdA});
+                }
+                return true;
+            },
+            [&removed](const std::string& id) { removed.push_back(id); });
+    };
+    REQUIRE(deleteBoth(true));
+    CHECK(removed == std::vector<std::string>{kIdB});
+    lease.reset();
+    REQUIRE(deleteBoth(false));
+    CHECK(removed == std::vector<std::string>{kIdA, kIdB});
+    CHECK(leases.AcquireWithoutWaiting({}) == nullptr);
 }
 
 TEST_CASE("StagedCopyLeases: a holder lets one copy go and keeps the others") {
@@ -1827,4 +1933,30 @@ TEST_CASE("CollectStagedReferences finds ids in queued and failed actions and cr
     std::set<std::string> ids;
     REQUIRE(smatchet::sync::CollectStagedReferences(rig.Cache(), ids));
     CHECK(ids == std::set<std::string>{kIdA, kIdB, idC, idD, idE});
+}
+
+TEST_CASE("CollectStagedReferencesInDrafts finds the files of kept comments once the drafts are known") {
+    namespace drafts = smatchet::drafts;
+    OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedTempDir dir("staged_drafts_");
+    drafts::Stop();
+    drafts::ResetForTests();
+    IssueDraft files;
+    files.StagedAttachments.resize(2);
+    files.StagedAttachments[0].StagedId = kIdA;
+    files.StagedAttachments[1].StagedId = "../not-an-id";
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@x|ABC-1", IssueDraftHelpers::ToJson(files)));
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@x|ABC-2", "{\"attachments\":[{"));
+    files.StagedAttachments[0].StagedId = kIdB;
+    REQUIRE(drafts::Put("comments", "Jira@x|ABC-1", IssueDraftHelpers::ToJson(files))); // a text, whatever it says
+    std::set<std::string> ids;
+    CHECK_FALSE(smatchet::sync::CollectStagedReferencesInDrafts(ids)); // the file may hold more
+    drafts::Start(dir.File("drafts.json"));
+    for (int i = 0; i < 1000 && !drafts::IsLoaded(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(smatchet::sync::CollectStagedReferencesInDrafts(ids));
+    CHECK(ids == std::set<std::string>{kIdA});
+    drafts::Stop();
+    drafts::ResetForTests();
 }

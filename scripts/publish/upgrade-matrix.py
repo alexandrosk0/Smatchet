@@ -10,11 +10,24 @@ For each of the newest published releases the script runs one ROW on this machin
 One more row installs the newest published release over the candidate (a downgrade), checks
 that nothing is destroyed, then installs the candidate again and replays the queue.
 
+Two more rows per release go back to it after the upgrade. In the first the candidate has delivered
+the old build's queue: the old build must send none of it again (#3454), deliver a create queued now
+once and leave the candidate's cache as it was, and the candidate, installed once more, must send
+nothing. In the second the old build queues changes after the way back, and the candidate, installed
+again, must list them or report them in the older cache file, and send nothing twice (#3460).
+
+The queued changes are two creates and one edit of a field of an existing issue.
+
+The last row per release runs on Linear (lib/differential_linear.py). A create that 0.6.9 or 0.7.0 queued names no
+account, so the candidate must keep it, say that it is held, and send nothing (#3421). One queued by a later release
+names its account and must be sent once.
+
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
 tracker is a recording stand-in on 127.0.0.1 (lib/recording_jira.py): no real tracker, token
-or user data is involved.
+or user data is involved. The first build of a row is handed the stand-in's token and saves it; every
+later build must find it in the settings file, and the stand-in refuses a request without it.
 
 It installs to the per-user install location and uses the default user-data directory, on
 purpose: SMATCHET_USER_DATA would switch off the import of an old build's cache, which is one
@@ -23,9 +36,14 @@ refuses to start without --disposable-machine.
 
 Everything fails closed. A release that cannot be listed, downloaded or installed, a build
 that cannot create the data, a session that does not exit 0 and a row that did not run are
-failures. There is no flag that skips a row or a check. A difference between two versions
+failures. No flag skips a row or a check of a candidate that is about to be published
+(--candidate-is-published, for the workflow that tries this script against a published installer, is
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX and
+RELEASES_WITHOUT_LINEAR_ACCOUNT). --only-rows, for the tests of this script, does skip
+rows, and a run that left one out never exits with 0. A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
-comparisons made item by item read it; any other check is changed itself, in the same way).
+comparisons made item by item read it; any other check is changed itself, in the same way). One difference
+needs no entry: an older build cannot list a setting it never had (settings_known_to).
 
 What each row asserts, and why: the plan `release-gate-r3-upgrade-matrix` under docs/plans/.
 
@@ -33,8 +51,10 @@ Usage:
   upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
                         --releases <n> --min-releases <m> --disposable-machine [--candidate-tag <tag>]
                         [--candidate-version <v>] [--baseline-tag <tag>] [--expect-latest]
+                        [--candidate-is-published] [--only-rows <row,row>]
 
-Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage.
+Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage · 3 the rows that ran passed, but
+--only-rows left some out.
 """
 
 import argparse
@@ -67,6 +87,7 @@ def _load(name, relative):
 # Starting and driving a released build is R4's code (release fixtures); it is reused, not copied.
 capture = _load("capture_release_fixtures", "capture-release-fixtures.py")
 recording_jira = _load("recording_jira", os.path.join("lib", "recording_jira.py"))
+differential_linear = _load("differential_linear", os.path.join("lib", "differential_linear.py"))
 
 APP_ID_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A63A3FA-86B2-4574-B0F6-7C8781B10C0F}_is1"
 SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
@@ -103,6 +124,15 @@ VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
 CONTROL_SUMMARY = "Upgrade matrix control create"
 # One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
 PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+# The queued field edit: another value for the first issue's summary. The second one is queued on the way back.
+EDIT_FIELD = "summary"
+EDIT_ISSUE = "%s-1" % PROJECT_KEY
+EDIT_VALUE = "Upgrade matrix queued edit \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"
+ROLLBACK_EDIT_VALUE = "Upgrade matrix rollback edit \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"
+# What the build keeps for its Create issue window. A build before the two commands creates no draft.
+DRAFT = {"summary": "Upgrade matrix kept draft \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "description": "First line\nSecond line, never sent."}
+DRAFT_COMMANDS = frozenset(("draft.save", "draft.list"))
+DRAFTS_FILE = "smatchet_drafts.json"
 LUA_MARKER = "-- edited by the upgrade matrix"
 LAYOUT_RESET_LOG = "resetting layout"
 MAX_RELEASES = 10
@@ -140,6 +170,15 @@ KNOWN_EXIT_DEFECTS = {
     "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
 }
 
+# Published releases from before the fix of #3454 and #3460. One of them stands in as the candidate only in the
+# workflow that tries this script (--candidate-is-published): what they do after a rollback is known, and is not
+# what that run is about. A build that is about to be published is never excused.
+RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
+
+# Published releases that queue a change for Linear without naming the workspace and the user it was written with
+# (#3421, ADR-0028). A newer build cannot know whose it is and holds it. One of them as the candidate holds nothing.
+RELEASES_WITHOUT_LINEAR_ACCOUNT = ("v0.6.9", "v0.7.0")
+
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
 # The check name is the part after the row's "<from> -> <to>: " label.
@@ -148,6 +187,11 @@ EXPECTED_DIFFERENCES = {
         "stored, but overwritten at each start with the query of the active view, so it reads differently once "
         "the new pane has the focus at start. check_intact requires that rule instead; views and panes are compared.",
 }
+
+
+# Settings that not every release of the matrix has, with a value that is not the default: a build that lists one
+# gets it. An older build must leave it in the settings file, and at its default a loss would not show.
+SETTINGS_OF_NEWER_BUILDS = (("bareDurationIsHours", "true"),)  # after 0.7.0 (#3467)
 
 
 def clean_environment():
@@ -187,6 +231,10 @@ class Row:
         self.work = work
         self.checks = []
         self.finished = False
+        self.tracker = None  # the row's stand-in tracker
+        # Set by check_token_saved to the tracker's mark at that moment: from then on no build of the row is given
+        # the token.
+        self.token_saved_at = None
         self.started = time.time()
         self.seconds = 0.0
         os.makedirs(work)
@@ -408,6 +456,7 @@ class Session:
     def __init__(self, row, machine, label, renderer):
         self.row = row
         self.label = label
+        self.mark = row.tracker.mark()  # what the tracker receives after it comes from this build
         self.log_dir = os.path.join(row.work, label)
         os.makedirs(self.log_dir)
         self.debug_log = os.path.join(self.log_dir, "smatchet-debug.log")
@@ -415,11 +464,14 @@ class Session:
         env = clean_environment()
         env.update({
             "SMATCHET_MCP_SPAWN_TOKEN": token,
-            # The only secret a build needs, and it is not one: the stand-in accepts this literal.
-            "SMATCHET_TRACKER_TOKEN": FIXTURE_TOKEN,
             "SMATCHET_UPDATE_CHECK": "0",
             "SMATCHET_DEBUG_LOG": self.debug_log,
         })
+        if row.token_saved_at is None:
+            # The only secret a build needs, and it is not one: the stand-in accepts this literal. The first build
+            # of a row gets it this way (no command sets a token) and saves it with its settings. Every later
+            # build must find it there: the stand-in refuses a request without it.
+            env["SMATCHET_TRACKER_TOKEN"] = FIXTURE_TOKEN
         if renderer:
             env["SMATCHET_RENDERER"] = renderer
         # The working directory of the Start Menu shortcut: the builds up to 0.7.0 keep their cache there.
@@ -560,8 +612,9 @@ def read_state(current):
     for item in capture.items_of(pending.get("creates") if isinstance(pending, dict) else None):
         if isinstance(item, dict) and "id" in item:
             creates[str(item["id"])] = _payload(item.get("payload"))
-    edits = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
+    edits = listed_edits(pending)
     config = current.call("config.get") or {}
+    drafts = listed_drafts(current)
     return {
         "version": str((current.call("app.version") or {}).get("version", "")),
         "tickets": tickets,
@@ -569,9 +622,53 @@ def read_state(current):
         "panes": panes,
         "focused_pane": pane_data.get("focusedId") if isinstance(pane_data, dict) else None,
         "pending_creates": creates,
-        "pending_field_edits": len(edits),
+        "pending_field_edits": edits,
         "config": config if isinstance(config, dict) else {},
+        "drafts": drafts,
     }
+
+
+def listed_edits(pending):
+    """The queued field edits in an answer of offline.list_pending: row id -> the issue and the field. The build
+    does not list the value; the cache database and the request that is sent show that one."""
+    items = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
+    return {str(item["id"]): {"issue": item.get("ticketId"), "field": item.get("fieldId")}
+            for item in items if isinstance(item, dict) and "id" in item}
+
+
+def listed_drafts(current):
+    """The drafts the build says it keeps: where each belongs -> its size. The build never returns their text;
+    read_drafts takes that from the file. Empty for a build that has no such command."""
+    if "draft.list" not in current.tool_names():
+        return {}
+    # The build reads its drafts file on a worker and refuses the command until that is done.
+    data = current.poll("draft.list", {"limit": 200}, lambda answer: isinstance(answer, dict), 60, "the build lists its drafts")
+    return {"%s / %s" % (item.get("surface"), item.get("scope")): item.get("textBytes")
+            for item in capture.items_of(data) if isinstance(item, dict)}
+
+
+def read_drafts(machine):
+    """The text of every draft in the drafts file, by where it belongs. Empty without a file or a readable one."""
+    try:
+        with open(os.path.join(machine.user_data, DRAFTS_FILE), "r", encoding="utf-8") as handle:
+            rows = json.load(handle)["drafts"]
+        return {"%s / %s" % (entry["surface"], entry["scope"]): entry["text"] for entry in rows}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_draft(current):
+    """Has the build keep an unsent issue, when it can: the first releases cannot."""
+    if "draft.save" not in current.tool_names():
+        return
+    saved = current.call("draft.save", DRAFT)
+    current.row.require("%s: the build keeps a draft" % current.label, isinstance(saved, dict) and saved.get("saved") is True,
+                        "it answered %s" % _short(saved))
+    sizes = {field: len(text.encode("utf-8")) for field, text in DRAFT.items()}
+    listed = listed_drafts(current)
+    current.row.require("%s: the build lists the draft it keeps" % current.label,
+                        all(listed.get("quickcreate.%s / popup" % field) == size for field, size in sizes.items()),
+                        "it lists %s; the texts are %s bytes" % (_short(listed), sizes))
 
 
 def _payload(value):
@@ -629,6 +726,12 @@ def pending_identity(database):
         for entry in entries:
             rows["%s#%s" % (table, entry.get("id"))] = {k: v for k, v in entry.items() if k not in ROW_IDENTITY_SKIP}
     return rows
+
+
+def only_known_columns(rows, before):
+    """`rows` without the columns the same row does not have in `before`: a newer build may add one to a table."""
+    return {key: {name: value for name, value in entry.items() if name in before[key]} if key in before else entry
+            for key, entry in rows.items()}
 
 
 def dead_count(database):
@@ -691,7 +794,7 @@ def install_build(row, machine, installer, label, expect_version, expect_sha256=
                   entry.get("DisplayVersion") == expect_version, "it names %r" % entry.get("DisplayVersion"))
 
 
-def setup_session(row, machine, label, backend, renderer, expect_version):
+def setup_session(row, machine, label, backend, renderer, expect_version, needs_drafts=False):
     """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits."""
     with session(row, machine, label + " setup", renderer) as current:
         version = str((current.call("app.version") or {}).get("version", ""))
@@ -699,20 +802,29 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
             row.require("%s reports version %s" % (label, expect_version), version.lstrip("v") == expect_version,
                         "it reports %r" % version)
         draft_commands = [name for name in current.tool_names() if name.startswith("draft.") or name.startswith("drafts.")]
-        row.check("%s: no draft command the data set leaves out" % label, not draft_commands,
-                  "this build can create drafts (%s); add them to the data set of upgrade-matrix.py"
-                  % ", ".join(draft_commands))
+        row.check("%s: no draft command the data set leaves out" % label,
+                  not draft_commands or set(draft_commands) == DRAFT_COMMANDS,
+                  "this build has the draft commands %s and the data set uses %s; bring upgrade-matrix.py in step"
+                  % (", ".join(draft_commands), ", ".join(sorted(DRAFT_COMMANDS))))
+        if needs_drafts:
+            row.check("%s: the build has the commands that keep a draft" % label, DRAFT_COMMANDS.issubset(draft_commands),
+                      "without them no row carries a draft")
         for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
                            ("email", FIXTURE_EMAIL), ("logMinLevel", "debug")):
             current.call("config.set", {"key": key, "value": value}, confirm=True)
+        listed = current.call("config.get") or {}
+        for key, value in SETTINGS_OF_NEWER_BUILDS:
+            if key in listed:
+                current.call("config.set", {"key": key, "value": value}, confirm=True)
         current.quit()
     return version
 
 
-def wait_synced(current, backend, seconds=180, at_least=False):
+def wait_synced(current, backend, at_least=False):
     """Waits until the build lists exactly the stand-in's issues. With `at_least`, until it lists every issue
     the stand-in had when the wait began: for a session in which the build may itself create more."""
     wanted = backend.issue_keys()
+    seconds = max(10, int(180 * SETTLE))
     if at_least:
         current.poll("tickets.list_active", {"limit": 200},
                      lambda data: set(wanted) <= set(str(item.get("id")) for item in capture.items_of(data)
@@ -724,23 +836,119 @@ def wait_synced(current, backend, seconds=180, at_least=False):
         except capture.CaptureError as error:
             current.row.require("%s: the build syncs the tracker's issues" % current.label, False, str(error))
     current.row.check("%s: the build syncs the tracker's issues" % current.label, True)
+    if current.row.token_saved_at is None:
+        return
+    # A build that has lost its token sends nothing, so nothing is refused, and it lists the issues in its cache as
+    # if it had just read them. Only an answered request shows that it still has the token.
+    what = "the build reads the tracker with the token that was saved"
+    current.poll("tickets.list_active", {"limit": 200}, lambda _: backend.accepted_since(current.mark) > 0, seconds, what,
+                 more=lambda: "the tracker answered none of its requests, and refused %d"
+                 % len(backend.refused_since(current.mark)))
+    current.row.check("%s: %s" % (current.label, what), True)
 
 
-def wait_replayed(current, backend, mark, count):
-    """Waits until the tracker received `count` creates since `mark` AND the build lists an empty queue. The
-    empty list alone proves nothing: a build also answers with it while its cache is still opening."""
+def wait_replayed(current, backend, mark, count, edit=None):
+    """Waits until the tracker received `count` creates since `mark`, and the queued edit to `edit` when there is
+    one, AND the build lists an empty queue. The empty list alone proves nothing: a build also answers with it
+    while its cache is still opening."""
     seconds = max(4, int(240 * SETTLE))
     current.poll("offline.list_pending", {"limit": 200},
                  lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
+                 and (edit is None or any(request["method"] == "PUT" for request in backend.other_writes_since(mark)))
                  and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
-                 seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count,
-                 more=lambda: "the tracker received %d" % len(backend.creates_since(mark)))
+                 seconds, "the tracker receives %d queued create(s)%s and the queue is then empty"
+                 % (count, " and the queued field edit" if edit is not None else ""),
+                 more=lambda: "the tracker received %d; it answered %d request(s) of this session, and refused %d without "
+                 "the user's token" % (len(backend.creates_since(mark)), backend.accepted_since(mark),
+                                       len(backend.refused_since(mark))))
 
 
-def queue_create(current, summary):
-    data = current.call("ticket.create", {"projectKey": PROJECT_KEY, "summary": summary, "offline": True}, confirm=True)
+def wait_linear_creates(current, backend, mark):
+    """Waits until Linear accepted both queued creates and the build lists none any more."""
+    current.poll("offline.list_pending", {"limit": 200},
+                 lambda data: len(backend.creates_since(mark)) >= len(PENDING_SUMMARIES)
+                 and isinstance(data, dict) and not capture.items_of(data.get("creates")),
+                 max(4, int(240 * SETTLE)), "Linear accepts the queued creates and the queue is then empty")
+
+
+def queue_create(current, summary, project=PROJECT_KEY):
+    data = current.call("ticket.create", {"projectKey": project, "summary": summary, "offline": True}, confirm=True)
     current.row.require("%s: the build queues %r" % (current.label, summary),
                         isinstance(data, dict) and data.get("queued") is True, "it answered %s" % _short(data))
+
+
+def wait_fields_read(current, backend):
+    """Waits until the tracker has answered this session's request for its field list, before the tracker is taken
+    down for an edit. 0.6.9 and 0.7.0 forget the fields when that request fails, and then queue no edit. A build that
+    does not ask in every session is not failed here: queue_edit requires the edit itself."""
+    deadline = time.time() + max(2.0, 30 * SETTLE)
+    while time.time() < deadline:
+        if any(request["path"] == recording_jira.FIELDS_PATH and request["status"] == 200
+               for request in backend.requests_since(current.mark)):
+            time.sleep(SETTLE)  # answered is not yet stored
+            return
+        time.sleep(0.2)
+
+
+def queue_edit(current, value):
+    """Queues one field edit with the tracker out of reach. A current build queues it with ticket.set_field. 0.6.9
+    and 0.7.0 only send with that command: it fails there, with nobody listening, and changes nothing. In those two
+    only the grid queues an edit, and debug.grid.edit-burst commits one the way the grid does (later builds keep
+    that command and queue nothing with it, so it cannot be the first choice)."""
+    # The grid path needs the field's type: without it the build takes the edit for one it cannot queue.
+    current.poll("fields.list_available", {"limit": 200},
+                 lambda data: any(isinstance(item, dict) and item.get("id") == EDIT_FIELD
+                                  for item in capture.items_of(data)),
+                 max(4, int(60 * SETTLE)), "the build knows the tracker's fields")
+    answer = current.instance.call("ticket.set_field", {"id": EDIT_ISSUE, "field": EDIT_FIELD, "value": value,
+                                                        "__confirm": True}, required=False, record=True)
+    if not isinstance(answer, dict) or answer.get("queued") is not True:
+        current.call("debug.grid.edit-burst", {"count": 1, "field": EDIT_FIELD, "issue": EDIT_ISSUE, "value": value})
+    wanted = [{"issue": EDIT_ISSUE, "field": EDIT_FIELD}]
+    current.poll("offline.list_pending", {"limit": 200}, lambda data: list(listed_edits(data).values()) == wanted,
+                 max(4, int(60 * SETTLE)), "the build queues the edit of %s" % EDIT_ISSUE)
+
+
+def split_edits(writes, value):
+    """(the accepted requests that set the edited field to `value` and nothing else, every other write)."""
+    wanted = ("PUT", "%s/%s" % (recording_jira.CREATE_PATH, EDIT_ISSUE), {"fields": {EDIT_FIELD: value}}, 204)
+    edits, others = [], []
+    for request in writes:
+        same = (request["method"], request["path"], request["body"], request["status"]) == wanted
+        (edits if same else others).append(request)
+    return edits, others
+
+
+def _has_token(settings):
+    """Encrypted on Windows; plain where a platform has nothing to encrypt with (WriteStoredSecret)."""
+    return any(settings.get(key) for key in ("token_enc", "token"))
+
+
+def check_token_saved(row, machine, label, backend):
+    """The build that made the data must have saved its tracker token, for the site it is used with. No later build
+    of the row is given the token, so what they send shows whether they still have it. The value is never printed."""
+    try:
+        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+    except (OSError, ValueError):
+        settings = None
+    settings = settings if isinstance(settings, dict) else {}
+    row.require("%s saved the tracker token with its settings" % label, _has_token(settings),
+                "%s has no token; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
+    # Builds after 0.7.0 note the site a token was saved for, and do not use it for another.
+    row.require("%s saved the token for the site in use" % label, settings.get("token_site", backend.url) == backend.url,
+                "it is saved for %r and the site is %s" % (settings.get("token_site"), backend.url))
+    row.token_saved_at = backend.mark()
+
+
+def check_token_kept(row, backend):
+    """No build that had to find the token among its settings sent a request with a wrong one, or without. (One that
+    sends no request at all is caught by wait_synced.) Read at the end of the row, however it ended."""
+    if row.token_saved_at is None:
+        return  # every build so far was handed the token
+    refused = backend.refused_since(row.token_saved_at)
+    row.check("no request was sent without the user's tracker token", not refused,
+              "%d request(s) without it, the first: %s %s" % (len(refused), refused[0]["method"], refused[0]["path"])
+              if refused else "")
 
 
 def create_data(row, machine, label, backend, renderer):
@@ -779,14 +987,29 @@ def create_data(row, machine, label, backend, renderer):
             return (by_id.get(new_pane, {}).get("viewId") == view_id and "main" in by_id
                     and by_id["main"].get("viewId") not in (None, "", view_id))
 
-        current.poll("pane.list", {}, bound, 60, "the new pane shows the new view and `main` keeps another view")
+        # A build sometimes handles the new pane's focus only after the view was made, which puts that pane, and the
+        # active view, back on the view the pane was opened with (#3525, seen with 0.6.9 and 0.7.0). Selecting the view
+        # again is then enough. Two panes that differ are wanted here, not a check of that race.
+        deadline = time.time() + max(1.0, 10 * SETTLE)
+        while not bound(current.instance.call("pane.list", {}, record=False)):
+            if time.time() >= deadline:
+                print("[%s] note: %s: the new pane went back to its first view; the new view is selected again"
+                      % (row.name, label))
+                current.call("view.activate", {"id": view_id})
+                break
+            time.sleep(SETTLE)
+        current.poll("pane.list", {}, bound, max(4, int(60 * SETTLE)), "the new pane shows the new view and `main` keeps another view")
         # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
+        wait_fields_read(current, backend)
         backend.down()
         for summary in PENDING_SUMMARIES:
             queue_create(current, summary)
+        queue_edit(current, EDIT_VALUE)
+        save_draft(current)
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
         current.quit()
+    check_token_saved(row, machine, label, backend)
     row.require("%s lists the queued creates" % label,
                 sorted(_summary_of(payload) for payload in state["pending_creates"].values()) == sorted(PENDING_SUMMARIES),
                 "it lists %s" % _short(state["pending_creates"]))
@@ -827,18 +1050,22 @@ def snapshot_disk(row, machine, label):
     databases = [read_database(path, os.path.join(row.work, "db-read")) for path in cache_databases(machine)]
     row.require("%s wrote a cache database" % label, bool(databases),
                 "none under %s or %s" % (machine.user_data, machine.install_dir))
-    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True)}
+    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True),
+            "drafts": read_drafts(machine)}
 
 
-def without_sent(state, disk, sent_summaries):
-    """A build's reported state and disk snapshot, minus the queued creates whose summary is in `sent_summaries`."""
+def without_sent(state, disk, sent_summaries, edit_sent):
+    """A build's reported state and disk snapshot, minus the queued creates whose summary is in `sent_summaries`,
+    and minus the queued field edit when `edit_sent`."""
     sent = set(sent_summaries)
     state = dict(state, pending_creates={key: payload for key, payload in state["pending_creates"].items()
                                          if _summary_of(payload) not in sent})
+    if edit_sent:
+        state["pending_field_edits"] = {}
     databases = []
     for database in disk["databases"]:
         pending = {table: [entry for entry in entries if _summary_of(_payload(entry.get("payload"))) not in sent]
-                   for table, entries in database["pending"].items()}
+                   for table, entries in database["pending"].items() if not (edit_sent and table == "pending_field_edits")}
         databases.append(dict(database, pending=pending))
     return state, dict(disk, databases=databases)
 
@@ -857,6 +1084,11 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: the same pane has the focus" % label, before["focused_pane"] == after["focused_pane"],
               "was %r, is %r" % (before["focused_pane"], after["focused_pane"]))
     row.equal("%s: every setting keeps its value" % label, before["config"], after["config"])
+    row.equal("%s: every draft is listed with the same size" % label, before["drafts"], after["drafts"])
+    row.check("%s: every draft the old build lists was in its drafts file" % label,
+              sorted(before["drafts"]) == sorted(before_disk["drafts"]),
+              "listed: %s; in the file: %s" % (sorted(before["drafts"]), sorted(before_disk["drafts"])))
+    row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], after_disk["drafts"])
     focused_view = after["panes"].get(str(after["focused_pane"]), {}).get("viewId")
     wanted_query = after["views"].get(str(focused_view), {}).get("jql")
     row.check("%s: the stored query is the query of the focused pane's view" % label,
@@ -866,11 +1098,14 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
               before["pending_creates"], after["pending_creates"])
     row.check("%s: no queued create was added" % label, len(after["pending_creates"]) == len(before["pending_creates"]),
               "%d before, %d now" % (len(before["pending_creates"]), len(after["pending_creates"])))
+    row.check("%s: the queued field edit is listed, for the same issue and field" % label,
+              before["pending_field_edits"] == after["pending_field_edits"],
+              "was %s, is %s" % (_short(before["pending_field_edits"]), _short(after["pending_field_edits"])))
 
     old_db = queue_database(before_disk)
     new_db = queue_database(after_disk)
     row.equal("%s: every queued row is in the cache database, unchanged" % label,
-              pending_identity(old_db), pending_identity(new_db))
+              pending_identity(old_db), only_known_columns(pending_identity(new_db), pending_identity(old_db)))
     row.check("%s: no queued row was given up as dead" % label, dead_count(new_db) == dead_count(old_db),
               "%d dead row(s) before, %d now: %s" % (dead_count(old_db), dead_count(new_db), _short(new_db["dead"])))
     # No key at all is possible only where no row is expected (a downgrade after which the old build sent
@@ -923,15 +1158,16 @@ def offline_session(row, machine, label, backend, renderer, expect_version, tick
         return state, current.log_text()
 
 
-def replay_session(row, machine, label, backend, renderer, control, summaries, kept):
-    """Starts the installed build with the tracker in reach: the queue must replay, each row once, as the
-    control request with only the summary replaced. `kept`: what this build listed in its session before.
-    Returns what it lists in this one, for the session after."""
+def replay_session(row, machine, label, backend, renderer, control, summaries, kept, edit=EDIT_VALUE):
+    """Starts the installed build with the tracker in reach: the queue must replay, each row once, the creates as
+    the control request with only the summary replaced. `edit`: the value of the queued field edit, None when none
+    is queued. `kept`: what this build listed in its session before. Returns what it lists in this one, for the
+    session after."""
     backend.up()
     mark = backend.mark()
     seen = [kept]
     with session(row, machine, label + " replay", renderer) as current:
-        wait_replayed(current, backend, mark, len(summaries))
+        wait_replayed(current, backend, mark, len(summaries), edit)
         try:
             seen[0] = _rest_of_replay_session(row, label, current, backend, kept)
         finally:
@@ -940,7 +1176,11 @@ def replay_session(row, machine, label, backend, renderer, control, summaries, k
             current.close()
             time.sleep(SETTLE)
             _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
-            _check_no_other_writes(row, label + ": the replay", backend.other_writes_since(mark))
+            edits, others = split_edits(backend.other_writes_since(mark), edit)
+            if edit is not None:
+                row.check("%s: the queued field edit is sent once, with the value that was queued" % label, len(edits) == 1,
+                          "sent %d time(s)" % len(edits))
+            _check_no_other_writes(row, label + ": the replay", others)
     return seen[0]
 
 
@@ -956,6 +1196,8 @@ def _check_kept_since_quit(row, label, kept, state):
               "was %r, is %r" % (kept["focused_pane"], state["focused_pane"]))
     row.equal("%s: every setting still keeps its value" % label, kept["config"], state["config"],
               what="the last session's")
+    row.equal("%s: every draft is still listed with the same size" % label, kept["drafts"], state["drafts"],
+              what="the last session's")
 
 
 def second_start(row, machine, label, backend, renderer, kept):
@@ -969,6 +1211,11 @@ def second_start(row, machine, label, backend, renderer, kept):
         state = read_state(current)
         row.check("%s: after a second start no create is queued" % label, not state["pending_creates"],
                   "the build lists %s" % _short(state["pending_creates"]))
+        row.check("%s: after a second start no field edit is queued" % label, not state["pending_field_edits"],
+                  "the build lists %s" % _short(state["pending_field_edits"]))
+        shown = (state["tickets"].get(EDIT_ISSUE) or {}).get("summary")
+        row.check("%s: after a second start the edited issue is listed with the new summary" % label, shown == EDIT_VALUE,
+                  "%s is listed as %s" % (EDIT_ISSUE, _short(shown)))
         _check_kept_since_quit(row, label + ": after the replay session quit", kept, state)
         current.quit()
     time.sleep(SETTLE)
@@ -1018,8 +1265,9 @@ def cached_tickets(row, cache_path):
 
 
 def saved_layout_files(machine):
-    """The bytes of the files a build saves its views, panes and settings in, as they are on disk right now."""
-    saved = {}
+    """The bytes of the files a build saves its views, panes and settings in, and the texts of its drafts, as
+    they are on disk right now."""
+    saved = {DRAFTS_FILE: read_drafts(machine)}
     for name in LAYOUT_FILES + (SETTINGS_FILE,):
         try:
             with open(os.path.join(machine.user_data, name), "rb") as handle:
@@ -1029,14 +1277,19 @@ def saved_layout_files(machine):
     return saved
 
 
-def _saved_settings(raw):
-    """The settings file as key -> value, without the secrets it encrypts anew at each save; None when the
-    bytes are not a JSON object."""
+def _settings_object(raw):
+    """The settings file as key -> value; None when the bytes are not a JSON object."""
     try:
         settings = json.loads(raw.decode("utf-8")) if raw is not None else None
     except ValueError:
         return None
-    if not isinstance(settings, dict):
+    return settings if isinstance(settings, dict) else None
+
+
+def _saved_settings(raw):
+    """_settings_object without the secrets it encrypts anew at each save."""
+    settings = _settings_object(raw)
+    if settings is None:
         return None
     return {key: value for key, value in settings.items() if not ENCRYPTED_SETTING.search(key)}
 
@@ -1059,6 +1312,8 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
                   "no such file before the session" if before is None else "gone" if after is None else
                   "%d bytes before, %d after; it now starts %s" % (len(before), len(after), _short(
                       after.decode("utf-8", errors="replace"))))
+    row.equal("%s: the last quit left every draft in the drafts file with the same text" % label,
+              saved_before[DRAFTS_FILE], saved_after[DRAFTS_FILE], what="the last session's")
     settings_before = _saved_settings(saved_before[SETTINGS_FILE])
     settings_after = _saved_settings(saved_after[SETTINGS_FILE])
     row.check("%s: the settings file was readable before the last session" % label, settings_before is not None,
@@ -1070,6 +1325,8 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
         else:
             row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
                       what="the last session's")
+            row.check("%s: the last quit left the tracker token in the settings file" % label,
+                      _has_token(_settings_object(saved_after[SETTINGS_FILE])), "%s has no token" % SETTINGS_FILE)
     # The tickets a build can show with the tracker out of reach are its cache. `listed`: what the last
     # session listed, with the tracker in reach. The quit must leave at least those on disk, under the same key.
     row.check("%s: the last session listed tickets" % label, bool(listed), "it listed none")
@@ -1092,9 +1349,10 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
 
 
 def _check_no_other_writes(row, label, writes):
-    """The queue holds creates and nothing else, so nothing else may be written: an edit, a delete or a refused
-    create against the stand-in would be a change to the user's tracker against the real one."""
-    row.check("%s writes nothing to the tracker but the queued creates" % label, not writes,
+    """`writes`: what the tracker received beyond the creates and the field edit that were queued. Nothing else may
+    be written: another edit, a delete or a refused create against the stand-in would be a change to the user's
+    tracker against the real one."""
+    row.check("%s writes nothing to the tracker but what was queued" % label, not writes,
               "%d other request(s): %s" % (len(writes), _short(
                   ["%s %s -> %s" % (request["method"], request["path"], request["status"]) for request in writes])))
 
@@ -1215,7 +1473,7 @@ def uninstall_and_check(row, machine, label, installer_files, removable_scripts=
 
 def upgrade_row(row, machine, options, old_tag, old_installer):
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
@@ -1226,6 +1484,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         old_exe = capture.sha256_file(machine.exe)
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        options.settings_of[old_tag] = frozenset(before["config"])
         hooks = edit_hooks_script(row, machine, old_tag)
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, old_tag)
@@ -1272,25 +1531,51 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
+
+
+def check_settings_file(row, label, before, after):
+    """Every setting the candidate had saved is still in the settings file after the older build's sessions, those
+    the older build does not have included. By name only: the older build may write its own settings. The value of
+    the candidate's settings is compared once the candidate is back."""
+    gone = sorted(set(before or {}) - set(after or {}))
+    row.check("%s: every setting the candidate saved is still in the settings file" % label, bool(before) and not gone,
+              "gone: %s" % ", ".join(gone) if before else "the candidate left no readable settings file")
+
+
+def settings_known_to(row, options, old_tag, settings):
+    """`settings` of the candidate without those the older build does not have: it cannot list them. Which ones it
+    has is what it listed itself, on its own data, in its upgrade row; when that row did not get so far, nothing is
+    left out. That the older build keeps them is what check_settings_file and the comparison after the candidate
+    is back are for."""
+    known = options.settings_of.get(old_tag)
+    if not known:
+        return settings
+    newer = sorted(set(settings) - known)
+    if newer:
+        print("[%s] note: %s does not have the candidate's setting(s) %s" % (row.name, old_tag, ", ".join(newer)))
+    return {key: value for key, value in settings.items() if key in known}
 
 
 def downgrade_row(row, machine, options, old_tag, old_installer):
     """The candidate creates the data, the newest published release is installed over it, then the candidate
     again. The old build must run, show what it can read, and destroy nothing."""
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
-        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
+        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                      needs_drafts=not options.candidate_is_published)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
         hooks = edit_hooks_script(row, machine, options.candidate_tag, "the candidate")
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, "the candidate")
         queue_before = queue_database(before_disk)
+        saved_before = _saved_settings(saved_layout_files(machine)[SETTINGS_FILE])
 
         install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
         label = "candidate -> %s" % old_tag
@@ -1300,7 +1585,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   what="the candidate's")
         row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
                   what="the candidate's")
-        row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"], what="the candidate's")
+        row.equal("%s: every setting keeps its value" % label, settings_known_to(row, options, old_tag, before["config"]),
+                  old_state["config"], what="the candidate's")
         backend.up()
         # Marked before the build starts: a build replays what it finds right after it starts. A build that
         # keeps its cache elsewhere does not see the candidate's queue and sends nothing. One that shares the
@@ -1312,7 +1598,10 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
             time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
             current.quit()
         time.sleep(SETTLE)  # the stand-in records a request on its own thread
-        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+        edits_by_old, others = split_edits(backend.other_writes_since(mark), EDIT_VALUE)
+        _check_no_other_writes(row, "%s: the old build's online session" % label, others)
+        row.check("%s: the old build did not send the candidate's queued field edit twice" % label, len(edits_by_old) <= 1,
+                  "sent %d times" % len(edits_by_old))
         sent_by_old = backend.creates_since(mark)
         already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
         wanted = recording_jira.comparable(control)
@@ -1324,9 +1613,20 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   all(summary in PENDING_SUMMARIES for summary in already_sent), "sent: %s" % _short(already_sent))
         row.check("%s: the old build sent none of the candidate's queued creates twice" % label,
                   len(already_sent) == len(set(already_sent)), "sent: %s" % _short(already_sent))
-        # From here on the expectation is the candidate's data without the creates the old build delivered.
-        expected, expected_disk = without_sent(before, before_disk, already_sent)
+        # From here on the expectation is the candidate's data without the changes the old build delivered.
+        expected, expected_disk = without_sent(before, before_disk, already_sent, bool(edits_by_old))
         queue_expected = queue_database(expected_disk)
+
+        # A build that sends the edit reads its issues at the same moment, so its cache may still hold the summary from
+        # before the edit. The candidate must then list that one while offline, and the new one after the next sync
+        # (second_start). Only the tracker's own first summary is excused.
+        first_summary = recording_jira.SEED_ISSUES[0][0]
+        cached_by_old = cached_tickets(row, queue_before["path"])[0].get(EDIT_ISSUE) or {}
+        if edits_by_old and cached_by_old.get("summary") == first_summary and EDIT_ISSUE in expected["tickets"]:
+            print("[%s] note: %s sent the queued edit after it had read its issues; the next sync must show it"
+                  % (row.name, old_tag))
+            edited = dict(expected["tickets"][EDIT_ISSUE], summary=first_summary)
+            expected = dict(expected, tickets=dict(expected["tickets"], **{EDIT_ISSUE: edited}))
 
         mid_disk = snapshot_disk(row, machine, old_tag)
         survivors = [database for database in mid_disk["databases"] if database["path"] == queue_before["path"]]
@@ -1339,8 +1639,11 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   "%d expected, %d there" % (len(pending_identity(queue_expected)), len(pending_identity(survivors[0]))))
         row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
                   "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
+        row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], mid_disk["drafts"],
+                  what="the candidate's")
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+        check_settings_file(row, label, saved_before, _saved_settings(saved_layout_files(machine)[SETTINGS_FILE]))
 
         if hooks:
             hooks_hash = _hooks_after_old_build(row, label, hooks, hooks_hash, old_tag)
@@ -1358,7 +1661,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
-        replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
+        replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after,
+                                  None if edits_by_old else EDIT_VALUE)
         saved, keys = saved_layout_files(machine), cached_tickets(row, queue_before["path"])[1]
         listed = second_start(row, machine, "candidate again", backend, options.renderer, replayed)
         check_last_quit(row, machine, "candidate again", saved, queue_before["path"], listed, keys)
@@ -1369,6 +1673,301 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
+        _keep_evidence(row, machine)
+
+
+ROLLBACK_SUMMARIES = ("Upgrade matrix rollback create one", "Upgrade matrix rollback create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+
+
+def _require_version(row, current, label, version):
+    """A rollback row is about the old build: it must not pass on what another exe did."""
+    reported = str((current.call("app.version") or {}).get("version", ""))
+    row.require("%s reports version %s" % (label, version), reported.lstrip("v") == version, "it reports %r" % reported)
+
+
+def rollback_delivered_row(row, machine, options, old_tag, old_installer):
+    """The old build queues changes offline, the candidate delivers them, and the user goes back to the old
+    build and starts it with the tracker in reach: the tracker must get none of them a second time (#3454). The old
+    build still works as a build: a create queued now is delivered, once. It leaves the candidate's cache as it
+    was, and the candidate installed once more, as the next update does, sends nothing."""
+    old_version = old_tag.lstrip("v")
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known_exit_defect(options, options.candidate_tag, True))
+        # Checks that each queued create reached the tracker once: what follows must add none.
+        replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+        newer = queue_database(snapshot_disk(row, machine, "the candidate"))
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        label = "%s -> candidate -> %s" % (old_tag, old_tag)
+        mark = backend.mark()  # before the start: a build replays its queue with its first tick
+        with session(row, machine, old_tag + " again online", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+            row.check("%s: the old build sends no create the candidate had delivered" % label, not again,
+                      "%d create request(s) received a second time: %s" % (len(again), _short(again)))
+            _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+            # Queued as a user on the way back would, and in reach again before the build quits.
+            mark = backend.mark()
+            backend.down()
+            queue_create(current, ROLLBACK_SUMMARIES[0])
+            backend.up()
+            current.quit()
+        with session(row, machine, old_tag + " again replay", options.renderer) as current:
+            wait_replayed(current, backend, mark, 1)
+            time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        sent = backend.creates_since(mark)
+        row.check("%s: a create queued in the old build now is sent once, as before the update" % label,
+                  [recording_jira.summary_of(request) for request in sent] == [ROLLBACK_SUMMARIES[0]]
+                  and recording_jira.comparable(sent[0]) == recording_jira.comparable(control),
+                  "sent: %s" % _short([request["body"] for request in sent]))
+        _check_no_other_writes(row, "%s: the old build's replay" % label, backend.other_writes_since(mark))
+        # Compared by what it holds, not by its bytes: a later release may keep its cache in the same file.
+        kept = [database for database in snapshot_disk(row, machine, old_tag)["databases"]
+                if database["path"] == newer["path"]]
+        lost = sorted(set(newer["tickets"]) - set(kept[0]["tickets"])) if kept else sorted(newer["tickets"])
+        row.check("%s: the candidate's cache holds what the candidate left in it" % label,
+                  bool(kept) and not lost and pending_identity(kept[0]) == pending_identity(newer)
+                  and dead_count(kept[0]) == dead_count(newer),
+                  "tickets gone: %s; queued rows: %s; dead rows: %d before, %d now"
+                  % (lost, _short(pending_identity(kept[0])), dead_count(newer), dead_count(kept[0])) if kept
+                  else "%s is gone" % newer["path"])
+
+        install_build(row, machine, options.candidate_installer, "the candidate once more", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        mark = backend.mark()
+        with session(row, machine, "candidate once more online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
+        again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the candidate sends no create again" % label, not again,
+                  "%d create request(s) received: %s" % (len(again), _short(again)))
+        _check_no_other_writes(row, "%s: the candidate's online session" % label, backend.other_writes_since(mark))
+        row.finished = True
+    finally:
+        backend.close()
+        check_token_kept(row, backend)
+        _keep_evidence(row, machine)
+
+
+def rollback_queued_row(row, machine, options, old_tag, old_installer):
+    """The user upgrades, goes back to the old build, queues creates and a field edit there offline, and installs
+    the candidate again: it must list those changes, or say where they are (#3460)."""
+    old_version = old_tag.lstrip("v")
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        with session(row, machine, old_tag + " sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+        check_token_saved(row, machine, old_tag, backend)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        with session(row, machine, "candidate sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        with session(row, machine, old_tag + " again", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend)
+            wait_fields_read(current, backend)
+            backend.down()
+            for summary in ROLLBACK_SUMMARIES:
+                queue_create(current, summary)
+            queue_edit(current, ROLLBACK_EDIT_VALUE)
+            state = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s again lists the creates it queued" % old_tag,
+                    sorted(_summary_of(payload) for payload in state["pending_creates"].values())
+                    == sorted(ROLLBACK_SUMMARIES), "it lists %s" % _short(state["pending_creates"]))
+        disk = snapshot_disk(row, machine, old_tag + " again")
+        older = queue_database(disk)["path"]
+
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
+                                          options.candidate_version, len(state["tickets"]),
+                                          known_exit_defect(options, options.candidate_tag, True))
+        listed = [_summary_of(payload) for payload in after["pending_creates"].values()]
+        # No command reports the notice Preferences shows for another cache file. The log line written together
+        # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
+        # and count every change queued there. A line that only mentions the file says nothing to the user.
+        plain = older.replace("\\", "/").lower()
+        counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % (len(ROLLBACK_SUMMARIES) + 1))
+        said = [line.strip() for line in log_text.splitlines()
+                if plain in line.replace("\\", "/").lower() and counted.search(line)]
+        edits = list(after["pending_field_edits"].values())
+        found = (all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
+                 and edits == list(state["pending_field_edits"].values()))
+        print("[%s] note: the candidate lists %s and %d field edit(s); its log reports the changes in the older cache "
+              "file (%s) in %d line(s): %s" % (row.name, _short(listed), len(edits), older, len(said), _short(said)))
+        row.check("%s: the changes queued during the rollback are listed, or the user is told of the older cache file"
+                  % label, found or bool(said), "queued in %s; the candidate lists %s and %d field edit(s), and its log "
+                  "does not report them" % (older, _short(listed), len(edits)))
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate again online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
+        sent = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the candidate sends each create it listed once, and no other" % label,
+                  sorted(sent) == sorted(listed), "it listed %s and sent %s" % (_short(listed), _short(sent)))
+        sent_edits, others = split_edits(backend.other_writes_since(mark), ROLLBACK_EDIT_VALUE)
+        row.check("%s: the candidate sends the field edit once if it listed it, and not otherwise" % label,
+                  len(sent_edits) == len(edits), "it listed %d and sent %d" % (len(edits), len(sent_edits)))
+        _check_no_other_writes(row, "%s: the candidate's online session" % label, others)
+        row.finished = True
+    finally:
+        backend.close()
+        check_token_kept(row, backend)
+        _keep_evidence(row, machine)
+
+
+def _linear_requests(backend, mark, root):
+    """The requests since `mark` whose GraphQL document asks for the field or operation `root`, whatever the
+    stand-in answered: the real tracker might accept a write it refused."""
+    found = []
+    for request in backend.requests_since(mark):
+        document = str((request["body"] if isinstance(request["body"], dict) else {}).get("query"))
+        if re.search(r"\b%s\b" % root, document):
+            found.append(request)
+    return found
+
+
+def _wait_linear_account(current, backend):
+    """Waits until a build that has no account in its settings yet has asked whose API key it uses. Before the answer
+    it can neither name an account in what it queues nor compare one, so what it holds then proves nothing."""
+    deadline = time.time() + max(4.0, 60 * SETTLE)
+    while time.time() < deadline and not _linear_requests(backend, current.mark, "viewer"):
+        time.sleep(0.2)
+    current.row.require("%s: the build asks Linear whose API key it uses" % current.label,
+                        bool(_linear_requests(backend, current.mark, "viewer")), "no request asked for the viewer")
+
+
+def linear_row(row, machine, options, old_tag, old_installer):
+    """The old build queues two creates for Linear offline and the candidate is installed over it. A release that
+    names no account in a queued change leaves rows the candidate must keep, hold and report as held, with nothing
+    sent. The creates of a later release must be sent, once and in order. No field edit: 0.6.9 and 0.7.0 look the
+    issue up first, fail with the tracker out of reach, and queue none for Linear."""
+    old_version = old_tag.lstrip("v")
+    names_account = old_tag not in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    team = differential_linear.TEAM
+    backend = row.tracker = differential_linear.DifferentialLinear(
+        os.path.join(row.work, "tracker-requests.jsonl"), recording_jira.free_port(), FIXTURE_TOKEN)
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        # config.set takes no Linear key, so the build starts with a settings file that holds them.
+        os.makedirs(machine.user_data, exist_ok=True)
+        capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), {
+            "read_only_mode": False, "tracker_type": "Linear", "linear_base_url": backend.address,
+            "linear_team_key": team["key"], "linear_team_id": team["id"], "log_min_level": "debug"})
+        with session(row, machine, old_tag + " Linear", options.renderer) as current:
+            _require_version(row, current, old_tag, old_version)
+            wait_synced(current, backend)
+            if names_account:
+                _wait_linear_account(current, backend)
+                time.sleep(4 * SETTLE)  # answered is not yet stored
+            backend.down()
+            for summary in PENDING_SUMMARIES:
+                queue_create(current, summary, team["key"])
+            before = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s lists the creates it queued for Linear" % old_tag,
+                    sorted(_summary_of(payload) for payload in before["pending_creates"].values())
+                    == sorted(PENDING_SUMMARIES), "it lists %s" % _short(before["pending_creates"]))
+        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+        row.require("%s saved the Linear API key with its settings" % old_tag,
+                    any(settings.get(key) for key in ("linear_api_key_enc", "linear_api_key")),
+                    "%s has no API key; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
+        row.token_saved_at = backend.mark()
+        queued = pending_identity(queue_database(snapshot_disk(row, machine, old_tag)))
+
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate, Linear" % old_tag
+        known = known_exit_defect(options, options.candidate_tag, True)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known)
+        row.equal("%s: every ticket is listed with the same summary and status" % label, before["tickets"], after["tickets"])
+
+        def check_listed(when, listed):
+            row.equal("%s: %s every queued create is listed unchanged" % (label, when), before["pending_creates"], listed)
+            row.check("%s: %s no queued create was added to the list" % (label, when),
+                      len(listed) == len(before["pending_creates"]), "it lists %s" % _short(listed))
+
+        def check_kept(when):
+            """No command and no listing shows a row the build set aside, so the cache database is read as well."""
+            database = queue_database(snapshot_disk(row, machine, "the candidate"))
+            row.equal("%s: %s every queued create is in the cache database, unchanged" % (label, when), queued,
+                      only_known_columns(pending_identity(database), queued))
+            row.check("%s: %s no queued row was added to the cache database" % (label, when),
+                      len(pending_identity(database)) == len(queued), "%d before, %d now"
+                      % (len(queued), len(pending_identity(database))))
+            row.check("%s: %s no queued row was given up as dead" % (label, when), dead_count(database) == 0,
+                      "%d dead row(s)" % dead_count(database))
+
+        check_listed("in the offline session", after["pending_creates"])
+        check_kept("after the offline session")
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            if names_account:  # the old build may have saved the account, so the candidate need not ask for it
+                wait_linear_creates(current, backend, mark)
+            else:
+                _wait_linear_account(current, backend)
+                time.sleep(12 * SETTLE)  # a replay, if this build does a wrong one, comes with its first ticks
+                asked = current.call("offline.replay_now", confirm=True) or {}
+                row.check("%s: asked to send the queue, the candidate says the changes are held" % label,
+                          asked.get("triggered") is False and asked.get("reason") == "held-rows" and bool(asked.get("message")),
+                          "it answered %s" % _short(asked))
+                time.sleep(4 * SETTLE)
+                check_listed("with the tracker in reach", read_state(current)["pending_creates"])
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        sent = _linear_requests(backend, mark, "mutation")
+        if names_account:
+            # What Linear accepted, and no more attempts than that: it answers a refusal with status 200 too.
+            titles = [request["body"]["variables"]["input"].get("title") for request in backend.creates_since(mark)]
+            row.check("%s: each queued create is accepted by Linear once, in order, and nothing else is sent" % label,
+                      titles == list(PENDING_SUMMARIES) and len(sent) == len(titles),
+                      "Linear accepted %s of %d write(s)" % (_short(titles), len(sent)))
+            dead = dead_count(queue_database(snapshot_disk(row, machine, "the candidate")))
+            row.check("%s: after the online session no queued row was given up as dead" % label, dead == 0,
+                      "%d dead row(s)" % dead)
+        else:
+            row.check("%s: nothing is sent to Linear" % label, not sent, "%d request(s): %s"
+                      % (len(sent), _short([request["body"] for request in sent])))
+            check_kept("after the online session")
+        row.finished = True
+    finally:
+        backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
 
 
@@ -1458,6 +2057,22 @@ def matrix_tags(options):
     return tags
 
 
+def selected_rows(plan, only_rows):
+    """`plan` without the rows --only-rows does not name, for the tests of this script: a case about one defect
+    needs only the rows that must catch it. Such a run never ends with success (run() returns 3)."""
+    wanted = [part.strip() for part in only_rows.split(",")]
+    known = [row_id for row_id, _, _, _ in plan]
+    unknown = [part for part in wanted if part not in known]
+    if unknown:
+        raise SystemExit("upgrade-matrix: --only-rows names %r; the rows of this run are %s"
+                         % (", ".join(unknown), ", ".join(known)))
+    for row_id, _, body, tag in plan:
+        if body is downgrade_row and row_id in wanted and "upgrade-" + tag not in wanted:
+            # Alone it fails without any defect: which settings the release has is read in its upgrade row.
+            raise SystemExit("upgrade-matrix: --only-rows: %s needs upgrade-%s" % (row_id, tag))
+    return [entry for entry in plan if entry[0] in wanted]
+
+
 def run(options):
     if not options.disposable_machine:
         print("upgrade-matrix: this installs and removes Smatchet for the current user and DELETES its user data. "
@@ -1487,14 +2102,32 @@ def run(options):
     os.makedirs(work, exist_ok=True)
 
     machine = Machine()
+    options.settings_of = {}  # tag -> the settings that release lists on its own data (its upgrade row runs first)
     tags = matrix_tags(options)
     print("upgrade-matrix: upgrading from %s; downgrading to %s" % (", ".join(tags), tags[0]))
     installers = {tag: fetch_installer(options.repo, tag, os.path.join(work, "installers", tag)) for tag in tags}
 
-    plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
-    plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    plan = [("upgrade-" + tag, "upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
+    plan.append(("downgrade-" + tags[0], "downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    without_fix = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_ROLLBACK_FIX
+    if without_fix:
+        print("upgrade-matrix: note: no rollback rows: %s was published before the fix of #3454 and #3460"
+              % options.candidate_tag)
+    for tag in () if without_fix else tags:
+        plan.append(("delivered-" + tag, "back to %s after the upgrade delivered its queue" % tag,
+                     rollback_delivered_row, tag))
+        plan.append(("queued-" + tag, "back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
+    without_account = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    if without_account:
+        print("upgrade-matrix: note: no Linear rows: %s was published before #3421 was fixed" % options.candidate_tag)
+    for tag in () if without_account else tags:
+        plan.append(("linear-" + tag, "Linear: upgrade from %s with a queue" % tag, linear_row, tag))
+    whole = len(plan)
+    if options.only_rows is not None:
+        plan = selected_rows(plan, options.only_rows)
+    partial = len(plan) < whole
     rows = []
-    for index, (name, body, tag) in enumerate(plan):
+    for index, (_, name, body, tag) in enumerate(plan):
         row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))
         rows.append(row)
         try:
@@ -1513,10 +2146,11 @@ def run(options):
         same_candidate = capture.sha256_file(options.candidate_installer) == options.candidate_sha256
     except OSError:
         same_candidate = False
+    passed = bool(rows) and all(row.ok for row in rows) and not leftovers and same_candidate
     report = {"candidate_installer": os.path.basename(options.candidate_installer),
               "candidate_sha256": options.candidate_sha256, "candidate_unchanged": same_candidate, "releases": tags,
               "leftovers": leftovers, "rows": [row.report() for row in rows],
-              "ok": bool(rows) and all(row.ok for row in rows) and not leftovers and same_candidate}
+              "partial": partial, "ok": passed and not partial}
     capture.write_json(os.path.join(work, "upgrade-matrix-report.json"), report)
     print("")
     for row in rows:
@@ -1530,11 +2164,15 @@ def run(options):
               "above do not speak for the file that was handed in.", file=sys.stderr)
     if leftovers:
         print("upgrade-matrix: could not clean up after the last row: %s" % ", ".join(leftovers), file=sys.stderr)
-    if not report["ok"]:
+    if not passed:
         print("upgrade-matrix: FAILED. The candidate is not fit to publish: an upgrade from a published release "
               "loses or changes data, a row could not run, or the installer is not the file that was handed in. "
               "Fix the cause; do not publish the draft.", file=sys.stderr)
         return 1
+    if partial:
+        print("upgrade-matrix: PARTIAL (%d of %d rows). The rows that ran passed; that says nothing of a candidate, so "
+              "this is not a success. --only-rows is for the tests of this script." % (len(rows), whole), file=sys.stderr)
+        return 3
     print("upgrade-matrix: OK (%d rows)" % len(rows))
     return 0
 
@@ -1564,6 +2202,9 @@ def main(argv):
     runner.add_argument("--candidate-is-published", action="store_true",
                         help="the candidate is the published release --candidate-tag, standing in for a new build "
                              "(testing this script); the known defects of that release then apply to it")
+    runner.add_argument("--only-rows", default=None,
+                        help="tests of this script only: run just these rows (comma-separated, e.g. upgrade-v0.7.0); a "
+                             "run that leaves a row out never succeeds: it exits with 3 when its rows pass")
     runner.add_argument("--renderer", default="dx12", help="SMATCHET_RENDERER for every build ('' to leave unset)")
     runner.set_defaults(handler=run)
     try:

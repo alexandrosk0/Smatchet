@@ -22,9 +22,12 @@
 #include "SmatchetUiSession.h"
 #include "Sync/PendingCreateHold.h"
 #include "TicketGridModel.h"
+#include "Ui/SmatchetBottomPanelDrag.h"
+#include "Ui/SmatchetDockNodeIds.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
 #include "Ui/SmatchetToast.h"
+#include "Ui/SmatchetUI.h"
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -33,6 +36,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -65,6 +69,7 @@ void EraseQuickCreateDrafts() {
     smatchet::drafts::Erase("quickcreate.description", "popup");
     smatchet::drafts::Erase("quickcreate.maybe_created", "popup");
     smatchet::drafts::Erase("quickcreate.mention_site", "popup");
+    smatchet::drafts::Erase("quickcreate.saved_by_command", "popup");
 }
 
 // Open Quick Create the way issue.quick_create.open does, with two known templates and nothing kept.
@@ -123,6 +128,467 @@ void RegisterTemplatePicker(ImGuiTestEngine* engine) {
         PickTemplate(ctx, "Beta");
         IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "ALPHA BODY typed\n\nBETA @Bob");
 
+        CloseQuickCreate(ctx);
+    };
+}
+
+std::string SummaryText() {
+    return g_ui.quickCreateSummaryBuf.empty() ? std::string() : std::string(g_ui.quickCreateSummaryBuf.data());
+}
+
+std::string KeptQuickCreate(const char* surface) {
+    smatchet::drafts::DraftEntry kept;
+    return smatchet::drafts::Get(surface, "popup", kept) ? kept.Text : std::string();
+}
+
+// What draft.save keeps.
+void SaveDraftAsACommand() {
+    smatchet::drafts::Put("quickcreate.summary", "popup", "From a command");
+    smatchet::drafts::Put("quickcreate.description", "popup", "Its text");
+    smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+}
+
+void RegisterCommandDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftShowsInTheOpenWindow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+
+        // An edit keeps the note: most of the text is still not the user's.
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("!");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "From a command!");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "1");
+
+        // The warning wraps inside the window and Clear starts a line of its own below it. (After the plain "restored"
+        // line, Clear follows on the same line.) With the second warning too, Clear moves down.
+        const ImRect oneWarning = ctx->ItemInfo("Clear").RectFull;
+        IM_CHECK_EQ_NO_RET(oneWarning.Min.x, ctx->ItemInfo("##quickcreate_desc").RectFull.Min.x);
+        smatchet::drafts::Put("quickcreate.maybe_created", "popup", "1");
+        ctx->Yield(2);
+        IM_CHECK_GT_NO_RET(ctx->ItemInfo("Clear").RectFull.Min.y, oneWarning.Min.y);
+
+        // Clear drops the draft and the note, so what is typed next is the user's own.
+        ctx->ItemClick("Clear");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftShowsAfterFieldsEmptiedByHand");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.quickCreateDescUserEdited);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "1");
+
+        // Emptied by hand again, this time a restored draft.
+        ctx->ItemInputValue("##quickcreate_summary", "");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_ShowsTheDraftOfAWindowThatHasEnded");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The store works on its own thread, in real time: the engine's sleep only advances the test's clock.
+        const auto waitReally = [ctx](std::chrono::milliseconds time) {
+            const auto deadline = std::chrono::steady_clock::now() + time;
+            while (std::chrono::steady_clock::now() < deadline) {
+                ctx->Yield();
+            }
+        };
+        // What a second window kept, which no longer runs.
+        const auto leaveBehind = [&waitReally] {
+            smatchet::drafts::Put("quickcreate.summary", "popup.2", "Left behind");
+            smatchet::drafts::Put("quickcreate.maybe_created", "popup.2", "1"); // it ended during a create
+            // Until the store has written it: another window's is read from the file.
+            waitReally(std::chrono::milliseconds(2500));
+        };
+        const auto comesUp = [ctx] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (SummaryText().empty() && std::chrono::steady_clock::now() < deadline) {
+                ctx->Yield();
+            }
+            return SummaryText() == "Left behind";
+        };
+        const auto stillThere = [] {
+            smatchet::drafts::DraftEntry entry;
+            return smatchet::drafts::Get("quickcreate.summary", "popup.2", entry);
+        };
+
+        // An open that passes its own text neither shows it nor costs it, also once that text was edited.
+        leaveBehind();
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        g_ui.quickCreateArgSummary = "From the caller";
+        ctx->Yield(5);
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("!");
+        waitReally(std::chrono::milliseconds(1500));
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From the caller!");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        waitReally(std::chrono::milliseconds(1500));
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), ""); // nor after the user emptied the field
+        IM_CHECK_NO_RET(stillThere());
+        CloseQuickCreate(ctx);
+
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        IM_CHECK_NO_RET(comesUp());
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Left behind");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1"); // so the window warns
+        IM_CHECK_NO_RET(!stillThere());
+        CloseQuickCreate(ctx);
+        smatchet::drafts::Erase("quickcreate.summary", "popup.2");
+        smatchet::drafts::Erase("quickcreate.maybe_created", "popup.2");
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_LateDraftShowsInTheOpenWindow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The drafts file could be read only after the window was open: yesterday's draft turns up under it.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Yesterday");
+        smatchet::drafts::Put("quickcreate.description", "popup", "Its text");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "Yesterday");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+        CloseQuickCreate(ctx);
+
+        // It turns up under typed text, and that text is then removed: only what the window showed may go.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        smatchet::drafts::Put("quickcreate.description", "popup", "Never shown");
+        smatchet::drafts::Put("quickcreate.maybe_created", "popup", "1");
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "Never shown");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Never shown");
+        CloseQuickCreate(ctx);
+
+        // The same with a draft a command saved.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        smatchet::drafts::Put("quickcreate.description", "popup", "From a command");
+        smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "From a command");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftIsNotSentUnseen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The key goes down in the frame the draft comes up, first in an open window, then as the window opens.
+        for (const bool opening : {false, true}) {
+            IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+            if (opening) {
+                ImGui::ClearActiveID();
+                g_ui.showQuickCreateIssue = false;
+                ctx->Yield(2);
+                g_ui.showQuickCreateIssue = true;
+                g_ui.quickCreateOpenLatch = true;
+            }
+            g_ui.quickCreateDraft.ProjectKey = "PROJ";
+            SaveDraftAsACommand();
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+            IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+            IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "From a command");
+            CloseQuickCreate(ctx);
+        }
+
+        // A note without a text (a full store drops the oldest entries) leaves the caret where it is.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GImGui->ActiveId != 0);
+        CloseQuickCreate(ctx);
+    };
+
+    // The shortcut brings an open Quick Create window to the front, but not over a dialog: that would close the dialog.
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainLeavesADialogOpen");
+    static bool s_openDialog = false;
+    static bool s_dialogShown = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_openDialog) {
+            s_openDialog = false;
+            ImGui::OpenPopup("Dialog over Quick Create");
+        }
+        s_dialogShown = ImGui::BeginPopupModal("Dialog over Quick Create");
+        if (s_dialogShown) {
+            ImGui::TextUnformatted("A dialog");
+            ImGui::EndPopup();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        s_openDialog = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return s_dialogShown; }, 30));
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(s_dialogShown);
+        ImGui::ClosePopupToLevel(0, true); // also after a failed check, unlike PopupCloseAll
+        ctx->Yield(2);
+        CloseQuickCreate(ctx);
+    };
+
+    // #3555: hiding the bottom panel hides the window, and does not close it.
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_HiddenWithItsPanelKeepsTheIssue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto openAgain = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            return YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30);
+        };
+        using SmatchetDockNodeIds::kBottomPanel;
+        // The panel and the reset below move other windows: later cases find the layout as it was.
+        struct LayoutRestore {
+            explicit LayoutRestore(ImGuiTestContext* c) : Ctx(c), Ini(ImGui::SaveIniSettingsToMemory()) {}
+            ~LayoutRestore() {
+                ImGui::LoadIniSettingsFromMemory(Ini.c_str(), Ini.size());
+                Ctx->Yield(8);
+            }
+            LayoutRestore(const LayoutRestore&) = delete;
+            LayoutRestore& operator=(const LayoutRestore&) = delete;
+            ImGuiTestContext* Ctx;
+            std::string Ini;
+        } const layout(ctx);
+        const bool panelBefore = SmatchetBottomPanelDrag::IsPanelVisible();
+        if (ImGui::DockBuilderGetNode(kBottomPanel) == nullptr) {
+            SmatchetUI_ResetLayoutToDefault(g_ui); // an earlier case can leave a layout without the panel
+            IM_CHECK(YieldUntil(ctx, [] { return ImGui::DockBuilderGetNode(kBottomPanel) != nullptr; }, 120));
+        }
+        SmatchetBottomPanelDrag::Expand(g_ui, 0.0f);
+        IM_CHECK(YieldUntil(ctx, [] { return SmatchetBottomPanelDrag::IsPanelVisible(); }, 120));
+        ctx->Yield(4); // the panel's own tab takes the focus first
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
+        IM_CHECK(window != nullptr);
+        const ImVec2 oldPos = window->Pos;
+        const ImVec2 oldSize = window->SizeFull;
+        ImGui::SetWindowDock(window, kBottomPanel, ImGuiCond_Always);
+        IM_CHECK_NO_RET(YieldUntil(
+            ctx, [window] { return window->DockNode != nullptr && window->DockNode->ID == kBottomPanel; }, 30));
+
+        const auto pick = [ctx] {
+            g_ui.quickCreateDraft.ProjectKey = "PICKED";
+            g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+            g_ui.quickCreateError = "Why it failed";
+            ctx->Yield(2);
+        };
+        const auto hide = [ctx] {
+            SmatchetBottomPanelDrag::Collapse(g_ui);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        };
+        // The shortcut shows the hidden window as it was.
+        pick();
+        hide();
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Why it failed");
+
+        // "Create another": the create ends while the window is hidden. The next issue goes on, with what was chosen.
+        ctx->Yield(2);
+        pick();
+        g_ui.quickCreateError.clear();
+        const bool createAnotherBefore = g_ui.cfg.CreateAnotherIssue;
+        g_ui.cfg.CreateAnotherIssue = true;
+        const std::string next = "typed for the next issue";
+        IM_CHECK(g_ui.quickCreateSummaryBuf.size() > next.size());
+        std::copy(next.c_str(), next.c_str() + next.size() + 1, g_ui.quickCreateSummaryBuf.begin());
+        std::promise<IssueCreateResult> running;
+        g_ui.quickCreateFuture = running.get_future();
+        g_ui.quickCreateInFlight = true;
+        hide();
+        IssueCreateResult created;
+        created.Ok = true;
+        created.IssueKey = "OFF-78";
+        running.set_value(created);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 30));
+        g_ui.cfg.CreateAnotherIssue = createAnotherBefore;
+        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), next.c_str());
+
+        // Shown with its panel and then closed: the next open starts over.
+        ctx->Yield(2);
+        pick();
+        hide();
+        SmatchetBottomPanelDrag::Expand(g_ui, 0.0f);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.showQuickCreateIssue; }, 30));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        g_ui.showQuickCreateIssue = false; // what its close button does
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_NE_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+
+        ctx->Yield(2);
+        ImGui::DockContextQueueUndockWindow(GImGui, window);
+        ctx->Yield(3);
+        ImGui::SetWindowPos("Quick Create Issue", oldPos);
+        ImGui::SetWindowSize("Quick Create Issue", oldSize);
+        CloseQuickCreate(ctx);
+        if (!panelBefore) {
+            SmatchetBottomPanelDrag::Collapse(g_ui);
+        }
+        ctx->Yield(2);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_OpenedAgainKeepsTheChosenProject");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto openAgain = [ctx] {
+            g_ui.showQuickCreateIssue = true;
+            g_ui.quickCreateOpenLatch = true;
+            return YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30);
+        };
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+
+        // Chosen before anything is typed: kept as well (#3097).
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+
+        // A window without a project takes the one an open would start with (none in a run without tickets). A type
+        // picked first keeps its name, and its id only while there is no project that could have another one.
+        const AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::string seededProject = app->BuildDraftFromLastTicket(g_ui.cfg).ProjectKey;
+        std::string typeName = "Picked type";
+        const auto catalog = app->GetAvailableFields();
+        for (const TrackerField& field : *catalog) {
+            if (field.Id == "issuetype" && !field.AllowedValueOptions.empty()) {
+                typeName = field.AllowedValueOptions.back().Value;
+            }
+        }
+        g_ui.quickCreateDraft = IssueDraft();
+        g_ui.quickCreateDraft.IssueTypeId = "id-elsewhere";
+        g_ui.quickCreateDraft.IssueTypeName = typeName;
+        g_ui.quickCreateLastFetchedProjectKey = "EARLIER";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), seededProject.c_str());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), typeName.c_str());
+        IM_CHECK_NO_RET((g_ui.quickCreateDraft.IssueTypeId == "id-elsewhere") == seededProject.empty());
+        // The project filled in has its catalog fetched, for its types and required fields.
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateLastFetchedProjectKey.c_str(),
+                               seededProject.empty() ? "EARLIER" : seededProject.c_str());
+
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        g_ui.quickCreateDraft.IssueTypeName = "Picked type";
+        g_ui.quickCreateError = "Why it failed";
+        ctx->Yield(2); // the caret asked for lands
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("Typed");
+        ctx->Yield(2);
+        // Hidden behind another tab: it comes to the front again.
+        ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
+        const ImGuiWindow* const grid = ImGui::FindWindowByName("Smatchet - Active Project");
+        IM_CHECK(window != nullptr && grid != nullptr);
+        const ImVec2 oldPos = window->Pos;
+        const ImVec2 oldSize = window->SizeFull;
+        const ImGuiID gridDockId = grid->DockId;
+        const ImGuiDockNode* const oldNode = ImGui::DockBuilderGetNode(gridDockId);
+        const ImGuiDockNodeFlags oldNodeFlags = oldNode != nullptr ? oldNode->LocalFlags : 0;
+        ctx->DockInto("//Quick Create Issue", "//Smatchet - Active Project");
+        ctx->WindowFocus("//Smatchet - Active Project");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(window->Hidden || window->SkipItems);
+
+        // The shortcut in an open window: the caret goes to the summary, and nothing that was chosen changes.
+        IM_CHECK_NO_RET(openAgain());
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Picked type");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Why it failed");
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "Typed");
+        IM_CHECK_NO_RET(GImGui->ActiveId != 0 &&
+                        GImGui->ActiveId == ctx->ItemInfo("##quickcreate_summary", ImGuiTestOpFlags_NoError).ID);
+        IM_CHECK_NO_RET(!window->Hidden && !window->SkipItems);
+        // The layout as it was, for the tests after this one. Without the mouse: a banner can cover the tab.
+        ImGui::DockContextQueueUndockWindow(GImGui, window);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!window->DockIsActive);
+        ImGui::SetWindowPos("Quick Create Issue", oldPos);
+        ImGui::SetWindowSize("Quick Create Issue", oldSize);
+        if (ImGuiDockNode* const node = ImGui::DockBuilderGetNode(gridDockId)) {
+            node->SetLocalFlags(oldNodeFlags);
+        }
+        ctx->Yield(2);
+
+        // Opened for a project: that one is taken.
+        g_ui.quickCreateArgProject = "ASKED";
+        IM_CHECK_NO_RET(openAgain());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "ASKED");
+
+        // Closed and opened: a new issue, which starts from the last one's project again.
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        CloseQuickCreate(ctx);
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        IM_CHECK_NO_RET(g_ui.quickCreateDraft.ProjectKey != "PICKED");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftNeverMixesWithTypedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        // Both in one frame: the user's first text, and the command's draft. (With the caret in the field, ImGui would
+        // write its own copy over text put in from outside.)
+        ImGui::ClearActiveID();
+        std::strncpy(g_ui.quickCreateSummaryBuf.data(), "Typed", g_ui.quickCreateSummaryBuf.size() - 1);
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Typed");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "");
         CloseQuickCreate(ctx);
     };
 }
@@ -704,6 +1170,34 @@ void RegisterPeopleSend(ImGuiTestEngine* engine) {
     };
 }
 
+// Quick Create closes on success, so its toast is the only place that says the status was refused (#2939).
+void RegisterRefusedStatusToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_ToastNamesRefusedStatus");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        SmatchetToastManager::Instance().DismissAllLive();
+        TypeInQuickCreateDescription(ctx, "text");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("With a status");
+        g_ui.quickCreateDraft.ProjectKey = "OFF";
+        g_ui.quickCreateDraft.FieldValues["status"] = "Done";
+        people.Fake().ClearIssueReplies();
+        people.Fake().EnqueueCreateIssueSuccess("OFF-77");
+        people.Fake().EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            "Quick create", "Created OFF-77, but 1 field(s) not set: Status (Done): no such transition"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseQuickCreate(ctx);
+    };
+}
+
 // The New Issue row in a table of its own. The test sets read-only while it runs, so the live grid does not draw the
 // same row (one draft, one composer) a second time.
 bool s_drawRowHost = false;
@@ -1087,9 +1581,11 @@ const char* const kRowHost = "Composer row host";
 
 // Queues a create whose description mentions Bob for the site `backendKey`, then opens it with the queue row's menu
 // item. The tracker is down meanwhile, so the row is not replayed; it is deleted again before the tracker is back.
+// With `updates` the entry changes that issue instead: true when it was refused as a new issue.
 // `beforeClick` runs while the mouse button is down on the menu item, so what it does is new to the frame that opens.
 bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey,
-                             const std::function<void()>& beforeClick = std::function<void()>()) {
+                             const std::function<void()>& beforeClick = std::function<void()>(),
+                             const std::string& updates = std::string()) {
     smatchet_tests::ScopedFakeNetworkReset reset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     IM_CHECK_RETV(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown), false);
@@ -1098,6 +1594,7 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     queued.IssueTypeName = "Task";
     queued.FieldValues["summary"] = "Queued for Bob";
     queued.FieldValues["description"] = kBobToken;
+    queued.ExistingIssueKey = updates;
     std::string error;
     const std::int64_t id = people.App().QueueCreateOffline(queued, backendKey, error);
     if (id <= 0) {
@@ -1130,10 +1627,20 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
         ctx->Yield(2);
     }
     const std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = g_ui.newIssueDraft.ReplacesPending;
-    IM_CHECK_NO_RET(hold != nullptr && hold->PendingId() == id); // the draft keeps the row from being sent too (#3256)
+    if (updates.empty()) {
+        // The draft keeps the row from being sent too (#3256).
+        IM_CHECK_NO_RET(hold != nullptr && hold->PendingId() == id);
+    } else {
+        IM_CHECK_NO_RET(hold == nullptr); // not opened, so its row is still sent
+    }
     people.App().DeletePendingCreates({id});
     IM_CHECK_RETV(row != nullptr, false);
-    IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    if (updates.empty()) {
+        IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    } else {
+        IM_CHECK_RETV(!g_ui.newIssueDraftActive, false);
+        IM_CHECK_RETV(g_ui.offlineQueuePanelStatus.find(updates) != std::string::npos, false);
+    }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     return people.WaitForConnectivity(ctx, TrackerConnectivityState::AuthenticatedReachable);
 }
@@ -1213,6 +1720,11 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
         if (OpenQueuedCreateAsDraft(ctx, people, "Jira@other.example#1")) {
             IM_CHECK_STR_EQ_NO_RET(SendRow(ctx, people, kGridHost).c_str(), "Ask @Bob Offline");
         }
+
+        // #2938: a queued change of an existing issue is not opened as a new one.
+        ClearRow(people.App());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(OpenQueuedCreateAsDraft(ctx, people, here, std::function<void()>(), "OFF-9"));
 
         // A row is open, latched while the tracker had mentions. The queued create replaces it without a closed frame
         // in between; what that row had latched must not vouch for this one.
@@ -1621,6 +2133,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleLiveSearch(engine);
     RegisterPeopleOffline(engine);
     RegisterPeopleOffWithoutMentions(engine);
+    RegisterRefusedStatusToast(engine);
     RegisterPeopleSend(engine);
     RegisterPeopleInNewIssueRow(engine);
     RegisterRowTemplateAndPreviewKeys(engine);
@@ -1634,6 +2147,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterCreateAnotherOffline(engine);
     RegisterCreateAnotherLeavesTheRestAlone(engine);
     RegisterTemplatePicker(engine);
+    RegisterCommandDraft(engine);
     RegisterPreviewToggle(engine);
     RegisterFormatKeys(engine);
     RegisterProjectChangeLoadsCatalog(engine);

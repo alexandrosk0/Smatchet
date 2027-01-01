@@ -133,8 +133,8 @@ The `Ticket` object is passed to your automation scripts:
 
 - `ticket.id`: The Jira Issue Key (e.g., `PROJ-123`).
 - `ticket:get_field("field_id")`: Returns the raw value (usually a JSON string for complex fields or a raw text string) associated with that field.
-- `ticket:set_field("field_id", "value")`: Schedules an offline field edit for the Jira issue. Smatchet will sync this to the server in the background. Returns `(success, error_msg)`.
-- `ticket:transition("StatusName")`: Transitions the ticket to a new status (e.g. "Done"). Returns `(success, error_msg)`.
+- `ticket:set_field("field_id", "value")`: Schedules an offline field edit for the Jira issue. Smatchet will sync this to the server in the background. Returns `(success, error_msg)`. A script on the UI thread (a ticket action, a hook) gets `(true, "started")` at once: the edits are sent one after another in the order the script made them, and one that fails is shown as a toast. Other scripts wait and get `(true, "")`, `(true, "queued")` or `(false, reason)`.
+- `ticket:transition("StatusName")`: Transitions the ticket to a new status (e.g. "Done"). Returns the same as `set_field`, `(true, "started")` on the UI thread included.
 
 ### `smatchet` Module
 
@@ -156,7 +156,7 @@ Global Smatchet application commands.
 
 - `preflight_err ~= ""` only for **pre-flight** problems (e.g. cache missing for offline queue, internal error before a result table exists). When `preflight_err == ""`, `result` is always a table.
 - **Blocking:** for live creates, the call waits on the background create pipeline (`std::future::get()`), so the UI thread blocks until the tracker responds (same idea as running a create to completion).
-- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`, and `result.attachments_queued` is how many of them wait in the offline queue and are sent later (absent when none). It does not say which ones. The other files are not sent automatically: some may be in the offline queue's failed list, and one whose reply was lost may already be on the issue, so check the issue before attaching a file again.
+- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`, and `result.attachments_queued` is how many of them wait in the offline queue and are sent later (absent when none). It does not say which ones. The other files are not sent automatically: some may be in the offline queue's failed list, and one whose reply was lost may already be on the issue, so check the issue before attaching a file again. If the tracker did not take the status or a sprint, which are sent after the create or update, `result.field_failures` is an array of `{ field_id = "...", value = "...", reason = "..." }` and `result.fields_queued` says how many of them wait in the offline queue to be sent again.
 - **Offline queue** — on success: `result.ok == true`, `result.offline_queued_id` set, and `result.issue_key == "offline:<id>"` (synthetic key for scripts). On queue failure: `result.ok == false`, `result.error` set.
 
 ### `tracker` compatibility (global)
@@ -176,7 +176,7 @@ Calls any command in the unified command registry — the same registry behind t
 | :--- | :--- |
 | `commands.invoke(name [, args])` | Dispatches the registered command `name`. `args` is an optional table of param → value. Returns a table `{ok = bool, data = <table>, error = <table>}` (the structured result envelope). |
 
-This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `view.save_active`, `view.dashboard.*`) and `pane.*` (grid-pane scripting) groups, and `issue.new_draft`. The pane group: `pane.list`, `pane.focus{id=...}` (or `{index=N}`, 1-based, or `{last=true}`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split{direction=...}` (direction advisory), `pane.close{id=...}` (focused pane when omitted), `pane.reopen` (the last closed pane, up to five), and `pane.rename{title=..., id=...}` (session-scoped label override).
+This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `view.save_active`, `view.dashboard.*`) and `pane.*` (grid-pane scripting) groups, and `issue.new_draft`. The pane group: `pane.list`, `pane.focus{id=...}` (or `{index=N}`, 1-based, or `{last=true}`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split{direction=...}` (direction advisory), `pane.close{id=...}` (focused pane when omitted), `pane.reopen` (the last closed pane, up to five), and `pane.rename{title=..., id=...}` (session-scoped label override). A `view.create` or `view.activate` called right after `pane.new`, `pane.reopen` or `pane.focus` applies to the pane that is about to get the focus ([CLI guide](cli.md#pane)).
 
 **Destructive commands require explicit confirmation.** Lua is a non-UI automation source: a command flagged destructive (e.g. `view.delete`, `cache.recreate`, `app.quit`) is **blocked** with `error.code = "confirm-required"` unless the args table carries `__confirm = true`. This must be a deliberate per-call flag — the binding never auto-confirms on your behalf (security audit 2026-06-13 #2/#3). Use `__dry_run = true` to preview without mutating.
 
@@ -419,7 +419,8 @@ To ensure application stability, Smatchet enforces the following rules on all Lu
     - An automation job is limited to **500 million instructions** in total. A job is one script run from **Scripts & Actions** (`process_ticket` for every ticket included), one ticket context-menu action, or one global quick action. Tickets left when the limit is reached are not processed, and the error says how many.
     - Setup scripts run again, under the same limit, on the separate Lua state an automation job or an MCP tool call gets. If the limit stops one there, the job or the call is refused with an error that names the script, because what the script defined may be incomplete.
     - Catching the error with `pcall` or `xpcall` does not extend the limit: the script is stopped at its next step. A script that runs inside another one on the same Lua state spends that script's limit.
-    - The limit counts Lua instructions. It cannot interrupt a single long call into a built-in function (a pattern match, a huge repeat count), so keep the inputs of those bounded.
+    - The limit counts Lua instructions, and a call into a built-in function is one instruction. The built-in functions that can loop for long inside one call have a work limit of their own, shared by the whole run: pattern matching (`string.find`, `match`, `gmatch`, `gsub`), plain-text `string.find`, `table.sort`, and `table.insert`, `table.remove`, `table.move` and `table.concat` over a long range. A run that spends it stops with the same error as the instruction limit. Ordinary use is far below it: in one run it allows about a hundred thousand elements sorted, a few megabytes of text matched against a simple pattern, or tens of megabytes searched for plain text (sixteen times that for an automation job). A pattern with several open-ended repetitions in a row (`.*.*.*x`) on a long text that does not match is the usual way to reach it.
+    - The other built-in functions, and the `..`, `==` and `<` operators on strings, are limited by memory, not by work: one call takes time in proportion to the text it reads or builds. Nothing limits how often a run repeats such a call, so a loop over very large strings can still take long. Keep those sizes bounded.
     If a script exceeds this limit (e.g., via `while true do end`), it is aborted and an error will be printed to the Lua Console.
 3. **Source text only**: scripts, console snippets and MCP snippets must be Lua source. A precompiled chunk (`luac` output) is refused.
 4. **Memory limit**: each Lua state holds at most **256 MiB**. Past that, the script stops with `not enough memory`, and the application carries on. Catching the error does not help: the state gets no more memory. An automation job that is stopped this way skips its remaining tickets.
@@ -438,21 +439,24 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | :--- | :--- |
 | `AppController_LuaBindings.cpp` | State setup, the sandbox and timeout hook, `mcp.register_tool` parsing |
 | `AppController_LuaBindingsCore.cpp` | The ImGui-free glues on `ILuaBindingHost` (testable with a fake host) |
+| `AppController_LuaBindings_UiApi.{h,cpp}` | The names of the UI-side API (`imgui`, `ai`, `ui`, the `draw` recorder), ImGui-free. Register a new UI binding here, give it a stub in `tests/Lua/LuaUiApiStubs.cpp`, and regenerate `tests/contracts/lua-api-ui.snap` |
 | `AppController_LuaBindings_{Ui,Ai,Tickets,Draw}.cpp` | The `ui` / `ai` / ticket glues and the `draw` recorder + replay |
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
 | `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`), and the `xpcall` scripts get |
+| `Source/Core/include/Lua/LuaWorkBudget.h` | The work limit of the built-in functions that loop inside one instruction (`kLuaWorkBudget`); `cmake/SmatchetLuaWorkBudget.cmake` writes the copies of Lua's string and table libraries that charge it |
 | `Source/Core/include/Lua/LuaMemoryLimit.h` | `LimitedLuaState`, a `sol::state` whose allocator refuses to pass 256 MiB |
 | `Source/Core/include/Lua/LuaArgCheck.h` | Checks the argument types of a host function before sol2 reads them |
 | `Source/Core/include/Lua/LuaSourceLoad.h` | Compiles the bytes of a script file that was already read and consent-checked |
 | `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
-`Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
+`Source/Core/CMakeLists.txt` compiles the seven `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
 
 ### Rules
 
 - **Stub parity follows where the `AppController` method is defined, not the glue.** A public `AppController` method declared outside the Lua gate but defined in a binding source needs a matching stub in `AppController_LuaStubs.cpp` and its name in `ExpectedLuaPublicSurface()` in `tests/Lua/LuaStubsCompile.test.cpp`, or the Lua-OFF build fails to link. A glue that calls an always-on method defined in an always-compiled TU (`AppController_AiContext.cpp`: `AddAiContext`, `ClearAiContext`, `PromptAi`, kept ungated so the glue is stable across Lua ON/OFF) needs no stub, and neither does a method declared inside the `#if defined(SMATCHET_WITH_LUA_AUTOMATION)` block (its callers are gated too). Don't add a no-op mirror the build does not need.
 - **Keep the sandbox and the hook on.** Scripts run in the sandboxed library set with the instruction-count hook installed (`LuaHookGuard`; the restrictions and budgets are in § 4). Never disable either, even for a test. A hook of its own raises its error with `RaiseLuaLimitError`, never a bare `luaL_error`, which a script can catch and carry on.
+- **A run that installs its own hook also opens a `LuaWorkScope`** (`Lua/LuaWorkBudget.h`), as `RunAutomationJob` does; `LuaHookGuard` sets the work limit itself. A library function added to the sandbox that loops over a length the script chooses charges the budget, and is added to the table in `tests/Lua/LuaLibraryWork.test.cpp`.
 - **Every state is a `LimitedLuaState`** (`Lua/LuaMemoryLimit.h`), never a bare `sol::state`: only it has the memory limit.
 - **Check the arguments.** sol2 v2.20.6 does not check the types of a host function's arguments in a release build (`SOL_ALL_SAFETIES_ON` is a sol3 name and does nothing here), so register one through `Lua/LuaArgCheck.h` as the existing bindings do.
 - **Return a table, never a C++ container.** sol2 turns a returned `std::vector` or `std::map` into a userdata with its own `add`, `insert`, `set` and `erase`, which `Lua/LuaArgCheck.h` does not see. Build a `sol::table` that owns its values, as `LuaGetActiveTicketsGlue` does.

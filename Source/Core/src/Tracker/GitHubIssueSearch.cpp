@@ -515,14 +515,14 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             }
             isLastPage = true;
             stopLoop = true;
-        } else if (page == kGitHubMaxPages) {
+        } else if (!stopLoop && page == kGitHubMaxPages) {
             // SMATCHET_DEVIATION(rule=duplication; reason=same page walk as in LinearIssueSearch.cpp, an independent client; owner=tracker; revisit=never)
             AppendOutWarning(outWarning, std::string("GitHub fetch page cap (") + std::to_string(kGitHubMaxPages) +
                                              ") reached; further results not fetched. Narrow your view JQL to fit.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: page cap %d reached", kGitHubMaxPages);
             isLastPage = true;
             stopLoop = true;
-        } else if (parse.EndCursor.empty()) {
+        } else if (!stopLoop && parse.EndCursor.empty()) {
             AppendOutWarning(outWarning,
                              "GitHub GraphQL pageInfo.endCursor missing before the last page; stopped early.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: no endCursor on page %d; not a full sync", page);
@@ -882,15 +882,20 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
     std::string error;
     std::string warning;
     TrackerError classified;
+    // The ticket monitor's walk, which nothing else can stop: it gets the background time limit, not a view load's.
+    const search_guards::Deadline deadline = search_guards::StartProbeDeadline();
     std::vector<CachedTicket> rows = FetchIssuesViaRestApi(
         auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &complete, &error, &warning,
-        /*onPage=*/nullptr, &classified, extraSearchQualifier, /*shouldCancel=*/nullptr, keysOnly);
+        /*onPage=*/nullptr, &classified, extraSearchQualifier, [&deadline]() { return deadline.Expired(); }, keysOnly);
     if (!error.empty()) {
         TrackerError failure = classified.IsOk() ? TrackerErrorUnknown(error) : std::move(classified);
         failure.Detail = RedactHttpBodyForLog(failure.Detail);
         return ViewResult::Err(std::move(failure));
     }
     if (!complete) {
+        if (deadline.Expired()) {
+            AppendOutWarning(&warning, "time limit reached.");
+        }
         return ViewResult::Err(
             TrackerErrorUnknown("GitHub view not read to the end: " + RedactHttpBodyForLog(warning)));
     }
@@ -898,11 +903,10 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
 }
 
 // SMATCHET_DEVIATION(rule=duplication; reason=empty-input prologue shared with the Linear key fetch, an independent client; owner=tracker; revisit=never)
-Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(const std::string& baseUrl,
-                                                                             const std::string& pat,
-                                                                             const std::vector<std::string>& issueKeys,
-                                                                             const std::function<bool()>& shouldCancel,
-                                                                             TrackerError* outSkipped) {
+Result<std::vector<CachedTicket>, TrackerError>
+FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
+                             const std::vector<std::string>& issueKeys, const std::function<bool()>& shouldCancel,
+                             TrackerError* outSkipped, std::vector<std::string>* outMoved) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     std::vector<CachedTicket> outTickets;
     if (issueKeys.empty()) {
@@ -941,6 +945,13 @@ Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(con
                                                                    static_cast<long>(lim.TrackerOverallTimeoutMs));
         if (resp.status_code != 200 && IsCancelled(shouldCancel)) {
             return FetchResult::Err(TrackerErrorCancelled());
+        }
+        // Any other redirect is a sign-in or a captive portal's page, which says nothing about the issue.
+        if (outMoved != nullptr && (resp.status_code == 301 || resp.status_code == 307 || resp.status_code == 308)) {
+            LOG_WARN("GitHubIssueSearch::FetchIssuesForKeysViaRestApi: HTTP %ld for %s: the issue was moved",
+                     resp.status_code, key.c_str());
+            outMoved->push_back(key);
+            continue;
         }
         if (resp.status_code != 200) {
             const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);

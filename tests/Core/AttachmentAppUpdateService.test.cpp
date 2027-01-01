@@ -7,7 +7,8 @@
 //
 // Scope note: the network paths (CheckForAppUpdate, DownloadAndLaunchInstallerUpdate, and the
 // download step inside OpenAttachment / OpenAttachmentInSystemViewer / DownloadAttachmentForPreview)
-// make live cpr calls and cannot run in a hermetic unit. These tests cover
+// make live cpr calls and are not run here; the update check and the download guards have their own
+// file, AppUpdateCheck.test.cpp. These tests cover
 // the deterministic, pre-download decision logic that is reachable without a network: the collection-handler dispatch,
 // the no-handler URL fallback, and the preview-handler early-rejection branches. The compile-time
 // version helpers are covered too (non-empty contract).
@@ -271,6 +272,22 @@ TEST_CASE("an attachment URL whose host is ambiguous is refused before anything 
     CheckAttachmentHost("https://evil.example .acme.atlassian.net/a.png", kHostRefused);
 }
 
+// ---- DownloadAndLaunchInstallerUpdate: cancelled before anything is fetched -----------------------
+// The same check runs during the download and again right before the installer starts.
+
+TEST_CASE("the installer is not fetched or started once the app is closing or the download was cancelled") {
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    SUBCASE("the app is closing") { deps.ShuttingDownImpl = true; }
+    SUBCASE("the user cancelled") { cancel->store(true); }
+    const VoidResult r = svc.DownloadAndLaunchInstallerUpdate("https://updates.invalid/x-windows-setup.exe",
+                                                              "x-windows-setup.exe", cancel);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error() == "Download cancelled.");
+    CHECK(deps.RequestAppQuitCalls == 0);
+}
+
 TEST_CASE("a failed download says it was opened in the browser only when the browser was started (#2897)") {
     smatchet_tests::TestEnvGuard env;
     FakeAttachmentAppUpdateDeps deps;
@@ -309,13 +326,14 @@ TEST_CASE("the installer can be written to a temporary folder outside the system
 
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
-    // Cancelled from the start: no request is sent, and that answer comes only once the file has been created.
+    // The app closes after the check that comes before anything else. The next check follows the creation of the
+    // file: a second one proves it was created, and no request is sent.
+    deps.ShutsDownAfterChecks = 1;
     TrackerConfig cfg = ConfigManager::Load();
     cfg.UpdateGithubRepo = "owner/repo";
     ConfigManager::Save(cfg);
-    const VoidResult result =
-        svc.DownloadAndLaunchInstallerUpdate("https://github.com/owner/repo/releases/download/v1/x-windows-setup.exe",
-                                             "x-windows-setup.exe", std::make_shared<std::atomic<bool>>(true));
+    const VoidResult result = svc.DownloadAndLaunchInstallerUpdate(
+        "https://github.com/owner/repo/releases/download/v1/x-windows-setup.exe", "x-windows-setup.exe", nullptr);
 
     for (int i = 0; i < 2; ++i) {
         SetEnvironmentVariableW(names[i], old[i].empty() ? nullptr : old[i].c_str());
@@ -323,6 +341,7 @@ TEST_CASE("the installer can be written to a temporary folder outside the system
     const bool leftEmpty = RemoveDirectoryW(dir.c_str()) != FALSE; // the partial file was deleted
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error() == "Download cancelled.");
+    CHECK(deps.ShutdownChecks == 2);
     CHECK(leftEmpty);
     CHECK(deps.RequestAppQuitCalls == 0);
 }

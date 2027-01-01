@@ -79,28 +79,41 @@ _matrix() {
         --baseline-tag v0.7.0 --candidate-version 1.0.0 --renderer '' --disposable-machine "$@"
 }
 
-# _fails_with <fault> <text the matrix must print>
+# _fails_with <rows> <fault> <text the matrix must print>. The rows are the ones that must catch the defect; the
+# others are left out to save time (a whole matrix starts the stand-in 54 times). A downgrade row needs the upgrade
+# row of its release. `every` runs the whole matrix, for a case that says something of all rows or of the end of the run.
 _fails_with() {
-    STUB_FAULT="$1" _matrix
+    local only=(--only-rows "$1")
+    [ "$1" != every ] || only=()
+    STUB_FAULT="$2" _matrix ${only[@]+"${only[@]}"}
     [ "$status" -eq 1 ] || { echo "$output"; false; }
-    [[ "$output" == *"$2"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"$3"* ]] || { echo "$output"; false; }
     [[ "$output" == *"upgrade-matrix: FAILED"* ]]
 }
 
-@test "the matrix passes: two upgrades and one downgrade, data intact, queue replayed, uninstall clean" {
+@test "the matrix passes: two upgrades, one downgrade, two ways back and forward and a Linear row per release, uninstall clean" {
     _matrix
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
+    [[ "$output" == *"PASS  back to v0.7.0 after the upgrade delivered its queue"* ]]
+    [[ "$output" == *"PASS  back to v0.6.9 after the upgrade delivered its queue"* ]]
+    [[ "$output" == *"PASS  back to v0.7.0, queue there, upgrade again"* ]]
+    [[ "$output" == *"PASS  back to v0.6.9, queue there, upgrade again"* ]]
+    [[ "$output" == *"PASS  Linear: upgrade from v0.7.0 with a queue"* ]]
+    [[ "$output" == *"PASS  Linear: upgrade from v0.6.9 with a queue"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (9 rows)"* ]]
     "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
-assert report["ok"] and len(report["rows"]) == 3, report
+assert report["ok"] and not report["partial"] and len(report["rows"]) == 9, report
 for row in report["rows"]:
-    assert row["finished"] and len(row["checks"]) >= 30, (row["name"], len(row["checks"]))
+    least = 15 if row["name"].startswith("back to ") else 30
+    assert row["finished"] and len(row["checks"]) >= least, (row["name"], len(row["checks"]))
 PY
+    # The row whose data the candidate creates carries a draft; the published releases cannot make one.
+    [[ "$output" == *"candidate data: the build lists the draft it keeps"* ]]
     # Nothing is left installed, and the tracker log shows the replays went over HTTP.
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     grep -q '"path": "/rest/api/3/issue"' "$W/work/row-1-upgrade-from-v0.7.0/tracker-requests.jsonl"
@@ -119,140 +132,408 @@ PY
     [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
 }
 
+@test "a downgraded build that read its issues just before it sent the queued edit passes: the next sync shows it" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    STUB_FAULT=old-syncs-before-it-sends _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 \
+        --releases 3 --min-releases 1 --candidate-is-published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
+    # The case is only made when the old build sent the edit and the candidate then listed the summary from before it.
+    [[ "$output" == *"note: v0.6.9 sent the queued edit after it had read its issues"* ]]
+}
+
+@test "a published release from before the rollback fix gets no rollback rows, a build to be published always does" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-is-published --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: no rollback rows: v0.7.0 was published before the fix of #3454 and #3460"* ]]
+    [[ "$output" == *"note: no Linear rows: v0.7.0 was published before #3421 was fixed"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+}
+
+# ---- a queue for Linear ------------------------------------------------------------------------------
+
+@test "a candidate that sends a Linear create which names no account fails" {
+    _fails_with linear-v0.7.0 linear-create-sent "v0.7.0 -> candidate, Linear: nothing is sent to Linear -- 2 request(s): "
+    [[ "$output" == *"FAIL  Linear: upgrade from v0.7.0 with a queue"* ]]
+}
+
+@test "a candidate that sends the held Linear creates when it is asked to send the queue fails" {
+    _fails_with linear-v0.6.9 linear-create-sent-when-asked "v0.6.9 -> candidate, Linear: nothing is sent to Linear -- 2 request(s): "
+}
+
+@test "a candidate that holds the Linear creates without a word fails" {
+    _fails_with linear-v0.7.0 linear-not-said "asked to send the queue, the candidate says the changes are held -- it answered "
+}
+
+@test "a candidate that loses the held Linear creates fails: at the import, and as it quits with the tracker in reach" {
+    _fails_with linear-v0.7.0 lose-queued "v0.7.0 -> candidate, Linear: in the offline session every queued create is listed unchanged -- "
+    rm -rf "$W/work"
+    _fails_with linear-v0.7.0 linear-create-lost-at-quit "Linear: after the online session every queued create is in the cache database, unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: after the offline session every queued create is in the cache database, unchanged"* ]]
+}
+
+@test "a candidate that loses the held Linear creates as it quits offline fails, though that session listed them" {
+    _fails_with linear-v0.7.0 linear-create-lost-at-offline-quit "Linear: after the offline session every queued create is in the cache database, unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: in the offline session every queued create is listed unchanged"* ]]
+}
+
+@test "a candidate that keeps the held Linear creates and does not list them with the tracker in reach fails" {
+    _fails_with linear-v0.7.0 linear-create-unlisted-online "Linear: with the tracker in reach every queued create is listed unchanged -- "
+    [[ "$output" == *"ok: v0.7.0 -> candidate, Linear: after the online session every queued create is in the cache database, unchanged"* ]]
+}
+
+@test "a candidate that queues a held Linear create twice fails: at the import, and as it quits with the tracker in reach" {
+    _fails_with linear-v0.7.0 add-queued "Linear: in the offline session no queued create was added to the list -- it lists "
+    [[ "$output" == *"Linear: after the offline session no queued row was added to the cache database -- 2 before, 3 now"* ]]
+    rm -rf "$W/work"
+    _fails_with linear-v0.7.0 linear-create-doubled-at-quit "Linear: after the online session no queued row was added to the cache database -- 2 before, 4 now"
+}
+
+@test "a candidate that loses a cached Linear ticket fails" {
+    _fails_with linear-v0.7.0 lose-ticket "Linear: every ticket is listed with the same summary and status -- "
+}
+
+@test "a candidate that gives a held Linear create up as dead fails" {
+    _fails_with linear-v0.7.0 dead-on-import "Linear: after the offline session no queued row was given up as dead -- 1 dead row(s)"
+}
+
+@test "a candidate that never asks whose Linear API key it has fails: that it holds the creates proves nothing" {
+    _fails_with linear-v0.7.0 linear-account-not-asked "candidate online: the build asks Linear whose API key it uses -- no request asked for the viewer"
+}
+
+@test "an old build that does not save the Linear API key fails: the row could not show that it is kept" {
+    _fails_with linear-v0.7.0 token-not-saved "v0.7.0 saved the Linear API key with its settings -- smatchet_config.json has no API key"
+}
+
+@test "a candidate that loses the Linear API key fails" {
+    _fails_with linear-v0.7.0 token-lost "[Linear: upgrade from v0.7.0 with a queue] FAIL: candidate online: the build reads the tracker with the token that was saved"
+}
+
+@test "Linear creates of a release that names the account are sent, once" {
+    # 1.1.0 stands for a later release: the stub's current build, which names the account in what it queues.
+    printf 'v1.1.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\n' > "$W/published/releases.txt"
+    _installer "$W/published/Smatchet-v1.1.0-windows-setup.exe" 1.1.0
+    _matrix --only-rows linear-v1.1.0
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"ok: v1.1.0 -> candidate, Linear: each queued create is accepted by Linear once, in order, and nothing else is sent"* ]]
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-sent-twice "each queued create is accepted by Linear once, in order, and nothing else is sent -- Linear accepted "
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-also-edits "nothing else is sent -- Linear accepted "
+    [[ "$output" == *" of 4 write(s)"* ]]
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-held "Linear accepts the queued creates and the queue is then empty"
+    rm -rf "$W/work"
+    # Linear answers a refusal with status 200; a build then gives the row up, and its queue is empty.
+    _fails_with linear-v1.1.0 linear-known-create-refused "Linear accepts the queued creates and the queue is then empty"
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 linear-known-create-dead "Linear: after the online session no queued row was given up as dead -- 2 dead row(s)"
+}
+
+# ---- going back to an older build and forward again ------------------------------------------------
+
+@test "an older build that sends what the candidate had delivered fails (#3454)" {
+    _fails_with delivered-v0.7.0 older-queue-stays "the old build sends no create the candidate had delivered -- "
+    [[ "$output" == *"FAIL  back to v0.7.0 after the upgrade delivered its queue"* ]]
+}
+
+@test "a candidate that says nothing of the queue in the older cache fails (#3460)" {
+    _fails_with queued-v0.6.9 older-queue-not-told "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+    [[ "$output" == *"FAIL  back to v0.6.9, queue there, upgrade again"* ]]
+}
+
+@test "a candidate that names the older cache file without its queued creates fails (#3460)" {
+    _fails_with queued-v0.7.0 older-queue-unreadable "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+}
+
+# ---- the queued field edit -------------------------------------------------------------------------
+
+@test "a build that queues no field edit fails: the row would check nothing of it" {
+    _fails_with upgrade-v0.7.0 no-edit-queue "v0.7.0 data: the build queues the edit of UPG-1 -- "
+}
+
+@test "an upgrade that loses the queued field edit fails" {
+    _fails_with upgrade-v0.7.0 lose-edit "the queued field edit is listed, for the same issue and field -- "
+}
+
+@test "an upgrade that changes the value of the queued field edit fails" {
+    _fails_with upgrade-v0.7.0 change-edit "every queued row is in the cache database, unchanged -- "
+}
+
+@test "an upgrade that takes the queued field edit off the queue without sending it fails" {
+    _fails_with upgrade-v0.7.0 edit-not-sent "the tracker receives 2 queued create(s) and the queued field edit and the queue is then empty -- "
+}
+
+@test "an upgrade that sends the queued field edit twice fails" {
+    _fails_with upgrade-v0.7.0 edit-sent-twice "the queued field edit is sent once, with the value that was queued -- sent 2 time(s)"
+}
+
+@test "an upgrade that sends the queued field edit with more than was queued fails" {
+    _fails_with upgrade-v0.7.0 edit-differs "the queued field edit is sent once, with the value that was queued -- sent 0 time(s)"
+}
+
+@test "a delivered field edit that is queued again at quit, and sent at the next start, fails" {
+    _fails_with upgrade-v0.7.0 edit-requeued-at-quit "a second start writes nothing to the tracker but what was queued -- "
+}
+
+@test "a delivered field edit that is queued again at quit, and stays queued, fails" {
+    _fails_with upgrade-v0.7.0 edit-held-at-quit "after a second start no field edit is queued -- "
+}
+
+@test "a build that shows the old summary after it sent the edit fails" {
+    _fails_with upgrade-v0.7.0 edit-not-shown "after a second start the edited issue is listed with the new summary -- "
+}
+
+@test "a downgraded build that sends the candidate's queued field edit twice fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-sends-newer-edit-twice "the old build did not send the candidate's queued field edit twice -- "
+}
+
+@test "an older build that sends the field edit the candidate had delivered fails" {
+    _fails_with delivered-v0.7.0 older-edit-stays "the old build's online session writes nothing to the tracker but what was queued -- "
+}
+
+@test "a candidate that leaves the queued field edit out of its report of the older cache fails" {
+    _fails_with queued-v0.7.0 older-edit-not-counted "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+}
+
+@test "a candidate that sends a field edit it did not list fails" {
+    _fails_with queued-v0.6.9 older-edit-sent-unlisted "the candidate sends the field edit once if it listed it, and not otherwise -- it listed 0 and sent 1"
+}
+
+# ---- an update taken back: the old build works, and the next update sends nothing again ------------
+
+@test "an older build that sends a create queued after the way back twice fails" {
+    _fails_with delivered-v0.6.9 old-rollback-create-twice "a create queued in the old build now is sent once, as before the update -- "
+}
+
+@test "an older build that empties the candidate's cache fails, also for a release that is not the newest" {
+    _fails_with delivered-v0.6.9 old-empties-newer-cache "the candidate's cache holds what the candidate left in it -- tickets gone: "
+}
+
+@test "a candidate that sends a delivered create again when it is installed once more fails" {
+    _fails_with delivered-v0.6.9 resends-after-rollback "the candidate sends no create again -- "
+}
+
+@test "a candidate that sends a delivered field edit again when it is installed once more fails" {
+    _fails_with delivered-v0.6.9 edits-after-rollback "the candidate's online session writes nothing to the tracker but what was queued -- "
+}
+
 # ---- what an upgrade must not do to the user's data ------------------------------------------------
 
 @test "an upgrade that loses a cached ticket fails" {
-    _fails_with lose-ticket "every ticket is listed with the same summary and status -- the old build's data differs: UPG-1 is gone"
+    _fails_with upgrade-v0.7.0 lose-ticket "every ticket is listed with the same summary and status -- the old build's data differs: UPG-1 is gone"
     [[ "$output" == *"every cached ticket is still in the cache database -- the old build's data differs: UPG-1 is gone"* ]]
 }
 
 @test "an upgrade that loses a queued create fails" {
-    _fails_with lose-queued "every queued create is listed with the same payload -- the old build's data differs"
+    _fails_with upgrade-v0.7.0 lose-queued "every queued create is listed with the same payload -- the old build's data differs"
     [[ "$output" == *"every queued row is in the cache database, unchanged -- "* ]]
 }
 
 @test "an upgrade that rewrites a queued payload fails" {
-    _fails_with change-payload "every queued row is in the cache database, unchanged -- the old build's data differs: pending_creates#"
+    _fails_with upgrade-v0.7.0 change-payload "every queued row is in the cache database, unchanged -- the old build's data differs: pending_creates#"
 }
 
 @test "an upgrade that gives a queued create up as dead fails" {
-    _fails_with dead-on-import "no queued row was given up as dead -- 0 dead row(s) before, 1 now"
+    _fails_with upgrade-v0.7.0 dead-on-import "no queued row was given up as dead -- 0 dead row(s) before, 1 now"
 }
 
 @test "an upgrade that leaves the queue under the old tracker key fails" {
-    _fails_with split-keys "the tickets are filed under the queue's tracker key -- "
+    _fails_with upgrade-v0.7.0 split-keys "the tickets are filed under the queue's tracker key -- "
     [[ "$output" == *"every queued row is filed under one tracker key -- keys: ['Jira', 'Jira@127.0.0.1']"* ]]
 }
 
 @test "a replay that sends another request than the old build fails" {
-    _fails_with replay-differs "each replayed request equals the one the old build sends -- "
+    _fails_with upgrade-v0.7.0 replay-differs "each replayed request equals the one the old build sends -- "
     [[ "$output" == *"added-by-the-new-build"* ]]
 }
 
 @test "a replay that sends a queued create twice fails" {
-    _fails_with replay-twice "each queued create is sent once -- 2 queued, 4 create request(s) received"
+    _fails_with upgrade-v0.7.0 replay-twice "each queued create is sent once -- 2 queued, 4 create request(s) received"
 }
 
 @test "a replay that sends a create again while the build quits fails" {
-    _fails_with replay-again-at-quit "each queued create is sent once -- 2 queued, 3 create request(s) received"
+    _fails_with upgrade-v0.7.0 replay-again-at-quit "each queued create is sent once -- 2 queued, 3 create request(s) received"
 }
 
 @test "a build that puts delivered creates back as it quits fails: the next start would send them again" {
-    _fails_with requeue-at-quit "a second start sends no create again -- 2 create request(s) received"
+    _fails_with upgrade-v0.7.0 requeue-at-quit "a second start sends no create again -- 2 create request(s) received"
 }
 
 @test "an upgrade that resets the layout fails" {
-    _fails_with reset-layout "the build did not reset the layout -- its log says the layout was reset"
+    _fails_with upgrade-v0.7.0 reset-layout "the build did not reset the layout -- its log says the layout was reset"
     [[ "$output" == *"every docked window is still docked -- "* ]]
     [[ "$output" == *"every pane is listed with the same title and view -- "* ]]
 }
 
 @test "an upgrade that loses a saved view fails" {
-    _fails_with lose-view "every view is listed with the same name, query and fields -- the old build's data differs: upgrade_matrix_view is gone"
+    _fails_with upgrade-v0.7.0 lose-view "every view is listed with the same name, query and fields -- the old build's data differs: upgrade_matrix_view is gone"
 }
 
 @test "an upgrade that binds every pane to one view fails" {
-    _fails_with rebind-panes "every pane is listed with the same title and view -- the old build's data differs: main changed from"
+    _fails_with upgrade-v0.7.0 rebind-panes "every pane is listed with the same title and view -- the old build's data differs: main changed from"
 }
 
 @test "an upgrade after which the stored query is not the focused view's fails" {
-    _fails_with stale-query "the stored query is the query of the focused pane's view -- the setting is 'assignee=currentUser()'"
+    _fails_with upgrade-v0.7.0 stale-query "the stored query is the query of the focused pane's view -- the setting is 'assignee=currentUser()'"
 }
 
 @test "an upgrade that loses a setting fails" {
-    _fails_with lose-config "every setting keeps its value -- the old build's data differs: logMinLevel changed from debug to info"
+    _fails_with upgrade-v0.7.0 lose-config "every setting keeps its value -- the old build's data differs: logMinLevel changed from debug to info"
+}
+
+@test "a published build whose new pane goes back to its first view gets the view selected again, and the matrix passes" {
+    STUB_FAULT=old-pane-goes-back _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: v0.7.0: the new pane went back to its first view; the new view is selected again"* ]] || { echo "$output"; false; }
+}
+
+@test "a build whose pane does not take the new view when it is selected either fails" {
+    _fails_with upgrade-v0.7.0 pane-never-follows "the new pane shows the new view and \`main\` keeps another view -- not within"
+}
+
+@test "a candidate that cannot read the saved tracker token fails: only the first build of a row is handed one" {
+    _fails_with upgrade-v0.7.0 token-lost "it answered 0 request(s) of this session, and refused 0 without the user's token"
+    [[ "$output" == *"[upgrade from v0.7.0] FAIL: candidate replay: the tracker receives 2 queued create(s)"* ]] || { echo "$output"; false; }
+}
+
+@test "a candidate that sends a wrong token fails, and the token is not printed" {
+    _fails_with upgrade-v0.7.0 token-garbled "[upgrade from v0.7.0] FAIL: no request was sent without the user's tracker token -- "
+    [[ "$output" != *"upgrade-matrix-fixture-token"* ]]
+    ! grep -q "upgrade-matrix-fixture-token" "$W/work/upgrade-matrix-report.json"
+}
+
+@test "a candidate that drops the saved tracker token as its replay session quits fails, though it lists its cached issues" {
+    _fails_with upgrade-v0.7.0 token-lost-at-replay-quit "[upgrade from v0.7.0] FAIL: candidate second start: the build reads the tracker with the token that was saved"
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate second start: the build syncs the tracker's issues"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate: each queued create is sent once"* ]] || { echo "$output"; false; }
+}
+
+@test "a candidate that saves its token for another site as its replay session quits fails" {
+    _fails_with upgrade-v0.7.0 token-site-lost-at-replay-quit "[upgrade from v0.7.0] FAIL: candidate second start: the build reads the tracker with the token that was saved"
+}
+
+@test "a candidate that drops the saved tracker token at its last quit fails" {
+    _fails_with upgrade-v0.7.0 token-lost-at-last-quit "[upgrade from v0.7.0] FAIL: candidate: the last quit left the tracker token in the settings file"
+    [[ "$output" == *"[upgrade from v0.7.0] ok: candidate: the last quit left every saved setting as it was"* ]] || { echo "$output"; false; }
+}
+
+@test "an older build that loses the token the candidate saved fails the downgrade" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-loses-token "[downgrade to v0.7.0] FAIL: v0.7.0 online: the build syncs the tracker's issues"
+}
+
+@test "a row whose first build saves no tracker token fails: it could not show that one is kept" {
+    _fails_with every token-not-saved "v0.7.0 saved the tracker token with its settings -- smatchet_config.json has no token"
+    [[ "$output" != *"PASS  "* ]]
+}
+
+@test "a candidate that saves the token for another site than the one in use fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-of-other-site "candidate saved the token for the site in use -- it is saved for 'http://other.invalid'"
 }
 
 @test "a build that does not exit with code 0 fails, whatever else it got right" {
-    _fails_with exit-nonzero "the build exits with code 0 -- the build exited with code 3"
+    _fails_with upgrade-v0.7.0 exit-nonzero "the build exits with code 0 -- the build exited with code 3"
     [[ "$output" == *"did not run to its end"* ]]
 }
 
 @test "a build that cannot queue the data fails: no data is not a pass" {
-    _fails_with no-queue "sync: ticket.create -- required step 'ticket.create' failed"
+    _fails_with every no-queue "sync: ticket.create -- required step 'ticket.create' failed"
     [[ "$output" != *"PASS  "* ]]
 }
 
-@test "a build with a draft command fails until drafts are in the data set" {
-    _fails_with draft-command "this build can create drafts (draft.save); add them to the data set"
+@test "a build with a draft command the data set does not use fails" {
+    _fails_with upgrade-v0.7.0 draft-command-unknown "no draft command the data set leaves out -- this build has the draft commands draft.discard and the data set uses draft.list, draft.save"
+}
+
+@test "a candidate that lost the draft commands fails: comparing no drafts proves nothing" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-commands-gone "candidate: the build has the commands that keep a draft -- without them no row carries a draft"
+}
+
+@test "a build that can save a draft and not list it fails: nothing could be compared" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-save-only "no draft command the data set leaves out -- this build has the draft commands draft.save and"
+}
+
+@test "a build that says it saved a draft and keeps none fails: no data is not a pass" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-not-kept "candidate data: the build lists the draft it keeps -- it lists {}"
+}
+
+@test "an upgrade that loses a kept draft fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-lost "candidate -> v0.7.0 -> candidate: every draft is listed with the same size -- the old build's data differs: quickcreate.summary / popup is gone"
+    [[ "$output" == *"every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.summary / popup is gone"* ]]
+}
+
+@test "an upgrade that changes the text of a kept draft and not its size fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-changed "candidate -> v0.7.0 -> candidate: every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.description / popup changed from"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: every draft is listed with the same size"* ]]
+}
+
+@test "a downgrade after which the candidate's drafts are gone fails, though the file is still there" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-empties-drafts "candidate -> v0.7.0: every draft is in the drafts file with the same text -- the candidate's data differs: quickcreate.description / popup is gone"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0: no user-data file is gone"* ]]
+}
+
+@test "a candidate that drops the kept drafts as its last session quits fails: no session follows" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 draft-lost-at-last-quit "candidate again: the last quit left every draft in the drafts file with the same text -- the last session's data differs: quickcreate.description / popup is gone"
 }
 
 @test "an upgrade that adds a queued create fails" {
-    _fails_with add-queued "no queued create was added -- 2 before, 3 now"
+    _fails_with upgrade-v0.7.0 add-queued "no queued create was added -- 2 before, 3 now"
 }
 
 @test "an upgrade that changes the layout version stamp fails" {
-    _fails_with stamp-changed "the layout version stamp is unchanged -- was 10, is 11"
+    _fails_with upgrade-v0.7.0 stamp-changed "the layout version stamp is unchanged -- was 10, is 11"
 }
 
 @test "an upgrade that moves the focus to another pane fails" {
-    _fails_with focus-changed "the same pane has the focus -- was 'pane_2', is 'main'"
+    _fails_with upgrade-v0.7.0 focus-changed "the same pane has the focus -- was 'pane_2', is 'main'"
 }
 
 @test "an upgrade that deletes a user-data file fails" {
-    _fails_with lose-user-file "no user-data file is gone -- gone: ['smatchet_field_catalog_cache.json']"
+    _fails_with upgrade-v0.7.0 lose-user-file "no user-data file is gone -- gone: ['smatchet_field_catalog_cache.json']"
 }
 
 @test "an upgrade whose build writes no log fails: the layout check needs it" {
-    _fails_with no-log "the build wrote its log -- the log is empty or missing"
+    _fails_with upgrade-v0.7.0 no-log "the build wrote its log -- the log is empty or missing"
 }
 
 @test "a replay that sends the queued creates in another order fails" {
-    _fails_with replay-reversed "the creates are sent in the order they were queued -- sent: "
+    _fails_with upgrade-v0.7.0 replay-reversed "the creates are sent in the order they were queued -- sent: "
 }
 
 @test "a candidate installer that rewrites the Lua hooks around the user's edit fails" {
-    _fails_with hooks-rewritten-around-edit "the upgrade left Scripts/SmatchetHooks.lua as the user had it -- the installer changed the file around the edit"
+    _fails_with upgrade-v0.6.9 hooks-rewritten-around-edit "the upgrade left Scripts/SmatchetHooks.lua as the user had it -- the installer changed the file around the edit"
 }
 
 @test "a candidate that rewrites the Lua hooks while it runs fails" {
-    _fails_with hooks-rewritten-at-start "the candidate left Scripts/SmatchetHooks.lua as the user had it -- the file changed while the candidate ran"
+    _fails_with upgrade-v0.7.0,upgrade-v0.6.9,downgrade-v0.7.0 hooks-rewritten-at-start "the candidate left Scripts/SmatchetHooks.lua as the user had it -- the file changed while the candidate ran"
     [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate left Scripts/SmatchetHooks.lua as it found it -- the file changed while the candidate ran"* ]]
 }
 
 @test "a candidate installer that replaces the user's Lua hooks fails" {
-    _fails_with hooks-overwritten "the upgrade kept the user's edit to Scripts/SmatchetHooks.lua -- the installer replaced the file"
+    _fails_with upgrade-v0.7.0,upgrade-v0.6.9,downgrade-v0.7.0 hooks-overwritten "the upgrade kept the user's edit to Scripts/SmatchetHooks.lua -- the installer replaced the file"
     # On the way back too: the candidate installed again over its own edited script.
     [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua as it found it -- the installer changed or removed the file"* ]]
 }
 
 @test "a candidate installer that installs nothing fails" {
-    _fails_with install-noop "the candidate replaced Smatchet.exe -- the exe is the old one"
+    _fails_with upgrade-v0.7.0 install-noop "the candidate replaced Smatchet.exe -- the exe is the old one"
 }
 
 # ---- the uninstaller, the downgrade ---------------------------------------------------------------
 
 @test "an uninstaller that deletes user data fails" {
-    _fails_with uninstall-deletes-user-data "every user-data file is left untouched -- the user's data differs: "
+    _fails_with upgrade-v0.7.0 uninstall-deletes-user-data "every user-data file is left untouched -- the user's data differs: "
 }
 
 @test "an uninstaller that leaves the program fails" {
-    _fails_with uninstall-leaves-exe "Smatchet.exe and unins000.exe are gone -- still on disk"
+    _fails_with upgrade-v0.7.0 uninstall-leaves-exe "Smatchet.exe and unins000.exe are gone -- still on disk"
     [[ "$output" == *"no installed program file is left -- left: ['Smatchet.exe']"* ]]
 }
 
 @test "an uninstaller that leaves the Start Menu shortcut fails" {
-    _fails_with uninstall-leaves-shortcut "the Start Menu shortcut is gone -- "
+    # The whole matrix: what is left at the end depends on which rows ran before.
+    _fails_with every uninstall-leaves-shortcut "the Start Menu shortcut is gone -- "
     [[ "$output" == *"the machine is clean before the row -- a previous install left: "*"Smatchet.lnk"* ]]
     # The clean-up after the last row has no row to judge its uninstall: a shortcut it leaves is residue, and
     # the run fails on it. It is then removed.
@@ -261,14 +542,14 @@ PY
 }
 
 @test "an uninstaller still running when the wait for it runs out fails, and no row installs over it" {
-    _fails_with uninstall-never-ends "v0.7.0 -> candidate: the uninstaller ended -- its second phase was still running when the wait for it ran out"
+    _fails_with upgrade-v0.7.0,upgrade-v0.6.9 uninstall-never-ends "v0.7.0 -> candidate: the uninstaller ended -- its second phase was still running when the wait for it ran out"
     # The next row must not install while it runs: it stops at its first check.
     [[ "$output" == *"the machine is clean before the row -- a previous install left: an uninstaller that is still running"* ]]
     [[ "$output" != *"[upgrade from v0.6.9] ok: v0.6.9 installs"* ]]
 }
 
 @test "an uninstaller that removes everything and exits with an error code fails" {
-    _fails_with uninstall-exits-nonzero "v0.7.0 -> candidate: the uninstaller exits with code 0 -- it exited with code 3"
+    _fails_with upgrade-v0.7.0 uninstall-exits-nonzero "v0.7.0 -> candidate: the uninstaller exits with code 0 -- it exited with code 3"
 }
 
 @test "an uninstaller whose second phase ends a little late is waited for, and every row passes" {
@@ -279,19 +560,19 @@ PY
 }
 
 @test "an uninstaller that stays registered fails" {
-    _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
+    _fails_with upgrade-v0.7.0 uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
 }
 
 @test "an uninstaller that deletes the Lua scripts fails: every script, after a release that never listed them for removal" {
-    _fails_with uninstall-deletes-scripts "v0.7.0 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+    _fails_with upgrade-v0.7.0 uninstall-deletes-scripts "v0.7.0 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
 }
 
 @test "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: every script, the ones 0.6.9 installed included" {
-    _fails_with uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+    _fails_with upgrade-v0.6.9 uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
 }
 
 @test "an uninstaller that deletes only the scripts the uninstall log of 0.6.9 names fails (#3449)" {
-    _fails_with uninstall-deletes-logged-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
+    _fails_with upgrade-v0.7.0,upgrade-v0.6.9 uninstall-deletes-logged-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
     [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
     [[ "$output" == *"FAIL  upgrade from v0.6.9"* ]]
 }
@@ -309,20 +590,20 @@ PY
 }
 
 @test "an uninstaller that goes on while another program holds a Lua script fails" {
-    _fails_with uninstall-ignores-held-script "v0.7.0 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"
+    _fails_with upgrade-v0.7.0 uninstall-ignores-held-script "v0.7.0 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"
     [[ "$output" == *"FAIL: v0.7.0 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: "* ]]
 }
 
 @test "an uninstaller that refuses after it has removed a file fails" {
-    _fails_with refused-uninstall-removes "v0.6.9 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: ['payload.dll']"
+    _fails_with upgrade-v0.6.9 refused-uninstall-removes "v0.6.9 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: ['payload.dll']"
 }
 
 @test "an uninstaller that refuses after it has removed its registration fails" {
-    _fails_with refused-uninstall-unregisters "v0.7.0 -> candidate: Smatchet can still be uninstalled after the refusal -- the registration or unins000.exe is gone"
+    _fails_with upgrade-v0.7.0 refused-uninstall-unregisters "v0.7.0 -> candidate: Smatchet can still be uninstalled after the refusal -- the registration or unins000.exe is gone"
 }
 
 @test "an uninstaller that refuses and never ends fails" {
-    _fails_with refused-uninstall-never-ends "v0.7.0 -> candidate: the refused uninstall ended -- it is still running"
+    _fails_with upgrade-v0.7.0 refused-uninstall-never-ends "v0.7.0 -> candidate: the refused uninstall ended -- it is still running"
 }
 
 @test "a later published release standing in as the candidate must keep the scripts: the exemption is v0.7.0's" {
@@ -335,28 +616,44 @@ PY
 }
 
 @test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {
-    _fails_with dangling-user-file "cannot read"
+    _fails_with upgrade-v0.7.0 dangling-user-file "cannot read"
 }
 
 @test "an uninstaller that deletes the cache an old build kept beside the program fails" {
-    _fails_with uninstall-deletes-legacy-cache "files the app wrote beside the program are left untouched -- the user's data differs: Smatchet_LocalCache.sqlite is gone"
+    _fails_with upgrade-v0.7.0 uninstall-deletes-legacy-cache "files the app wrote beside the program are left untouched -- the user's data differs: Smatchet_LocalCache.sqlite is gone"
 }
 
 @test "a downgrade after which a saved view is gone fails" {
-    _fails_with old-drops-view "candidate -> v0.7.0: every view is listed with the same name, query and fields -- the candidate's data differs: upgrade_matrix_view is gone"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-drops-view "candidate -> v0.7.0: every view is listed with the same name, query and fields -- the candidate's data differs: upgrade_matrix_view is gone"
+}
+
+@test "a setting the older release never had is noted, not counted as lost, on the way back to it" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: v0.7.0 does not have the candidate's setting(s) bareDurationIsHours"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+}
+
+@test "a downgrade after which the older release no longer reports a setting it has fails" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-forgets-setting "candidate -> v0.7.0: every setting keeps its value -- the candidate's data differs: logMinLevel is gone (was debug)"
+}
+
+@test "a downgrade that drops a setting only the candidate has fails once the candidate is back" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-drops-newer-setting "candidate -> v0.7.0 -> candidate: every setting keeps its value -- the old build's data differs: bareDurationIsHours changed from true to false"
+    [[ "$output" == *"candidate -> v0.7.0: every setting the candidate saved is still in the settings file -- gone: bare_duration_is_hours"* ]] || { echo "$output"; false; }
 }
 
 @test "a downgrade that deletes the candidate's cache database fails" {
-    _fails_with old-deletes-cache "candidate -> v0.7.0: the candidate's cache database is still there -- "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-deletes-cache "candidate -> v0.7.0: the candidate's cache database is still there -- "
 }
 
 @test "a downgraded build that sends the candidate's queue as another request fails" {
-    _fails_with old-sends-queue-changed "a create the old build sends equals the one the candidate sends -- "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-sends-queue-changed "a create the old build sends equals the one the candidate sends -- "
     [[ "$output" == *"FAIL  downgrade to v0.7.0"* ]]
 }
 
 @test "a downgrade after which the candidate's queued creates are gone fails" {
-    _fails_with old-destroys-queue "candidate -> v0.7.0: every queued row the old build did not send is in the candidate's cache database, unchanged -- the candidate's data differs"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-destroys-queue "candidate -> v0.7.0: every queued row the old build did not send is in the candidate's cache database, unchanged -- the candidate's data differs"
     [[ "$output" == *"FAIL  downgrade to v0.7.0"* ]]
 }
 
@@ -370,19 +667,19 @@ PY
 }
 
 @test "a candidate that ends the same way fails: the known defect is not the candidate's" {
-    _fails_with candidate-exit-crash "candidate offline: the build exits with code 0 -- the build exited with code 9"
+    _fails_with upgrade-v0.7.0 candidate-exit-crash "candidate offline: the build exits with code 0 -- the build exited with code 9"
 }
 
 @test "a published release that ends that way with the tracker in reach fails: the defect is known offline only" {
-    _fails_with old-exit-crash-online "v0.7.0 online: the build exits with code 0 -- the build exited with code 9"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-exit-crash-online "v0.7.0 online: the build exits with code 0 -- the build exited with code 9"
 }
 
 @test "a published release that dies before it is asked to quit fails, whatever its exit code" {
-    _fails_with old-dies-idle-offline "v0.7.0 offline: the build exits with code 0 -- the build exited with code 9"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-dies-idle-offline "v0.7.0 offline: the build exits with code 0 -- the build exited with code 9"
 }
 
 @test "a published release that ends with another exit code fails" {
-    _fails_with old-exit-other "v0.7.0 offline: the build exits with code 0 -- the build exited with code 5"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-exit-other "v0.7.0 offline: the build exits with code 0 -- the build exited with code 5"
 }
 
 @test "a published installer standing in as the candidate has its known defect only when declared, and only if it is published" {
@@ -435,15 +732,15 @@ PY
 }
 
 @test "a candidate that writes something else to the tracker while it replays fails" {
-    _fails_with replay-also-edits "the replay writes nothing to the tracker but the queued creates -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
+    _fails_with upgrade-v0.7.0 replay-also-edits "the replay writes nothing to the tracker but what was queued -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
 }
 
 @test "a candidate that writes to the tracker on a later start, with nothing queued, fails" {
-    _fails_with edit-at-second-start "a second start writes nothing to the tracker but the queued creates -- "
+    _fails_with upgrade-v0.7.0 edit-at-second-start "a second start writes nothing to the tracker but what was queued -- "
 }
 
 @test "a candidate that empties the saved views as its first session quits fails, though every file is still there" {
-    _fails_with views-emptied-at-offline-quit "candidate: after the offline session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 views-emptied-at-offline-quit "candidate: after the offline session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
     [[ "$output" == *"upgrade_matrix_view is gone"* ]]
     [[ "$output" != *"FAIL: v0.7.0 -> candidate: no user-data file is gone"* ]]
     # Reported where it happened, once: the second start is compared with the replay session.
@@ -453,28 +750,28 @@ PY
 }
 
 @test "a candidate that saves every pane on one view, and moves the focus, as its first session quits fails" {
-    _fails_with panes-rebound-at-offline-quit "candidate: after the offline session quit: every pane is still listed with the same title and view -- the last session's data differs: "
+    _fails_with upgrade-v0.7.0 panes-rebound-at-offline-quit "candidate: after the offline session quit: every pane is still listed with the same title and view -- the last session's data differs: "
     [[ "$output" == *"FAIL: candidate: after the offline session quit: the same pane still has the focus -- was "* ]]
 }
 
 @test "a candidate that empties the saved views as its replay session quits fails" {
-    _fails_with views-emptied-at-replay-quit "candidate: after the replay session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    _fails_with upgrade-v0.7.0 views-emptied-at-replay-quit "candidate: after the replay session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
     [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
 }
 
 @test "a candidate that saves a setting back at its default as its first session quits fails" {
-    _fails_with settings-reset-at-offline-quit "candidate: after the offline session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 settings-reset-at-offline-quit "candidate: after the offline session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
     [[ "$output" != *"FAIL: candidate: after the replay session quit"* ]]
     [[ "$output" == *"FAIL: candidate again: after the offline session quit: every setting still keeps its value"* ]]
 }
 
 @test "a candidate that saves a setting back at its default as its replay session quits fails" {
-    _fails_with settings-reset-at-replay-quit "candidate: after the replay session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    _fails_with upgrade-v0.7.0 settings-reset-at-replay-quit "candidate: after the replay session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
     [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
 }
 
 @test "a candidate that drops its cached tickets as its last session quits fails: the cache is read" {
-    _fails_with tickets-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 tickets-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
     [[ "$output" == *"FAIL: candidate again: the last quit left every listed ticket in the cache, with its summary and status"* ]]
     # Every file is still there and nothing is queued: only the tickets are gone.
     [[ "$output" != *"FAIL: candidate: the last quit left no row queued"* ]]
@@ -482,21 +779,21 @@ PY
 }
 
 @test "a candidate that keeps the ticket ids and drops what it cached of them as its last session quits fails" {
-    _fails_with ticket-fields-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
+    _fails_with upgrade-v0.7.0 ticket-fields-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
 }
 
 @test "a candidate that leaves cached tickets under two keys as its last session quits fails" {
-    _fails_with second-key-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ["
+    _fails_with upgrade-v0.7.0 second-key-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ["
 }
 
 @test "a candidate that moves every cached ticket to another key as its last session quits fails" {
-    _fails_with rekeyed-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ['Jira@stale'], and were under ["
+    _fails_with upgrade-v0.7.0 rekeyed-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ['Jira@stale'], and were under ["
     # Ids, summaries and statuses are all still there: only the key says the build cannot read them.
     [[ "$output" != *"FAIL: candidate: the last quit left every listed ticket in the cache"* ]]
 }
 
 @test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {
-    _fails_with settings-reset-at-last-quit "candidate: the last quit left every saved setting as it was -- the last session's data differs: log_min_level changed from debug to info"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 settings-reset-at-last-quit "candidate: the last quit left every saved setting as it was -- the last session's data differs: log_min_level changed from debug to info"
     [[ "$output" == *"FAIL: candidate again: the last quit left every saved setting as it was"* ]]
     [[ "$output" != *"FAIL: candidate: after the"* ]]
     # The secret the build encrypts anew at each save differs in every run and is not a difference.
@@ -504,31 +801,31 @@ PY
 }
 
 @test "a published installer after 0.6.9 that replaces the user's Lua hooks on the way back fails the downgrade" {
-    _fails_with old-installer-resets-hooks "candidate -> v0.7.0: Scripts/SmatchetHooks.lua is as the user had it -- the old installer or the old build changed the file"
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-installer-resets-hooks "candidate -> v0.7.0: Scripts/SmatchetHooks.lua is as the user had it -- the old installer or the old build changed the file"
     # The candidate's own installer is then held to the file as it found it, and that it did leave alone.
     [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua"* ]]
 }
 
 @test "a candidate that empties the saved views as its last session quits fails: the disk is read, no session follows" {
-    _fails_with views-emptied-at-last-quit "candidate: the last quit left smatchet_views.json as it was -- "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 views-emptied-at-last-quit "candidate: the last quit left smatchet_views.json as it was -- "
     [[ "$output" == *"FAIL: candidate again: the last quit left smatchet_views.json as it was"* ]]
     [[ "$output" != *"FAIL: candidate: the last quit left smatchet_panes.json as it was"* ]]
     [[ "$output" != *"FAIL: candidate: after the"* ]]
 }
 
 @test "a candidate that saves every pane on one view as its last session quits fails" {
-    _fails_with panes-rebound-at-last-quit "candidate: the last quit left smatchet_panes.json as it was -- "
+    _fails_with upgrade-v0.7.0 panes-rebound-at-last-quit "candidate: the last quit left smatchet_panes.json as it was -- "
     [[ "$output" != *"FAIL: candidate: the last quit left smatchet_views.json as it was"* ]]
     [[ "$output" != *"FAIL: candidate: after the"* ]]
 }
 
 @test "a candidate that puts a delivered create back in the queue as its last session quits fails" {
-    _fails_with requeue-at-last-quit "candidate: the last quit left no row queued -- 1 row(s) in the cache: "
+    _fails_with upgrade-v0.7.0 requeue-at-last-quit "candidate: the last quit left no row queued -- 1 row(s) in the cache: "
     [[ "$output" != *"FAIL: candidate: after a second start no create is queued"* ]]
 }
 
 @test "a release that writes to the tracker in its online session after a downgrade fails" {
-    _fails_with old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but the queued creates -- 1 other request(s): "
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but what was queued -- 1 other request(s): "
 }
 
 @test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
@@ -543,9 +840,10 @@ PY
 }
 
 @test "a candidate installer changed after its last install fails, though every row passed" {
-    # The candidate is installed four times (two upgrades, and twice in the downgrade row); it changes itself after the fourth.
+    # The candidate is installed fourteen times (two upgrades, twice in the downgrade row, four times per release
+    # in the rollback rows, once per release on Linear); it changes itself after the fourteenth.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 4 ] || printf "# touched\\n" >> "$0"\n' \
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 14 ] || printf "# touched\\n" >> "$0"\n' \
         "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
     _matrix
     [ "$status" -eq 1 ] || { echo "$output"; false; }
@@ -594,11 +892,40 @@ PY
     [[ "$output" == *"the newest published release is v0.7.0, but the approved-changes baseline is v0.6.9"* ]]
 }
 
+@test "a run that leaves a row out never succeeds, and its report says it is partial" {
+    _matrix --only-rows upgrade-v0.7.0,queued-v0.6.9
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"upgrade-matrix: PARTIAL (2 of 9 rows)."* ]]
+    [[ "$output" != *"upgrade-matrix: OK"* ]]
+    "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["partial"] is True and report["ok"] is False, report
+assert [(row["name"], row["ok"]) for row in report["rows"]] == [
+    ("upgrade from v0.7.0", True), ("back to v0.6.9, queue there, upgrade again", True)], report["rows"]
+PY
+}
+
+@test "a row name that is not in the matrix is refused, and so is a downgrade without the upgrade row it reads" {
+    _matrix --only-rows upgrade-v0.7.0,upgrade-v0.5.0
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"--only-rows names 'upgrade-v0.5.0'; the rows of this run are upgrade-v0.7.0, upgrade-v0.6.9, downgrade-v0.7.0, "* ]]
+    rm -rf "$W/work"
+    _matrix --only-rows ""
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--only-rows names ''; the rows of this run are"* ]]
+    rm -rf "$W/work"
+    _matrix --only-rows downgrade-v0.7.0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--only-rows: downgrade-v0.7.0 needs upgrade-v0.7.0"* ]]
+    [[ "$output" != *"upgrade-matrix: OK"* ]]
+}
+
 @test "the candidate's own tag is left out, and --releases bounds the rows" {
     _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (5 rows)"* ]]
     [[ "$output" != *"upgrade from v0.7.0"* ]]
     # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
     [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]
@@ -648,7 +975,7 @@ def call(method, path, body=None, token="upgrade-matrix-fixture-token"):
                                      data=None if body is None else json.dumps(body).encode())
     try:
         with opener.open(request, timeout=5) as response:
-            return response.status, json.loads(response.read())
+            return response.status, json.loads(response.read() or b"null")
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
 
@@ -658,7 +985,7 @@ status, found = call("GET", "/rest/api/3/search/jql?jql=project%20%3D%20UPG&maxR
 assert status == 200 and found["isLast"] is True and [i["key"] for i in found["issues"]] == ["UPG-1", "UPG-2", "UPG-3"]
 assert [i["key"] for i in call("GET", "/rest/api/3/search/jql?jql=key%20in%20(%22UPG-2%22%2C%22UPG-9%22)")[1]["issues"]] == ["UPG-2"]
 assert call("GET", "/rest/api/3/search/jql?jql=parent%20in%20(%22UPG-1%22)")[1]["issues"] == []
-assert call("GET", "/rest/api/3/field")[1] == [] and call("GET", "/rest/api/3/no-such-route")[0] == 404
+assert [f["id"] for f in call("GET", "/rest/api/3/field")[1]] == ["summary"] and call("GET", "/rest/api/3/no-such-route")[0] == 404
 mark = tracker.mark()
 assert call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}}})[0] == 400
 status, made = call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}, "summary": "one"}})
@@ -674,7 +1001,17 @@ except urllib.error.URLError:
     pass
 tracker.up()
 assert call("GET", "/rest/api/3/issue/UPG-4")[1]["fields"]["summary"] == "one"
+# An edit: of the summary only, of an issue there is, and the issue's `updated` moves on with each.
+before = call("GET", "/rest/api/3/issue/UPG-1")[1]["fields"]
+assert call("GET", "/rest/api/3/issue/UPG-1/editmeta")[1]["fields"]["summary"]["operations"] == ["set"]
+assert call("GET", "/rest/api/3/issue/UPG-9/editmeta")[0] == call("GET", "/rest/api/3/issue/UPG-1/other")[0] == 404
+assert call("PUT", "/rest/api/3/issue/UPG-1", {"fields": {"summary": "edited"}}) == (204, None)
+after = call("GET", "/rest/api/3/issue/UPG-1")[1]["fields"]
+assert after["summary"] == "edited" and after["updated"] > before["updated"]
+assert call("PUT", "/rest/api/3/issue/UPG-9", {"fields": {"summary": "edited"}})[0] == 404
+assert call("PUT", "/rest/api/3/issue/UPG-1", {"fields": {"summary": "x", "labels": []}})[0] == 400
+assert [r["method"] for r in tracker.other_writes_since(mark)].count("PUT") == 3
 tracker.close()
-assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 10  # every request above but the refused one
+assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 18  # every request above but the refused one
 PY
 }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# test-ui-jira-link-gesture.sh — bucket-E driver for the Jira link gesture (tests/ui/jira_link_gesture.test.cpp,
-# work item docs/work/closed/02-jira-link-drop-paste-view.md). Runs `ui_test.run --name=JiraLinkGesture` against an
+# test-ui-jira-link-gesture.sh — bucket-E driver for the link gesture: Jira links (tests/ui/jira_link_gesture.test.cpp,
+# work item docs/work/closed/02-jira-link-drop-paste-view.md) and GitHub, Linear and Plane links
+# (tests/ui/tracker_link_gesture.test.cpp). Runs `ui_test.run --name=JiraLinkGesture,TrackerLinkGesture` against an
 # ephemeral spawn once per fixture, because a fixture is read at boot and each case skips under any fixture but its own:
-#   link-gesture-basic.json        paste, drop, consent, caps, messages (most cases)
+#   link-gesture-basic.json        paste, drop, consent, caps, messages, the other trackers (most cases)
 #   link-gesture-auth-reject.json  the first fetch is rejected for authentication (the "point to the API key" dialog)
 #   link-gesture-hold.json         a grid edit held in flight while a gesture would switch the Jira site
 #
@@ -23,16 +24,18 @@ set -euo pipefail
 # Shared bucket-E preamble (exe staleness guard, throwaway profile, wedge-proof capture).
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$(dirname "$0")/lib/ui-test-driver.sh"
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. "$(dirname "$0")/../publish/lib/own-processes.sh"
 
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58830}"
-FILTER="${UI_TEST_FILTER:-JiraLinkGesture}"
+FILTER="${UI_TEST_FILTER:-JiraLinkGesture,TrackerLinkGesture}"
 FIXTURE_DIR="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}"
 # This lane owns its fixtures: the CI loop exports basic-grid.json for the other drivers.
 FIXTURES=(link-gesture-basic link-gesture-auth-reject link-gesture-hold)
 # Wall-clock budget of one --spawn run. Under llvmpipe a case of this group costs a few seconds; the basic fixture
-# runs about 29 of them, the other two run one each (the rest skip at once).
+# runs about 50 of them, the other two run one each (the rest skip at once).
 SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-300000}"
 RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 OUTLOG="${SMATCHET_UI_TEST_OUTLOG:-}"
@@ -144,7 +147,7 @@ scan_sentinels() {
             continue
         fi
         # With the default filter every fixture run pastes at least once.
-        if [ "$FILTER" = "JiraLinkGesture" ] && ! grep -qF "$GESTURE_LOG_MARKER" "$file"; then
+        if [ -z "${UI_TEST_FILTER:-}" ] && ! grep -qF "$GESTURE_LOG_MARKER" "$file"; then
             echo "FAIL: session log $(basename "$file") holds no line of the gesture: the UI child did not write it" >&2
             hits=1
         fi
@@ -172,13 +175,23 @@ scan_sentinels() {
     return "$hits"
 }
 
+# The apps that already run from this file. They are not this driver's to end.
+RUNNING_BEFORE="$(pids_started_from "$EXE")"
+
 rc=0
 index=0
 for name in "${FIXTURES[@]}"; do
     run_rc=0
     run_fixture "$index" "$name" || run_rc=$?
-    # The --spawn parent can return on its own deadline while its child still runs; reap it before the next run.
-    ui_test_reap_lingering
+    # The --spawn parent can return on its own deadline while its child still runs; end it before the next run.
+    left_rc=0
+    left="$(wait_started_from_gone "$EXE" "$RUNNING_BEFORE" 10)" || left_rc=$?
+    if [ "$left_rc" -eq 1 ]; then
+        echo "::warning::$name: this run's app was still running after 10 s (process: $left); ending it."
+        kill_started_from "$EXE" "$RUNNING_BEFORE"
+    elif [ "$left_rc" -ne 0 ]; then
+        echo "::warning::$name: the running processes could not be listed, so a leftover app was not looked for."
+    fi
     if [ "$run_rc" -eq 2 ]; then
         echo "Passed: 0  Failed: 0"
         exit 2

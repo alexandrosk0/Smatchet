@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <exception>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace TicketFieldEditorLongTextPure {
@@ -48,6 +49,20 @@ LongTextRichKind ClassifyRichValue(const std::string& rich) {
     return LongTextRichKind::None;
 }
 
+namespace {
+
+// The names come from the ticket and are shown to the user: plain characters only, and not too many.
+void CleanNames(std::vector<std::string>& names) {
+    constexpr std::size_t kLongest = 40;
+    for (std::string& name : names) {
+        if (name.size() > kLongest)
+            name.resize(kLongest);
+        std::replace_if(name.begin(), name.end(), [](char ch) { return ch < ' ' || ch > '~'; }, '?');
+    }
+}
+
+} // namespace
+
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
                                 std::vector<std::string>& outDroppedAdfNodeTypes, bool& outRawMode) {
     outRawMode = false;
@@ -61,7 +76,12 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
                 return strippedFallback;
             }
             // Mention tokens on: a save converts them back to mention nodes instead of flattening them to text.
-            return MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true);
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true,
+                                                              &lostFormatting);
+            outDroppedAdfNodeTypes.insert(outDroppedAdfNodeTypes.end(), lostFormatting.begin(), lostFormatting.end());
+            CleanNames(outDroppedAdfNodeTypes);
+            return seed;
         } catch (...) {
             return strippedFallback;
         }
@@ -71,8 +91,10 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
         // met markup it does not support.
         try {
             bool fellBack = false;
-            std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack);
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack, &lostFormatting);
             if (!fellBack) {
+                outDroppedAdfNodeTypes = std::move(lostFormatting);
                 return seed;
             }
         } catch (const std::exception&) {
@@ -128,22 +150,6 @@ std::string RichValueToTooltipMarkdown(const std::string& rich, const std::strin
     return md;
 }
 
-std::string NormalizeLineEndings(std::string text) {
-    if (text.find('\r') == std::string::npos) {
-        return text;
-    }
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] != '\r') {
-            out.push_back(text[i]);
-        } else if (i + 1 == text.size() || text[i + 1] != '\n') {
-            out.push_back('\n'); // a lone "\r" ends a line too
-        }
-    }
-    return out;
-}
-
 LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacity) {
     LongTextSeedPlan plan;
     if (bufferCapacity == 0) {
@@ -165,6 +171,20 @@ std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::si
         --end; // inside a character: back to its first byte
     }
     return text.substr(0, end);
+}
+
+LongTextDraftFit FitDraftToEditor(std::string text, bool rawDraft, bool rawEditor) {
+    if (rawEditor && !rawDraft) {
+        return LongTextDraftFit{MarkdownConvert::MarkdownToHtml(text), true};
+    }
+    return LongTextDraftFit{std::move(text), rawDraft};
+}
+
+std::vector<std::string> ValuesToSend(std::vector<std::string> values, bool preformatted) {
+    if (preformatted) {
+        std::transform(values.begin(), values.end(), values.begin(), MarkdownConvert::AsRawHtml);
+    }
+    return values;
 }
 
 bool ShouldQueueLongTextEdit(const std::string& newValue, const std::string& shownSeed) {

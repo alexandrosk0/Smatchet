@@ -37,6 +37,7 @@
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
@@ -397,6 +398,11 @@ void DrawSystemShortcutRow(const char* label, const char* combo) {
     ImGui::TextDisabled("%s", combo);
 }
 
+// A row added here carries no args and this editor cannot add any, so such a command would be refused on every press.
+bool NeedsArgs(const smatchet::cmd::Command& c) {
+    return std::any_of(c.Params.begin(), c.Params.end(), [](const smatchet::cmd::ParamSpec& p) { return p.Required; });
+}
+
 // True when any binding row already targets `commandId` (any args). Used to hide
 // already-listed commands from the "Add shortcut for a command..." picker.
 bool CommandHasRow(const std::vector<Keybinding>& binds, const std::string& commandId) {
@@ -439,8 +445,8 @@ bool DrawAddCommandPopup(IAppCommands& app, std::vector<Keybinding>& binds) {
     std::vector<smatchet::dropdown::Item> items;
     items.reserve(cachedAll.size());
     for (const smatchet::cmd::Command& c : cachedAll) {
-        if (CommandHasRow(binds, c.Name)) {
-            continue; // already listed in the table
+        if (CommandHasRow(binds, c.Name) || NeedsArgs(c)) {
+            continue; // already listed in the table, or a shortcut with no args could never run it
         }
         smatchet::dropdown::Item item;
         item.Id = c.Name.c_str();
@@ -550,8 +556,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     // table keeps a local filter box. While the global Preferences query is active it
     // takes the row filter over and the local box is hidden — two live filters over
     // one table is a trap.
+    const bool phone = SmatchetPreferencesUiDetail::PhoneFieldLayout(); // fixed desktop sizes are too small there
     if (!globalActive) {
-        ImGui::SetNextItemWidth(280.0f);
+        ImGui::SetNextItemWidth(phone ? -FLT_MIN : 280.0f);
         if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
             ImGui::SetKeyboardFocusHere();
         }
@@ -575,7 +582,8 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     }
     const ImGuiTableFlags tflags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                    ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
-    if (ImGui::BeginTable("###kbTable", 3, tflags, ImVec2(0.0f, 320.0f))) {
+    if (ImGui::BeginTable("###kbTable", 3, tflags,
+                          ImVec2(0.0f, phone ? ImGui::GetFrameHeightWithSpacing() * 6.0f : 320.0f))) {
         ImGui::TableSetupColumn(SmatchetLocalization::T("keybindings.editor.colCommand", "Action"),
                                 ImGuiTableColumnFlags_WidthStretch, 0.45f);
         ImGui::TableSetupColumn(SmatchetLocalization::T("keybindings.editor.colShortcut", "Shortcut"),
@@ -645,7 +653,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     if (DrawResetDefaultsConfirm(d, capturingKey)) {
         mutated = true;
     }
-    ImGui::SameLine();
+    if (!phone) {
+        ImGui::SameLine();
+    }
     if (ImGui::Button(SmatchetLocalization::T("keybindings.editor.addCommand", "Add shortcut for a command..."))) {
         ImGui::OpenPopup("###kbAddCommandPopup");
     }

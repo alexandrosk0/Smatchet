@@ -13,6 +13,7 @@
 #include "PlaneClient.h"
 #include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
+#include "TicketFieldEditorLongTextPure.h"
 
 #include "DefaultTrackerBackendFactory.h"
 
@@ -634,7 +635,11 @@ TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's na
     PlaneClient client; // empty cache, so the field's own options are used: no HTTP
     TrackerField labels;
     labels.Id = "labels";
-    labels.AllowedValueOptions = {TrackerFieldOption{"l1", "l2"}, TrackerFieldOption{"l2", "Bug"}};
+    labels.AllowedValueOptions.resize(2);
+    labels.AllowedValueOptions[0].Id = "l1";
+    labels.AllowedValueOptions[0].Value = "l2";
+    labels.AllowedValueOptions[1].Id = "l2";
+    labels.AllowedValueOptions[1].Value = "Bug";
     for (const char* const value : {"l2", "Bug"}) {
         const auto built = client.BuildFieldPayload(labels, {value});
         REQUIRE(built);
@@ -669,6 +674,19 @@ TEST_CASE("Plane BuildFieldPayload — the body each grid edit sends") {
         CHECK(build("assignee", {"u1", "u2"}) == nlohmann::json{{"assignee", "u1, u2"}});
         CHECK(build("assignee", {"u1, u2"}) == nlohmann::json{{"assignee", "u1, u2"}});
         CHECK(build("assignee", {}) == nlohmann::json{{"assignee", ""}});
+    }
+    SUBCASE("a description edited as HTML is sent as it is, Markdown is converted (#3314)") {
+        const auto rawEdit = [&build](const std::string& html) {
+            return build("description", TicketFieldEditorLongTextPure::ValuesToSend({html}, true));
+        };
+        CHECK(rawEdit("<p>a</p>") == nlohmann::json{{"description_html", "<p>a</p>"}});
+        CHECK(rawEdit("\n <p>a</p>") == nlohmann::json{{"description_html", "\n <p>a</p>"}});
+        CHECK(rawEdit("Note: <b>a</b>") == nlohmann::json{{"description_html", "<div>Note: <b>a</b></div>"}});
+        CHECK(rawEdit("<hr>*a* &lt;") == nlohmann::json{{"description_html", "<div><hr>*a* &lt;</div>"}});
+        CHECK(rawEdit("") == nlohmann::json{{"description_html", ""}});
+        const auto typed = TicketFieldEditorLongTextPure::ValuesToSend({"Note: <b>*a*</b>"}, false);
+        CHECK(build("description", typed) ==
+              nlohmann::json{{"description_html", "<p>Note: &lt;b&gt;<em>a</em>&lt;/b&gt;</p>"}});
     }
     SUBCASE("a cycle is on its own") { CHECK(build("sprint", {"c1"}) == nlohmann::json{{"cycle", "c1"}}); }
 }
@@ -715,6 +733,16 @@ TEST_CASE("Plane draft payloads — Plane's own names, and only the values the d
                                          {"assignee", "u1, u2"},
                                          {"labels", nlohmann::json::array({"l1", "l2"})}};
         CHECK(payload.value() == expected);
+    }
+    SUBCASE("a parent copied from a row is sent as its key") {
+        draft.ParentKey = "SMT-3 - Some summary";
+        draft.FieldValues["summary"] = "t";
+        const auto created = client.BuildCreatePayload(draft, {});
+        const auto updated = client.BuildUpdatePayload(draft, {});
+        REQUIRE(created.has_value());
+        REQUIRE(updated.has_value());
+        CHECK(created.value()["parent"] == "SMT-3");
+        CHECK(updated.value()["parent"] == "SMT-3");
     }
     SUBCASE("a type Plane has no id for is left out") {
         draft.IssueTypeName = "Task";

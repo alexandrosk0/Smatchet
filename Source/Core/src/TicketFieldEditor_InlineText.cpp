@@ -152,13 +152,9 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
                                                                    SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        // The base is what the edit opened on, so an offline replay asks about a value that arrived under the open
-        // editor (also when it is the user's own earlier save). An undo puts that newer value back.
-        QueueEdit(issueId, field, {state.EditText}, pendingEdits, state.EditInitialValue);
-        if (liveValue != state.EditInitialValue) {
-            pendingEdits.back().ReplacedValue = liveValue;
-            pendingEdits.back().HasReplacedValue = true;
-        }
+        // A value that arrived under the open editor counts as someone else's, also when it is the user's own earlier
+        // save.
+        QueueOpenedEdit(issueId, field, {state.EditText}, pendingEdits, state, liveValue);
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;
     } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
@@ -295,7 +291,7 @@ bool ResolveTypedDuration(const TrackerField& field, SpreadsheetState& state, co
         return false;
     }
     const TrackerParseExplain::DurationParse typed =
-        TrackerParseExplain::ParseDurationInput(state.EditText, TrackerParseExplain::BareNumberUnit::Minutes);
+        TrackerParseExplain::ParseDurationInput(state.EditText, TypedDurationBareUnit());
     const bool unreadable = !typed.Ok && !typed.Empty;
     if (unreadable && !in.ListShown) {
         smatchet::ui::DrawInlineParseErrorBelowRect(typed.Message, in.RectMin, in.RectMax);
@@ -332,6 +328,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     SeedFromRejectedValue(ticket, field, state, editJustStarted);
     HideHeldEscape();
     const CellInput in = isDuration ? DrawDurationInput(state, editJustStarted) : DrawTextInput(state, editJustStarted);
+    const bool endedByBack = state.BackEndsEdit && in.Deactivated;
     // Text edits whole. A duration still edits in EditBuffer: a value cut to fit it when the edit opened is never
     // committed, since that would overwrite the field and lose its end.
     const bool loadedTruncated =
@@ -352,7 +349,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     if (isDuration && !untouchedCut && ResolveTypedDuration(field, state, in, end.Escape)) {
         return;
     }
-    end.ExplicitSubmit = in.Submitted;
+    end.ExplicitSubmit = in.Submitted || endedByBack;
     end.Deactivated = in.Deactivated;
     end.ValueChanged = TextChanged(state, in.Submitted);
     end.LoadedTruncated = loadedTruncated;

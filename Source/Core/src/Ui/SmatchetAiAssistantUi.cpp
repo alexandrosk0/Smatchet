@@ -311,9 +311,35 @@ void PublishPlanCacheBytes() {
     smatchet::memtel::PlanCacheApproxBytes().store(s_planCacheBytes, std::memory_order_relaxed);
 }
 
+// Drops the oldest plans until `newPlans` more, of `newBytes` source bytes, fit under the caps.
+void EvictPlansFor(std::size_t newPlans, std::size_t newBytes) {
+    const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
+    const std::size_t maxPlans = static_cast<std::size_t>(lim.AiMaxCachedPlans);
+    const std::size_t maxPlanBytes = smatchet::limits::MiB(lim.AiPlanCacheMaxMiB);
+    std::size_t evicted = 0;
+    while (evicted < s_planCacheInsertionOrder.size() &&
+           smatchet::CacheOverCap(s_planCacheInsertionOrder.size() - evicted + newPlans, s_planCacheBytes + newBytes,
+                                  maxPlans, maxPlanBytes)) {
+        const auto victim = s_planCache.find(s_planCacheInsertionOrder[evicted]);
+        ++evicted;
+        if (victim != s_planCache.end()) {
+            s_planCacheBytes -= victim->second.contentLen;
+            s_planCache.erase(victim);
+        }
+    }
+    if (evicted > 0) {
+        s_planCacheInsertionOrder.erase(s_planCacheInsertionOrder.begin(),
+                                        s_planCacheInsertionOrder.begin() + static_cast<std::ptrdiff_t>(evicted));
+        PublishPlanCacheBytes();
+    }
+}
+
+// `keepAll`: every turn is drawn in this frame, so evicting one for another would parse them all again in each frame.
+// The cache may then pass its caps until the caller evicts.
 // `key` is the caller's already-computed HashContent(content) — RenderHistoryTurn owns the
 // per-index hash cache, so re-hashing here would pay the O(body bytes) cost twice per visible turn.
-const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::string& content, std::uint64_t key) {
+const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::string& content, std::uint64_t key,
+                                                                   bool keepAll) {
     auto it = s_planCache.find(key);
     if (it != s_planCache.end() && it->second.contentLen == content.size()) {
         return *it->second.plan;
@@ -326,19 +352,8 @@ const MarkdownPreviewRender::PreviewPlan& GetOrBuildPlanForMessage(const std::st
     entry.contentLen = content.size();
     entry.plan = MarkdownPreviewRender::MakePlan();
     MarkdownPreviewRender::BuildPlan(content, *entry.plan);
-    const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
-    const std::size_t maxPlans = static_cast<std::size_t>(lim.AiMaxCachedPlans);
-    const std::size_t maxPlanBytes = smatchet::limits::MiB(lim.AiPlanCacheMaxMiB);
-    while (!s_planCacheInsertionOrder.empty() &&
-           smatchet::CacheOverCap(s_planCacheInsertionOrder.size() + 1, s_planCacheBytes + content.size(), maxPlans,
-                                  maxPlanBytes)) {
-        const std::uint64_t evictKey = s_planCacheInsertionOrder.front();
-        s_planCacheInsertionOrder.erase(s_planCacheInsertionOrder.begin());
-        const auto victim = s_planCache.find(evictKey);
-        if (victim != s_planCache.end()) {
-            s_planCacheBytes -= victim->second.contentLen;
-            s_planCache.erase(victim);
-        }
+    if (!keepAll) {
+        EvictPlansFor(1, content.size());
     }
     const auto inserted = s_planCache.emplace(key, std::move(entry));
     s_planCacheInsertionOrder.push_back(key);
@@ -360,12 +375,15 @@ void ClearAiRenderCaches() {
 }
 
 // True (and updates the stored basis) when the layout basis for cached message heights has
-// changed since the last call — font size or content-wrap width. Cached heights are pixel
+// changed since the last call — font, font size or content-wrap width. Cached heights are pixel
 // layouts, so a font or width change makes every cached value stale; the caller clears the
 // height cache on a true return. The >1px width threshold ignores sub-pixel jitter, so a
 // steady-state frame returns false and pays nothing.
 bool AiLayoutBasisChanged(float fontSize, float wrapWidth, float& lastFontSize, float& lastWrapWidth) {
-    if (fontSize != lastFontSize || std::fabs(wrapWidth - lastWrapWidth) > 1.0f) {
+    static ImGuiID s_lastFontId = 0;
+    const ImGuiID fontId = ImGui::GetFont()->FontId;
+    if (fontId != s_lastFontId || fontSize != lastFontSize || std::fabs(wrapWidth - lastWrapWidth) > 1.0f) {
+        s_lastFontId = fontId;
         lastFontSize = fontSize;
         lastWrapWidth = wrapWidth;
         return true;
@@ -489,6 +507,7 @@ struct AiHistoryDrawCtx {
     std::vector<float>& messageYCache;
     bool faLoaded;
     std::int64_t nowMs;
+    bool wholeText; ///< every turn is drawn, seen or not (SelectableText::NeedsWholeText)
 };
 
 // Always-reserved per-turn action row (Copy / Pin / right-aligned timestamp).
@@ -599,9 +618,10 @@ void RenderTurnActionRow(AiHistoryDrawCtx& ctx, int messageIndex, AiMessage* msg
 // lambda in DrawHistoryArea — behaviour is byte-identical.
 // Off-screen culling for a finalised (cacheable) history turn with a known height. Computes the
 // body hash into outBodyKey, then — when the turn is fully off-screen — emits a Dummy of the
-// realised height and returns true (caller should early-return). Returns false otherwise.
-bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRowSlotH, std::uint64_t* hashSlot,
-                        std::uint64_t& outBodyKey) {
+// realised height and returns true (caller should early-return). Returns false otherwise, and always for `wholeText`:
+// the selection counts the text runs drawn in a frame, so leaving some out would move it to other text (#3217).
+bool TryCullHistoryTurn(const std::string& body, bool cacheable, bool wholeText, float actionRowSlotH,
+                        std::uint64_t* hashSlot, std::uint64_t& outBodyKey) {
     outBodyKey = 0;
     if (!cacheable) {
         return false;
@@ -615,6 +635,9 @@ bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRow
         if (hashSlot != nullptr) {
             *hashSlot = outBodyKey;
         }
+    }
+    if (wholeText) {
+        return false;
     }
     const auto hit = s_messageHeightCache.find(outBodyKey);
     if (hit != s_messageHeightCache.end() && hit->second > 0.0f) {
@@ -675,7 +698,7 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
         (cacheable && messageIndex >= 0 && static_cast<std::size_t>(messageIndex) < s_messageHashCache.size())
             ? &s_messageHashCache[static_cast<std::size_t>(messageIndex)]
             : nullptr;
-    if (TryCullHistoryTurn(body, cacheable, actionRowSlotH, hashSlot, bodyKey)) {
+    if (TryCullHistoryTurn(body, cacheable, ctx.wholeText, actionRowSlotH, hashSlot, bodyKey)) {
         return;
     }
 
@@ -695,12 +718,15 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
     SelectableText::RegisterSegment(ctx.selCtx, roleLabel, roleLabel + std::strlen(roleLabel), labelPos, labelLineH,
                                     labelFont, labelWidth, nullptr);
     SelectableText::EndBlock(ctx.selCtx);
+    // Each message has code blocks of its own. The reply that comes in has the number it keeps when it is complete.
+    ImGui::PushID(messageIndex >= 0 ? messageIndex : static_cast<int>(ctx.d.assistantHistory.size()));
     if (cacheable) {
-        const MarkdownPreviewRender::PreviewPlan& plan = GetOrBuildPlanForMessage(body, bodyKey);
+        const MarkdownPreviewRender::PreviewPlan& plan = GetOrBuildPlanForMessage(body, bodyKey, ctx.wholeText);
         MarkdownPreviewRender::RenderPlan(plan, ctx.renderOpts);
     } else {
         MarkdownPreviewRender::Render(body, ctx.renderOpts);
     }
+    ImGui::PopID();
     SelectableText::EndBlock(ctx.selCtx);
     ImGui::EndGroup();
 
@@ -855,8 +881,22 @@ void DrawHistoryArea(AppController& app, UiDrawSession& d, float availY) {
         }
 
         const SmatchetThemeAiColors& aiPalette = SmatchetTheme::GetActiveAiColors();
-        AiHistoryDrawCtx ctx{
-            d, aiPalette, selCtx, renderOpts, s_messageYCache, SmatchetAreFaIconsLoaded(), smatchet::ai::NowUnixMs()};
+        const bool wholeText = SelectableText::NeedsWholeText(selCtx);
+        // What such frames keep over the plan caps goes a little later: each click needs it all again.
+        static double s_keepPlansUntil = 0.0;
+        if (wholeText) {
+            s_keepPlansUntil = ImGui::GetTime() + 5.0;
+        } else if (ImGui::GetTime() > s_keepPlansUntil) {
+            EvictPlansFor(0, 0);
+        }
+        AiHistoryDrawCtx ctx{d,
+                             aiPalette,
+                             selCtx,
+                             renderOpts,
+                             s_messageYCache,
+                             SmatchetAreFaIconsLoaded(),
+                             smatchet::ai::NowUnixMs(),
+                             wholeText};
 
         const ImVec4 userColor(aiPalette.AiUserRoleLabel[0], aiPalette.AiUserRoleLabel[1], aiPalette.AiUserRoleLabel[2],
                                aiPalette.AiUserRoleLabel[3]);
@@ -1559,10 +1599,10 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         const bool onRight =
             smatchet::ai::AiAssistantEffectiveOnSecondary(d.cfg.AssistantPanelOnSecondarySide, d.assistantSideFallback);
         const char* swapLabel = onRight ? "<- Left" : "Right ->";
-        // The destination slot is not guaranteed to exist: kSecondarySideBar in particular is
-        // cut by no DockBuilder call and is absent from the embedded default ini, so on a stock
-        // layout there is nothing on the right to move into. Offering the swap anyway would flip
-        // the config (and this label) while the panel stayed put — disable it instead.
+        // The destination slot is not guaranteed to exist: a layout saved before the default one cut
+        // kSecondarySideBar has nothing on the right to move into, and a user can drag any slot away.
+        // Offering the swap anyway would flip the config (and this label) while the panel stayed
+        // put — disable it instead.
         const ImGuiID swapTarget = SmatchetDockNodeIds::EnsureDockSlotAlive(
             onRight ? SmatchetDockNodeIds::kPrimarySideBar : SmatchetDockNodeIds::kSecondarySideBar);
         ImGui::BeginDisabled(swapTarget == 0);
@@ -1585,8 +1625,13 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         // needs explaining, so hover is tested with AllowWhenDisabled.
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (swapTarget == 0) {
-                ImGui::SetTooltip("This layout has no %s side bar for the panel to move into.",
-                                  onRight ? "left primary" : "right secondary");
+                ImGui::SetTooltip(
+                    "%s", onRight ? SmatchetLocalization::T("assistant.swap.no_primary",
+                                                            "This layout has no primary side bar for the panel to "
+                                                            "move into. Windows > Reset Layout adds one.")
+                                  : SmatchetLocalization::T("assistant.swap.no_secondary",
+                                                            "This layout has no secondary side bar for the panel to "
+                                                            "move into. Windows > Reset Layout adds one."));
             } else {
                 ImGui::SetTooltip(onRight ? "Move panel to the left primary side bar."
                                           : "Move panel to the right secondary side bar.");
@@ -1768,10 +1813,9 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
     const ImGuiID primaryDockId = SmatchetDockNodeIds::kPrimarySideBar;
     const ImGuiID secondaryDockId = SmatchetDockNodeIds::kSecondarySideBar;
     const ImGuiID wantDockId = d.cfg.AssistantPanelOnSecondarySide ? secondaryDockId : primaryDockId;
-    // kSecondarySideBar is the sharp case: no DockBuilder call cuts it and the embedded
-    // default ini never contained it, so the swap-to-right request docks into an orphan node
-    // on a stock layout — the panel looks docked on the right but owns no dockspace slot and
-    // pops out on the first splitter drag. Fall back to the side that does exist; if neither
+    // A layout saved before the default one cut kSecondarySideBar does not have it, and a write to a
+    // dead id docks into an orphan node: the panel looks docked on the right but owns no dockspace
+    // slot and pops out on the first splitter drag. Fall back to the side that does exist; if neither
     // does, drop the request rather than mint a fake node.
     ImGuiID targetDockId = SmatchetDockNodeIds::EnsureDockSlotAlive(wantDockId);
     if (targetDockId == 0) {
@@ -1780,8 +1824,8 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
     }
     // Where the panel actually lands is recorded as a SESSION-ONLY override, and only on a
     // frame that really issues a dock write. It must not touch the config: the fallback
-    // above fires on every stock layout for a stored `AssistantPanelOnSecondarySide = true`
-    // (no DockBuilder call cuts kSecondarySideBar), so persisting it silently overwrote the
+    // above fires on every layout without kSecondarySideBar for a stored
+    // `AssistantPanelOnSecondarySide = true`, so persisting it silently overwrote the
     // user's preference with `false` on the first frame — and the swap button is disabled in
     // exactly that state, leaving no way back. Session-only means the stored preference is
     // honoured again as soon as a real secondary node exists.
@@ -1793,6 +1837,9 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
         // again. Both flags live on UiDrawSession (session-only, never persisted), so the
         // cost of holding one is two map lookups a frame until a slot exists.
         if (SmatchetDockNodeIds::DockNextWindow(targetDockId, true)) {
+            // The side it leaves keeps its slot, so the swap button can bring it back.
+            const ImGuiID otherDockId = targetDockId == secondaryDockId ? primaryDockId : secondaryDockId;
+            SmatchetDockNodeIds::LeaveSlotAlive("Smatchet Assistant", otherDockId);
             d.assistantPendingSideSwap = false;
             needsReDock = false;
             d.assistantSideFallback =

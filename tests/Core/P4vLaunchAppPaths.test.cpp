@@ -104,17 +104,20 @@ class ProgramFolder {
     fs::path folder_;
 };
 
-enum class Outcome { Found, NotInstalled, Other };
+enum class Outcome { Found, NotInstalled, NotAPath, Other };
 
-Outcome Launch() {
+Outcome Launch(const std::string& program = "smatchet-app-paths-probe", const std::string& file = std::string()) {
     AnnotateAnalysisConfig config;
-    config.P4VcExecutable = "smatchet-app-paths-probe";
+    config.P4VcExecutable = program;
     std::string reason;
-    if (P4vLaunch::LaunchP4VcLike(config, "", "", false, "", 0, "7&8", &reason)) {
+    if (P4vLaunch::LaunchP4VcLike(config, "", "", !file.empty(), file, 0, "7&8", &reason)) {
         return Outcome::Other;
     }
     if (reason.find("break the command line") != std::string::npos) {
         return Outcome::Found;
+    }
+    if (reason.find("not a file path") != std::string::npos) {
+        return Outcome::NotAPath;
     }
     return reason.find("Could not start p4vc") != std::string::npos ? Outcome::NotInstalled : Outcome::Other;
 }
@@ -145,6 +148,15 @@ TEST_CASE("P4vLaunch: an App Paths entry that is not the full path of a file is 
     SUBCASE("a folder") { registry.RegisterForUser(folder.directory().wstring()); }
     SUBCASE("a file in the current directory") { registry.RegisterForUser(L"probe.cmd"); }
     CHECK(Launch() == Outcome::NotInstalled);
+}
+
+TEST_CASE("P4vLaunch: a program or a file whose name is not valid UTF-8 or holds a NUL is refused") {
+    const ProgramFolder folder;
+    const std::string program = folder.program().u8string();
+    CHECK(Launch(program) == Outcome::Found); // a batch file: the '&' is refused
+    CHECK(Launch(program + std::string(1, '\0') + ".exe") == Outcome::NotInstalled);
+    CHECK(Launch("C:\\J\xF6rg\\p4vc.exe") == Outcome::NotInstalled);
+    CHECK(Launch(program, "C:\\J\xF6rg\\file.cpp") == Outcome::NotAPath);
 }
 
 #endif // _WIN32

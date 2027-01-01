@@ -12,6 +12,7 @@
 #include "ConfigManager.h"
 #include "Diagnostics/AboutInfo.h"
 #include "Logger.h"
+#include "SmatchetLocalization.h"
 
 #include <cstddef>
 #include <string>
@@ -20,9 +21,29 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::BlockingCommand;
 using builtin_detail::MakeCommand;
+using builtin_detail::ReadOutcomeToast;
+using builtin_detail::RunOffUiThread;
 
 namespace {
+
+/// Checks the channel the user chose, as the Preferences button does. Reads the settings file: not on the UI thread.
+nlohmann::json CheckUpdates(IAppMeta& app) {
+    const bool includePrereleases = ConfigManager::Load().UpdateIncludePrerelease;
+    const AppUpdateInfo info = app.CheckForAppUpdate(includePrereleases);
+    nlohmann::json out;
+    out["includesPrereleases"] = includePrereleases;
+    out["ok"] = info.Ok;
+    out["updateAvailable"] = info.UpdateAvailable;
+    out["currentVersion"] = info.CurrentVersion;
+    out["latestVersion"] = info.LatestVersion;
+    out["releaseUrl"] = info.ReleaseUrl;
+    if (!info.Error.empty()) {
+        out["error"] = info.Error;
+    }
+    return out;
+}
 
 /// Fold the Help > About snapshot into `app.version`'s JSON. Same
 /// diagnostics::AboutInfo the dialog renders, so the two can never disagree —
@@ -99,6 +120,25 @@ CommandResult SetReadOnlyMode(const builtin_detail::LiveConfig& live, bool on) {
 
 } // namespace
 
+// Asks GitHub, off the UI thread.
+static CommandResult StartUpdateCheck(IAppMeta& app, const CommandContext& ctx) {
+    IAppMeta* const appPtr = &app;
+    BlockingCommand command;
+    command.Name = "app.check_updates";
+    command.Title = SmatchetLocalization::T("toast.updates", "Updates");
+    command.Work = [appPtr]() { return CommandResult::Success(CheckUpdates(*appPtr)); };
+    command.Describe = [title = command.Title](const nlohmann::json& data) {
+        const std::string latest = data.value("latestVersion", std::string());
+        const std::string message =
+            data.value("updateAvailable", false)
+                ? SmatchetLocalization::Format("cmdpalette.update_available", "Version %s is available.",
+                                               latest.c_str())
+                : std::string(SmatchetLocalization::T("cmdpalette.update_none", "No newer version."));
+        return ReadOutcomeToast(title, data, message);
+    };
+    return RunOffUiThread(ctx, std::move(command));
+}
+
 void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
                          const bool& liveConfigLoaded) {
     const builtin_detail::LiveConfig live{poster, liveConfig, liveConfigLoaded, nullptr};
@@ -113,6 +153,7 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster&
                                     AddAboutFields(out, app);
                                     return CommandResult::Success(std::move(out));
                                 });
+        c.ResultIsAnswer = true;
         reg.Register(std::move(c));
     }
 
@@ -130,19 +171,9 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster&
     }
 
     {
-        Command c = MakeCommand("app.check_updates", "Check GitHub for a newer Smatchet release.",
-                                [&app](const nlohmann::json&, const CommandContext&) {
-                                    const AppUpdateInfo info = app.CheckForAppUpdate(false);
-                                    nlohmann::json out;
-                                    out["ok"] = info.Ok;
-                                    out["updateAvailable"] = info.UpdateAvailable;
-                                    out["currentVersion"] = info.CurrentVersion;
-                                    out["latestVersion"] = info.LatestVersion;
-                                    out["releaseUrl"] = info.ReleaseUrl;
-                                    if (!info.Error.empty())
-                                        out["error"] = info.Error;
-                                    return CommandResult::Success(std::move(out));
-                                });
+        Command c = MakeCommand(
+            "app.check_updates", "Check GitHub for a newer Smatchet release.",
+            [&app](const nlohmann::json&, const CommandContext& ctx) { return StartUpdateCheck(app, ctx); });
         c.Idempotent = false;
         reg.Register(std::move(c));
     }

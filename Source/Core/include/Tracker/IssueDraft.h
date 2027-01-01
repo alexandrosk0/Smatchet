@@ -45,7 +45,7 @@ struct IssueDraft {
     /** The queued create this draft was opened from, null for any other draft. The queue leaves that row alone while a
      *  copy of the draft lives and deletes it once the draft is created or queued. Never written to JSON. */
     std::shared_ptr<const smatchet::sync::PendingCreateHold> ReplacesPending;
-    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedAccountMark at submit
 };
 
 struct RequiredFieldSet {
@@ -55,6 +55,12 @@ struct RequiredFieldSet {
 };
 
 namespace IssueDraftHelpers {
+
+/// What `issueTypes` asks for in a new issue of this project and type; nothing when they do not list the type.
+/// RequiresIssueType is the tracker client's to say (ITrackerIssueMutations::RequiresIssueType).
+RequiredFieldSet RequiredFieldsOf(const std::vector<TrackerIssueTypeCreateMeta>& issueTypes,
+                                  const std::string& projectKey, const std::string& issueTypeId,
+                                  const std::string& issueTypeName);
 
 /** Default Tracker field ids copied from the last row into a new-issue draft (config fallback). */
 std::vector<std::string> DefaultNewIssueInheritFieldIds();
@@ -110,10 +116,11 @@ std::string UpdatedIssueKey(const IssueDraft& draft);
  * sends it again with the account in use then. */
 void MakeFreshCreate(IssueDraft& draft);
 
-/** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):
- * `MakeFreshCreate` on the stored JSON, but the account mark stays: the row still belongs to that account. Pure. An
- * unparseable payload is returned VERBATIM with `outParseError` set — the replay tick's own parse-failure path
- * terminally dead-letters real garbage, so a verbatim restore cannot loop. */
+/** What a failed queue row is restored with. An update (UpdatedIssueKey) is returned VERBATIM: updates share the
+ * table with new issues, and one that lost its key would be sent as a new issue (#2938). For a new issue the stray
+ * issuekey/key field values are erased (dead-letter restore contract, CR-951-1), but the account mark stays: the row
+ * still belongs to that account. Pure. An unparseable payload is returned VERBATIM with `outParseError` set — the
+ * replay tick's own parse-failure path terminally dead-letters real garbage, so a verbatim restore cannot loop. */
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError);
 
 /** Per-field diff between a draft and an existing cached ticket (for update preview). */

@@ -681,6 +681,12 @@ Last-reviewed: 2026-12-22 — only item 2 is open (re-check a stale green agains
 
 Applied 2026-12-26. Item 2 landed as the user decided: a warning, not a block. When everything else passes, `merge-gates.sh` and `safe-admin-merge.sh` name each lock that another branch claimed or updated after the green `Plan-lock gate` ran, on a file the PR changes (layer #72, `tests/bats/merge_gates.bats`). Items 1, 3 and 4 were done before.
 
+- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
+  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
+  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
+  Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. Every grid cell now asks the drawing pane's tracker (`ResolveDrawingPaneDisplayValue`).
+  Last-reviewed: 2026-12-24
+
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the HTML and ADF Markdown engines each keep their own copy of the image-span and text-skip logic
 
 Details:

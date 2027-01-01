@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -131,6 +132,25 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     /// What PublishOwnedTicketIds received last (the rows the pane owns, in roster order).
     std::vector<std::string> OwnedIds;
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override { OwnedIds = ids; }
+    /// The query of each OnViewAsked call, and what ReadsSoFar gave then.
+    struct AskedView {
+        std::string Jql;
+        int ReadsBefore = 0;
+    };
+    std::vector<AskedView> AskedViews;
+    std::function<int()> ReadsSoFar;
+    void OnViewAsked(const TrackerConfig& cfg) override {
+        AskedViews.push_back(AskedView{cfg.JqlQuery, ReadsSoFar ? ReadsSoFar() : 0});
+    }
+    /// What each OnNamedIssuesAnswered call received.
+    struct NamedAnswer {
+        std::string Jql;
+        std::vector<std::string> Absent;
+    };
+    std::vector<NamedAnswer> NamedAnswers;
+    void OnNamedIssuesAnswered(const TrackerConfig& cfg, const std::vector<std::string>& absent) override {
+        NamedAnswers.push_back(NamedAnswer{cfg.JqlQuery, absent});
+    }
     /// When set, launched tasks are parked in `DeferredTasks` instead of running inline, so a test can hold a
     /// background task "in flight" and run it (RunDeferredTasks) when it chooses.
     bool DeferBackgroundTasks = false;
@@ -250,11 +270,41 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
         return static_cast<std::uint64_t>(ActiveTicketsRevisionImpl);
     }
 
+    /// The rows ResaveShownRows was asked for, in call order. Written on the sync worker, under ActiveTicketsMutexImpl.
+    std::vector<std::string> ResavedIds;
+    /// What a local edit does to the pane: the row shows `row` from now on. Any thread.
+    void EditShownRow(const CachedTicket& row) {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        lastEdit_[row.id] = ++editNumber_;
+        for (CachedTicket& shown : ActiveTicketsImpl) {
+            if (shown.id == row.id) {
+                shown = row;
+            }
+        }
+        ++ActiveTicketsRevisionImpl;
+    }
+    std::uint64_t MarkLocalEdits() override {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        return ++editNumber_;
+    }
+    bool LocallyEditedSince(const std::string& id, std::uint64_t mark) const override {
+        const auto it = lastEdit_.find(id);
+        return it != lastEdit_.end() && it->second > mark;
+    }
+    void ResaveShownRows(const std::vector<std::string>& ids) override {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        ResavedIds.insert(ResavedIds.end(), ids.begin(), ids.end());
+    }
+
     void PruneEditMetaCacheToActiveTickets() override { ++PruneEditMetaCalls; }
     void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig /*cfg*/) override { ++WarmIssueTypeEditMetaCalls; }
     void NotifyLuaTicketDataChanged() override { ++NotifyLuaCalls; }
     bool GetPendingLuaWindowBump() const override { return PendingLuaWindowBumpImpl; }
     void SetPendingLuaWindowBump(bool value) override { PendingLuaWindowBumpImpl = value; }
+
+  private:
+    std::uint64_t editNumber_ = 0;                            // guarded by ActiveTicketsMutexImpl
+    std::unordered_map<std::string, std::uint64_t> lastEdit_; // same guard
 };
 
 } // namespace smatchet_tests

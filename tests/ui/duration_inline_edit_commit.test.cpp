@@ -62,8 +62,9 @@
 #include "ToastHistoryTestHelpers.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "Ui/SmatchetInlineError.h"
-#include "Ui/TextCapPure.h"   // the cap of a growing text field
-#include "Ui/SmatchetToast.h" // the toast a save result goes to when no dialog shows it
+#include "Ui/TextCapPure.h"      // the cap of a growing text field
+#include "Ui/TouchInputRouter.h" // a finger's taps go in through the router, as on a phone
+#include "Ui/SmatchetToast.h"    // the toast a save result goes to when no dialog shows it
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -637,6 +638,38 @@ void RegisterSuggestionsTypedOpen(ImGuiTestEngine* engine) {
     };
 }
 
+// Bare unit. The row offered for a number with no unit follows the user's setting: "90" is 1h 30m in minutes only.
+void RegisterSuggestionsReadTheBareUnit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_BareNumberFollowsTheSetting");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        const SuggestionsForTest suggestions({"15m", "1h 30m"});
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            ResetFixture("");
+            StartEditing("");
+            ctx->SetRef("SmatchetTest::DurationInlineEdit");
+            ctx->Yield(4);
+            IM_CHECK(SuggestionRow(ctx, "1h 30m") != 0);
+            ctx->KeyChars("90");
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "90");
+            IM_CHECK_NO_RET((SuggestionRow(ctx, "1h 30m") != 0) == !hours);
+            ctx->KeyPress(ImGuiKey_Escape); // the list, when it is up
+            if (IsEditing()) {
+                ctx->KeyPress(ImGuiKey_Escape);
+            }
+            ctx->Yield(2);
+            IM_CHECK(!IsEditing());
+        }
+    };
+}
+
 // NOTE on the two duration gestures NOT covered as bucket-E here:
 //   - Pure FOCUS-LOSS commit of a *changed* duration value, and
 //   - In-place EDIT (backspace/replace) of an existing duration value,
@@ -706,6 +739,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         return PendingActionSubmitResult();
     }
     void StashUnrunFieldEdits(UnrunFieldEditJob) override {}
+    void StashUnrunWrite(UnrunWrite) override {}
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return PendingActionSubmitResult();
@@ -739,6 +773,9 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     }
     std::int64_t QueueCreateOffline(const IssueDraft&) override { return 0; }
     std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
+        return std::future<IssueCreateResult>();
+    }
+    std::future<IssueCreateResult> CreateOrQueueIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
         return std::future<IssueCreateResult>();
     }
     std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const override { return nullptr; }
@@ -993,6 +1030,33 @@ void RegisterWorklogEnterOnBadTimeSpent(ImGuiTestEngine* engine) {
     };
 }
 
+// A time with no unit is minutes or hours, as the user's setting says, in what the dialog sends.
+void RegisterWorklogBareNumberFollowsSetting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_BareNumberFollowsTheSetting");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            if (!OpenWorklogDialogForTest(ctx)) {
+                return;
+            }
+            IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+            ctx->KeyChars("2");
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (!calls.empty()) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeSpent.c_str(), hours ? "2h" : "2m");
+            }
+            CloseWorklogDialog(ctx);
+        }
+    };
+}
+
 // G. Enter in Time spent saves; Ctrl+Enter while that save is running sends nothing more; the dialog
 // closes when the save lands.
 void RegisterWorklogEnterSavesOnce(ImGuiTestEngine* engine) {
@@ -1158,6 +1222,55 @@ void RegisterWorklogRestoredRemainingCorrected(ImGuiTestEngine* engine) {
                 IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "new");
             }
         }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// A typed Time remaining comes back with the restored line after the dialog was closed; Clear drops it and puts the
+// issue's own estimate back.
+void RegisterWorklogRemainingDraftComesBack(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_ComesBackAndClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(!GetWorklogDialogSnapshotForTests().DraftRestored);
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+        }
+        CloseWorklogDialog(ctx);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("worklog.remaining", WorklogDraftScopeForTest(), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "2h");
+
+        if (!OpenWorklogDialogForTest(ctx, /*keepDrafts=*/true)) {
+            return;
+        }
+        ctx->Yield(3);
+        const WorklogDialogTestSnapshot reopened = GetWorklogDialogSnapshotForTests();
+        IM_CHECK_NO_RET(reopened.DraftRestored);
+        IM_CHECK_NO_RET(reopened.TimeRemainingManuallyEdited);
+        IM_CHECK_STR_EQ_NO_RET(reopened.TimeRemaining.c_str(), "2h");
+        dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("Clear");
+            ctx->Yield(3);
+            const WorklogDialogTestSnapshot cleared = GetWorklogDialogSnapshotForTests();
+            IM_CHECK_NO_RET(!cleared.DraftRestored);
+            IM_CHECK_NO_RET(!cleared.TimeRemainingManuallyEdited);
+            IM_CHECK_STR_EQ_NO_RET(cleared.TimeRemaining.c_str(), "4h"); // what the issue has
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("worklog.remaining", WorklogDraftScopeForTest(), stored));
+        }
+        IM_CHECK_NO_RET(g_worklogMutations.CallCount() == 0);
         CloseWorklogDialog(ctx);
     };
 }
@@ -2007,6 +2120,16 @@ static void RegisterTextCellCap(ImGuiTestEngine* engine) {
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), smatchet::textinput::kMaxFieldChars);
         IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.substr(0, 4).c_str(), "Oldp");
         IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 1);
+        // The toast names the limit in characters, in the active language's own sentence.
+        std::string expected = SmatchetLocalization::T("input.text_limit_message",
+                                                       "This field takes up to %d characters. The rest was left out.");
+        const std::size_t number = expected.find("%d");
+        IM_CHECK_NO_RET(number != std::string::npos);
+        if (number != std::string::npos) {
+            expected.replace(number, 2, std::to_string(smatchet::textinput::kMaxFieldChars));
+        }
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            SmatchetLocalization::T("input.text_limit_title", "Text limit reached"), expected));
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         SmatchetToastManager::Instance().DismissAllLive();
@@ -2255,18 +2378,25 @@ void CloseTouchCell(ImGuiTestContext* ctx) {
     IM_CHECK_NO_RET(!AnyTouchCellOpen());
 }
 
-// Runs `body` over a fresh host with the touch rules on, and switches them off again.
-void WithTouchRules(ImGuiTestContext* ctx, const std::function<void()>& body) {
+// Runs `body` over a fresh host with the touch rules on, and switches them off again. `gestures` is the Touch input
+// preference for the run: Off is a touch build whose fingers no touch router handles (the hold opens an editor); with
+// Auto the router handles them, as on a phone, and the editors open as on desktop.
+void WithTouchRules(ImGuiTestContext* ctx, const std::function<void()>& body,
+                    TouchInputMode gestures = TouchInputMode::Off) {
     ResetTouchHost();
     smatchet::recents::BeginSharedTestScope(); // what the test picks is not a recent choice of the user's
     bool& touch = SmatchetTouchEdit::TouchRulesForTests();
     const bool before = touch;
+    const TouchInputMode gesturesBefore = g_ui.cfg.TouchInput;
     touch = true;
-    ctx->Yield(2);
+    g_ui.cfg.TouchInput = gestures;
+    ctx->Yield(2); // SmatchetUI tells the editors whether the router handles fingers
     ctx->WindowFocus("//SmatchetTest::TouchCells");
     body();
     CloseTouchCell(ctx);
     touch = before;
+    g_ui.cfg.TouchInput = gesturesBefore;
+    ctx->Yield(2);
     smatchet::recents::EndSharedTestScope();
     g_touch.reset();
 }
@@ -2291,6 +2421,49 @@ void CheckTouchOpenGesture(ImGuiTestContext* ctx) {
         }
         IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 0);
     });
+}
+
+// Where the touch router handles fingers (a phone, a desktop touchscreen), the hold belongs to the context menu and
+// two quick taps reach the cell as a double click, which opens its editor.
+// A finger's tap through the touch router: down and up one frame apart, as a quick tap is.
+void FingerTap(ImGuiTestContext* ctx, ImVec2 p) {
+    smatchet::ui::touch::TouchInputRouter* router = smatchet::ui::touch::TouchInputRouter::ForContext(ctx->UiContext);
+    IM_CHECK(router != nullptr);
+    const ImGuiTestRunFlags before = ctx->RunFlags;
+    ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
+    router->OnRawMove(p.x, p.y);
+    router->OnRawButton(0, true);
+    ctx->SleepNoSkip(1.0f / 60.0f, 1.0f / 60.0f);
+    router->OnRawButton(0, false);
+    ctx->SleepNoSkip(1.0f / 60.0f, 1.0f / 60.0f);
+    ctx->RunFlags = before;
+}
+
+void CheckRoutedOpenGesture(ImGuiTestContext* ctx) {
+    WithTouchRules(
+        ctx,
+        [ctx] {
+            IM_CHECK_NO_RET(SmatchetTouchEdit::GesturesRouted());
+            for (std::size_t i = 0; i < TouchCells().size() && !ctx->IsError(); ++i) {
+                ctx->LogInfo("cell: %s", TouchCells()[i].FieldId);
+                IM_CHECK_NO_RET(!HoldTouchCell(ctx, i)); // not open while held
+                CloseTouchCell(ctx);                     // a cell that opens on one click did so on the release
+                ctx->MouseMoveToPos(ImVec2(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f));
+                ctx->MouseDoubleClick(0);
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(AnyTouchCellOpen());
+                CloseTouchCell(ctx);
+                // The same with a finger: two quick taps, the second a few pixels off the first.
+                const ImVec2 at(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f);
+                ctx->SleepNoSkip(0.5f, 0.1f); // past the double-click time: the mouse clicks above do not count
+                FingerTap(ctx, at);
+                FingerTap(ctx, ImVec2(at.x + 4.0f, at.y + 2.0f));
+                ctx->SleepNoSkip(0.05f, 1.0f / 60.0f);
+                IM_CHECK_NO_RET(AnyTouchCellOpen());
+                CloseTouchCell(ctx);
+            }
+        },
+        TouchInputMode::Auto);
 }
 
 // Changes the value without saving it: text is typed, the date picker moves a month on. The option lists save on pick.
@@ -2393,6 +2566,7 @@ void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
         t->TestFunc = body;
     };
     add("LongPressOpens_TapAndDragDoNot", CheckTouchOpenGesture);
+    add("GesturesRouted_DoubleTapOpens_HoldDoesNot", CheckRoutedOpenGesture);
     add("SaveQueuesOneEdit_UnchangedQueuesNone", CheckTouchCommit);
     add("BackAndTapAwayQueueNothing", CheckTouchDiscard);
     add("DatePickerIsCentered", CheckTouchDatePickerIsCentered);
@@ -2520,9 +2694,11 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterSuggestionsButton(engine);                         // D5: the button, the scrollbar
     RegisterPressWhileCaretReturns(engine);                    // D6: a press elsewhere still ends the edit
     RegisterSuggestionsTypedOpen(engine);                      // D7: a typed character narrows the list
+    RegisterSuggestionsReadTheBareUnit(engine);                // Bare unit: "90" in minutes or hours
     RegisterTooLongStoredValueNeverCommits(engine);            // D8: too long for the buffer → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
+    RegisterWorklogBareNumberFollowsSetting(engine);           // the unit of a number typed alone
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
     RegisterWorklogCtrlEnterFromDescription(engine);           // H: Ctrl+Enter from the description
     RegisterWorklogEscOnUntouchedDialog(engine);               // I: Esc, nothing typed
@@ -2537,6 +2713,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogTypedRemainingIsSent(engine);
     RegisterWorklogBlankRemainingIsAuto(engine);
     RegisterWorklogRestoredRemainingCorrected(engine);
+    RegisterWorklogRemainingDraftComesBack(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site
     RegisterWorklogActsForThePaneThatDrawsIt(engine);          // P: a click in a pane focus has not reached

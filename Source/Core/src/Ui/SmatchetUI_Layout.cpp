@@ -6,13 +6,16 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
 #include "SmatchetDockNodeIds.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetGridUiSupport.h" // StashUnsentGridFieldEditsForShutdown
 #include "SmatchetLayoutUndo.h"
 #include "SmatchetToast.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/SmatchetCjkFonts.h"
+#include "Ui/SmatchetQuickCreateIssueUi.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <future>
@@ -355,8 +358,9 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     //     the embedded string (single source of truth) rather than reading back the file we
     //     are about to write, so there is no flush/read race.
     //  2. Persist that same default to disk so the next launch loads it too.
-    ImGui::LoadIniSettingsFromMemory(ConfigManager::GetDefaultImGuiDockLayoutIni());
-    ConfigManager::WriteDefaultImGuiSettingsFile();
+    // The default keeps the sides the user chose in the View menu (Panel Position, Move Primary Side Bar).
+    ImGui::LoadIniSettingsFromMemory(ConfigManager::DefaultImGuiDockLayoutIniFor(d.cfg).c_str());
+    ConfigManager::WriteDefaultImGuiSettingsFile(d.cfg);
 
     //  3. Force-re-parent already-created windows. LoadIniSettings rebuilds node metadata
     //     but does NOT re-dock live windows — they keep their old DockId and float free.
@@ -386,8 +390,8 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     }
 
     //  3b. The AI Assistant panel docks through its own ApplyAssistantDocking() path, NOT the
-    //      pendingReDockWindows list above. The default tree has no secondary side bar node
-    //      (0x10 is created only when the user swaps the panel right), so a reset returns the
+    //      pendingReDockWindows list above. The default tree leaves the secondary side bar
+    //      (0x10) empty for the user to move the panel into, so a reset returns the
     //      panel to its default primary (left) side bar and arms a side-swap so the open panel
     //      snaps home next frame (a closed panel docks correctly when it next opens). Persist
     //      the side/visibility preferences so the next launch agrees with the reset layout.
@@ -445,7 +449,13 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
         d.prefsDirty = false;
     }
 
-    // DR8: the app-update-check worker (StartAppUpdateCheckAsync) captures AppController& by
+    // An installer still downloading must not hold up the quit: its task is joined later. The service itself refuses to
+    // start one once the app is closing.
+    if (d.installerDownloadCancel) {
+        d.installerDownloadCancel->store(true, std::memory_order_release);
+    }
+
+    // DR8: the app-update-check worker (StartAppUpdateCheck) captures AppController& by
     // reference. Its future was previously only joined by g_ui's static destructor, which runs
     // after main() returns and after AppController is gone — a use-after-free if a check is still
     // in flight at shutdown. Drain it here while AppController is still alive (teardown ordering).
@@ -500,9 +510,16 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     }
     d.hasInFlightEdit = false;
 
-    DrainFutureJoinQuiet(d.newIssueCreateFuture);
+    // A create that ends only now settles its kept draft too, or the issue is offered again at the next start (#3581).
+    // ~AppController writes the drafts after this.
+    try {
+        SettleNewIssueCreateAtShutdown(d);
+        SmatchetQuickCreateIssueUi_SettleCreateAtShutdown(d);
+    } catch (const std::exception& ex) { // a throw out of ~AppController would terminate
+        LOG_ERROR("Shutdown: the draft of an issue being created could not be settled: %s", ex.what());
+    }
+    DrainFutureJoinQuiet(d.newIssueCreateFuture); // when it was not waited for above
     d.newIssueCreateInFlight = false;
-
     DrainFutureJoinQuiet(d.quickCreateFuture);
     d.quickCreateInFlight = false;
 
@@ -589,3 +606,40 @@ void SmatchetUI::drawDockDebugOverlay(UiDrawSession& d) {
                   d.cfg.ShowSecondarySideBar);
     }
 }
+
+void SmatchetUI::flushDebouncedLayoutSaves(const char* when) {
+    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
+    if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
+        return;
+    }
+    g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
+    try {
+        saveViewsKeepingConfirmedQuery(g_ui);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("SmatchetUI: layout save at %s failed: %s", when, ex.what());
+    } catch (...) {
+        LOG_ERROR("SmatchetUI: layout save at %s failed (unknown exception)", when);
+    }
+}
+
+bool SmatchetUI::SaveBeforeSuspend(AppController& app, std::chrono::milliseconds budget) {
+    flushDebouncedLayoutSaves("suspend");
+    return SaveLayoutAndUnsentEditsBeforeSuspend(app, g_ui, budget);
+}
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E hook (see Commands/Scenarios/UiTestScenario.h): no test holds the live SmatchetUI, and a second instance
+// would save its own empty view store. UI thread only; compiled out of ship builds.
+namespace {
+int g_uiTestSuspendSave = 0; // 0 idle, 1 requested, 2 ran and returned false, 3 ran and returned true
+} // namespace
+extern "C" void SmatchetUiTestRequestSaveBeforeSuspend() { g_uiTestSuspendSave = 1; }
+extern "C" int SmatchetUiTestSaveBeforeSuspendResult() {
+    return g_uiTestSuspendSave < 2 ? -1 : g_uiTestSuspendSave - 2;
+}
+void SmatchetUI::serviceUiTestSuspendRequest(AppController& app) {
+    if (g_uiTestSuspendSave == 1) {
+        g_uiTestSuspendSave = SaveBeforeSuspend(app, std::chrono::seconds(10)) ? 3 : 2;
+    }
+}
+#endif

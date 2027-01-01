@@ -21,8 +21,8 @@
 namespace TicketFieldEditorCommitPolicyPure {
 
 // True if the active inline edit should COMMIT (QueueEdit / PUT) this frame.
-//   explicitSubmit - Enter / IME "Done" (InputText EnterReturnsTrue).
-//   deactivated    - the input lost focus this frame (click-away / Back / tap-away), edited or not.
+//   explicitSubmit - Enter / IME "Done" (InputText EnterReturnsTrue), or the phone's Back key (it keeps the text).
+//   deactivated    - the input lost focus this frame (click-away / tap-away), edited or not.
 //   isMobile       - touch build, where focus-loss must NOT commit (only explicit submit does).
 //   valueChanged   - the edit buffer differs from the field's original value. Gates ALL commits:
 //                    a no-op edit never PUTs, regardless of submit / focus-loss / platform.
@@ -92,11 +92,17 @@ inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, 
     return cellHovered && primaryDown && heldSeconds >= longPressThresholdSeconds && !dragging;
 }
 
+// Which gesture opens a cell editor on a touch build. Where the host routes finger input through the touch router
+// (Ui/TouchInputRouter.h) a hold opens the context menu and two quick taps arrive as a double click, so the editor
+// opens as on desktop. The hold opens the editor only where no router handles the finger: none installed, or touch
+// gestures switched Off in Preferences.
+inline bool CellEditorOpensByLongPress(bool touchBuild, bool gesturesRouted) { return touchBuild && !gesturesRouted; }
+
 // P1.3 touch-popup commit policy (#1018 item 23 build-out (b)): the choice / labels / cascading /
 // date-time editors on the touch build present an explicit Save / Cancel in their popup instead of
 // committing on focus-loss. On-device a focus-loss is a Back press, a tap-away, or an IME dismiss —
-// none of which can mean "commit" (same reasoning as ShouldCommitInlineFieldEdit, where mobile must
-// never PUT on deactivation). So only an explicit Save of a real change PUTs; Cancel, Back, and
+// none of which can mean "commit" for a popup (in the inline text editor Back does save, through its
+// explicit-submit input; a tap-away there does not). So only an explicit Save of a real change PUTs; Cancel, Back, and
 // tap-away every one discard with no PUT. Split out so the popup contract is unit-tested once rather
 // than re-derived in each editor's ImGui glue (TrackerLabelsEditor, TrackerDateTimeFieldEditor, the
 // MultiSelect / Cascading combos).

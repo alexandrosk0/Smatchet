@@ -12,6 +12,7 @@
 //
 // Driven through TestEnvGuard which redirects ConfigManager at a private temp config dir.
 
+#include "../support/SavedViews.h"
 #include "../support/DataSyncFaultScope.h"
 #include "../support/TestEnvGuard.h"
 
@@ -79,8 +80,8 @@ TEST_CASE("concurrent mixed config saves stay valid + terminate (no tear, no dea
     // DIFFERENT section — exactly the cross-section lost-update / tear scenario the RMW mutex guards.
     // Run on a worker thread with a generous deadline so a deadlock (e.g. RMW re-locking the IO mutex)
     // would surface as a timeout rather than hanging the suite.
-    constexpr int kThreads = 12;
-    auto hammer = [kThreads]() {
+    static constexpr int kThreads = 12;
+    auto hammer = []() {
         std::vector<std::thread> ts;
         ts.reserve(kThreads);
         for (int i = 0; i < kThreads; ++i) {
@@ -403,7 +404,7 @@ TEST_CASE("config_save worker persists the views file and keeps the out-of-band 
         ToolbarButton btn;
         btn.CommandId = "view.refresh";
         onDisk.Backends["Jira"].ToolbarAppend.push_back(btn);
-        ConfigManager::SavePersistentViewsToDisk(onDisk);
+        smatchet_tests::StoreViewsFile(onDisk);
     }
 
     smatchet::config_save::Start();
@@ -1404,7 +1405,7 @@ std::string ActiveViewOnDisk() {
 
 void SeedViews(const char* viewId) {
     SeedDomain("before"); // only a settings write ends a failure episode left open by an earlier case
-    ConfigManager::SavePersistentViewsToDisk(MakeViews(viewId));
+    smatchet_tests::StoreViewsFile(MakeViews(viewId));
     (void)ConfigManager::TakeConfigWriteFailureNotice();
 }
 
@@ -1511,7 +1512,7 @@ TEST_CASE("a retried views write keeps a toolbar button saved while it waited (#
     ToolbarButton btn;
     btn.CommandId = "view.refresh";
     onDisk.Backends["Jira"].ToolbarAppend.push_back(btn);
-    REQUIRE(ConfigManager::SavePersistentViewsToDisk(onDisk));
+    REQUIRE(smatchet_tests::StoreViewsFile(onDisk));
 
     REQUIRE(WaitForConfigOnDisk([]() { return ActiveViewOnDisk() == "view-after"; }));
     const PersistentViewsFile reloaded = ConfigManager::LoadPersistentViewsFromDisk();
@@ -1568,11 +1569,11 @@ TEST_CASE("Stop() returns while annotate and views writes still fail, and drops 
     CHECK(ActiveViewOnDisk() == "view-before");
 }
 
-TEST_CASE("SaveAnnotateAnalysis and SavePersistentViewsToDisk report whether the write landed (#2661)") {
+TEST_CASE("SaveAnnotateAnalysis and UpdatePersistentViews report whether the write landed (#2661)") {
     smatchet_tests::TestEnvGuard env;
     CHECK(ConfigManager::SaveAnnotateAnalysis(MakeAnnotate("p4-ok")));
-    CHECK(ConfigManager::SavePersistentViewsToDisk(MakeViews("view-ok")));
+    CHECK(smatchet_tests::StoreViewsFile(MakeViews("view-ok")));
     DataSyncFaultScope fault;
     CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(MakeAnnotate("p4-bad")));
-    CHECK_FALSE(ConfigManager::SavePersistentViewsToDisk(MakeViews("view-bad")));
+    CHECK_FALSE(smatchet_tests::StoreViewsFile(MakeViews("view-bad")));
 }

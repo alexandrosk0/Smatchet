@@ -39,8 +39,11 @@ nlohmann::json MarkdownToAdf(const std::string& md);
 /// mention token `[@Display Name](mention:<id>)` instead of plain `@Display Name`, so the text converts back to a real
 /// mention (MarkdownToAdf). A node whose id cannot form a token is still written as plain `@Display Name`. Only the
 /// long-text editor opts in.
+/// `outLostFormatting`, if non-null, receives each kind of formatting that the Markdown leaves out while it keeps the
+/// text, once: the `type` of a mark (`underline`, `textColor`, `alignment`, ...), `mergedCells`, `backgroundColor`. It
+/// is apart from `outDroppedNodeTypes` because only a caller that writes the Markdown back loses it.
 std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes = nullptr,
-                          bool emitMentionTokens = false);
+                          bool emitMentionTokens = false, std::vector<std::string>* outLostFormatting = nullptr);
 
 /// Parse Markdown into HTML covering the subset Plane's `description_html` is expected to
 /// tolerate (verify against live sanitizer): `<p>`, `<h1>`-`<h6>`, `<strong>`, `<em>`,
@@ -54,7 +57,17 @@ std::string MarkdownToHtml(const std::string& md);
 /// `outFellBack` (if non-null) is set to true when the input contains tags or attributes
 /// outside the recognized allowlist — the caller should switch the modal to raw-mode and
 /// preserve the original HTML verbatim instead of trusting the lossy conversion.
-std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr);
+/// `outLostFormatting` is as for AdfToMarkdown, with the same names. It does not set `outFellBack`.
+std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr,
+                                 std::vector<std::string>* outLostFormatting = nullptr);
+
+/// True when `text` is taken for HTML rather than Markdown where a value can be either (Plane's description): it
+/// starts with `<` and has a closing tag, which typed Markdown essentially never does.
+bool IsRawHtml(const std::string& text);
+
+/// Text the user edited as HTML, in a form IsRawHtml recognizes: unchanged when it already is, else inside a
+/// `<div>`, so leading text or a lone `<br/>` does not get it converted as Markdown. Blank text stays as it is.
+std::string AsRawHtml(const std::string& html);
 
 /// For a tracker that takes Markdown and has its own way to write a mention: copies `md`, calling
 /// `write(plainName, id, next, out)` for every mention token outside code, to append what stands in its place.

@@ -131,11 +131,14 @@
       "alsoRunTouchedScenario": true
     },
     {
-      "area": "Jira link gesture (paste and drop of issue links, its dialogs, the link view, the parser)",
+      "area": "Link gesture (paste and drop of issue links, its dialogs, the link view, the parser)",
       "globs": [
         "Source/Core/src/Ui/SmatchetLinkGesture*.cpp",
         "Source/Core/src/Ui/SmatchetViewsDashboardUi_LinkView.cpp",
         "Source/Core/src/Tracker/JiraLinkGesturePure.cpp",
+        "Source/Core/src/Tracker/TrackerLinkGesturePure.cpp",
+        "Source/Core/src/Tracker/HttpsAuthorityPure.cpp",
+        "Source/Core/src/Sync/TrackerLinkPlaces.cpp",
         "Source/Core/src/DroppedTextPure.cpp"
       ],
       "scenarios": ["idle"],

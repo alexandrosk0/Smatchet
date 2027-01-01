@@ -491,3 +491,24 @@ TEST_CASE("query_facets: a Linear issue key settles the team, so the team is no 
     CHECK(Parse("key = nonsense AND team = OPS", FacetDialect::LinearSubset).Clauses.size() == 1);
     CHECK(Parse("key = \"ENG-42\" AND status = Open", FacetDialect::Jql).LockedFieldIds.empty());
 }
+
+TEST_CASE("query_facets: a view of fixed issues takes no condition and has no note") {
+    for (const FacetDialect d : {FacetDialect::GitHubSubset, FacetDialect::LinearSubset}) {
+        const bool github = d == FacetDialect::GitHubSubset;
+        const std::string whole = github ? "key in (\"acme/app#7\") AND place = \"github.com/acme/app\""
+                                         : "key in (\"ENG-7\") AND place = \"linear.app/acme/eng\"";
+        for (const std::string& query : {whole, whole + " AND status = \"Open\""}) { // the second one is refused
+            CAPTURE(query);
+            const FacetParse p = Parse(query, d);
+            CHECK(p.FixedIssues);
+            CHECK_FALSE(p.Chippable);
+            CHECK(p.Clauses.empty());
+            CHECK(AddFacetClause(query, d, Clause("labels", "x")) == query);
+            CHECK(IgnoredClauseNote(query, d).empty());
+        }
+        CHECK_FALSE(Parse("key in (\"ENG-7\")", d).FixedIssues);
+        CHECK_FALSE(Parse("status = \"Open\"", d).FixedIssues);
+    }
+    CHECK_FALSE(
+        Parse("key in (\"A-7\") AND place = \"x\"", FacetDialect::Jql).FixedIssues); // Jira may have such a field
+}

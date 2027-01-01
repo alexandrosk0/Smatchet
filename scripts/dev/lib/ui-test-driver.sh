@@ -75,6 +75,13 @@
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 #       With UI_TEST_STDERR_FILE set, stderr goes to that file instead, so the
 #       `[spawn] ...` lines cannot land inside the one-line JSON envelope.
+#       With UI_TEST_CAPTURE_DIR set (scripts/ci/ui-fixture-suite.sh), the whole output is also
+#       kept as a file in that folder, because a driver prints only its tail. And when the CLI
+#       says the app is still shutting down, the call waits for the app to go, at most
+#       UI_TEST_EXIT_SECS (default 120), before the driver may kill it: a sanitizer can still
+#       report. An app that stays adds a `[ui-test] the app had not exited` line to the file.
+#       With UI_TEST_HANG_SCRIPT set as well, that script runs when an app stays or a run ends without
+#       its result, before the driver ends the app, and its output becomes a hang-* file there.
 #   ui_test_capture_or_fail <timeout-secs> <cmd> [args...]
 #       ui_test_capture for a driver with nothing to salvage from a killed run:
 #       on a timeout it prints the output's tail, a FAIL line and
@@ -88,7 +95,9 @@
 #       with the reason and the output tail on stderr. 2 is a FAIL: reporting it as
 #       "feature off" exits 0 on a machine where the scenario can never run.
 #   ui_test_reap_lingering [grace-secs]
-#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI waits
+#       For a CI runner only: it ends every Smatchet.exe on the machine. A driver that a
+#       developer runs uses kill_started_from (scripts/publish/lib/own-processes.sh).
+#       A no-op without tasklist/taskkill. The --spawn CLI waits
 #       10 s for its child to exit, but not when it was killed at its own time limit
 #       or the command failed, so give a healthy child
 #       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
@@ -132,9 +141,12 @@ _UI_TEST_DRIVER_DEV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # list against those includes.
 _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
     tests/support/JiraFakeTrackerFixture.cpp tests/support/JiraFakeTrackerFixture.h
+    tests/support/DrainDispatcher.h
     tests/support/FakeNetworkSwitch.h tests/support/FakeTrackerClient.h
-    tests/support/RequestedDomainLog.h
-    tests/support/ScriptedTrackerBackendFactory.h)
+    tests/support/NamedViewFakeClient.h
+    tests/support/CommandContractEntries.h tests/support/ConfigContractEntries.h
+    tests/support/ContractSnapshot.h tests/support/RequestedDomainLog.h
+    tests/support/SavedViews.h tests/support/ScriptedTrackerBackendFactory.h)
 
 # Seed for a configured profile (see ui_test_isolate_home --seed).
 UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true}'
@@ -229,6 +241,39 @@ ui_test_isolate_home() {
     fi
 }
 
+_ui_test_keep_hang() {
+    local kept
+    [ -n "${UI_TEST_HANG_SCRIPT:-}" ] || return 0
+    kept="$(mktemp "$UI_TEST_CAPTURE_DIR/hang-XXXXXX")" || return 0
+    bash "$UI_TEST_HANG_SCRIPT" >"$kept" 2>&1 </dev/null || true
+}
+
+_ui_test_keep_capture() {
+    local kept waited=0
+    kept="$(mktemp "$UI_TEST_CAPTURE_DIR/capture-XXXXXX")" || return 0
+    cat "$1" >"$kept" 2>/dev/null || true
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then cat "$UI_TEST_STDERR_FILE" >>"$kept" 2>/dev/null || true; fi
+    if ui_test_timed_out || grep -aqE '"code" *: *"timeout"' "$kept"; then
+        _ui_test_keep_hang
+        return 0
+    fi
+    grep -aq 'still shutting down after' "$kept" || return 0
+    if ! command -v tasklist >/dev/null 2>&1; then
+        echo "[ui-test] the app had not exited when the CLI returned, and there is no tasklist to wait with" >>"$kept"
+        return 0
+    fi
+    while ! _ui_test_smatchet_gone; do
+        if [ "$waited" -ge "${UI_TEST_EXIT_SECS:-120}" ]; then
+            echo "[ui-test] the app had not exited ${waited} s after the CLI returned" >>"$kept"
+            _ui_test_keep_hang
+            return 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
 # shellcheck disable=SC2034 # UI_TEST_OUTPUT is this function's result, read by the sourcing driver
 ui_test_capture() {
     local secs="$1" out_file
@@ -254,6 +299,7 @@ ui_test_capture() {
         echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
     fi
     UI_TEST_OUTPUT="$(cat "$out_file" 2>/dev/null || true)"
+    if [ -n "${UI_TEST_CAPTURE_DIR:-}" ]; then _ui_test_keep_capture "$out_file"; fi
     # An orphaned grandchild may still hold the file open (Windows refuses the
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
@@ -294,6 +340,12 @@ ui_test_probe() {
 }
 
 _ui_test_smatchet_running() { grep -qi 'smatchet\.exe' <<<"$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)"; }
+# A tasklist that fails says nothing about the app, so it counts as still there.
+_ui_test_smatchet_gone() {
+    local tasks
+    tasks="$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)" || return 1
+    ! grep -qi 'smatchet\.exe' <<<"$tasks"
+}
 
 ui_test_reap_lingering() {
     local grace="${1:-10}" waited=0

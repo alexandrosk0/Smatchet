@@ -1,4 +1,5 @@
 #include "SmatchetUI.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "DraftStore.h"
 #include "AppController.h"
 #include "PluginHost.h"
@@ -22,6 +23,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
+#include "TouchCellEditGesture.h" // SetGesturesRouted; before the ImGui alias below
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
@@ -45,6 +47,8 @@
 #include "SmatchetAiAssistantUi.h"
 #endif
 #include "SmatchetToast.h"
+#include "Ui/GridPaneRows.h"
+#include "LeftViewHistoryService.h"
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
@@ -76,7 +80,9 @@
 UiDrawSession g_ui;
 static SmatchetPerfUi g_perfUi;
 
+#if defined(_WIN32)
 static bool g_openFilePathsHandlerInstalled = false;
+#endif
 
 // Forward decls for helpers shared with SmatchetUI_Layout.cpp / SmatchetUI_MainMenu.cpp.
 // Declarations duplicated here (and in SmatchetUI_Internal.h) so this TU can keep using
@@ -85,7 +91,6 @@ static bool g_openFilePathsHandlerInstalled = false;
 namespace smatchet {
 namespace ui_detail {
 void PersistWindowOpenPreferences(UiDrawSession& d);
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
 void DrainAppUpdateCheck(UiDrawSession& d);
 void DrawAppUpdateModal(AppController& app, UiDrawSession& d);
 } // namespace ui_detail
@@ -128,6 +133,10 @@ void SmatchetUI::Draw(AppController& app) {
     // Dictation reload before the palette, Quick Create and bug report overlays draw. It covers splices from
     // hosts that also drain the dispatcher before NewFrame, such as the spawn and Android loops (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    serviceUiTestSuspendRequest(app);
+    serviceUiTestBackRequest();
+#endif
     drawInitConfigOnce(app, d);
     drawResolveUiMode(d);
     drawApplyAppearanceSettings(d);
@@ -140,7 +149,7 @@ void SmatchetUI::Draw(AppController& app) {
     // one of these latches — never mid-frame from a click handler.
     applyPendingViewCreate(app, d);
     applyPendingViewDelete(app, d);
-    // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
+    // A pasted or dropped issue link text, and the gesture's next step; it can add a view, so it runs here too.
     applyPendingLinkGesture(app, d);
     UiPerfMonitor::Instance().BeginFrame();
     SmatchetImageTextureCache::TickPendingDestroys();
@@ -172,8 +181,8 @@ void SmatchetUI::Draw(AppController& app) {
         return;
     }
 
+    SmatchetToastManager::Instance().SetPhoneLayout(false, 0.0f);
     drawChromeAndModeToggles(app, d);
-    smatchet::ui_detail::DrainAppUpdateCheck(d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.
     // Runs after the docked windows so this frame's dock tree is settled.
@@ -270,8 +279,8 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
     }
     ::ImGui::GetIO().FontGlobalScale = fontScale;
 
-    // Desktop touchscreen router (absent on Android / CLI contexts): push the current settings, then
-    // ask whether hit targets should be touch-sized right now.
+    // Touch router (desktop hosts and the Android host install one; CLI contexts have none): push the current
+    // settings, then ask whether hit targets should be touch-sized right now.
     smatchet::ui::touch::TouchInputRouter* touchRouter =
         smatchet::ui::touch::TouchInputRouter::ForContext(::ImGui::GetCurrentContext());
     if (touchRouter != nullptr) {
@@ -279,7 +288,9 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
         touchRouter->SetLongPressSeconds(d.cfg.TouchLongPressSeconds);
         touchRouter->SetPixelScale(SmatchetTheme::HostDensityScale());
     }
-    // Only hosts that installed the router (desktop) do touch sizing; Android has its own Mobile path.
+    // The cell editors' open gesture follows it: with the router a hold is the context menu.
+    SmatchetTouchEdit::SetGesturesRouted(touchRouter != nullptr && touchRouter->GesturesEnabled());
+    // Only hosts that installed the router do touch sizing.
     const bool touchTargetsNow = touchRouter != nullptr && touchRouter->WantsTouchSizing();
 
     // Apply density padding — only re-apply when the setting changes. Density writes FramePadding
@@ -421,7 +432,9 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
     // early, and it covers the whole session by construction.
     if (d.cfgInitialized && d.cfg.UpdateCheckEnabled && !d.appUpdateStartupCheckStarted && !d.ephemeralSession) {
         d.appUpdateStartupCheckStarted = true;
+#if !defined(__ANDROID__) // the installer the dialog offers is for Windows; Preferences can still check
         smatchet::ui_detail::StartAppUpdateCheck(d, app, false);
+#endif
     }
     if (d.deadLetterPanelStatusHasClearDeadline && std::chrono::steady_clock::now() >= d.deadLetterPanelStatusClearAt) {
         d.deadLetterPanelStatus.clear();
@@ -582,8 +595,14 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     const bool sameKindNewSite =
         !last.empty() && siteKey != last &&
         smatchet::cache_keys::CacheBackendKeyKind(siteKey) == smatchet::cache_keys::CacheBackendKeyKind(last);
+    const bool sameSiteNowKnown =
+        sameKindNewSite && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, last, siteKey);
     last = siteKey;
     if (!sameKindNewSite) {
+        return;
+    }
+    if (sameSiteNowKnown) {
+        d.triggerCatalogRefetch = true; // all stays in view; the catalog is to be saved under the new key too
         return;
     }
     LOG_INFO("SmatchetUI: tracker site changed to '%s' — resetting site-specific session state",
@@ -595,6 +614,18 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     // discarded by the result guard in drawEnsureCatalogAndInitialSync, while restarting over it would
     // move-assign the running std::async future and block this frame until the old fetch returns.
     d.triggerCatalogRefetch = true;
+}
+
+void FollowLinearUser(AppController& app, UiDrawSession& d) {
+    smatchet::cache_keys::ShownLinearRows shown = smatchet::cache_keys::LinearRowsToShow(d.cfg);
+    if (smatchet::cache_keys::IsAnotherLinearUser(d.shownLinearRows, shown)) {
+        SmatchetToastManager::Instance().ForgetAll(); // they name issues, and say nothing of the site
+    }
+    d.shownLinearRows = std::move(shown);
+    app.ShowLinearRowsOf(d.shownLinearRows);
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::ui::ForgetRowsOfOtherLinearUsers(d.shownLinearRows, pane); // also of a pane that is not drawn now
+    }
 }
 
 // ViewState load + backend-key change reset, view-command registration, connectivity
@@ -699,6 +730,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
         SMATCHET_UI_PERF_SCOPE("MainThreadDispatcher::Drain");
         app.mainThreadDispatcher.Drain();
     }
+    if (ConfigManager::AdoptLinearAccounts(g_ui.cfg)) {
+        app.ResyncPanesOffActiveSite(g_ui.cfg, /*skipFocused=*/false); // the panes of the key that is known now
+    }
+    FollowLinearUser(app, d);
     // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {
@@ -865,6 +900,8 @@ void SmatchetUI::drawSecondaryWindows(AppController& app, UiDrawSession& d) {
                 userInfoAddToQuery(*appPtr, g_ui, paneId, issueKey);
             };
         }
+        // Before the window is prepared: size and dock settings nobody takes would go to the next window drawn.
+        userInfoUi_.CloseForAnotherLinearUser(app, g_ui, g_ui.showUserInfo);
         const bool wantUserInfoFocus = g_ui.requestUserInfoFocus;
         // Hidden window: nothing to focus, so the latch is simply consumed below.
         bool userInfoFocusResolved = true;
@@ -994,7 +1031,12 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("SmatchetToastManager::Render");
         SmatchetToastManager::Instance().Render();
     }
+    // Drained here, not on the desktop path alone: the check also runs in Mobile mode, and must end there too.
+    smatchet::ui_detail::DrainAppUpdateCheck(d);
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
+    // Not with the bar: a shortcut can open the editor where the bar is not drawn (Zen mode, the mobile layout).
+    toolbar_.DrawEditor(app, d.cfg);
+    smatchet::ui::DrawCommandConfirmDialog(app);
     // Global-overlay placement is deliberate: About must be reachable regardless of
     // docking layout or which panel has focus.
     DrawAboutModal(app, d);
@@ -1059,20 +1101,7 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
     }
 }
 
-SmatchetUI::~SmatchetUI() {
-    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
-    if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
-        return;
-    }
-    g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
-    try {
-        saveViewsKeepingConfirmedQuery(g_ui);
-    } catch (const std::exception& ex) {
-        LOG_ERROR("SmatchetUI: layout save at exit failed: %s", ex.what());
-    } catch (...) {
-        LOG_ERROR("SmatchetUI: layout save at exit failed (unknown exception)");
-    }
-}
+SmatchetUI::~SmatchetUI() { flushDebouncedLayoutSaves("exit"); }
 
 bool SmatchetUI::saveViewsKeepingConfirmedQuery(UiDrawSession& d) {
     if (!d.viewsDirty) {

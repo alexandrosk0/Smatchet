@@ -84,6 +84,9 @@ cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, 
 /// attempts. A mutation may use it only when it sets a state, so that a second send changes nothing.
 cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                      const std::string& body, const std::function<bool()>& cancelled = nullptr);
+/// The same as a quick check: one attempt within its own time limits, like the GET overload that takes them.
+cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                     const std::string& body, long connectTimeoutMs, long overallTimeoutMs);
 cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                const std::string& body, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url, const cpr::Header& headers,

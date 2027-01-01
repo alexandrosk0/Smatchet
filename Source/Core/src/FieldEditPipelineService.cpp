@@ -36,6 +36,7 @@
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldValueUtils.h"
 #include "TrackerLabelsPure.h"
+#include "UnappliedFieldEdits.h" // PutFieldEditValues
 
 namespace {
 
@@ -157,7 +158,8 @@ bool ValueMeansTheSameOnSite(const FieldEditCommitRequest& req, const std::strin
         const std::vector<std::string> parents = TrackerFieldPayloadPure::NonEmptyValues(req.Values);
         const std::string link = parents.empty() ? std::string() : TrimCopy(parents.front());
         if (TrackerParseExplain::LooksLikeUrl(link) && smatchet::cache_keys::LinkIsOnAnotherSite(link, backendKey)) {
-            outError = "This link is on another site, so it cannot be the parent here. Paste an issue of this site.";
+            outError = "This link is on another site or workspace, so it cannot be the parent here. Paste an issue of "
+                       "this one.";
             return false;
         }
     }
@@ -527,8 +529,8 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
                      issueId.c_str(), field.Id.c_str());
             return false;
         }
-        if (TargetChanged(ConfigManager::Load(), target)) {
-            outResult.ErrorOtherTarget = true; // the retry would use the new key or server
+        if (TargetChanged(ConfigManager::Load(), target, field.Id)) {
+            outResult.ErrorOtherTarget = true; // the retry would use the new key or site
             return false;
         }
         updateErr = mutations.UpdateIssueFields(issueId, fieldsPayload);
@@ -673,11 +675,13 @@ void FieldEditPipelineService::StampAccount(PendingActionTarget& target) {
 }
 
 bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
+    return smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, target.QueuedAccount);
 }
 
-bool FieldEditPipelineService::TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return AccountChanged(cfg, target) || smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
+bool FieldEditPipelineService::TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target,
+                                             const std::string& fieldId) {
+    return AccountChanged(cfg, target) ||
+           !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey, fieldId).empty();
 }
 
 std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
@@ -716,9 +720,9 @@ FieldEditCommitOutcome FieldEditPipelineService::HoldForTarget(const TrackerConf
                                                                const FieldEditCommitRequest& req,
                                                                const PendingActionTarget& target) {
     // The same issue key may be another workspace's, or another server's.
-    const bool otherSite = smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
+    const bool otherSite = !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey, req.Field.Id).empty();
     LOG_INFO("FieldEditPipelineService: the %s changed before issue=%s field=%s was sent",
-             otherSite ? "server" : "account", req.IssueId.c_str(), req.Field.Id.c_str());
+             otherSite ? "site" : "account", req.IssueId.c_str(), req.Field.Id.c_str());
     if (FieldEditSupportsOfflineQueue(req.Field)) {
         FieldEditCommitOutcome held = QueuePreparedEdit(req, target, false);
         const bool queued = held.Kind == FieldEditCommitKind::QueuedOffline;
@@ -728,9 +732,9 @@ FieldEditCommitOutcome FieldEditPipelineService::HoldForTarget(const TrackerConf
     }
     FieldEditCommitOutcome refused;
     refused.Error = otherSite
-                        ? "Not saved: the settings name another server than this issue's. Make the edit again once "
-                          "they name its own."
-                        : "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+                        ? "Not saved: the settings name another site than this issue's. Make the edit again once they "
+                          "name its own."
+                        : "Not saved: the account of the API key has changed or is not known yet. Make the edit again.";
     return refused;
 }
 
@@ -745,7 +749,7 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         rejected.Error = "Read-only mode is enabled in Preferences.";
         return rejected;
     }
-    if (TargetChanged(cfg, target)) {
+    if (TargetChanged(cfg, target, req.Field.Id)) {
         return HoldForTarget(cfg, req, target); // for one, it waited behind another edit while the settings changed
     }
     if (route == WriteRoute::QueueImmediately) {
@@ -766,10 +770,11 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         return out;
     }
     const TrackerConfig after = ConfigManager::Load();
-    // Also when the client itself found another server in the settings and refused. A failure that may have reached the
+    // Also when the client itself found another site in the settings and refused. A failure that may have reached the
     // tracker is not "not sent": it takes the path below.
-    if (out.Apply.ErrorOtherTarget || (queueable && out.Apply.ErrorTransient && out.Apply.ErrorNotSent &&
-                                       smatchet::cache_keys::ConfigNamesOtherGitHubServer(after, target.BackendKey))) {
+    if (out.Apply.ErrorOtherTarget ||
+        (queueable && out.Apply.ErrorTransient && out.Apply.ErrorNotSent &&
+         !smatchet::cache_keys::QueuedSiteHoldReason(after, target.BackendKey, req.Field.Id).empty())) {
         return HoldForTarget(after, req, target);
     }
     out.Error = out.Apply.Error;
@@ -835,6 +840,7 @@ FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEd
     }
     out.Kind = FieldEditCommitKind::QueuedOffline;
     out.Apply = std::move(prepared);
+    out.Apply.Queued = true;
     out.QueueId = queueId;
     out.QueuedAfterTransportFailure = afterTransportFailure;
     out.Error.clear();
@@ -877,17 +883,8 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     }
 
     CachedTicket updatedTicket = *ticketIt;
-    for (const auto& pair : result.UpdatedDisplayValues) {
-        updatedTicket.fieldValues[pair.first] = pair.second;
-        // Readers and the next edit's conflict base prefer the rich value, so the old one must not outlive the edit.
-        const auto richIt = result.UpdatedRichValues.find(pair.first);
-        if (richIt != result.UpdatedRichValues.end()) {
-            updatedTicket.fieldRichValues[pair.first] = richIt->second;
-        } else {
-            updatedTicket.fieldRichValues.erase(pair.first);
-        }
-    }
-    deps_.UpdateTicketFor(bound, updatedTicket);
+    PutFieldEditValues(result.UpdatedDisplayValues, result.UpdatedRichValues, updatedTicket);
+    deps_.UpdateTicketFor(bound, updatedTicket, result.Queued);
     return VoidOk();
 }
 

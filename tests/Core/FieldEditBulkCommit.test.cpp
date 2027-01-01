@@ -298,7 +298,7 @@ TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the o
     BatchRig rig(5, 2);
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG"; // both workspaces have a team ENG, so the cache key stays the same
+    cfg.LinearTeamKey = "ENG";
     cfg.LinearApiKey = "lin_api_first_workspace";
     ConfigManager::Save(cfg);
     rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -332,6 +332,49 @@ TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the o
     for (std::size_t i = 0; i < rig.Deps.Enqueued.size(); ++i) {
         CHECK(rig.Deps.Enqueued[i].IssueKey == Key(firstQueued + i + 1));
         CHECK(rig.Deps.Enqueued[i].QueuedAccount == account); // the replay waits until that account is back
+    }
+}
+
+TEST_CASE("CommitBatchOrQueue sends nothing to another site than the one it began with") {
+    BatchRig rig(5, 2);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_one_workspace";
+    ConfigManager::Save(cfg);
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const auto switchTeam = [&cfg]() {
+        cfg.LinearTeamKey = "OPS";
+        ConfigManager::Save(cfg);
+    };
+    std::size_t queued = 5;
+    SUBCASE("the team changes while the first request runs: the next chunk is not sent") {
+        queued = 3;
+        rig.Deps.Fake()->OnBulkUpdate = [switchTeam](const std::vector<std::string>& ids,
+                                                     const std::function<bool()>&) {
+            switchTeam();
+            return MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+        };
+    }
+    SUBCASE("the team changes after a refused sign-in: the rest waits for the first team and does not fail") {
+        queued = 4;
+        TrackerError refused = TrackerErrorAuth("key revoked");
+        refused.RequestNotSent = true;
+        rig.Answer(State::NotApplied, refused);
+        rig.Deps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorAuth("key revoked"));
+        rig.Batch.Refresh = [switchTeam](FieldEditRowRequest& row) {
+            if (row.IssueId == Key(2)) {
+                switchTeam();
+            }
+        };
+    }
+    rig.Run();
+    CHECK(rig.BulkCalls() == 1);
+    CHECK(rig.SingleCalls() == (queued == 4 ? 1u : 0u));
+    CHECK(rig.Count(Kind::QueuedOffline) == queued);
+    REQUIRE(rig.Deps.Enqueued.size() == queued);
+    for (const PendingFieldEditRecord& edit : rig.Deps.Enqueued) {
+        CHECK(edit.BackendKey == rig.Batch.Target.BackendKey);
     }
 }
 

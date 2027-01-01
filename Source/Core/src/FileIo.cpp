@@ -1,14 +1,12 @@
 // FileIo — implementation of the layer-0 filesystem primitives declared in FileIo.h.
 //
-// `ScopedFileLock` was moved here verbatim from ConfigManager_PathUtils.cpp
-// (BACKLOG_CODE_REVIEW.md § C5); the Win32 and POSIX bodies are unchanged apart from the
-// log prefix and the added `Held()` accessor. The Win32 branch is NOT exercised by the
-// Linux portability lane, so keep the two branches structurally parallel.
+// The Win32 branches are NOT exercised by the Linux portability lane, so keep the two branches structurally parallel.
 
 #include "FileIo.h"
 
 #include "Logger.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -16,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -50,6 +49,27 @@ std::wstring Utf8ToWide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
     return w;
 }
+
+std::string PathToUtf8(const std::string& path) {
+    const int bytes = static_cast<int>(path.size());
+    if (path.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), bytes, nullptr, 0) > 0) {
+        return path;
+    }
+    const int wideLen = MultiByteToWideChar(CP_ACP, 0, path.data(), bytes, nullptr, 0);
+    std::wstring wide(static_cast<std::size_t>((std::max)(wideLen, 0)), L'\0');
+    if (wideLen <= 0 || MultiByteToWideChar(CP_ACP, 0, path.data(), bytes, &wide[0], wideLen) != wideLen) {
+        return path;
+    }
+    const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLen, nullptr, 0, nullptr, nullptr);
+    std::string utf8(static_cast<std::size_t>((std::max)(utf8Len, 0)), '\0');
+    if (utf8Len <= 0 ||
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLen, &utf8[0], utf8Len, nullptr, nullptr) != utf8Len) {
+        return path;
+    }
+    return utf8;
+}
+#else
+std::string PathToUtf8(const std::string& path) { return path; }
 #endif
 
 namespace {
@@ -58,6 +78,11 @@ constexpr const char* kTempMarker = ".part-";
 // A write retries with a fresh suffix when the exclusive create finds the name taken (a stale temp whose
 // pid was reused, or a name planted by another local user); more than this many collisions is hostile.
 constexpr int kMaxTempCollisions = 8;
+#if defined(_WIN32)
+// How often, and how far apart, a publish that found the target busy is tried again: 60 ms in all.
+constexpr int kPublishRetries = 6;
+constexpr DWORD kPublishRetryPauseMs = 10;
+#endif
 // Chunk size for streaming compares; large enough to amortise syscalls, small enough to allocate per call.
 constexpr std::size_t kCompareChunkBytes = 64 * 1024;
 // Test seam (SetDataSyncFaultForTest): when not None, the Durable data sync reports that fault without
@@ -190,7 +215,13 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
     }
     const DWORD flags = static_cast<DWORD>(PublishMoveFlags(options.Durable, flushUnsupported));
     bool moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), flags) != 0;
-    const DWORD moveErr = moved ? 0 : GetLastError();
+    DWORD moveErr = moved ? 0 : GetLastError();
+    // Another process that reads `path` just now (a virus scanner, a second instance) can refuse the replace.
+    for (int again = 0; again < kPublishRetries && IsFileBusyWin32Error(moveErr); ++again) {
+        Sleep(kPublishRetryPauseMs);
+        moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), flags) != 0;
+        moveErr = moved ? 0 : GetLastError();
+    }
     if (!moved && ShouldRetryMoveWithoutWriteThrough(flags, moveErr)) {
         // A volume whose flush succeeded can still refuse the write-through move as unsupported. The data is
         // already flushed and write-through only guards the rename itself, so publish without it.
@@ -324,6 +355,10 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
 
 bool IsDataSyncUnsupportedErrno(int err) { return err == EINVAL || err == ENOTSUP || err == EOPNOTSUPP; }
 
+bool IsFileBusyWin32Error(unsigned long err) {
+    return err == 5ul || err == 32ul || err == 33ul; // ERROR_ACCESS_DENIED, _SHARING_VIOLATION, _LOCK_VIOLATION
+}
+
 bool IsDataSyncUnsupportedWin32Error(unsigned long err) {
     // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED, spelled as numbers so this builds without <windows.h>.
     return err == 1ul || err == 50ul;
@@ -339,6 +374,8 @@ bool ShouldRetryMoveWithoutWriteThrough(unsigned long moveFlags, unsigned long m
 }
 
 #if defined(_WIN32)
+static_assert(ERROR_ACCESS_DENIED == 5 && ERROR_SHARING_VIOLATION == 32 && ERROR_LOCK_VIOLATION == 33,
+              "Win32 error codes changed");
 static_assert(ERROR_INVALID_FUNCTION == 1 && ERROR_NOT_SUPPORTED == 50, "Win32 error codes changed");
 static_assert(MOVEFILE_REPLACE_EXISTING == 1 && MOVEFILE_WRITE_THROUGH == 8, "MoveFileExW flags changed");
 #endif
@@ -447,7 +484,7 @@ bool FileContentEquals(const std::string& path, const void* data, std::size_t si
     }
 }
 
-ScopedFileLock::ScopedFileLock(const std::string& path)
+ScopedFileLock::ScopedFileLock(const std::string& path, std::chrono::milliseconds timeout)
     : lockPath_(path + ".lock"),
 #if defined(_WIN32)
       handle_(INVALID_HANDLE_VALUE)
@@ -455,7 +492,29 @@ ScopedFileLock::ScopedFileLock(const std::string& path)
       fd_(-1)
 #endif
 {
-    Acquire();
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + timeout;
+    std::chrono::milliseconds pause(1);
+    for (;;) {
+        unsigned long error = 0;
+        const Try result = TryAcquire(error);
+        if (result == Try::Held) {
+            return; // nothing after this may throw: the destructor of a half-built object does not run
+        }
+        if (result == Try::Unavailable) {
+            LOG_WARN("FileIo: no lock on '%s' (error %lu) — proceeding without exclusive access", lockPath_.c_str(),
+                     error);
+            return;
+        }
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timedOut_ = true;
+            return;
+        }
+        std::this_thread::sleep_for(
+            (std::min)(pause, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now) +
+                                  std::chrono::milliseconds(1)));
+        pause = (std::min)(pause * 2, std::chrono::milliseconds(20));
+    }
 }
 
 ScopedFileLock::~ScopedFileLock() { Release(); }
@@ -468,59 +527,126 @@ bool ScopedFileLock::Held() const {
 #endif
 }
 
-void ScopedFileLock::Acquire() {
 #if defined(_WIN32)
-    const std::wstring wLock = Utf8ToWide(lockPath_);
-    if (wLock.empty())
-        return;
-    HANDLE h = CreateFileW(wLock.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+ScopedFileLock::Try ScopedFileLock::TryAcquire(unsigned long& error) noexcept {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    try {
+        h = CreateFileW(Utf8ToWide(lockPath_).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    } catch (const std::exception&) { // no memory for the wide path
+        error = ERROR_NOT_ENOUGH_MEMORY;
+    }
     if (h == INVALID_HANDLE_VALUE) {
-        LOG_WARN("FileIo: CreateFileW failed for lock '%s' err=%lu — proceeding without exclusive access",
-                 lockPath_.c_str(), GetLastError());
-        return;
+        return error == ERROR_SHARING_VIOLATION ? Try::InUse : Try::Unavailable;
     }
     OVERLAPPED ov{};
-    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
-        LOG_WARN("FileIo: LockFileEx failed for '%s' err=%lu — proceeding without exclusive access", lockPath_.c_str(),
-                 GetLastError());
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ov)) {
+        error = GetLastError();
         CloseHandle(h);
-        handle_ = INVALID_HANDLE_VALUE;
-        return;
+        return error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING ? Try::InUse : Try::Unavailable;
     }
     handle_ = h;
-#else
-    fd_ = ::open(lockPath_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd_ < 0) {
-        LOG_WARN("FileIo: open() failed for lock '%s' errno=%d — proceeding without exclusive access",
-                 lockPath_.c_str(), errno);
-        return;
-    }
-    if (::flock(fd_, LOCK_EX) != 0) {
-        LOG_WARN("FileIo: flock(LOCK_EX) failed for '%s' errno=%d — proceeding without exclusive access",
-                 lockPath_.c_str(), errno);
-        ::close(fd_);
-        fd_ = -1;
-    }
-#endif
+    return Try::Held;
 }
 
-void ScopedFileLock::Release() {
-#if defined(_WIN32)
+void ScopedFileLock::Release() noexcept {
     if (handle_ != INVALID_HANDLE_VALUE) {
         OVERLAPPED ov{};
         UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
         CloseHandle(handle_);
         handle_ = INVALID_HANDLE_VALUE;
     }
+}
+
 #else
+
+ScopedFileLock::Try ScopedFileLock::TryAcquire(unsigned long& error) noexcept {
+    const int fd = ::open(lockPath_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        error = static_cast<unsigned long>(errno);
+        return errno == EINTR ? Try::InUse : Try::Unavailable;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int err = errno;
+        ::close(fd);
+        error = static_cast<unsigned long>(err);
+        return err == EWOULDBLOCK || err == EINTR ? Try::InUse : Try::Unavailable;
+    }
+    fd_ = fd;
+    return Try::Held;
+}
+
+void ScopedFileLock::Release() noexcept {
     if (fd_ >= 0) {
         ::flock(fd_, LOCK_UN);
         ::close(fd_);
         fd_ = -1;
     }
-#endif
 }
+
+#endif
+
+#if defined(_WIN32)
+
+FileLease::Result FileLease::TryAcquire(const std::string& path, std::unique_ptr<FileLease>& out) {
+    // No sharing: a second open fails while this handle lives, and the file goes with the last handle.
+    const HANDLE handle = ::CreateFileW(Utf8ToWide(path).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE |
+                                            FILE_FLAG_OPEN_REPARSE_POINT, // never delete what a link points to
+                                        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = ::GetLastError();
+        // A file being deleted answers "access denied" for a moment; a directory that refuses every file does so for
+        // ever, and the caller then learns it from its own next write.
+        return error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION ? Result::InUse : Result::Unavailable;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (::GetFileInformationByHandle(handle, &info) == 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        ::CloseHandle(handle);
+        return Result::Unavailable;
+    }
+    out = std::make_unique<FileLease>(Key(), static_cast<void*>(handle));
+    return Result::Held;
+}
+
+FileLease::~FileLease() { ::CloseHandle(static_cast<HANDLE>(handle_)); }
+
+#else
+
+FileLease::Result FileLease::TryAcquire(const std::string& path, std::unique_ptr<FileLease>& out) {
+    // The holder removes the file before it unlocks, so a lock can land on a file that is no longer at `path`: check,
+    // and try again on the new one.
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) {
+            return Result::Unavailable;
+        }
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            const int error = errno;
+            ::close(fd);
+            return error == EWOULDBLOCK ? Result::InUse : Result::Unavailable;
+        }
+        struct stat locked;
+        struct stat current;
+        if (::fstat(fd, &locked) == 0 && ::stat(path.c_str(), &current) == 0 && locked.st_ino == current.st_ino &&
+            locked.st_dev == current.st_dev) {
+            out = std::make_unique<FileLease>(Key(), fd, path);
+            return Result::Held;
+        }
+        ::close(fd);
+    }
+    return Result::InUse;
+}
+
+FileLease::~FileLease() {
+    (void)::unlink(path_.c_str());
+    ::close(fd_); // releases the lock
+}
+
+#endif
 
 } // namespace fileio
 } // namespace smatchet

@@ -11,11 +11,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "CachedTicketTypes.h"
@@ -28,6 +29,11 @@ class ITrackerBackend;
 class TicketSyncService;
 struct TrackerConfig;
 struct ViewDefinition;
+namespace smatchet {
+namespace sync {
+class PaneRowRule;
+}
+} // namespace smatchet
 
 /// A pane's tracker client with the cache key of the site it was built for, read as one value
 /// (GridLiveContext::LatchBackend). A write that is sent through `Backend` and queued under `CacheKey` can then never
@@ -68,7 +74,16 @@ struct GridContextFieldCatalog {
     /// free nor reallocate the vector a reader still holds.
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields = std::make_shared<std::vector<TrackerField>>();
     std::vector<TrackerComponent> AvailableComponents;
-    std::vector<TrackerIssueTypeCreateMeta> AvailableIssueTypeMeta;
+    /// The issue types with their required fields. Copy-on-write and never null, like AvailableFields.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> AvailableIssueTypeMeta =
+        std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>();
+    /// Publishes one fetched catalog's lists. Call under availableFieldsMutex_.
+    void ReplaceListsLocked(std::vector<TrackerField> fields, std::vector<TrackerComponent> components,
+                            std::vector<TrackerIssueTypeCreateMeta> issueTypes) {
+        AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(fields));
+        AvailableComponents = std::move(components);
+        AvailableIssueTypeMeta = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(std::move(issueTypes));
+    }
     /// Last-fetched user catalog (see AppController::GetAvailableUsers for semantics).
     std::vector<TrackerUser> AvailableUsers;
     std::string LastTrackerFieldCatalogError;
@@ -121,12 +136,40 @@ struct GridContextFieldCatalog {
 /// field catalog). Mutex-guarded like GridContextFieldCatalog and per-context for the same
 /// reason: rosters are backend-scoped, so two live different-backend panes must not share
 /// one copy. Filled lazily by the AppController group delegators; never persisted.
-struct GridContextGroupRoster {
-    /// Guards both members below.
+class GridContextGroupRoster {
+  public:
+    /// The members held for `groupName` of the site `siteKey` names; false when none are. Any thread.
+    bool TryGet(const std::string& siteKey, const std::string& groupName, std::vector<TrackerUser>& out) const {
+        std::lock_guard<std::mutex> lock(rosterMutex_);
+        if (siteKey != siteKey_) {
+            return false;
+        }
+        const std::unordered_map<std::string, std::vector<TrackerUser>>::const_iterator hit =
+            membersByGroup_.find(groupName);
+        if (hit == membersByGroup_.end()) {
+            return false;
+        }
+        out = hit->second;
+        return true;
+    }
+
+    /// Keeps `members` for `groupName`. The groups of another site than `siteKey` are dropped first: a group with the
+    /// same name there has other people in it (#2990). Any thread.
+    void Store(const std::string& siteKey, const std::string& groupName, const std::vector<TrackerUser>& members) {
+        std::lock_guard<std::mutex> lock(rosterMutex_);
+        if (siteKey != siteKey_) {
+            membersByGroup_.clear();
+            siteKey_ = siteKey;
+        }
+        membersByGroup_[groupName] = members;
+    }
+
+  private:
+    /// Guards the members below.
     mutable std::mutex rosterMutex_;
+    std::string siteKey_; ///< the cache key of the site the members came from
     /// FetchGroupMembers results keyed by group name (active users, deduped by AccountId).
-    std::unordered_map<std::string, std::vector<TrackerUser>> MembersByGroup;
-    std::string LastGroupRosterError;
+    std::unordered_map<std::string, std::vector<TrackerUser>> membersByGroup_;
 };
 
 /// Next backend-generation seed — one disjoint 2^32-wide band per context, so no two live contexts
@@ -182,6 +225,13 @@ struct GridLiveContext {
     /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
     /// Guarded by activeTicketsMutex_.
     std::unordered_set<std::string> syncAppliedIds_;
+    /// The issues the app added to this pane since its last sync session started (a create, a queued create that was
+    /// sent, an import). That session may have listed the view before they existed, so its end keeps them.
+    /// Guarded by activeTicketsMutex_.
+    std::unordered_set<std::string> addedDuringSync_;
+    /// How many syncs have ended and recorded their issues: a read of the cache that spans one is stale.
+    /// Guarded by activeTicketsMutex_.
+    std::uint64_t syncRostersRecorded_ = 0;
 
     /// THIS context's published active-tickets snapshot, materialised on first read. Mirrors
     /// AppController::GetActiveTicketsSnapshot() but without the focused-context re-resolve, so a
@@ -193,6 +243,17 @@ struct GridLiveContext {
             activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ActiveTickets);
         }
         return activeTicketsPublished_;
+    }
+
+    /// Which cached rows the view the pane was last asked for may show; null until the first sync request. Written on
+    /// the UI thread, read on any. Its mutex is a leaf, taken inside activeTicketsMutex_ where a roster is written.
+    std::shared_ptr<const smatchet::sync::PaneRowRule> RowRule() const {
+        std::lock_guard<std::mutex> lock(rowRuleMutex_);
+        return rowRule_;
+    }
+    void SetRowRule(std::shared_ptr<const smatchet::sync::PaneRowRule> rule) {
+        std::lock_guard<std::mutex> lock(rowRuleMutex_);
+        rowRule_ = std::move(rule);
     }
 
     /// Cache/queue namespacing key (NormalizeViewsBackendKey output). Wired in Slice 1b:
@@ -273,7 +334,7 @@ struct GridLiveContext {
         lastSyncFailure = smatchet::PaneSyncFailure::None;
     }
     /// Sync-kick epoch (UI thread only, same discipline as initialSyncKicked). Advanced by
-    /// AppController::ResyncPanesOffActiveJiraSite; EnsurePaneLiveSyncStarted captures it and the kick's
+    /// AppController::ResyncPanesOffActiveSite; EnsurePaneLiveSyncStarted captures it and the kick's
     /// main-thread apply drops a kick whose epoch was superseded (PaneSyncKickEpochCurrent), so a kick prepared for
     /// an earlier Jira site never lands after the newer one.
     std::uint64_t syncKickEpoch = 0;
@@ -368,6 +429,8 @@ struct GridLiveContext {
     /// mutex across the Backend slot swap, which is what lets LatchBackend read both as one value.
     std::string backendKey;
     mutable std::mutex backendKeyMutex_;
+    std::shared_ptr<const smatchet::sync::PaneRowRule> rowRule_; ///< guarded by rowRuleMutex_
+    mutable std::mutex rowRuleMutex_;
 
   public:
     /// Owns the streaming-sync FSM (worker thread, batch queue, supersede/cancel) and applies

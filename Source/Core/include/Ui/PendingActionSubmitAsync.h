@@ -20,23 +20,30 @@
 namespace smatchet {
 namespace ui {
 
-/// Why a write waits until the settings name its server again.
+/// Why a write waits until the settings name its site again.
 inline const char* WaitsForSiteText() {
     return SmatchetLocalization::T("offline.waits_for_site",
-                                   "Not sent: the settings name another server than this issue's. It waits in the "
+                                   "Not sent: the settings name another site than this issue's. It waits in the "
                                    "offline queue until those settings are back.");
 }
 
-/// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key or its server.
-inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
-    if (result.HeldForSite) {
+/// Why a queued write waits for a change of the settings and not for the tracker; null when it does not. The
+/// arguments are the two flags of its result (PendingActionSubmitResult, IssueCreateResult).
+inline const char* WaitsForSettingsText(bool heldForAccount, bool heldForSite) {
+    if (heldForSite) {
         return WaitsForSiteText();
     }
-    return result.HeldForAccount
+    return heldForAccount
                ? SmatchetLocalization::T("offline.waits_for_key",
-                                         "Not sent: the API key was changed after you saved this. It waits in the "
-                                         "offline queue until that key is back.")
-               : untilReachable;
+                                         "Not sent: the account of the API key has changed or is not known yet. It "
+                                         "waits in the offline queue.")
+               : nullptr;
+}
+
+/// What to tell the user about a queued write: `untilReachable`, or that it waits for its account or its site.
+inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
+    const char* const waits = WaitsForSettingsText(result.HeldForAccount, result.HeldForSite);
+    return waits != nullptr ? waits : untilReachable;
 }
 
 /// Runs `submit()` (returns PendingActionSubmitResult) on a background task, then `apply(result)` on

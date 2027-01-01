@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CompilerAttributes.h"
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
 #include "imgui.h"
@@ -70,8 +71,12 @@ inline bool SmallButton(const char* label) {
     return ::ImGui::SmallButton(SmatchetLocalization::LabelFromSource(label));
 }
 
+// ImGui::Checkbox, except in the phone layout when the label is wider than the row: there it wraps.
+// Defined in Ui/SmatchetPhoneText.cpp.
+bool FittedCheckbox(const char* label, bool* v);
+
 inline bool Checkbox(const char* label, bool* v) {
-    return ::ImGui::Checkbox(SmatchetLocalization::LabelFromSource(label), v);
+    return FittedCheckbox(SmatchetLocalization::LabelFromSource(label), v);
 }
 
 inline bool RadioButton(const char* label, bool active) {
@@ -240,6 +245,7 @@ inline void TextUnformatted(const char* text, const char* text_end = nullptr) {
     ::ImGui::TextUnformatted(SmatchetLocalization::TranslateSource(text));
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void Text(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -247,6 +253,7 @@ inline void Text(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(2, 3)
 inline void TextColored(const ImVec4& col, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -254,6 +261,7 @@ inline void TextColored(const ImVec4& col, const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void TextDisabled(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -261,6 +269,7 @@ inline void TextDisabled(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void TextWrapped(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -268,6 +277,7 @@ inline void TextWrapped(const char* fmt, ...) {
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void BulletText(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -275,17 +285,27 @@ inline void BulletText(const char* fmt, ...) {
     va_end(args);
 }
 
+// ImGui::SetTooltipV, except in the phone layout: there the text breaks into lines before the screen edge. Defined in
+// Ui/SmatchetPhoneText.cpp.
+void SetWrappedTooltipV(const char* fmt, va_list args) IM_FMTLIST(1);
+// The wrap width for a tooltip that lays out its own text: `desktopWidth`, or less where a phone has less.
+float TooltipWrapWidth(float desktopWidth);
+
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void SetTooltip(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    ::ImGui::SetTooltipV(SmatchetLocalization::TranslateSourceAsFormat(fmt), args);
+    SetWrappedTooltipV(SmatchetLocalization::TranslateSourceAsFormat(fmt), args);
     va_end(args);
 }
 
+SMATCHET_PRINTF_LIKE(1, 2)
 inline void SetItemTooltip(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    ::ImGui::SetItemTooltipV(SmatchetLocalization::TranslateSourceAsFormat(fmt), args);
+    if (::ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        SetWrappedTooltipV(SmatchetLocalization::TranslateSourceAsFormat(fmt), args);
+    }
     va_end(args);
 }
 

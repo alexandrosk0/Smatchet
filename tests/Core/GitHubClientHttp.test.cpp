@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <string>
 #include <vector>
@@ -585,6 +586,8 @@ TEST_CASE("GitHubClient: the search page of a query") {
           "https://github.com/search?q=repo%3Ao%2Fr%20is%3Amerged&type=pullrequests");
     CHECK(client.BuildQueryBrowseUrl(cfg, "type:all") == "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
     CHECK(client.BuildQueryBrowseUrl(cfg, "key = \"o/r#7\"") == "https://github.com/o/r/issues/7");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "key in (\"o/r#7\",\"o/r#8\")") ==
+          "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
     CHECK(client.BuildQueryBrowseUrl(cfg, "type:commit").empty());
     CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
     CHECK(client.BuildQueryBrowseUrl(cfg, "labels = \"unclosed").empty());
@@ -602,6 +605,8 @@ TEST_CASE("GitHubClient: the query for one issue") {
 }
 
 TEST_CASE("GitHub teams of a person - one question per team") {
+    std::atomic<bool> gaveUp{false}; // before the fixture, whose server thread uses it until it is joined
+    const std::function<bool()> cancelled = [&gaveUp]() { return gaveUp.load(); };
     JiraCatalogHttpFixture fx;
     GitHubClient client("http://bogus.invalid", "ctor-pat");
     const TrackerConfig cfg = GitHubConfig(fx);
@@ -674,12 +679,12 @@ TEST_CASE("GitHub teams of a person - one question per team") {
         std::future<bool> laterReadOk = laterRead.get_future();
         fx.ScriptJson("/repos/o/r/issues/events", nlohmann::json::array());
         fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&](const httplib::Request&) {
-            client.ClearUserActivity();
+            gaveUp.store(true);
             laterRead.set_value(
                 client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
             return nlohmann::json::object();
         });
-        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        const auto names = client.FetchUserGroupNames(cfg, "octocat", cancelled);
         // The cancelled read can return first; the handler still uses the client and the server.
         REQUIRE(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 1); // else get() has no end
         CHECK(laterReadOk.get());
@@ -688,27 +693,37 @@ TEST_CASE("GitHub teams of a person - one question per team") {
         CHECK(fx.RequestCount("/orgs/o/teams/docs/memberships/octocat") == 0);
     }
     SUBCASE("a cancel while the list of teams is read") {
-        fx.ScriptHandler("/orgs/o/teams", [&client, teams](const httplib::Request&) {
-            client.ClearUserActivity();
+        fx.ScriptHandler("/orgs/o/teams", [&gaveUp, teams](const httplib::Request&) {
+            gaveUp.store(true);
             return teams;
         });
-        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        const auto names = client.FetchUserGroupNames(cfg, "octocat", cancelled);
         REQUIRE_FALSE(names.has_value());
         CHECK(names.error().Kind == TrackerErrorKind::Cancelled);
         CHECK(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 0);
-        const auto members = client.FetchGroupMembers(cfg, "Core");
+        gaveUp.store(false);
+        const auto members = client.FetchGroupMembers(cfg, "Core", cancelled);
         REQUIRE_FALSE(members.has_value());
         CHECK(members.error().Kind == TrackerErrorKind::Cancelled);
         CHECK(fx.RequestCount("/orgs/o/teams/core/members") == 0);
     }
     SUBCASE("a cancel while the members are read") {
-        fx.ScriptHandler("/orgs/o/teams/core/members", [&client](const httplib::Request&) {
-            client.ClearUserActivity();
+        fx.ScriptHandler("/orgs/o/teams/core/members", [&gaveUp](const httplib::Request&) {
+            gaveUp.store(true);
             return nlohmann::json::array();
         });
-        const auto members = client.FetchGroupMembers(cfg, "Core");
+        const auto members = client.FetchGroupMembers(cfg, "Core", cancelled);
         REQUIRE_FALSE(members.has_value());
         CHECK(members.error().Kind == TrackerErrorKind::Cancelled);
+    }
+    SUBCASE("the end of an activity read does not end the reads of another window") {
+        fx.ScriptHandler("/orgs/o/teams", [&client, teams](const httplib::Request&) {
+            client.ClearUserActivity();
+            return teams;
+        });
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value().size() == 2);
     }
     SUBCASE("a cancelled activity read is no feed") {
         TrackerActivityProgress progress;

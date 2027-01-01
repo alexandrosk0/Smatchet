@@ -3,6 +3,7 @@
 #include "AppController.h"
 #include "Logger.h"
 #include "MemoryTelemetry.h"
+#include "Platform/Win32Text.h"
 #include "AsyncLoadGatePure.h"
 #include "AttachmentPreviewLayoutPure.h"
 #include "ImageDimensionsPure.h"
@@ -150,18 +151,6 @@ constexpr std::size_t kMaxConcurrentThumbnailDecodes = 4;
 #if defined(_WIN32)
 // WIC backend (Windows): decode-scaled via IWICBitmapScaler, so the full-resolution image is never
 // materialised on the worker.
-static std::wstring Utf8ToWideLocal(const std::string& s) {
-    if (s.empty()) {
-        return std::wstring();
-    }
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-        return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
 
 // Release the WIC COM objects acquired during a decode (any subset may be null) and balance the
 // per-call CoInitializeEx. Extracted from DecodeImageFileToRgba32 under the function-size cap.
@@ -193,7 +182,7 @@ static bool DecodeImageFileToRgba32(const std::string& path, std::vector<unsigne
     outHeight = 0;
     outError.clear();
 
-    const std::wstring widePath = Utf8ToWideLocal(path);
+    const std::wstring widePath = smatchet::win32::Utf8ToWide(path);
     if (widePath.empty()) {
         outError = "Failed to convert image path to wide string.";
         return false;

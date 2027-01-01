@@ -24,6 +24,7 @@
 #include "IssueDraft.h"                       // for RequiredFieldSet
 #include "Persistence/LocalCacheStatusPure.h" // for CacheEnqueueBlock
 #include "StagedCopyLeases.h"                 // for StagedLeases
+#include "Sync/ReplayReachability.h"          // for ReplayGate
 #include "TrackerFieldSchema.h"               // for TrackerField
 
 class ISyncCache;
@@ -33,6 +34,7 @@ class QueuedRowDiscards;
 } // namespace sync
 } // namespace smatchet
 class ITrackerCollaboration;
+class ITrackerConnectivity;
 class ITrackerIssueReader;
 class ITrackerIssueMutations;
 struct IssueCreateResult;
@@ -43,15 +45,27 @@ struct StagedUploadFile {
     std::shared_ptr<void> Hold;
 };
 
-/// Everything a replay pass needs to know about its tracker, taken in one step (IOfflineQueueDeps::LatchReplayBackend).
+/// Everything a replay pass needs to know about its tracker, taken in one step (IOfflineQueueDeps::LatchReplayTargets).
 /// The role handles keep the owning client alive, with the same lifetime contract as ReaderShared().
 struct LatchedReplayBackend {
     std::shared_ptr<ITrackerIssueReader> Reader;          ///< null when there is no backend
     std::shared_ptr<ITrackerIssueMutations> Mutations;    ///< null when there is none or it is unsupported
     std::shared_ptr<ITrackerCollaboration> Collaboration; ///< null when there is none or it is unsupported
+    std::shared_ptr<ITrackerConnectivity> Connectivity;   ///< null when there is no backend
+    /// The field catalog and issue types of that tracker, for a queued create. Immutable snapshots, from the client's
+    /// own pane or, when that one has none yet, both from another pane on the same key. Both null when the pane changed
+    /// its tracker during the latch: a create then waits.
+    std::shared_ptr<const std::vector<TrackerField>> Fields;
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> IssueTypes;
     std::string CacheKey;         ///< the site the client was built for: the only rows a pass may send through it
     std::string PaneId;           ///< the pane the client belongs to
-    std::uint64_t Generation = 0; ///< BackendGeneration() at the latch
+    std::uint64_t Generation = 0; ///< that pane's backend generation at the latch
+    bool Focused = true;          ///< the user looks at this tracker now
+
+    /// Whether a queued create can be sent through it now. An unfocused pane may not have loaded its catalog yet; the
+    /// create then waits, because without the catalog its fields would be built wrongly. The focused pane's create goes
+    /// with an empty list too: a tracker whose catalog cannot be loaded would otherwise never get its creates.
+    bool CanCreate() const { return Reader && Mutations && Fields && IssueTypes && (Focused || !Fields->empty()); }
 };
 
 /// The field options and the payload builder of the tracker one queued row belongs to
@@ -104,11 +118,6 @@ class IOfflineQueueDeps {
     /// PendingActionQueueService for live sends and replay.
     virtual std::shared_ptr<ITrackerCollaboration> CollaborationShared() const = 0;
 
-    /// The role handles, the cache key and the generation of ONE client, for a replay tick. A tick can run off the UI
-    /// thread (`offline.replay_now` over MCP), so separate reads could take one site's key and the next site's client
-    /// and send the first site's queued writes to the second (#2871). Any thread.
-    virtual LatchedReplayBackend LatchReplayBackend() const = 0;
-
     /// The catalog and the builder of an open pane whose cache key is `backendKey`, both from that one pane. A queued
     /// row is resolved with these and never with the focused pane's, which can show another tracker (#2979). `Fields`
     /// is null when no open pane has that key, and empty while its catalog is not loaded. Any thread.
@@ -135,41 +144,36 @@ class IOfflineQueueDeps {
     }
 
     /// Backend-generation token (issue #1081): bumped on every live backend swap and on
-    /// pane-context retirement (see GridLiveContext::backendGeneration_). Replay ticks capture
-    /// the value at work-capture time (alongside `CacheBackendKey`) and drop stale applies —
-    /// e.g. the post-replay `RefreshLocalData` — when the generation moved mid-flight, so a
-    /// completed replay against the OLD backend never wholesale-replaces the NEW backend's
-    /// ActiveTickets. Callable from worker threads (atomic load).
+    /// pane-context retirement (see GridLiveContext::backendGeneration_). A replay pass does not read it here: it
+    /// carries the generation of the client it latched (LatchedReplayBackend::Generation), and `ShowCreatedIssues`
+    /// compares that one. Callable from worker threads (atomic load).
     virtual std::uint64_t BackendGeneration() const = 0;
 
-    /// True while the last reachability result says the tracker is down. The replay ticks then start no pass, so a long
-    /// outage does not use up a row's attempts (#2977); the probe that finds the tracker back restarts the timers. Any
-    /// thread.
-    virtual bool IsTrackerKnownDown() const { return false; }
-    /// A replay just failed: ask for a probe now, so that an outage nobody has noticed yet costs a row one attempt, not
-    /// all of them. Any thread.
-    virtual void RequestConnectivityProbe() {}
+    /// Every tracker the queued changes can be sent to now: one entry per cache key that an open pane shows, the
+    /// focused pane's first (#3303). Each entry holds the role handles, the key and the generation of ONE client:
+    /// separate reads could take one site's key and the next site's client and send the first site's queued writes to
+    /// the second (#2871). `CacheKey` is never empty and `Reader` never null. Any thread.
+    virtual std::vector<LatchedReplayBackend> LatchReplayTargets() const = 0;
 
-    /// Catalog of tracker fields used by `TickOfflineCreates` to build `IssueCreatePipeline`
-    /// input. An immutable snapshot (never null): the background worker captures it as-is, and a
-    /// concurrent catalog swap publishes a new generation instead of rewriting this one.
-    virtual std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const = 0;
-
-    /// Required-field set resolution. Used by `TickOfflineCreates` to validate the queued
-    /// draft against per-project createmeta before replaying. Mirrors
-    /// `AppController::GetRequiredFieldSet`.
-    virtual RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
-                                                 const std::string& issueTypeName) const = 0;
+    /// Whether a pass may send to the tracker keyed `backendKey`. A tracker known to be down gets no rows, so a long
+    /// outage does not use up their attempts (#2977), and holds up no other tracker (#3303). On
+    /// `CheckFirst` the pass must call `CheckTargetAnswers` before it sends. Any thread.
+    virtual smatchet::sync::ReplayGate AskReplayGate(const std::string& backendKey) const = 0;
+    /// Asks a doubtful tracker whether it answers. False when it does not, or when another pass is asking it: this one
+    /// then ends without sending. Worker only: it waits for the network.
+    virtual bool CheckTargetAnswers(const LatchedReplayBackend& target) = 0;
+    /// A replay to `backendKey` just failed: the tracker is asked before its next pass, so that an outage nobody has
+    /// noticed yet costs a row one attempt, not all of them. Any thread.
+    virtual void RequestConnectivityProbe(const std::string& backendKey) = 0;
 
     /// Spawn a background worker. Mirrors `AppController::LaunchBackgroundTask` — the task
     /// must be joined by the host before its captured state is destroyed.
     virtual void LaunchBackgroundTask(std::function<void()> task) = 0;
 
-    /// Reload `ActiveTickets` from the cache. Called from the replay tick after a successful
-    /// create replay so the UI sees the new ticket.
+    /// Reload `ActiveTickets` from the cache. The replay shows its new issues through `ShowCreatedIssues` instead.
     virtual void RefreshLocalData() = 0;
 
-    /// Generation-checked variant (issue #1081) for the post-replay refresh: the implementer
+    /// Generation-checked variant (issue #1081): the implementer
     /// re-checks `capturedBackendGeneration` against this deps object's OWN context under
     /// `activeTicketsMutex_` immediately before the wholesale ActiveTickets replace, and drops
     /// the replace on mismatch. Closes the TOCTOU left open by a worker-side
@@ -181,12 +185,21 @@ class IOfflineQueueDeps {
 
     /// Show the issues a replay pass created in the pane it ran for: `issueKeys` join the ids that pane owns, and the
     /// pane is read again from the cache. Without the first step the read leaves them out, because it is limited to the
-    /// ids of the pane's last sync (#2982). Does nothing when the pane was closed or switched tracker since `latched`.
+    /// ids of the pane's last sync (#2982). Then starts a background read of them from the tracker, for the fields the
+    /// draft does not have (#3511); not while offline, and a failed read leaves the saved rows as they are. With no
+    /// keys the pane is only read again, as after sent field edits. Does nothing when the pane was closed or switched
+    /// tracker since `latched`.
     virtual void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) = 0;
 
-    /// Set the "post a `Live tracker backend OK` toast on the next UI frame" latch. Called
-    /// after every successful replay so the user sees connectivity recovery without polling.
-    virtual void RequestDeferredLiveTrackerBackendSuccessNotify() = 0;
+    /// The tracker has taken the queued edit of `fieldId` on `issueKey`: the panes on `backendKey` that show that
+    /// edit keep the value while the tracker's search may still lack it (LocalRefreshGate::NoteSentField). Worker
+    /// thread. Defaulted for the test fakes.
+    virtual void NoteFieldEditSent(const std::string& /*backendKey*/, const std::string& /*issueKey*/,
+                                   const std::string& /*fieldId*/) {}
+
+    /// The tracker keyed `backendKey` has taken a write, queued or live: it is up, and when the focused pane shows it
+    /// the user sees that without waiting for the connectivity probe. Any thread.
+    virtual void NoteTrackerAnswered(const std::string& backendKey) = 0;
 
     /// True once the app has begun to close. A replay pass then stops: StageAttachmentFromPath fails because its copy
     /// is cancelled, and a create sent anyway would lose that file.
@@ -221,7 +234,7 @@ class IOfflineQueueDeps {
     virtual CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                        const IssueCreateResult& result) = 0;
 
-    /// A replayed create produced `issueKey` but not every attachment was uploaded; `summary`
+    /// A replayed create produced `issueKey` but a field or a file did not reach it; `summary`
     /// says what failed and what happens to it. Shown to the user as a toast. Callable from a worker.
     virtual void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) = 0;
 };

@@ -7,8 +7,9 @@ name: Develop red sweep
 # Checks with "advisory" in their name are skipped.
 #
 # The logic is agents/scripts/core/develop-tip-required-green.sh --sweep. It
-# writes only to Issues that carry its own marker, and exits 1 when it cannot
-# read develop or write an Issue.
+# writes only to Issues that carry its own marker. A commit or two it cannot read
+# are named in the log and left out; it exits 1 when it cannot read more than that,
+# or cannot write an Issue.
 
 on:
   schedule:
@@ -36,7 +37,7 @@ jobs:
   sweep:
     name: Track standing reds on develop
     runs-on: ubuntu-latest
-    timeout-minutes: 15   # the script starts no new history lookup after 4 minutes
+    timeout-minutes: 15   # the script reads commits for up to 300 s, then run histories for up to 240 s
 
     steps:
       - name: Checkout

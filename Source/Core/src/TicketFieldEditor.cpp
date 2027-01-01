@@ -68,11 +68,12 @@ namespace {
 
 using namespace TrackerFieldValueUtils;
 
-// P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on the
-// touch build, click / double-click on desktop) lives in TouchCellEditGesture.h so all five cell
-// editors share one rule — the inline text cell here plus the SingleSelect / MultiSelect / Cascading
+// P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on a
+// touch build with no touch router, click / double-click everywhere else) lives in TouchCellEditGesture.h so all
+// five cell editors share one rule — the inline text cell here plus the SingleSelect / MultiSelect / Cascading
 // combos, and the Labels / DateTime editors in their own TUs. Pulled in unqualified for the call
-// sites below; desktop codegen stays byte-identical (TouchBuild() is constexpr-false there, outside UI-test builds).
+// sites below; desktop never takes the long-press branch (TouchBuild() is constexpr-false there, outside UI-test
+// builds).
 using SmatchetTouchEdit::ArmThenPopupCellGate;
 using SmatchetTouchEdit::ShouldOpenCellEditorOnGesture;
 
@@ -177,6 +178,16 @@ void QueueEdit(const std::string& issueId, const TrackerField& field, const std:
     pendingEdits.push_back(MakeEdit(issueId, field, values, originalValue));
 }
 
+void QueueOpenedEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+                     std::vector<PendingFieldEdit>& pendingEdits, const SpreadsheetState& state,
+                     const std::string& liveValue) {
+    QueueEdit(issueId, field, values, pendingEdits, state.EditInitialValue);
+    if (liveValue != state.EditInitialValue) {
+        pendingEdits.back().ReplacedValue = liveValue;
+        pendingEdits.back().HasReplacedValue = true;
+    }
+}
+
 namespace {
 
 // A tick in a cell's open tick-box dropdown: collected until it closes (GridListEdit.h). The pane is latched here,
@@ -226,7 +237,7 @@ void DrawClippedPreviewTooltip(bool tooltipsEnabled, const char* previewCStr, fl
         return;
     }
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+    ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
     ImGui::TextUnformatted(previewCStr);
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
@@ -268,7 +279,7 @@ void DrawTextCellTooltip(const CachedTicket& ticket, const TrackerField& field, 
         // mangles the layout. Render each line full-width like the cell path.
         DrawColoredCallstackText(tipSource.c_str());
     } else {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+        ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
         ImGui::TextUnformatted(tipSource.c_str());
         ImGui::PopTextWrapPos();
     }
@@ -956,7 +967,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(
         TrackerDateTimeFieldEditor::RenderDateTimeFieldEditor(
             ticket, *field, currentValue, state,
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
-                QueueEdit(issueId, fld, values, pendingEdits, currentValue);
+                QueueOpenedEdit(issueId, fld, values, pendingEdits, state, currentValue);
             },
             dateFormatOption, thresholdDays, singleClickToEdit);
         return true;

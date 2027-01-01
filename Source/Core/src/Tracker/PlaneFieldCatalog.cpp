@@ -8,6 +8,7 @@
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerWebAddressPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -21,11 +22,11 @@
 #include <unordered_set>
 #include <utility>
 
+using smatchet::plane::MakeCoreField;
 using smatchet::plane_detail::JsonFieldToString;
 using smatchet::plane_detail::NormalizePlaneApiBase;
-using smatchet::plane_detail::ParseHttpAuthority;
 using smatchet::plane_detail::ResolvePlaneProject;
-using smatchet::plane_detail::TrimAsciiWs;
+using smatchet::web_address::NormalizePlaneWebBase;
 
 namespace {
 
@@ -43,34 +44,6 @@ bool IsPlanePlanGatedCatalogStatus(int statusCode) { return statusCode == 402; }
 
 bool IsPlanePlanGatedCatalogWarn(const std::string& warn) {
     return warn.find("not available on current Plane plan") != std::string::npos;
-}
-
-/// Browser deep links use app.plane.so; strip accidental /api paths on cloud api host.
-std::string NormalizePlaneWebBase(std::string base) {
-    TrimAsciiWs(base);
-    while (!base.empty() && (base.back() == '/' || base.back() == '\\')) {
-        base.pop_back();
-    }
-    const auto scheme = base.find("://");
-    if (scheme == std::string::npos) {
-        return base;
-    }
-    const size_t hostStart = scheme + 3;
-    size_t hostEnd = base.find('/', hostStart);
-    if (hostEnd == std::string::npos) {
-        hostEnd = base.size();
-    }
-    std::string hostLower;
-    std::string portSuffix;
-    ParseHttpAuthority(base, hostStart, hostEnd, hostLower, portSuffix);
-    const std::string schemePrefix = base.substr(0, hostStart);
-    if (hostLower == "api.plane.so") {
-        return schemePrefix + std::string("app.plane.so") + portSuffix;
-    }
-    if (hostLower == "app.plane.so") {
-        return schemePrefix + std::string("app.plane.so") + portSuffix;
-    }
-    return base;
 }
 
 // True when a list Plane rejected must fail the whole catalog: the caller then keeps the one it has, where an empty or
@@ -140,28 +113,6 @@ void AppendPagedResults(const std::string& listUrl, const cpr::Header& headers, 
             break;
         }
     }
-}
-
-TrackerField MakeCoreField(const char* id, const char* name, const char* type, TrackerFieldFamily fam, bool readOnly) {
-    TrackerField f;
-    f.Id = id;
-    f.Name = name;
-    f.Type = type;
-    f.Family = fam;
-    f.ReadOnly = readOnly;
-    f.IsUserType = (fam == TrackerFieldFamily::UserSingle || fam == TrackerFieldFamily::UserMulti);
-    return f;
-}
-
-TrackerField MakePriorityField() {
-    TrackerField f = MakeCoreField("priority", "Priority", "option", TrackerFieldFamily::SelectSingle, false);
-    for (const std::string& priority : smatchet::plane::PlanePriorities()) {
-        TrackerFieldOption option;
-        option.Id = priority;
-        option.Value = priority; // rows store the same spelling
-        f.AllowedValueOptions.push_back(std::move(option));
-    }
-    return f;
 }
 
 // Phase: fetch the `states` list, build the status field's options + the parallel (id, name) cache
@@ -494,14 +445,14 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     fields.reserve(32);
     fields.push_back(MakeCoreField("summary", "Name", "string", TrackerFieldFamily::Text, false));
     fields.push_back(MakeCoreField("description", "Description", "string", TrackerFieldFamily::Text, false));
-    fields.push_back(MakePriorityField());
+    fields.push_back(smatchet::plane::MakePriorityField());
 
     // States / cycles / labels phases return neutral (id, name) pairs; widen into the typed nested
     // caches (the private nested Cached structs) here, where those types are in scope.
     std::vector<std::pair<std::string, std::string>> statePairs;
     fields.push_back(FetchPlaneStatesField(planeApi, cfg, planeProjectId, headers, statePairs, warns, failure));
 
-    fields.push_back(MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserMulti, false));
+    fields.push_back(smatchet::plane::MakeAssigneeField());
 
     std::vector<std::pair<std::string, std::string>> cyclePairs;
     fields.push_back(FetchPlaneCyclesField(planeApi, cfg, planeProjectId, headers, cyclePairs, warns, failure));

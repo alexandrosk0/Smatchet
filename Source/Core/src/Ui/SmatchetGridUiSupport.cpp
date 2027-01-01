@@ -17,6 +17,7 @@
 #include "Ui/GridCopyPure.h"
 #include "Ui/GridPastePure.h"
 #include "Ui/GridSelectionRowsPure.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetUserInfoUi.h"
 #include "Ui/UserInfoTargetPure.h"
@@ -95,27 +96,6 @@ static std::string ResolveCommentTemplate(std::string text, const std::string& i
     text = ReplaceStringPlaceholder(text, "{key}", issueKey);
     text = ReplaceStringPlaceholder(text, "{issueKey}", issueKey);
     return text;
-}
-
-static std::string BuildTemplateCommentBody(const std::string& issueKey, const std::string& templateId,
-                                            const std::vector<CommentTemplate>& templates) {
-    auto it =
-        std::find_if(templates.begin(), templates.end(), [&templateId](const auto& t) { return t.Id == templateId; });
-    if (it != templates.end()) {
-        return ResolveCommentTemplate(it->Text, issueKey);
-    }
-    if (templateId == "need_repro") {
-        return ResolveCommentTemplate("Need reproduction details for {key}:\n- Repro steps\n- Expected vs actual "
-                                      "result\n- Branch / CL / build\n- Environment details",
-                                      issueKey);
-    }
-    if (templateId == "need_logs") {
-        return ResolveCommentTemplate("Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash "
-                                      "context\n- Local repro notes",
-                                      issueKey);
-    }
-    return ResolveCommentTemplate("Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:",
-                                  issueKey);
 }
 
 static void DrawAnnotateFromCallstackMenuIfAny(AppController* app, UiDrawSession* ui, const CachedTicket* row,
@@ -449,6 +429,18 @@ void DrawPasteMenuItems(UiDrawSession* ui, const std::string& issueKey, const st
     }
 }
 
+// First item of every cell's menu on a phone: the ticket's details, for whoever holds a cell and never taps the key.
+void DrawOpenDetailsMenuItem(UiDrawSession* ui, const std::string& issueKey) {
+    if (!ui || ui->effectiveUiMode != EffectiveUiMode::Mobile || issueKey.empty()) {
+        return;
+    }
+    if (ImGui::MenuItem(SmatchetLocalization::T("mobile.grid.open_details", "Open details"))) {
+        ui->pane().gridState.SetActiveIssue(issueKey);
+        ui->mobileDetailsRequested = true;
+    }
+    ImGui::Separator();
+}
+
 smatchet::grid::paste::CopyRecord& GridCopyRecord() {
     static smatchet::grid::paste::CopyRecord record;
     return record;
@@ -507,6 +499,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("cell_copy_quick")) {
+        DrawOpenDetailsMenuItem(ui, issueKey);
         if (fieldId.empty()) {
             // Key cell: Copy / Copy link act on every selected key; there is no "Copy raw" (the key is the raw value).
             DrawKeyCellCopyMenuItems(app, ui, issueKey, rowForAnnotateMenu, keyMenu);
@@ -556,8 +549,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
                         // preview or undo. Open the comments modal seeded with the
                         // resolved template instead; the user fills it in and posts from
                         // there (or discards).
-                        OpenCommentsModal(*app, issueKey,
-                                          BuildTemplateCommentBody(issueKey, t.Id, ui->cfg.QuickCommentTemplates),
+                        OpenCommentsModal(*app, issueKey, ResolveCommentTemplate(t.Text, issueKey),
                                           CommentsOpenFocus::Composer);
                     }
                 }
@@ -906,6 +898,23 @@ bool NewIssueDraftHasUserContent(const UiDrawSession& d) {
     return false;
 }
 
+namespace {
+
+// Why the row closed, and what became of its text.
+const char* RowClosedText(RowCloseOutcome outcome) {
+    if (outcome == RowCloseOutcome::StillCreating) {
+        return SmatchetLocalization::T("draft.still_creating",
+                                       "The issue is still being created. The result will be shown here.");
+    }
+    return outcome == RowCloseOutcome::Kept
+               ? SmatchetLocalization::T("draft.kept_on_view_change",
+                                         "The view change closed your new-issue draft. + New Issue brings it back.")
+               : SmatchetLocalization::T("draft.discarded_on_view_change",
+                                         "The in-progress new-issue draft was discarded by the view change.");
+}
+
+} // namespace
+
 void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
     if (!d.newIssueDraftActive && !d.newIssueCreateInFlight) {
         return;
@@ -913,22 +922,18 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
     // The grid path has no confirmation seam (the view/query is already switching), so a
     // draft with real content says where it went instead of vanishing silently (P2-H4). A row
     // opened with "+ New Issue" keeps its typed text in the draft store (audit #51).
-    const bool kept = KeepNewIssueRowDraftOnClose(d);
+    const RowCloseOutcome outcome = KeepNewIssueRowDraftOnClose(d);
     if (d.newIssueDraftActive && NewIssueDraftHasUserContent(d)) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("toast.new_issue", "New issue"),
-            kept ? SmatchetLocalization::T("draft.kept_on_view_change",
-                                           "The view change closed your new-issue draft. + New Issue brings it back.")
-                 : SmatchetLocalization::T("draft.discarded_on_view_change",
-                                           "The in-progress new-issue draft was discarded by the view change."),
-            kept ? ToastType::Info : ToastType::Warning);
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.new_issue", "New issue"),
+                                              RowClosedText(outcome),
+                                              outcome == RowCloseOutcome::Lost ? ToastType::Warning : ToastType::Info);
     }
     ForgetNewIssueRowDraft();
     d.newIssueDraftActive = false;
     d.newIssueScrollDraftRowIntoViewPending = false;
     d.newIssueFocusSummaryPending = false;
     d.newIssueDraft = IssueDraft{};
-    d.newIssueDraftEditBufs.clear();
+    smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
     d.newIssueMissingFieldIds.clear();
     d.newIssueQueueFallbackVisible = false;
     d.newIssueQueueFallbackError.clear();

@@ -15,6 +15,7 @@ and records every POST. Driven by environment variables:
   FAKE_GH_TOTAL_DRIFT  N: each reading of the unfiltered run count is one higher, up to N more.
   FAKE_GH_RUNS_CAP  the unfiltered runs listing serves only this many runs (GitHub's listing cap).
   FAKE_GH_POST_ERRORS  set: every POST is logged (accepted) and then exits 1.
+  FAKE_GH_CALLS_LOG  set: every path that is read is appended to `calls.log` in FAKE_GH_STATE.
 """
 import json
 import os
@@ -43,6 +44,9 @@ def main(argv):
             sys.stderr.write("fake-gh: HTTP 502\n")
             return 1
         return 0
+    if os.environ.get("FAKE_GH_CALLS_LOG"):
+        with open(os.path.join(state, "calls.log"), "a") as log:
+            log.write(path + "\n")
     fail_on = os.environ.get("FAKE_GH_FAIL_ON")
     if fail_on and fail_on in path:
         sys.stderr.write("fake-gh: HTTP 500\n")
@@ -90,6 +94,29 @@ def main(argv):
         checks = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"],
                    "app": {"slug": c["app_slug"]}} for c in snapshot.get("check_runs", [])]
         body = {"check_runs": paged(checks)}
+    elif route.endswith("/issues"):
+        # As the REST API serves them: the author under user.login, and a `pull_request`
+        # key on the entries that are pull requests. `state=closed` serves the snapshot's
+        # "closed_issues" (R9); a `creator` is not applied, as a server that ignored it.
+        closed = query.get("state", ["open"])[0] == "closed"
+        listed = []
+        for issue in snapshot.get("closed_issues" if closed else "open_issues", []):
+            item = {"number": issue.get("number"), "title": issue.get("title"),
+                    "user": {"login": issue.get("author")}, "updated_at": issue.get("updated_at"),
+                    "html_url": issue.get("html_url"), "state": issue.get("state", "closed" if closed else "open"),
+                    "body": issue.get("body"), "labels": [{"name": name} for name in issue.get("labels", [])]}
+            for key in ("state_reason", "closed_at", "created_at"):
+                if key in issue:
+                    item[key] = issue[key]
+            if issue.get("no_labels"):
+                del item["labels"]
+            if issue.get("pull_request"):
+                item["pull_request"] = {"url": "u"}
+            listed.append(item)
+        body = paged(listed)
+    elif route.endswith("/releases"):
+        # R9: the public releases (tag_name, draft), as the snapshot's "releases" lists them.
+        body = paged(snapshot.get("releases", []))
     elif route.endswith("/status"):
         body = {"statuses": paged(snapshot.get("statuses", []))}
         if len(body["statuses"]) < per_page:

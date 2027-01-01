@@ -72,9 +72,10 @@ struct SubmitResult {
 /// caller-supplied value of $SMATCHET_BUGREPORT_GITHUB_TOKEN (empty if unset) —
 /// passed in (not read here) so the resolver stays pure/testable. PAT order:
 /// envToken -> cfg.BugReportGitHubPat (a DEDICATED bug-report token only). The
-/// tracker GitHub PAT (cfg.GitHubPat) is intentionally NEVER used. baseUrl order:
-/// BugReportGitHubBaseUrl -> GitHubBaseUrl -> https://api.github.com, then
-/// validated with IsValidGitHubBaseUrl. Relay mode (BugReportRelayUrl set) needs
+/// tracker GitHub PAT (cfg.GitHubPat) is intentionally NEVER used. baseUrl:
+/// BugReportGitHubBaseUrl, validated with IsValidGitHubBaseUrl, or
+/// https://api.github.com when it is empty. The tracker's own server is never
+/// used: with one that is not github.com the address must be set. Relay mode (BugReportRelayUrl set) needs
 /// no client token, but its URL must be https (http only to this machine) with an
 /// unambiguous host. Missing owner/repo, no PAT, or an invalid URL -> Ok=false.
 ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::string& envToken);
@@ -84,16 +85,17 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
 bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl);
 
 /// Build the GitHub-flavored markdown issue body from a gathered bundle. Pure;
-/// applies log redaction; emits a header table + <details> log/audit/env blocks;
-/// hard-caps total length at ~60KB (GitHub body limit is 65536) and truncates the
-/// log slice with a "… (truncated)" marker. `screenshotMarkdown`, when non-empty,
-/// is inserted verbatim (e.g. `![screenshot](url)` or a local-path note).
+/// applies log redaction and takes the user's name out of folder paths; emits a header table + <details> log/audit/env
+/// blocks; hard-caps total length at ~60KB (GitHub body limit is 65536) and truncates the log slice with a "…
+/// (truncated)" marker. `screenshotMarkdown`, when non-empty, is inserted verbatim (e.g. `![screenshot](url)` or a
+/// local-path note).
 std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle& bundle,
                               const std::string& screenshotMarkdown);
 
 /// Build the "[Bug] <first description line>" issue title, capped UTF-8-safely
 /// under GitHub's 256-char title limit (a longer title 422s the create — #989).
-/// Pure; falls back to "Report from Smatchet" on an empty description.
+/// Pure; takes the user's name out of folder paths; falls back to "Report from Smatchet" on an empty
+/// description.
 std::string BuildIssueTitle(const std::string& userDescription);
 
 /// Truncate `s` to at most `cap` bytes without splitting a UTF-8 sequence

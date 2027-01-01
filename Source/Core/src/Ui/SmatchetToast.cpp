@@ -213,6 +213,14 @@ void SmatchetToastManager::DismissAllLive() {
     }
 }
 
+void SmatchetToastManager::ForgetAll() {
+    m_toasts.erase(std::remove_if(m_toasts.begin(), m_toasts.end(),
+                                  [](const ToastNotification& toast) { return toast.UndoId == 0; }),
+                   m_toasts.end());
+    ClearHistory();
+    MarkHistorySeen();
+}
+
 namespace {
 
 // ImGui RenderPre hook: the frame is complete, so io.WantTextInput reflects every widget that drew.
@@ -312,23 +320,24 @@ struct ToastUndoButton {
     const char* KeyHint = "";
 };
 
-ToastUndoButton LayoutToastUndoButton(bool present, const ImVec2& rectMax) {
+// `s` scales the fixed distances with the text: 1 on the desktop. `phone`: there is no Ctrl+Z to name.
+ToastUndoButton LayoutToastUndoButton(bool present, const ImVec2& rectMax, float s, bool phone) {
     ToastUndoButton b;
     if (!present) {
         return b;
     }
     b.Present = true;
     b.Label = SmatchetLocalization::T("toast.undo", "Undo");
-    b.KeyHint = SmatchetLocalization::T("toast.undo_key", "Ctrl+Z");
+    b.KeyHint = phone ? "" : SmatchetLocalization::T("toast.undo_key", "Ctrl+Z");
     const ImVec2 labelSize = ImGui::CalcTextSize(b.Label);
-    const ImVec2 size(labelSize.x + 16.0f, labelSize.y + 6.0f);
-    b.Max = ImVec2(rectMax.x - 10.0f, rectMax.y - 8.0f);
+    const ImVec2 size(labelSize.x + 16.0f * s, labelSize.y + 6.0f * s);
+    b.Max = ImVec2(rectMax.x - 10.0f * s, rectMax.y - 8.0f * s);
     b.Min = ImVec2(b.Max.x - size.x, b.Max.y - size.y);
     return b;
 }
 
 // Height the Undo row adds under the message.
-float ToastUndoRowHeight(bool present) { return present ? ImGui::GetTextLineHeight() + 12.0f : 0.0f; }
+float ToastUndoRowHeight(bool present, float s) { return present ? ImGui::GetTextLineHeight() + 12.0f * s : 0.0f; }
 
 // Painted on the foreground list with the rest of the toast (the hit window under it draws nothing).
 void PaintToastUndoButton(ImDrawList* dl, const ToastUndoButton& b, bool hovered, float alpha, const ImVec4& text) {
@@ -339,10 +348,21 @@ void PaintToastUndoButton(ImDrawList* dl, const ToastUndoButton& b, bool hovered
     dl->AddRectFilled(b.Min, b.Max, ImGui::GetColorU32(ImVec4(base.x, base.y, base.z, base.w * alpha)), 4.0f);
     const ImVec2 labelSize = ImGui::CalcTextSize(b.Label);
     const ImU32 textCol = ImGui::GetColorU32(ImVec4(text.x, text.y, text.z, alpha));
-    dl->AddText(ImVec2(b.Min.x + (b.Max.x - b.Min.x - labelSize.x) * 0.5f, b.Min.y + 3.0f), textCol, b.Label);
+    dl->AddText(
+        ImVec2(b.Min.x + (b.Max.x - b.Min.x - labelSize.x) * 0.5f, b.Min.y + (b.Max.y - b.Min.y - labelSize.y) * 0.5f),
+        textCol, b.Label);
     const ImVec2 hintSize = ImGui::CalcTextSize(b.KeyHint);
     const ImU32 hintCol = ImGui::GetColorU32(ImVec4(text.x, text.y, text.z, 0.6f * alpha));
-    dl->AddText(ImVec2(b.Min.x - hintSize.x - 8.0f, b.Min.y + 3.0f), hintCol, b.KeyHint);
+    dl->AddText(ImVec2(b.Min.x - hintSize.x - 8.0f, b.Min.y + (b.Max.y - b.Min.y - labelSize.y) * 0.5f), hintCol,
+                b.KeyHint);
+}
+
+// Close cross, drawn as two strokes (no font dependency).
+void PaintToastCloseCross(ImDrawList* dl, const ImVec2& min, const ImVec2& max, const ImVec4& text, float alpha) {
+    const float inset = 4.0f;
+    const ImU32 col = ImGui::GetColorU32(ImVec4(text.x, text.y, text.z, alpha));
+    dl->AddLine(ImVec2(min.x + inset, min.y + inset), ImVec2(max.x - inset, max.y - inset), col, 1.5f);
+    dl->AddLine(ImVec2(max.x - inset, min.y + inset), ImVec2(min.x + inset, max.y - inset), col, 1.5f);
 }
 
 ImVec4 ToastAccentColor(ToastType type) {
@@ -356,6 +376,22 @@ ImVec4 ToastAccentColor(ToastType type) {
     default:
         return SmatchetTheme::Colors::StatusInProgress;
     }
+}
+
+// A phone's toast is as wide as the screen and grows with the text.
+struct ToastMetrics {
+    float Scale;
+    float Padding;
+    float Width;
+};
+
+ToastMetrics MetricsFor(bool phone, float screenWidth) {
+    if (!phone) {
+        return {1.0f, 20.0f, 320.0f};
+    }
+    const float scale = ImGui::GetFontSize() / 16.0f;
+    const float padding = 8.0f * scale;
+    return {scale, padding, screenWidth - padding * 2.0f};
 }
 
 // What the hit window saw this frame for one toast.
@@ -390,17 +426,20 @@ bool ToastButtonClicked(bool clicked, bool onClose, std::uint64_t toast, ToastPr
 // dismissal click is consumed by the toast instead of ALSO landing on whatever grid row / button /
 // scrollbar sits underneath, and hover no longer highlights widgets through the toast. The Undo button
 // is a second invisible button over the body; the body allows the overlap, so the button takes the
-// click.
+// click. With `takesMouse` false the window lets the mouse through to what is under it.
 ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin,
                       const ImVec2& closeMax, const ToastUndoButton& undo, const ToastNotification& toast,
-                      ToastPress& press) {
+                      ToastPress& press, bool takesMouse) {
     ToastHit hit;
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
-    const ImGuiWindowFlags hitFlags =
+    ImGuiWindowFlags hitFlags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking;
+    if (!takesMouse) {
+        hitFlags |= ImGuiWindowFlags_NoMouseInputs;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     if (ImGui::Begin(windowName.c_str(), nullptr, hitFlags)) {
@@ -441,7 +480,21 @@ ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const Im
 
 } // namespace
 
+bool SmatchetToastManager::TakesMouse() {
+    const bool held = ImGui::IsAnyMouseDown();
+    if (held && !m_mouseHeld) {
+        const ImGuiWindow* const hovered = GImGui->HoveredWindow;
+        m_pressElsewhere = true;
+        for (std::size_t i = 0; hovered != nullptr && m_pressElsewhere && i < m_toasts.size(); ++i) {
+            m_pressElsewhere = HitWindowName(i) != hovered->Name;
+        }
+    }
+    m_mouseHeld = held;
+    return ImGui::GetTopMostPopupModal() == nullptr && !(held && m_pressElsewhere);
+}
+
 void SmatchetToastManager::Render() {
+    const bool takesMouse = TakesMouse(); // also with no toast up: one may arrive before the button is released
     if (m_toasts.empty())
         return;
 
@@ -471,9 +524,11 @@ void SmatchetToastManager::Render() {
     ImVec2 workPos = viewport->WorkPos;
     ImVec2 workSize = viewport->WorkSize;
 
-    float padding = 20.0f;
-    float toastWidth = 320.0f;
-    float currentY = workPos.y + workSize.y - padding;
+    const ToastMetrics metrics = MetricsFor(m_phoneLayout, workSize.x);
+    const float s = metrics.Scale;
+    const float padding = metrics.Padding;
+    const float toastWidth = metrics.Width;
+    float currentY = workPos.y + workSize.y - m_bottomInset - padding;
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
 
@@ -491,12 +546,12 @@ void SmatchetToastManager::Render() {
 
         // Calculate size
         ImVec2 titleSize = ImGui::CalcTextSize(title);
-        float wrapWidth = toastWidth - 30.0f;
+        float wrapWidth = toastWidth - 30.0f * s;
         ImVec2 msgSize = ImGui::CalcTextSize(message, nullptr, false, wrapWidth);
-        float toastHeight = titleSize.y + msgSize.y + 25.0f;
+        float toastHeight = titleSize.y + msgSize.y + 25.0f * s;
         if (!message || message[0] == '\0')
-            toastHeight = titleSize.y + 20.0f;
-        toastHeight += ToastUndoRowHeight(t.UndoId != 0);
+            toastHeight = titleSize.y + 20.0f * s;
+        toastHeight += ToastUndoRowHeight(t.UndoId != 0, s);
 
         ImVec2 pos(workPos.x + workSize.x - toastWidth - padding, currentY - toastHeight);
 
@@ -509,12 +564,13 @@ void SmatchetToastManager::Render() {
         // trail one click away without teleporting the user for routine info/success
         // toasts. The Undo button undoes instead of dismissing.
         ImVec2 rectMax(pos.x + toastWidth, pos.y + toastHeight);
-        const float closeSize = 16.0f;
-        ImVec2 closeMin(rectMax.x - closeSize - 6.0f, pos.y + 6.0f);
+        const float closeSize = 16.0f * s;
+        ImVec2 closeMin(rectMax.x - closeSize - 6.0f * s, pos.y + 6.0f * s);
         ImVec2 closeMax(closeMin.x + closeSize, closeMin.y + closeSize);
-        const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax);
-        const ToastHit hit = HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos,
-                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t, m_press);
+        const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax, s, m_phoneLayout);
+        const ToastHit hit =
+            HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos, ImVec2(toastWidth, toastHeight), closeMin,
+                         closeMax, undoButton, t, m_press, takesMouse);
         const bool hovered = hit.Hovered;
         const bool closeHovered = hit.CloseHovered;
         if (hit.UndoClicked) {
@@ -554,32 +610,25 @@ void SmatchetToastManager::Render() {
         dl->AddRect(pos, ImVec2(pos.x + toastWidth, pos.y + toastHeight), borderCol, 6.0f);
 
         // Draw accent bar on the left
-        dl->AddRectFilled(pos, ImVec2(pos.x + 4.0f, pos.y + toastHeight), accentU32, 6.0f,
+        dl->AddRectFilled(pos, ImVec2(pos.x + 4.0f * s, pos.y + toastHeight), accentU32, 6.0f,
                           ImDrawFlags_RoundCornersLeft);
 
         // Draw Text
         ImU32 textCol = ImGui::GetColorU32(ImVec4(themeText.x, themeText.y, themeText.z, alpha));
-        dl->AddText(ImVec2(pos.x + 15.0f, pos.y + 10.0f), textCol, title);
+        dl->AddText(ImVec2(pos.x + 15.0f * s, pos.y + 10.0f * s), textCol, title);
 
         if (message && message[0] != '\0') {
             ImU32 msgCol = ImGui::GetColorU32(ImVec4(themeText.x, themeText.y, themeText.z, 0.8f * alpha));
-            dl->AddText(nullptr, 0.0f, ImVec2(pos.x + 15.0f, pos.y + 10.0f + titleSize.y + 5.0f), msgCol, message,
-                        nullptr, wrapWidth);
+            dl->AddText(nullptr, 0.0f, ImVec2(pos.x + 15.0f * s, pos.y + 10.0f * s + titleSize.y + 5.0f * s), msgCol,
+                        message, nullptr, wrapWidth);
         }
         PaintToastUndoButton(dl, undoButton, hit.UndoHovered, alpha, themeText);
 
-        // Close cross, drawn as two strokes (no font dependency), revealed on hover.
         if (hovered) {
-            const float inset = 4.0f;
-            const float crossAlpha = closeHovered ? alpha : 0.6f * alpha;
-            ImU32 crossCol = ImGui::GetColorU32(ImVec4(themeText.x, themeText.y, themeText.z, crossAlpha));
-            dl->AddLine(ImVec2(closeMin.x + inset, closeMin.y + inset), ImVec2(closeMax.x - inset, closeMax.y - inset),
-                        crossCol, 1.5f);
-            dl->AddLine(ImVec2(closeMax.x - inset, closeMin.y + inset), ImVec2(closeMin.x + inset, closeMax.y - inset),
-                        crossCol, 1.5f);
+            PaintToastCloseCross(dl, closeMin, closeMax, themeText, closeHovered ? alpha : 0.6f * alpha);
         }
 
-        currentY -= (toastHeight + 10.0f);
+        currentY -= (toastHeight + 10.0f * s);
     }
 
     if (undoIndex >= 0 && undoIndex < static_cast<int>(m_toasts.size())) {

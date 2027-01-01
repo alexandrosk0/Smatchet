@@ -42,32 +42,23 @@ float CharOffsetToPx(const Segment& s, int charOffset) {
     return s.font->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, slice, slice + charOffset).x;
 }
 
-// Binary-search char offset within a segment for a given local pixel x.
+// The byte offset of the character boundary nearest to local pixel x: never inside a UTF-8 sequence.
 int HitTestCharOffset(const Segment& s, float localX) {
     if (!s.font || s.textOwned.empty() || localX <= 0.0f) {
         return 0;
     }
-    const int len = static_cast<int>(s.textOwned.size());
-    int lo = 0;
-    int hi = len;
-    while (lo < hi) {
-        const int mid = lo + (hi - lo) / 2;
-        const float px = CharOffsetToPx(s, mid);
-        if (px < localX) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+    const char* const begin = s.textOwned.data();
+    const char* const end = begin + s.textOwned.size();
+    const char* under = end; // the character at x
+    const float pxL = s.font->CalcTextSizeA(s.fontSize, localX, 0.0f, begin, end, &under).x;
+    if (under == end) {
+        return static_cast<int>(s.textOwned.size());
     }
+    unsigned int codepoint = 0;
+    const char* const next = under + ImTextCharFromUtf8(&codepoint, under, end);
     // Snap to the nearer side so the cursor doesn't jitter at half-glyph boundaries.
-    if (lo > 0) {
-        const float pxL = CharOffsetToPx(s, lo - 1);
-        const float pxR = CharOffsetToPx(s, lo);
-        if (localX - pxL < pxR - localX) {
-            return lo - 1;
-        }
-    }
-    return lo;
+    const float pxR = CharOffsetToPx(s, static_cast<int>(next - begin));
+    return static_cast<int>((localX - pxL < pxR - localX ? under : next) - begin);
 }
 
 // Normalise selection endpoints so (aSeg, aChar) <= (bSeg, bChar) in doc-order.
@@ -92,12 +83,17 @@ void DrawSelectionOverlay(Context& ctx) {
 
         const ImU32 selCol = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float clipTop = dl->GetClipRectMin().y;
+        const float clipBottom = dl->GetClipRectMax().y;
         for (int i = aSeg; i <= bSeg; ++i) {
             const Segment& s = ctx.segments[i];
+            if (s.pos.y > clipBottom || s.pos.y + s.lineH < clipTop) {
+                continue; // a run keeps its unseen lines too while they are selected
+            }
             const int segLen = static_cast<int>(s.textOwned.size());
             const detail::SegmentSpan span = detail::ComputeSegmentSpan(i, aSeg, aChar, bSeg, bChar, segLen);
-            const float xFrom = s.pos.x + CharOffsetToPx(s, span.from);
-            const float xTo = s.pos.x + CharOffsetToPx(s, span.to);
+            const float xFrom = (std::max)(s.pos.x + CharOffsetToPx(s, span.from), s.clipMinX);
+            const float xTo = (std::min)(s.pos.x + CharOffsetToPx(s, span.to), s.clipMaxX);
             if (xTo > xFrom) {
                 dl->AddRectFilled(ImVec2(xFrom, s.pos.y), ImVec2(xTo, s.pos.y + s.lineH), selCol);
             }
@@ -194,20 +190,66 @@ static void HandleSelectionPointerInput(Context& ctx, bool hovered, const ImVec2
     }
 }
 
-// Keyboard shortcuts for select-all and copy, plus the right-click context menu, for the End path.
-// Ctrl+A works while the run has the keyboard (a click on it gives it focus, and Tab or the arrows reach its
-// hit box), so a keyboard-only user can select it too, or while it is hovered and no other run holds the
-// keyboard (`selectAllEligible`). Outside both it is left to whatever else owns Ctrl+A. Split out for
+// A left press outside the run (`hitBb`) drops its selection, as in any text view, so an old one cannot be copied
+// later. The press that picks from the run's own context menu, and one on its window's scrollbar, keep it.
+static void ClearSelectionOnOutsidePress(Context& ctx, const ImRect& hitBb) {
+    if (!ctx.hasSelection || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsPopupOpen(kMenuPopup)) {
+        return;
+    }
+    const ImGuiWindow* window = ImGui::GetCurrentWindow();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        (hitBb.Contains(mouse) || !window->InnerRect.Contains(mouse))) {
+        return;
+    }
+    ctx.hasSelection = false;
+    ctx.selStartSeg = -1;
+    ctx.selEndSeg = -1;
+    ctx.dragging = false;
+}
+
+// Which of the two keys are this run's in this frame.
+struct KeyOwnership {
+    bool SelectAll = false;
+    bool Copy = false;
+};
+
+// The run used last: it had the keyboard, or Ctrl+A or its menu selected it. UI thread.
+static ImGuiID s_lastUsedRunId = 0;
+
+// Both keys are the run's while it has the keyboard (a click on it gives it focus, and Tab or the arrows reach its hit
+// box, so a keyboard-only user can use it too). While its window has the keyboard on another item, and no text field
+// has the caret, Ctrl+C copies from the run used last, and Ctrl+A selects the hovered run, unless another run holds the
+// keyboard. Everything else is left to whatever owns the keys: the ticket grid, a text field (#3183, #3218).
+static KeyOwnership ResolveKeyOwnership(ImGuiID hitId, bool focused, bool hovered) {
+    if (focused) {
+        s_lastUsedRunId = hitId;
+    }
+    KeyOwnership keys;
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    // A read-only text field does not ask for text input, but the keys are its own too.
+    if (g.IO.WantTextInput || (g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID)) {
+        return keys;
+    }
+    const bool windowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    const bool otherRunFocused = s_lastUsedRunId != 0 && s_lastUsedRunId != hitId && g.NavId == s_lastUsedRunId;
+    keys.SelectAll = focused || (hovered && !otherRunFocused && (windowFocused || g.NavWindow == nullptr));
+    keys.Copy = focused || (s_lastUsedRunId == hitId && (windowFocused || g.NavWindow == nullptr));
+    return keys;
+}
+
+// Keyboard shortcuts for select-all and copy, plus the right-click context menu, for the End path. Split out for
 // function-size compliance.
-static void HandleSelectionKeyboardAndMenu(Context& ctx, bool hovered, bool selectAllEligible, int segCount,
-                                           const ImGuiIO& io) {
+static void HandleSelectionKeyboardAndMenu(Context& ctx, ImGuiID hitId, bool hovered, const KeyOwnership& keys,
+                                           int segCount, const ImGuiIO& io) {
     const bool ctrl = io.KeyCtrl;
-    if (selectAllEligible && ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false) && segCount > 0) {
+    if (keys.SelectAll && ctrl && ImGui::IsKeyPressed(ImGuiKey_A, false) && segCount > 0) {
         // Select all — span from start of first segment to end of last.
         detail::SelectAllSegments(ctx, segCount);
         ctx.dragging = false;
+        s_lastUsedRunId = hitId;
     }
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && HasSelection(ctx)) {
+    if (keys.Copy && ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && HasSelection(ctx)) {
         const std::string sel = GetSelectedText(ctx);
         if (!sel.empty()) {
             ImGui::SetClipboardText(sel.c_str());
@@ -232,6 +274,7 @@ static void HandleSelectionKeyboardAndMenu(Context& ctx, bool hovered, bool sele
         }
         if (SmatchetLocalizedImGui::MenuItem("Select all", "Ctrl+A", false, segCount > 0)) {
             detail::SelectAllSegments(ctx, segCount);
+            s_lastUsedRunId = hitId;
         }
         ImGui::EndPopup();
     }
@@ -280,19 +323,13 @@ void End(Context& ctx) {
     const ImVec2 mouse = io.MousePos;
     const bool mouseDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
 
+    ClearSelectionOnOutsidePress(ctx, hitBb);
     HandleSelectionPointerInput(ctx, hovered, mouse, mouseDown);
     // The run has the keyboard: its hit box is the nav item and this window has focus. The nav cursor marks
     // it, the same rectangle every other focused item gets.
     const bool focused = ImGui::IsItemFocused();
     ImGui::RenderNavCursor(hitBb, hitId);
-    // Which run last held the keyboard, so hovering run B while run A still has it does not select both.
-    static ImGuiID s_focusedRunId = 0;
-    if (focused) {
-        s_focusedRunId = hitId;
-    }
-    const bool otherRunFocused =
-        s_focusedRunId != 0 && s_focusedRunId != hitId && ImGui::GetCurrentContext()->NavId == s_focusedRunId;
-    const bool selectAllEligible = focused || (hovered && !otherRunFocused);
+    const KeyOwnership keys = ResolveKeyOwnership(hitId, focused, hovered);
     // Held flag is used implicitly via ButtonBehavior — also signal to ImGui
     // that we own the active state during a drag so window-drag stays off.
     (void)held;
@@ -302,7 +339,7 @@ void End(Context& ctx) {
     const int segCount = static_cast<int>(ctx.segments.size());
     DrawSelectionOverlay(ctx);
 
-    HandleSelectionKeyboardAndMenu(ctx, hovered, selectAllEligible, segCount, io);
+    HandleSelectionKeyboardAndMenu(ctx, hitId, hovered, keys, segCount, io);
 }
 
 bool HasSelection(const Context& ctx) {

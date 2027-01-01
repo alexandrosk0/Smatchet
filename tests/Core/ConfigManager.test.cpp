@@ -4,6 +4,7 @@
 //
 // Migration cases that require fixture JSON live in ConfigMigration.test.cpp.
 
+#include "../support/NonAsciiFolder.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -13,7 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
 
 TEST_CASE("ConfigManager::SetUserDataDirectory normalizes backslashes and trailing separator") {
     // Backslashes are converted to forward slashes; missing trailing slash is appended.
@@ -151,7 +155,7 @@ TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under
     // Ensure clean slate.
     std::remove(imguiPath.c_str());
 
-    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
     std::ifstream f(imguiPath, std::ios::binary);
     CHECK(f.good());
 
@@ -162,11 +166,133 @@ TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under
 
     // Second call is a no-op — file is not overwritten / mtime not bumped — but we just check
     // it still exists.
-    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
     std::ifstream f2(imguiPath, std::ios::binary);
     CHECK(f2.good());
     f2.close();
     std::remove(imguiPath.c_str());
+}
+
+namespace {
+
+// The lines of the ini's docking section.
+std::vector<std::string> DockLines(const std::string& ini) {
+    std::vector<std::string> out;
+    std::istringstream in(ini.substr(ini.find("[Docking][Data]")));
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find("ID=0x") != std::string::npos) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+// Where the node `id` is declared in the section, -1 when it is not. A parent's first child in the list is its left
+// (or upper) one.
+int DockLineOf(const std::vector<std::string>& lines, const std::string& id) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string::size_type at = lines[i].find(" ID=" + id + " ");
+        if (at != std::string::npos) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+TEST_CASE("the default dock layout follows Panel Position and the primary side bar's side") {
+    TrackerConfig cfg;
+    const std::string standard = ConfigManager::GetDefaultImGuiDockLayoutIni();
+    CHECK(ConfigManager::DefaultImGuiDockLayoutIniFor(cfg) == standard);
+
+    for (const bool panelRight : {false, true}) {
+        for (const bool barRight : {false, true}) {
+            CAPTURE(panelRight);
+            CAPTURE(barRight);
+            cfg.PanelDockSide = panelRight ? TrackerConfig::PanelPosition::Right : TrackerConfig::PanelPosition::Bottom;
+            cfg.PrimarySideBarOnRight = barRight;
+            const std::string ini = ConfigManager::DefaultImGuiDockLayoutIniFor(cfg);
+            const std::vector<std::string> lines = DockLines(ini);
+            REQUIRE(lines.size() == DockLines(standard).size());
+            // Everything but the tree is the standard layout: each window keeps its dock slot.
+            CHECK(ini.substr(0, ini.find("[Docking][Data]")) == standard.substr(0, standard.find("[Docking][Data]")));
+
+            CHECK(lines[0].find(panelRight ? "Split=X" : "Split=Y") != std::string::npos);
+            // The panel is the far child of the dockspace: below, or on the right.
+            CHECK(DockLineOf(lines, "0x0000000A") > DockLineOf(lines, "0x00000009"));
+            // Both side bar columns are on the asked side of the grid.
+            const int grid = DockLineOf(lines, "0x00000002");
+            const int views = DockLineOf(lines, "0x00000008");
+            const int bar = DockLineOf(lines, "0x00000004");
+            const int centre = DockLineOf(lines, "0x00000001");
+            REQUIRE(grid >= 0);
+            REQUIRE(views >= 0);
+            REQUIRE(bar >= 0);
+            CHECK((views > grid) == barRight);
+            CHECK((bar > centre) == barRight);
+            // The secondary side bar is the last column of the upper area: right of the grid and of both columns above.
+            const int secondary = DockLineOf(lines, "0x00000010");
+            REQUIRE(secondary >= 0);
+            CHECK(lines[static_cast<std::size_t>(secondary)].find("Parent=0x00000009") != std::string::npos);
+            CHECK(secondary > grid);
+            CHECK(secondary > views);
+            CHECK(secondary > bar);
+        }
+    }
+}
+
+TEST_CASE("the default imgui.ini on disk has the configured sides") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetImGuiSettingsPath();
+    std::remove(path.c_str());
+    TrackerConfig cfg;
+    cfg.PanelDockSide = TrackerConfig::PanelPosition::Right;
+    ConfigManager::EnsureDefaultImGuiSettingsFile(cfg);
+    std::ifstream f(path, std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    CHECK(contents == ConfigManager::DefaultImGuiDockLayoutIniFor(cfg));
+    std::remove(path.c_str());
+}
+
+TEST_CASE("PrepareImGuiSettingsForBoot rewrites an older layout with the configured sides and leaves a current one") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetImGuiSettingsPath();
+    const int current = ConfigManager::kCurrentLayoutSchemaVersion; // CHECK would odr-use the static member
+    const auto writeIni = [&path](const char* text) { std::ofstream(path, std::ios::binary) << text; };
+    const auto readIni = [&path] {
+        std::ifstream f(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+    TrackerConfig cfg;
+    cfg.PrimarySideBarOnRight = false;
+    cfg.LayoutSchemaVersion = current - 1;
+    ConfigManager::Save(cfg);
+    writeIni("old");
+    ConfigManager::PrepareImGuiSettingsForBoot();
+    CHECK(readIni() == ConfigManager::DefaultImGuiDockLayoutIniFor(cfg));
+    CHECK(ConfigManager::Load().LayoutSchemaVersion == current);
+
+    writeIni("the user's own layout");
+    ConfigManager::PrepareImGuiSettingsForBoot();
+    CHECK(readIni() == "the user's own layout");
+    std::remove(path.c_str());
+    std::remove(ConfigManager::GetConfigPath().c_str());
+}
+
+TEST_CASE("the user's window layout survives a start in a folder no code page can name") {
+    smatchet_tests::TestEnvGuard env;
+    const NonAsciiFolder folder;
+    ConfigManager::SetUserDataDirectory(folder.Path().u8string());
+    const ghc::filesystem::path ini = folder.Path() / "imgui.ini";
+    REQUIRE(ConfigManager::GetImGuiSettingsPath() == ini.generic_u8string());
+    ghc::filesystem::ofstream(ini, std::ios::binary) << "the user's own layout";
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
+    ghc::filesystem::ifstream f(ini, std::ios::binary);
+    CHECK(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()) ==
+          "the user's own layout");
 }
 
 TEST_CASE("ConfigManager::NormalizeUiLanguageCode canonicalizes locale aliases") {
@@ -453,6 +579,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.JqlQuery = "project = RT";
     c.EnableFieldOverflowTooltips = false;
     c.SingleClickToEditGridCells = false;
+    c.BareDurationIsHours = true;
     c.LoadParentIssues = false;
     c.DefaultLongTextEditorPreview = true;
     c.ReadOnlyMode = true;
@@ -646,6 +773,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.BugReportScreenshotDefault == in.BugReportScreenshotDefault);
     CHECK(out.EnableFieldOverflowTooltips == in.EnableFieldOverflowTooltips);
     CHECK(out.SingleClickToEditGridCells == in.SingleClickToEditGridCells);
+    CHECK(out.BareDurationIsHours == in.BareDurationIsHours);
     CHECK(out.LoadParentIssues == in.LoadParentIssues);
     CHECK(out.DefaultLongTextEditorPreview == in.DefaultLongTextEditorPreview);
     CHECK(out.ReadOnlyMode == in.ReadOnlyMode);
@@ -748,6 +876,7 @@ TEST_CASE("ConfigManager Load of an empty config yields documented struct defaul
     CHECK(cfg.JqlQuery == def.JqlQuery);
     CHECK(cfg.EnableFieldOverflowTooltips == def.EnableFieldOverflowTooltips);
     CHECK(cfg.SingleClickToEditGridCells == def.SingleClickToEditGridCells);
+    CHECK(cfg.BareDurationIsHours == def.BareDurationIsHours);
     CHECK(cfg.LoadParentIssues == def.LoadParentIssues);
     CHECK(def.LoadParentIssues == true);
     CHECK(cfg.WindowWidth == def.WindowWidth);
@@ -954,13 +1083,6 @@ TEST_CASE("Limits table: every default sits inside its own clamp range and match
     }
 }
 
-TEST_CASE("Limits: search result-count defaults are 500 per backend") {
-    const smatchet::limits::LimitsConfig def;
-    CHECK(def.JiraSearchMaxResults == 500);
-    CHECK(def.PlaneSearchMaxResults == 500);
-    CHECK(def.GitHubSearchMaxResults == 500);
-}
-
 TEST_CASE("ConfigManager Save/Load round-trips limits and publishes them to limits::Get()") {
     smatchet_tests::TestEnvGuard env;
 
@@ -1034,19 +1156,23 @@ TEST_CASE("Limits: defaults equal the constants they replaced (pinned to literal
     // updates this test on purpose.
     const smatchet::limits::LimitsConfig d;
     // Search / pagination.
-    // Deliberately tightened with the 500-row result cap (were 50 pages / 100 MiB, GitHub 50 MiB): the
-    // old page and byte ceilings no longer bound anything once the row cap is 500.
-    CHECK(d.JiraSearchMaxPages == 10);
-    CHECK(d.JiraSearchMaxFetchMiB == 32);
-    CHECK(d.PlaneSearchMaxPages == 10);
-    CHECK(d.PlaneSearchMaxFetchMiB == 32);
+    // Page caps as in v0.7.0. It had no row, byte or time cap: these are the most its pages could hold or take
+    // (JqlSearchGuards.test.cpp).
+    CHECK(d.JiraSearchMaxPages == 50);
+    CHECK(d.JiraSearchMaxFetchMiB == 200);
+    CHECK(d.JiraSearchMaxResults == 5000);
+    CHECK(d.PlaneSearchMaxPages == 50);
+    CHECK(d.PlaneSearchMaxFetchMiB == 200);
+    CHECK(d.PlaneSearchMaxResults == 5000);
     CHECK(d.GitHubSearchMaxPages == 10);
-    CHECK(d.GitHubSearchMaxFetchMiB == 32);
+    CHECK(d.GitHubSearchMaxFetchMiB == 40);
+    CHECK(d.GitHubSearchMaxResults == 1000);
+    CHECK(d.SearchMaxTotalSeconds == 1500);
     // New guards (no pre-refactor equivalent).
-    CHECK(d.SearchMaxTotalSeconds == 120);
+    CHECK(d.MembershipProbeMaxTotalSeconds == 120);
     CHECK(d.MembershipProbeMaxPages == 50);
     CHECK(d.MembershipProbeMaxResults == 5000);
-    CHECK(d.MembershipProbeMaxFetchMiB == 100);
+    CHECK(d.MembershipProbeMaxFetchMiB == 200);
     CHECK(d.GitHubCommentsMaxPages == 50);
     CHECK(d.GitHubProjectsV2MaxPages == 5);
     CHECK(d.JiraActivityMaxPages == 20);

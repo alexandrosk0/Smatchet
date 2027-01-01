@@ -9,6 +9,7 @@
 #include "ConfigManager.h"
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetTheme.h"
 #include "SmatchetViewsDashboardUi_detail.h"
@@ -20,6 +21,7 @@
 #include "ProjectResolver.h"
 #include "SmatchetLocalization.h"
 #include "Ui/ActionKeysPure.h"
+#include "Ui/NewIssueDraftBuffers.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
@@ -83,6 +85,23 @@ struct GridHeaderRightChips {
     float between = 0.0f;
     ImVec4 headerBgCol{};
 };
+
+// The phone toolbar's sort button: the arrows of the desktop's "Sort By" button without the words.
+const char* const kPhoneSortLabel = "\xE2\x86\x95###SortByPhone";
+// The phone's Clear button, a cross for the same reason: the row has to fit the screen.
+const char* const kPhoneClearLabel = "\xC3\x97###ClearPhone";
+
+// Both are one glyph wide; on the phone they are at least as wide as they are high, for a finger.
+ImVec2 PhoneGlyphButtonSize(const char* label) {
+    const float textW = ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    return ImVec2(ImMax(textW, ImGui::GetFrameHeight()), 0.0f);
+}
+
+// What the New Issue button draws: the glyph when the icon font is loaded, else the words.
+const char* NewIssueButtonText() {
+    return SmatchetAreFaIconsLoaded() ? ICON_FA_PEN_TO_SQUARE
+                                      : SmatchetLocalization::T("new_issue.add_button", "+ New Issue");
+}
 
 // Map the chip-state struct onto the pure width-accumulator inputs and run it.
 float AccumulateRightWidth(const GridHeaderRightChips& c, bool readOnlyMode) {
@@ -311,9 +330,11 @@ void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
         ArmPaneAdd(d, pane.id);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T("pane.add.tooltip",
-                                                        "New grid pane (duplicates this pane; dock it as a tab or "
-                                                        "drag its tab to an edge for a side-by-side split)"));
+        const std::string tip = smatchet::ui::WithKeyLine(
+            SmatchetLocalization::T("pane.add.tooltip", "New grid pane (duplicates this pane; dock it as a tab or "
+                                                        "drag its tab to an edge for a side-by-side split)"),
+            "Keys: ", BoundHotkeyDisplayAll(d.cfg.Keybindings.Bindings, "pane.new", "{}"));
+        ImGui::SetTooltip("%s", tip.c_str());
     }
 
     // One row per credentialed tracker kind, one per site for Jira with 2+ sites (#2444).
@@ -620,6 +641,20 @@ void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp)
     }
 }
 
+// The search box's width on the phone: the row less every button drawn after it, so the last one ends at the screen
+// edge. The Clear button is counted while there is text to clear.
+float PhoneSearchBoxWidth(const TrackerConfig& cfg, const GridPane& pane) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    float taken = style.ItemSpacing.x + PhoneGlyphButtonSize(kPhoneSortLabel).x;
+    if (smatchet::ui::NewIssueButtonShown(cfg.BackendHasBeenReachable, cfg.ReadOnlyMode)) {
+        taken += style.ItemSpacing.x + ImGui::CalcTextSize(NewIssueButtonText()).x + style.FramePadding.x * 2.0f;
+    }
+    if (pane.gridSearchBuf[0] != '\0') {
+        taken += style.ItemSpacing.x + PhoneGlyphButtonSize(kPhoneClearLabel).x;
+    }
+    return ImMax(ImGui::GetFontSize() * 4.0f, ImGui::GetContentRegionAvail().x - taken);
+}
+
 // The pane's ONE search input. It carries the whole input range the removed global omnibox
 // used to: plain words filter the loaded rows as they are typed (GridSearchRowFilterText gates
 // that on the same classification), while a bare issue key or a structured query commits on
@@ -636,7 +671,7 @@ void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp)
 // rows shown are only close matches of a title search (no row held every word as typed). The line is an overlay: it
 // takes no layout room and may cover the start of whatever is drawn under the box. While the list is open the line
 // moves under the list.
-void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane) {
+void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane, bool embedded) {
     namespace gs = smatchet::gridsearch;
     const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
     const gs::GridSearchInputKind kind = gs::ClassifyGridSearchInput(pane.gridSearchBuf, backend);
@@ -648,7 +683,9 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
         pane.gridFilterCloseMatches && pane.gridSearchBuf[0] != '\0' && gs::AppliesAsRowFilter(kind);
     const gs::GridSearchLine line =
         gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, closeMatches);
-    DrawGridSearchModeGlyph(kind, line);
+    if (!embedded) {
+        DrawGridSearchModeGlyph(kind, line); // on the phone its width goes to the box, which says what it searches
+    }
 
     const bool boxWasActive = pane.gridSearchInputId != 0 && ImGui::GetActiveID() == pane.gridSearchInputId;
     if (boxWasActive) {
@@ -682,7 +719,7 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     cb.runEngine = mode == gs::GridSearchSuggestMode::Query;
     cb.presetBuild = mode == gs::GridSearchSuggestMode::Recents ? &d.gridSearchRecentsBuild : nullptr;
 
-    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SetNextItemWidth(embedded ? PhoneSearchBoxWidth(d.cfg, pane) : 260.0f);
     SmatchetInput::TextOptions opts;
     // The placeholder distinguishes this ISSUE-search box from the command-search entry points (menu-bar box /
     // Ctrl+Shift+P palette), shows a query, and names the key that jumps here. The ##GridFilter id is unchanged: it
@@ -748,7 +785,9 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     }
     if (pane.gridSearchBuf[0] != '\0') {
         ImGui::SameLine();
-        if (ImGui::Button("Clear")) {
+        const bool clearClicked =
+            embedded ? ImGui::Button(kPhoneClearLabel, PhoneGlyphButtonSize(kPhoneClearLabel)) : ImGui::Button("Clear");
+        if (clearClicked) {
             pane.gridSearchBuf[0] = '\0';
             NoteGridSearchCleared(d, pane);
         }
@@ -789,26 +828,9 @@ bool DrawNewIssueButton(const std::vector<Keybinding>& bindings) {
     return clicked;
 }
 
-// Left toolbar: new-pane "+", view selector combo, refresh button, search box, sort-by popup.
-void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
-                           const std::vector<TicketGridColumn>& columns, Views& viewState, bool embedded) {
-    // Live-focus gate context (review MEDIUM-2): pane.focused is LAST frame's host
-    // verdict. Single-click actions ("Refresh View") fired from a not-yet-focused
-    // pane must defer one frame so the host applies the focus/view switch first.
-    // Multi-frame widgets (view combo, Sort By popup) self-heal: their opening click
-    // moves window focus, so the mutating click lands on a post-switch frame where
-    // this pane's view IS the active view.
-    GridPane& pane = d.pane();
-    ImGui::Separator();
-    // "+" (new grid pane) sits immediately left of the view selector; its backend
-    // picker caret rides along when the picker has ≥2 rows. Suppressed on the
-    // embedded (mobile) draw: mobile is single-pane and its shell never runs
-    // ApplyPaneAddAndCloseRequests, so a click would latch a paneAddRequest that only
-    // a later desktop frame could (stale) apply.
-    if (!embedded) {
-        DrawNewPaneMenu(d, pane, viewState.GetDiskBackends());
-        ImGui::SameLine();
-    }
+// The view selector. The phone has the view tabs above the list instead.
+void DrawHeaderViewSelector(AppController& app, UiDrawSession& d, const GridPane& pane,
+                            ViewDefinition*& activeViewForGrid, Views& viewState) {
     // Header view-identity text (Slice 4 fallback-leak fix): for a non-owned pane,
     // activeViewForGrid is the FOCUSED view standing in as a render fallback (cross-backend
     // unfocused pane whose own bucket isn't loaded). Showing its Name leaked the focused
@@ -819,7 +841,6 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     const char* headerViewLabel = headerViewIsPanesOwn
                                       ? activeViewForGrid->Name.c_str()
                                       : (!pane.title.empty() ? pane.title.c_str() : "(no active view)");
-    // View Dropdown Selector (replaces old plain text label)
     ImGui::SetNextItemWidth(180.0f);
     if (ImGui::BeginCombo("##ViewSelectorCombo", headerViewLabel, ImGuiComboFlags_HeightLargest)) {
         // The shared dropdown body: filter, the last views switched to, then every view.
@@ -856,12 +877,69 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
             SmatchetLocalization::T("grid.view_selector.tooltip", "Switch active grid view"),
             d.cfg.Keybindings.Bindings);
     }
+}
+
+// Sort By button and its popup.
+void DrawHeaderSortBy(UiDrawSession& d, GridPane& pane, ViewDefinition* activeViewForGrid,
+                      const std::vector<TicketGridColumn>& columns, bool embedded) {
+    ImGui::SameLine(0, embedded ? -1.0f : 30.0f);
+    const bool sortClicked = embedded ? ImGui::Button(kPhoneSortLabel, PhoneGlyphButtonSize(kPhoneSortLabel))
+                                      : ImGui::Button("Sort By \xE2\x86\x95");
+    if (embedded && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", SmatchetLocalization::T("grid.sort_by.tooltip", "Sort by"));
+    }
+    // grid.sort.edit opens the same popup, under the button rather than at the pointer.
+    const bool sortRequested = GridKeyRequestLive(pane.sortPopupRequestFrame, ImGui::GetFrameCount());
+    if (sortRequested) {
+        pane.sortPopupRequestFrame = -1;
+        ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y));
+    }
+    if (sortClicked || sortRequested) {
+        ImGui::OpenPopup("SortByPopup");
+    }
+    if (sortRequested) {
+        // Opened from the keyboard: show the cursor, so Enter acts on the row or button that has it.
+        ImGui::SetNavCursorVisible(true);
+    }
+    if (ImGui::BeginPopup("SortByPopup")) {
+        DrawSortByPopupBody(d, activeViewForGrid, columns);
+        ImGui::EndPopup();
+    }
+}
+
+// Left toolbar: new-pane "+", view selector combo, refresh button, search box, sort-by popup.
+void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
+                           const std::vector<TicketGridColumn>& columns, Views& viewState, bool embedded) {
+    // Live-focus gate context (review MEDIUM-2): pane.focused is LAST frame's host
+    // verdict. Single-click actions ("Refresh View") fired from a not-yet-focused
+    // pane must defer one frame so the host applies the focus/view switch first.
+    // Multi-frame widgets (view combo, Sort By popup) self-heal: their opening click
+    // moves window focus, so the mutating click lands on a post-switch frame where
+    // this pane's view IS the active view.
+    GridPane& pane = d.pane();
+    if (!embedded) {
+        ImGui::Separator();
+    }
+    // "+" (new grid pane) sits immediately left of the view selector; its backend
+    // picker caret rides along when the picker has ≥2 rows. Suppressed on the
+    // embedded (mobile) draw: mobile is single-pane and its shell never runs
+    // ApplyPaneAddAndCloseRequests, so a click would latch a paneAddRequest that only
+    // a later desktop frame could (stale) apply.
+    if (!embedded) {
+        DrawNewPaneMenu(d, pane, viewState.GetDiskBackends());
+        ImGui::SameLine();
+    }
+    if (!embedded) {
+        DrawHeaderViewSelector(app, d, pane, activeViewForGrid, viewState);
+    }
 
     // Refresh View — re-runs the active view's query and refreshes the grid.
     // Sort/layout edits surface in the unsaved-layout strip below this toolbar; no
     // separate green "Save View" chip is needed.
     if (activeViewForGrid) {
-        ImGui::SameLine();
+        if (!embedded) {
+            ImGui::SameLine();
+        }
         if (DrawRefreshViewButton(d.cfg.Keybindings.Bindings)) {
             // Shift+click forces the whole-view download (the escape hatch if a cached row looks wrong).
             const bool forceFull = ImGuiEffectiveKeyShift();
@@ -883,30 +961,13 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     }
 
     // Search box — per-pane (Slice 2): each pane window searches alone.
-    ImGui::SameLine(0, 30.0f);
-    DrawGridSearchBox(app, d, pane);
+    if (!embedded || activeViewForGrid != nullptr) {
+        ImGui::SameLine(0, embedded ? -1.0f : 30.0f);
+    }
+    DrawGridSearchBox(app, d, pane, embedded);
 
-    // Modern Sort By Popup UX
     if (activeViewForGrid) {
-        ImGui::SameLine(0, 30.0f);
-        const bool sortClicked = ImGui::Button("Sort By \xE2\x86\x95");
-        // grid.sort.edit opens the same popup, under the button rather than at the pointer.
-        const bool sortRequested = GridKeyRequestLive(pane.sortPopupRequestFrame, ImGui::GetFrameCount());
-        if (sortRequested) {
-            pane.sortPopupRequestFrame = -1;
-            ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y));
-        }
-        if (sortClicked || sortRequested) {
-            ImGui::OpenPopup("SortByPopup");
-        }
-        if (sortRequested) {
-            // Opened from the keyboard: show the cursor, so Enter acts on the row or button that has it.
-            ImGui::SetNavCursorVisible(true);
-        }
-        if (ImGui::BeginPopup("SortByPopup")) {
-            DrawSortByPopupBody(d, activeViewForGrid, columns);
-            ImGui::EndPopup();
-        }
+        DrawHeaderSortBy(d, pane, activeViewForGrid, columns, embedded);
     }
 }
 
@@ -1082,6 +1143,10 @@ void UpdateMcpChip(AppController& app, UiDrawSession& d, const TrackerConnectivi
 // not-yet-focused pane after the focus/view switch lands (multi-grid Slice 3, plan item 19).
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets) {
+    FollowNewIssueRowPane(app, d); // the row may not have been drawn since its pane closed
+    if (TellNewIssueRowIsBusy(app, d)) {
+        return;
+    }
     if (!d.newIssueDraftActive) {
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {
@@ -1111,7 +1176,7 @@ void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* ac
             d.newIssueDraft.FieldValues["parent"] = d.newIssueDraft.ParentKey;
         }
         d.newIssueDraftActive = true;
-        d.newIssueDraftEditBufs.clear();
+        smatchet::newissue::ClearDraftEditBuffers(d.newIssueDraftEditBufs);
         d.newIssueMissingFieldIds.clear();
         d.newIssueQueueFallbackVisible = false;
         d.newIssueQueueFallbackError.clear();
@@ -1126,9 +1191,10 @@ namespace { // reopened — see the external-linkage note above StartNewIssueDra
 
 // Right-aligned cluster: tracker chip, READ ONLY chip, MCP chip, compose-new-issue icon button.
 void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
-                          const std::vector<CachedTicket>& tickets, bool readOnlyMode,
-                          std::chrono::steady_clock::time_point nowChip, const GridHeaderRightChips& c) {
-    const float totalRightW = AccumulateRightWidth(c, readOnlyMode);
+                          const std::vector<CachedTicket>& tickets, std::chrono::steady_clock::time_point nowChip,
+                          const GridHeaderRightChips& c) {
+    const bool showNewIssue = smatchet::ui::NewIssueButtonShown(d.cfg.BackendHasBeenReachable, d.cfg.ReadOnlyMode);
+    const float totalRightW = AccumulateRightWidth(c, /*readOnlyMode=*/!showNewIssue);
     if (totalRightW <= 0.0f) {
         return;
     }
@@ -1189,7 +1255,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
     (void)nowChip;
 #endif
 
-    if (!readOnlyMode) {
+    if (showNewIssue) {
         if (c.showTrackerChip || c.showReadOnlyChip || c.showMcpHeaderChip) {
             ImGui::SameLine(0.0f, c.between);
         }
@@ -1237,12 +1303,34 @@ class AppFacetPaneSource final : public GridFacetPaneSource {
     const Views& views_;
 };
 
+// The phone's filter row: tracker trouble and read-only first, then the facet chips. One line that scrolls sideways
+// under the finger, so chips past the screen edge can be reached.
+void DrawPhoneFilterRow(AppController& app, UiDrawSession& d, const Views& viewState,
+                        const ViewDefinition* activeViewForGrid, const GridHeaderRightChips& c) {
+    if (ImGui::BeginChild("##PhoneFilterRow", ImVec2(0.0f, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollbar)) {
+        ImGui::AlignTextToFramePadding();
+        if (c.showTrackerChip) {
+            ImGui::TextColored(LerpTowardBackground(c.trColor, c.headerBgCol, c.trackerChipFade01), "%s", c.trLabel);
+            if (!c.trTip.empty() && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", c.trTip.c_str());
+            }
+            ImGui::SameLine();
+        }
+        if (c.showReadOnlyChip) {
+            ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s", c.readOnlyLabel);
+            ImGui::SameLine();
+        }
+        DrawGridFacetChips(AppFacetPaneSource(app, viewState), d, d.pane(), activeViewForGrid);
+    }
+    ImGui::EndChild();
+}
+
 } // namespace
 
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
-                           bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
-                           bool embedded) {
+                           Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner, bool embedded) {
     DrawHeaderViewToolbar(app, d, activeViewForGrid, columns, viewState, embedded);
 
     GridHeaderRightChips chips;
@@ -1265,13 +1353,18 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // Mirror the icon-only button's rendered width: the FA glyph when the icon font
     // is loaded, else the "+ New Issue" text fallback (see DrawHeaderRightChips).
-    const char* newIssueBtnVisible = SmatchetAreFaIconsLoaded()
-                                         ? ICON_FA_PEN_TO_SQUARE
-                                         : SmatchetLocalization::T("new_issue.add_button", "+ New Issue");
-    chips.btnW = ImGui::CalcTextSize(newIssueBtnVisible).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    chips.btnW = ImGui::CalcTextSize(NewIssueButtonText()).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     chips.between = ImGui::GetStyle().ItemSpacing.x * 2.5f;
 
-    DrawHeaderRightChips(app, d, activeViewForGrid, tickets, readOnlyMode, nowChip, chips);
+    if (embedded) {
+        // The phone's toolbar has room for its buttons only; a problem worth a chip leads the filter row below.
+        GridHeaderRightChips buttonOnly = chips;
+        buttonOnly.showTrackerChip = buttonOnly.showReadOnlyChip = buttonOnly.showMcpHeaderChip = false;
+        DrawHeaderRightChips(app, d, activeViewForGrid, tickets, nowChip, buttonOnly);
+        DrawPhoneFilterRow(app, d, viewState, activeViewForGrid, chips);
+        return;
+    }
+    DrawHeaderRightChips(app, d, activeViewForGrid, tickets, nowChip, chips);
 
     // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
     // overlay and may cover the row's start while it shows.

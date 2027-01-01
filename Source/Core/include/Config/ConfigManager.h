@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,7 @@
 
 #include "AiTypes.h"
 #include "KeybindingsConfig.h"
+#include "LinearAccount.h"
 #include "TunableLimits.h"
 #include "LuaScriptConsent.h" // LuaScriptApproval — pure, nlohmann-free (keeps this header light)
 #include "SmatchetDefaults.h"
@@ -78,10 +80,25 @@ inline std::vector<CommentTemplate> GetDefaultDescriptionTemplates() {
             {"task", "Task", "## Goal\n\n## Acceptance criteria\n- [ ] ", ""}};
 }
 
+namespace smatchet {
+namespace config_detail {
+struct ConfigOverrides; // ConfigManager_Internal.h
+}
+} // namespace smatchet
+
 struct JiraBackendInstance {
     std::string Domain;
     std::string Email;
     std::string ApiToken;
+    // In-memory only: the stored token when this machine could not decrypt it. A save writes it back while ApiToken is
+    // empty.
+    std::string UnreadableToken;
+};
+
+/// A stored key that this machine could not decrypt: its name in the settings file and its encrypted value there.
+struct UnreadableSecret {
+    std::string Key;
+    std::string Ciphertext;
 };
 
 struct TrackerConfig {
@@ -107,6 +124,14 @@ struct TrackerConfig {
     // Whoever accepts a new token from the user clears the flag, so that removing that one later removes it.
     bool ApiTokenWithheld = false;
     bool PlaneApiKeyWithheld = false;
+
+    // In-memory only. The stored keys `Load` could not decrypt; their fields above are empty. A save leaves such a key
+    // in the file while its field is still empty and the file still holds the same encrypted value.
+    std::vector<UnreadableSecret> UnreadableSecrets;
+
+    // In-memory only. What `Load` took from the environment or the command line instead of the file; null when nothing.
+    // A save keeps the file's value of each such setting that still has the overriding value. Travels with a copy.
+    std::shared_ptr<const smatchet::config_detail::ConfigOverrides> Overrides;
 
     // Tracker Type: "Jira" or "Plane"
     std::string TrackerType = SmatchetDefaults::kDefaultBackendType;
@@ -139,6 +164,9 @@ struct TrackerConfig {
     std::string LinearTeamId;                                     // Linear team UUID
     std::string LinearTeamKey;                                    // Linear team key, e.g. "ENG"
     std::string LinearWorkspaceUrl;                               // optional workspace URL / display hint
+    // Whose Linear keys are whose, the one used last at the end. Only ConfigManager::RememberLinearAccount changes the
+    // saved list; a whole save leaves it alone.
+    std::vector<smatchet::linear_account::LinearAccount> LinearAccounts;
 
     // "Log a Bug" reporter (docs/plans/shipped/log-a-bug-github.md). Bug + (phase-2)
     // crash reports go to ONE fixed dev GitHub repo, independent of the active
@@ -156,7 +184,7 @@ struct TrackerConfig {
     std::string BugReportRelayKey = SmatchetDefaults::kDefaultBugReportRelayKey;
     std::string BugReportGitHubOwner;   // dev-repo owner; empty disables direct submit
     std::string BugReportGitHubRepo;    // dev-repo name
-    std::string BugReportGitHubBaseUrl; // empty -> falls back to GitHubBaseUrl -> api.github.com
+    std::string BugReportGitHubBaseUrl; // empty -> api.github.com; must be set when GitHubBaseUrl is another server
     std::string BugReportAssetsRepo;    // "owner/repo" for screenshot uploads; empty -> reuse issue repo
     // PAT resolution order: env SMATCHET_BUGREPORT_GITHUB_TOKEN -> BugReportGitHubPat
     // (read/written ONLY when BugReportPersistPat == true). The tracker GitHubPat is
@@ -178,6 +206,9 @@ struct TrackerConfig {
     // When true (default), single click on a grid cell starts editing. False requires double-click.
     // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
+    // What a number with no unit means in a time field ("90"): minutes (false, Jira's default) or hours.
+    // Exposed in Preferences -> Editing -> Time estimates.
+    bool BareDurationIsHours = false;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
     // Exposed in Preferences -> Editing -> Grid behaviour.
@@ -660,7 +691,7 @@ struct TrackerConfig {
     std::string MobileHomePage = "grid";
     // Touch hit-target density preset (drives ScaleAllSizes + font multiplier).
     MobileTouchDensity MobileTouchDensity = MobileTouchDensity::Comfortable;
-    // Desktop touchscreen handling (docs/plans/touchscreen-support.md). Persisted via
+    // Touchscreen handling, desktop and Android (docs/plans/shipped/touchscreen-support.md). Persisted via
     // j["touchInput"] ("auto" / "on" / "off"); unknown values load as Auto.
     TouchInputMode TouchInput = TouchInputMode::Auto;
     // Finger hold time that opens a context menu (seconds). Clamped to 0.3..1.5 where it is used
@@ -768,7 +799,7 @@ struct ViewWorkspaceState {
 /** Full smatchet_views.json on disk (version 2 with per-backend buckets). */
 struct PersistentViewsFile {
     // As TrackerConfig::FromUnreadableFile: the file exists but could not be read, so this is empty or holds defaults,
-    // and SavePersistentViewsToDisk refuses it (#2898). Never persisted.
+    // and no save writes it over the file (#2898). Never persisted.
     bool FromUnreadableFile = false;
     int Version = 2;
     std::unordered_map<std::string, ViewWorkspaceState> Backends;
@@ -1011,6 +1042,16 @@ class ConfigManager {
     /// is unsequenced against the other writers and can revert a snapshot that lands in between.
     /// Returns false when this call's own write failed (#2641).
     static bool UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+    /// Add an identified Linear key to the settings (TrackerConfig::LinearAccounts), in place of an older entry of the
+    /// same key. Later loads give it even when the write failed; then it is written with the next one, and this returns
+    /// false. Blocking: never call it on the UI thread.
+    static bool RememberLinearAccount(const smatchet::linear_account::LinearAccount& account);
+    /// Linear works with this key but does not name its account: drop the entry an older version's settings gave it, so
+    /// that the key gets a cache key of its own and its writes can be sent. An identified entry stays. Blocking.
+    static void ForgetUnnamedLinearKey(const std::string& keyHash, const std::string& host);
+    /// UI thread, every frame: give the live config the accounts identified since the start. No file access. Returns
+    /// true when that changed `live`.
+    static bool AdoptLinearAccounts(TrackerConfig& live);
     /// When a key written by `SetConfigKey` takes effect in the running application.
     enum class KeyEffect {
         Live,     ///< The caller also updates the UI's live config, through `ApplyKeyWrite`.
@@ -1074,19 +1115,23 @@ class ConfigManager {
     /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
     /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
     /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
+    /// A setting that still has the value the environment or the command line gave it keeps the file's value, and a
+    /// stored key that could not be decrypted stays (TrackerConfig::Overrides, UnreadableSecrets).
     /// Writes nothing, and raises the write-failure notice, when the config file exists but cannot be read, or when
     /// `config` was loaded while it could not (TrackerConfig::FromUnreadableFile).
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
-    /// queued worker snapshot, re-read from disk, apply `mutate`, write the result back. Returns
-    /// the image that was written. This is the seam for every writer that does NOT own the live
-    /// config object — it reads inside the critical section, so it cannot revert an edit made
-    /// between its read and its write, which the `Load()`-modify-`Save()` shape it replaces could
+    /// queued worker snapshot, re-read from disk, apply `mutate`, write the result back. `mutate` gets, and
+    /// this returns, the file's values: no environment or command-line override is in them (one exception: the
+    /// returned image, when a queued snapshot could not be written first). Returns the image that was written. This is
+    /// the seam for every writer that does NOT own the live config object — it reads inside the critical section, so it
+    /// cannot revert an edit made between its read and its write, which the `Load()`-modify-`Save()` shape it replaces
+    /// could
     /// (#2191). `mutate` runs with the write lock held: keep it to plain field assignment, and
-    /// never call back into `ConfigManager` from it or it will deadlock. An empty `mutate` writes
+    /// never call back into `ConfigManager` from it: a write there throws std::logic_error. An empty `mutate` writes
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
-    /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
+    /// queued snapshot could not be written, it is also applied to that snapshot before it goes back to
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
     /// call's own write fails, the mutated image goes to the worker to retry. The Lua consent fields
     /// are the exception: a failed change to them is dropped, from the retry and from the returned
@@ -1094,6 +1139,8 @@ class ConfigManager {
     /// LuaScriptConsentInitialized is still stored by the next write that holds the consent keys, so the next
     /// launch does not approve every script present. With a failed queued snapshot, the returned
     /// image is that snapshot with `mutate` applied (what will be written).
+    /// When another instance does not release the file in time, nothing is written and `outStored` is false; the change
+    /// then lives on only in a queued snapshot, if there is one.
     /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
     /// that must know a change is saved uses it: the returned image does not say.
     /// False also when `mutate` is empty or throws.
@@ -1136,8 +1183,15 @@ class ConfigManager {
     static bool JsonToInt(const nlohmann::json& v, int& out);
 
     static const char* GetDefaultImGuiDockLayoutIni();
-    static bool WriteDefaultImGuiSettingsFile();
-    static void EnsureDefaultImGuiSettingsFile();
+    /// The default layout with the panel and the primary side bar on the sides `cfg` asks for (PanelDockSide,
+    /// PrimarySideBarOnRight). The dock node ids are the same in every arrangement; the default sides give
+    /// GetDefaultImGuiDockLayoutIni() itself.
+    static std::string DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg);
+    static bool WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    static void EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    /// Loads the config and makes GetImGuiSettingsPath() ready for ImGui: the default layout is written when the file
+    /// is missing or from an older kCurrentLayoutSchemaVersion. Every boot path calls it before it sets io.IniFilename.
+    static void PrepareImGuiSettingsForBoot();
 
     /** Normalize config tracker string to a stable backend bucket key (`Jira` or `Plane`). */
     static std::string NormalizeViewsBackendKey(const std::string& trackerType);
@@ -1148,11 +1202,18 @@ class ConfigManager {
     /** True iff the minimum credentials for `backendKey` are non-empty in `cfg`. */
     static bool BackendCredentialsPresent(const TrackerConfig& cfg, const std::string& backendKey);
 
+    /// Only to look at the views. What is changed in the result cannot be saved: use UpdatePersistentViews.
     static PersistentViewsFile LoadPersistentViewsFromDisk();
-    /// Whole-file write of smatchet_views.json. False when it did not reach the disk (logged, and raised
-    /// through TakeConfigWriteFailureNotice): a failed write, or a file that must be kept because it cannot be read.
-    /// A damaged file is copied beside itself first.
-    static bool SavePersistentViewsToDisk(const PersistentViewsFile& disk);
+    enum class ViewsUpdate {
+        Stored,
+        Unchanged, ///< `change` returned false; nothing was written.
+        Failed,    ///< Nothing was written; logged, and raised through TakeConfigWriteFailureNotice.
+    };
+    /// The one way to write smatchet_views.json: loads it, applies `change` and writes it back, with other threads and
+    /// other instances kept out in between (#3076). `change` returns whether there is something to write, and is not
+    /// called for a file that cannot be read, which is kept as it is. Fails too when another instance does not release
+    /// the file in time. A damaged file is copied beside itself first. Blocking; not from inside `change`.
+    static ViewsUpdate UpdatePersistentViews(const std::function<bool(PersistentViewsFile&)>& change);
     static void EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                              const TrackerConfig& cfg, bool& outDirty);
     static ViewsStore ViewWorkspaceToViewsStore(const ViewWorkspaceState& ws);
@@ -1169,7 +1230,7 @@ class ConfigManager {
     // --- Grid panes (smatchet_panes.json — multi-grid-tabs Slice 2, ADR-0018) ---
     static std::string GetPanesPath();
     static PersistentPanesFile LoadPanesFromDisk();
-    /// Whole-file write of smatchet_panes.json, with the rules of SavePersistentViewsToDisk. A refused `disk` that is
+    /// Whole-file write of smatchet_panes.json, with the rules of UpdatePersistentViews. A refused `disk` that is
     /// itself FromUnreadableFile raises no notice: the pane layout is saved without the user asking for it.
     static bool SavePanesToDisk(const PersistentPanesFile& disk);
     /** Load smatchet_panes.json; when empty/absent, default-bootstrap exactly ONE pane

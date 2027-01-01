@@ -79,9 +79,9 @@ ImCmd::~ImCmd() {
 } // namespace lua
 } // namespace smatchet
 
-// LuaDrawList method definitions — class declared in AppController_LuaBindings_detail.h.
+// LuaDrawList method definitions — class declared in AppController_LuaBindings_UiApi.h.
 // See docs/plans/shipped/lua-recorded-cmd-list.md § Crash-safety hardening for per-method
-// input bounds; out-of-line so the class is complete-typed before InitLuaUi registers it.
+// input bounds; out-of-line so the class is complete-typed before RegisterLuaUiApi registers it.
 // LuaDrawList is declared at global scope (in the private header), so its method bodies
 // must also be at global scope — not inside an anonymous namespace.
 
@@ -312,6 +312,7 @@ void InvokeLuaCallbackSandboxed(sol::state& lua, sol::protected_function& fn, co
     if (!fn.valid())
         return;
     try {
+        const FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         LuaHookGuard hook(lua);
         sol::protected_function_result r = fn(cbArg1, cbArg2);
         if (!r.valid()) {
@@ -330,6 +331,7 @@ void InvokeLuaCallbackSandboxed3(sol::state& lua, sol::protected_function& fn, c
     if (!fn.valid())
         return;
     try {
+        const FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         LuaHookGuard hook(lua);
         sol::protected_function_result r = fn(cbArg1, cbArg2, cbArg3);
         if (!r.valid()) {
@@ -519,6 +521,7 @@ void InvokeCachedFieldProvider(sol::state& lua, sol::protected_function& provide
     // Provider return is also extracted inside the try so the success-branch below
     // doesn't need `res` to be in scope.
     try {
+        const FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         LuaHookGuard hook(lua);
         LuaImmediateModeGuard imm(false);
         sol::protected_function_result res =

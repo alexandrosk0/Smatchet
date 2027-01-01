@@ -3,6 +3,7 @@
 
 #include "ChildProcessSpawn.h"
 #include "CliArgCoercion.h"
+#include "CliSpawnLog.h"
 #include "StandaloneAppBootstrap.h"
 
 #include "Commands/Command.h"
@@ -69,26 +70,11 @@ namespace {
 /// pairs it with an exclusive / no-follow create as the actual race guard.
 std::string ComputeSpawnLogPath(int port) {
 #if defined(_WIN32)
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const char* tmpEnv = std::getenv("TMP");
-    if (!tmpEnv)
-        tmpEnv = std::getenv("TEMP");
-    if (!tmpEnv)
-        tmpEnv = "C:\\Windows\\Temp";
     const DWORD parentPid = GetCurrentProcessId();
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 #else
-    const char* tmpEnv = std::getenv("TMPDIR");
-    if (!tmpEnv)
-        tmpEnv = "/tmp";
     const pid_t parentPid = getpid();
 #endif
-    return std::string(tmpEnv) + "/Smatchet-spawn-" + std::to_string(static_cast<long long>(parentPid)) + "-" +
+    return SpawnLogFolder() + "/Smatchet-spawn-" + std::to_string(static_cast<long long>(parentPid)) + "-" +
            std::to_string(port) + "-" + SpawnLogRandomToken() + ".log";
 }
 
@@ -283,27 +269,86 @@ bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild*
     return true; // without outChild, `child` releases the process handle here
 }
 
-void PostAppQuitBestEffort(httplib::Client& cli) {
+std::string PostAppQuitBestEffort(httplib::Client& cli) {
     try {
         nlohmann::json quitBody;
         quitBody["name"] = "app.quit";
         quitBody["arguments"] = {{"__confirm", true}}; // app.quit is Destructive
-        cli.Post("/mcp/tools/call", quitBody.dump(), "application/json");
+        const auto res = cli.Post("/mcp/tools/call", quitBody.dump(), "application/json");
+        if (!res)
+            return std::string();
+        nlohmann::json body;
+        nlohmann::json envelope;
+        if (res->status == 200 && SafeParseJson(res->body, body))
+            envelope = ExtractEnvelopeFromMcpResult(body);
+        return AppQuitRefusal(res->status, envelope);
     } catch (...) { // catch-all-ok: spawn teardown must not overwrite the already-emitted command result.
+        return std::string();
     }
 }
 
-void PostAppQuitBestEffort(const std::string& host, int port, const std::string& authToken) {
-    if (host.empty() || port <= 0)
+static bool HasExited(SpawnedChild& child) {
+    int exitCode = 0;
+    return PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited;
+}
+
+/// Asks the child to quit, twice at most. Returns why it refused when it has to be stopped, and is empty otherwise.
+static std::string AskSpawnedChildToQuit(httplib::Client& cli, SpawnedChild& child) {
+    std::string refusal = PostAppQuitBestEffort(cli);
+    SpawnQuitStep step = NextSpawnQuitStep(refusal, false, HasExited(child));
+    if (step == SpawnQuitStep::AskAgain) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        refusal = PostAppQuitBestEffort(cli);
+        step = NextSpawnQuitStep(refusal, true, HasExited(child));
+    }
+    return step == SpawnQuitStep::Stop ? refusal : std::string();
+}
+
+static void StopRefusingChild(SpawnedChild& child, const std::string& refusal) {
+    std::fprintf(stderr, "[spawn] WARN: app.quit was refused (%s); stopping the ephemeral instance\n",
+                 refusal.c_str()); // CLI stdout — product output, not logging
+    StopSpawnedChild(child);
+}
+
+bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
+    const std::string refusal = AskSpawnedChildToQuit(cli, child);
+    if (refusal.empty())
+        return false;
+    StopRefusingChild(child, refusal);
+    return true;
+}
+
+void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child) {
+    const std::string refusal = AskSpawnedChildToQuit(cli, child);
+    if (refusal.empty())
         return;
+    if (EnvOr("SMATCHET_SPAWN_KEEP_REFUSING_APP", std::string()) != "1") {
+        StopRefusingChild(child, refusal);
+        return;
+    }
+#if defined(_WIN32)
+    const long long pid =
+        child.processHandle ? static_cast<long long>(GetProcessId(static_cast<HANDLE>(child.processHandle))) : 0;
+#else
+    const long long pid = child.pid;
+#endif
+    // Other words than StopRefusingChild's: scripts read those as "stopped".
+    std::fprintf(stderr, "[spawn] WARN: the app does not take app.quit (%s) and is left running (pid %lld)\n",
+                 refusal.c_str(), pid); // CLI stdout — product output, not logging
+}
+
+bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child) {
+    if (host.empty() || port <= 0)
+        return false;
     try {
         httplib::Client cli(host, port);
         cli.set_connection_timeout(1, 0);
         cli.set_read_timeout(1, 0);
         if (!authToken.empty())
             cli.set_default_headers({{"X-Smatchet-Token", authToken}});
-        PostAppQuitBestEffort(cli);
+        return QuitSpawnedChild(cli, child);
     } catch (...) { // catch-all-ok: exception cleanup is best-effort after a spawn failure.
+        return false;
     }
 }
 

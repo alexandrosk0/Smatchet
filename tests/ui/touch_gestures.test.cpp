@@ -38,6 +38,9 @@ struct TouchState {
     bool tooltipHover[kRows];
     ImVec2 centers[kRows];
     ImVec2 splitCenter;
+    ImVec2 fieldCenter; // a one-line text field inside the list
+    ImGuiID fieldId;
+    char fieldText[64];
     ImVec2 emptyPoint; // a spot in the test window outside the list (for mouse clicks)
     ImVec2 framedMin;  // a framed button below the list: its size follows FramePadding
     ImVec2 framedMax;
@@ -58,6 +61,9 @@ void ResetTouchState() {
         g_touch.centers[i] = ImVec2(0.0f, 0.0f);
     }
     g_touch.splitCenter = ImVec2(0.0f, 0.0f);
+    g_touch.fieldCenter = ImVec2(0.0f, 0.0f);
+    g_touch.fieldId = 0;
+    ImFormatString(g_touch.fieldText, IM_ARRAYSIZE(g_touch.fieldText), "abcdefghijklmnopqrstuvwxyz");
     g_touch.emptyPoint = ImVec2(0.0f, 0.0f);
     g_touch.framedMin = ImVec2(0.0f, 0.0f);
     g_touch.framedMax = ImVec2(0.0f, 0.0f);
@@ -74,11 +80,11 @@ ImVec2 ItemCenter() {
 
 void TouchGuiFunc(ImGuiTestContext* ctx) {
     TouchState& s = *static_cast<TouchState*>(ctx->Test->UserData);
-    ImGui::SetNextWindowSize(ImVec2(360.0f, 320.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 370.0f), ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(60.0f, 60.0f), ImGuiCond_Always);
     if (ImGui::Begin(kWindowName, nullptr,
                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize)) {
-        if (ImGui::BeginChild("##list", ImVec2(300.0f, 220.0f), ImGuiChildFlags_Borders)) {
+        if (ImGui::BeginChild("##list", ImVec2(300.0f, 270.0f), ImGuiChildFlags_Borders)) {
             if (s.resetScroll) {
                 ImGui::SetScrollY(0.0f);
                 s.resetScroll = false;
@@ -113,6 +119,12 @@ void TouchGuiFunc(ImGuiTestContext* ctx) {
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
+                if (i == 4) {
+                    ImGui::SetNextItemWidth(260.0f);
+                    ImGui::InputText("##field", s.fieldText, IM_ARRAYSIZE(s.fieldText));
+                    s.fieldCenter = ItemCenter();
+                    s.fieldId = ImGui::GetItemID();
+                }
             }
             s.scrollY = ImGui::GetScrollY();
         }
@@ -340,6 +352,51 @@ void RegisterDoubleTap(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(g_touch.doubleClicks[4], 1);
         Disarm(ctx);
     };
+    // A quick tap can go down and up within one frame (a slow frame, or a light touch). The finger was on another
+    // row before, so the item under the first tap is known only a frame after its press was sent.
+    Register(engine, "DoubleTapOfTapsShorterThanAFrame")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        Tap(ctx, g_touch.centers[1]);
+        ctx->SleepNoSkip(0.6f, kIdleStep); // past the double-tap time
+        const int before = g_touch.doubleClicks[4];
+        const ImVec2 p = g_touch.centers[4];
+        for (int tap = 0; tap < 2; ++tap) {
+            Router(ctx)->OnRawMove(p.x + 3.0f * static_cast<float>(tap), p.y);
+            Router(ctx)->OnRawButton(0, true);
+            Router(ctx)->OnRawButton(0, false);
+            Step(ctx, 5);
+        }
+        Step(ctx, 3);
+        IM_CHECK_EQ(g_touch.doubleClicks[4], before + 1);
+        Disarm(ctx);
+    };
+}
+
+// The system took the gesture away (Android: ACTION_CANCEL, a lost focus, a pause): the finger's release never
+// comes, and nothing may be clicked for it.
+void RegisterCancelGesture(ImGuiTestEngine* engine) {
+    Register(engine, "CancelledTouchClicksNothing")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        FingerDown(ctx, g_touch.centers[2]);
+        Step(ctx, 2);
+        Router(ctx)->CancelGesture();
+        Step(ctx, 5);
+        IM_CHECK_EQ(g_touch.clicks[2], 0);
+        IM_CHECK(!ImGui::IsMouseDown(0));
+
+        // A second cancel with no finger down does nothing, and the next tap is an ordinary tap.
+        Router(ctx)->CancelGesture();
+        Step(ctx, 2);
+        Tap(ctx, g_touch.centers[2]);
+        Step(ctx, 3);
+        IM_CHECK_EQ(g_touch.clicks[2], 1);
+        IM_CHECK(!ImGui::IsMouseDown(0));
+        Disarm(ctx);
+    };
 }
 
 void RegisterMouseDragDoesNotPan(ImGuiTestEngine* engine) {
@@ -423,6 +480,26 @@ void CheckSameLayout(const LayoutSnapshot& a, const LayoutSnapshot& b) {
 // Every touch test starts from the mouse layout (Arm) and leaves it behind (TeardownFunc), so the order
 // of the tests does not matter.
 void RegisterTouchSizing(ImGuiTestEngine* engine) {
+    Register(engine, "TouchHostIsTouchSizedBeforeAnyFinger")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        if (Router(ctx)->Mode() != TouchInputMode::Auto) {
+            ctx->LogInfo("SKIP: touch input is not Auto in this config");
+            Disarm(ctx);
+            return;
+        }
+        IM_CHECK(!Router(ctx)->WantsTouchSizing());
+        // What the Android host does at start: no finger has touched anything yet.
+        Router(ctx)->AssumeTouchFromStart();
+        ctx->Yield(2);
+        IM_CHECK(Router(ctx)->WantsTouchSizing());
+        IM_CHECK_GT(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
+        Router(ctx)->ResetTouchSizingForTesting();
+        ctx->Yield(2);
+        IM_CHECK(!Router(ctx)->WantsTouchSizing());
+        Disarm(ctx);
+    };
     Register(engine, "HitTargetsGrowOnceAndStayPut")->TestFunc = [](ImGuiTestContext* ctx) {
         if (!Arm(ctx)) {
             return;
@@ -463,6 +540,64 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
     };
 }
 
+// Puts the router back to the desktop's rule for text fields, also after a failed check.
+struct IdleFieldPan {
+    TouchInputRouter* router;
+    IdleFieldPan(ImGuiTestContext* ctx, bool pan) : router(Router(ctx)) { router->SetPanFromIdleTextFields(pan); }
+    ~IdleFieldPan() { router->SetPanFromIdleTextFields(false); }
+};
+
+void DragUpFromTheField(ImGuiTestContext* ctx) {
+    ImVec2 p = g_touch.fieldCenter;
+    FingerDown(ctx, p);
+    FingerMoveBy(ctx, p, 0.0f, -10.0f, 12);
+    Step(ctx, 15);
+    FingerUp(ctx);
+    Step(ctx, 3);
+}
+
+void RegisterTextFieldDrag(ImGuiTestEngine* engine) {
+    Register(engine, "TextFieldDragStaysADragWithoutTheAndroidFlag")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        DragUpFromTheField(ctx);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        IM_CHECK_EQ(ImGui::GetActiveID(), g_touch.fieldId); // the drag reached the field
+        ctx->KeyPress(ImGuiKey_Escape);
+        Disarm(ctx);
+    };
+    Register(engine, "SwipeFromIdleTextFieldScrolls")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        const IdleFieldPan pan(ctx, true);
+        DragUpFromTheField(ctx);
+        IM_CHECK_GT(g_touch.scrollY, 110.0f);
+        IM_CHECK_NE(ImGui::GetActiveID(), g_touch.fieldId); // no caret, so no keyboard either
+        Disarm(ctx);
+    };
+    Register(engine, "ActiveTextFieldStillSelects")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        const IdleFieldPan pan(ctx, true);
+        Tap(ctx, g_touch.fieldCenter);
+        IM_CHECK_EQ(ImGui::GetActiveID(), g_touch.fieldId);
+        WaitPastDoubleTapWindow(ctx);
+        ImVec2 p = g_touch.fieldCenter;
+        FingerDown(ctx, p);
+        FingerMoveBy(ctx, p, -8.0f, 0.0f, 10);
+        const ImGuiInputTextState* state = ImGui::GetInputTextState(g_touch.fieldId);
+        const bool selected = state != nullptr && state->HasSelection();
+        FingerUp(ctx);
+        IM_CHECK(selected);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        ctx->KeyPress(ImGuiKey_Escape);
+        Disarm(ctx);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
@@ -472,7 +607,9 @@ extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
     RegisterFling(engine);
     RegisterSplitterDragThrough(engine);
     RegisterTapShowsTooltip(engine);
+    RegisterTextFieldDrag(engine);
     RegisterDoubleTap(engine);
+    RegisterCancelGesture(engine);
     RegisterMouseDragDoesNotPan(engine);
     RegisterTouchSizing(engine);
 }

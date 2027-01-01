@@ -35,10 +35,13 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <random>
 #include <string>
+#include <vector>
 
 extern "C" void SmatchetUiTestCountBugReportSubmits(bool on); // Ui/SmatchetBugReportUi.cpp, UI-test builds only
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on);       // AppController_HostIntegration.cpp, UI-test builds only
 
 namespace {
 
@@ -83,6 +86,40 @@ std::string EnvOr(const char* name, const std::string& def) {
     return (v != nullptr && *v != '\0') ? std::string(v) : def;
 }
 
+// Holds the app's quit requests for the length of the walk and lets them through again on every
+// way out of it. The CLI that started this instance ends it with `app.quit` after the result is
+// written, so a hold that outlived the test would leave the instance running. A quit the parent
+// sends during the walk (its --timeout ran out) is dropped too: --timeout must outlast the walk.
+class AppQuitHold {
+  public:
+    AppQuitHold() { SmatchetUiTestHoldQuitRequests(true); }
+    ~AppQuitHold() { Release(); }
+    // Ends the hold and returns how many quit requests it held. Safe to call twice: the
+    // second call finds no hold and returns 0.
+    int Release() { return SmatchetUiTestHoldQuitRequests(false); }
+    AppQuitHold(const AppQuitHold&) = delete;
+    AppQuitHold& operator=(const AppQuitHold&) = delete;
+};
+
+// Keeps the walk away from the desktop: a "pick a file" request is answered with "nothing picked", as a user who
+// presses Cancel does, a link is not opened, and both are counted. On Windows both are system calls on the UI thread,
+// and the file dialog stays until a person closes it: a walk without anybody at the screen would stand still for good
+// (a possible cause of #3508). The app cannot hand its own handlers back, so these stay.
+int s_cancelledFilePickers = 0;
+int s_unopenedLinks = 0;
+
+void HoldDesktopRequests(AppController& app) {
+    s_cancelledFilePickers = 0;
+    s_unopenedLinks = 0;
+    app.SetOpenFilePathsHandler([](bool, const std::string&, std::function<void(std::vector<std::string>)> onComplete) {
+        ++s_cancelledFilePickers;
+        if (onComplete) {
+            onComplete({});
+        }
+    });
+    app.SetOpenUrlHandler([](const std::string&) { ++s_unopenedLinks; });
+}
+
 bool MonkeyEnabled() { return EnvOr("SMATCHET_UI_MONKEY", "") == "1"; }
 
 std::uint32_t MonkeySeed() {
@@ -125,7 +162,7 @@ char RandomPrintable(std::mt19937& rng) {
 void RegisterRandomWalk(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "UiMonkey", "RandomWalk");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        const AppController* app = SmatchetActiveUiTestAppController();
+        AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
@@ -147,10 +184,25 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // Left on after the walk: nothing later in this process may send one either.
         SmatchetUiTestCountBugReportSubmits(true);
 
+        HoldDesktopRequests(*app);
+
+        // Random input can reach an action that quits the app; that is the likely cause of seed
+        // 1098884878 under MSVC ASan, where the instance exited 0 mid-walk and the run had no
+        // result. A quit is not a crash and tells nothing about the rest of the walk, so it is
+        // held and counted, and the walk goes on.
+        AppQuitHold quitHold;
+
         std::mt19937 rng(seed);
         const auto walkStart = std::chrono::steady_clock::now();
         int step = 0;
         for (; step < steps; ++step) {
+            // Once the engine has aborted the test (the app is shutting down, or the watchdog
+            // fired) every context call returns at once: without this the loop would run to its
+            // end in one frame and report steps it never sent.
+            if (ctx->IsError()) {
+                ctx->LogWarning("ui-monkey: the engine stopped the test at step %d of %d; no completion", step, steps);
+                return;
+            }
             const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - walkStart).count();
             if (elapsed >= kWalkBudgetSeconds) {
                 ctx->LogInfo("ui-monkey: stopping after %d of %d steps (%.0f s) — walk time budget reached", step,
@@ -188,6 +240,16 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // Leave the UI in a clean-ish state for any subsequent test.
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield();
+        if (ctx->IsError()) {
+            ctx->LogWarning("ui-monkey: the engine stopped the test at step %d of %d; no completion", step, steps);
+            return;
+        }
+        const int heldQuits = quitHold.Release(); // the walk is over; nothing after this sends input
+        if (heldQuits > 0) {
+            ctx->LogInfo("ui-monkey: %d app-quit request(s) were held during the walk", heldQuits);
+        }
+        ctx->LogInfo("ui-monkey: %d file dialog(s) cancelled, %d link(s) not opened", s_cancelledFilePickers,
+                     s_unopenedLinks);
         ctx->LogInfo("ui-monkey: completed %d steps without a crash", step);
     };
 }

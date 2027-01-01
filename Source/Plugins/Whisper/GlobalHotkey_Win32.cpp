@@ -15,12 +15,14 @@
 
 #include "GlobalHotkey_Win32.h"
 
+#include "HotkeyHookRules.h"
 #include "HotkeyParse.h"
 #include "Logger.h"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -29,7 +31,9 @@
 #include <utility>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -96,7 +100,7 @@ struct GlobalHotkey_Win32::Impl {
     // Rising-edge guard for the LL hook path. WASAPI / multi-event devices
     // occasionally repeat WM_KEYDOWN even with LLKHF_REPEAT clear; we treat the
     // logical "pressed" state as edge-triggered.
-    std::atomic<bool> pressed{false};
+    hotkey::HeldHotkey held;
 
     // Startup hand-shake so Register() returns success only after the worker
     // has finished installing the hook + window. The worker writes
@@ -139,21 +143,22 @@ struct GlobalHotkey_Win32::Impl {
 
 namespace {
 
-// Synthesize a benign non-modifier keystroke so Windows does not interpret
-// the user's Alt-down ... Alt-up pair (with our hotkey's main vk swallowed
-// in the middle) as a menu-activation trigger. VK_CANCEL (the Break key) is
-// rarely bound by apps and is a "non-modifier" from Windows' menu-activation
-// state-machine point of view — sending a down+up pair makes Alt look
-// paired and suppresses the focus-stealing menu-bar pop / system-menu pop.
-// Marked as injected via the LL hook's LLMHF_INJECTED flag check below so
-// our own hook ignores the synthetic event.
-void SuppressAltMenuActivationViaSyntheticKey() {
+// Sends a key without a meaning so that Windows does not take the user's Alt-down ... Alt-up (or Win), with our
+// hotkey's main key swallowed in the middle, for a press of Alt alone, which moves the focus to a menu. Nothing is sent
+// for a hotkey that needs none: the user still holds the modifiers, and the foreground program would get the key
+// together with them. The tag lets our own hook pass the events over.
+void SuppressMenuActivation(unsigned int mods) {
+    const unsigned int key = hotkey::MenuSuppressingKey(mods);
+    if (key == 0u) {
+        return;
+    }
     INPUT in[2];
     ZeroMemory(in, sizeof(in));
-    in[0].type = INPUT_KEYBOARD;
-    in[0].ki.wVk = VK_CANCEL;
-    in[1].type = INPUT_KEYBOARD;
-    in[1].ki.wVk = VK_CANCEL;
+    for (INPUT& event : in) {
+        event.type = INPUT_KEYBOARD;
+        event.ki.wVk = static_cast<WORD>(key);
+        event.ki.dwExtraInfo = hotkey::kOwnKeyTag;
+    }
     in[1].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(2, in, sizeof(INPUT));
 }
@@ -162,27 +167,28 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     bool swallow = false;
     if (nCode == HC_ACTION) {
         const KBDLLHOOKSTRUCT* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-        // Skip events we synthesised ourselves (the Alt-neutraliser
-        // SendInput in SuppressAltMenuActivationViaSyntheticKey) so they
-        // don't bounce back through our press/release tracking.
-        if (k != nullptr && (k->flags & LLKHF_INJECTED) != 0) {
+        // Only the events SuppressMenuActivation sent. Injected keys of other programs are the user's: the on-screen
+        // keyboard, a remapper, a remote-control tool.
+        if (k != nullptr && hotkey::IsOwnKeyEvent((k->flags & LLKHF_INJECTED) != 0, k->dwExtraInfo)) {
             return CallNextHookEx(nullptr, nCode, wParam, lParam);
         }
         if (k != nullptr) {
             struct GlobalHotkey_Win32::Impl* impl = OwnerSlot().Get();
             if (impl != nullptr) {
                 const DWORD vk = k->vkCode;
-                const bool autoRepeat = (k->flags & LLKHF_UP) == 0 && impl->pressed.load(std::memory_order_acquire);
                 if (vk == impl->hk.vk) {
                     if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
-                        if (!autoRepeat && impl->RequiredModsHeld(vk)) {
-                            const bool wasPressed = impl->pressed.exchange(true, std::memory_order_acq_rel);
-                            if (!wasPressed && impl->onPress) {
+                        // The time of the call, not k->time, which the sender of an injected key can choose.
+                        const hotkey::HeldHotkey::OnDownDo todo =
+                            impl->held.Down(static_cast<std::uint32_t>(GetTickCount()), impl->RequiredModsHeld(vk));
+                        if (todo == hotkey::HeldHotkey::OnDownDo::Start) {
+                            if (impl->onPress) {
                                 try {
                                     impl->onPress();
                                 } catch (...) {
                                     LOG_ERROR("GlobalHotkey_Win32: onPress threw");
                                 }
+                                impl->held.Reported(static_cast<std::uint32_t>(GetTickCount()));
                             }
                             // Swallow the down event so the OS doesn't see e.g.
                             // Alt+Space and pop the system menu (which steals
@@ -191,20 +197,17 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                             // post-back). Auto-repeat downs are also swallowed
                             // to keep the keystroke fully contained.
                             swallow = true;
-                            // Also inject a synthetic non-modifier key so the
-                            // user's eventual Alt-release does not trigger
-                            // menu-bar focus (the "Alt alone" Windows
-                            // behaviour, since we just swallowed the only
-                            // non-modifier in their Alt+vk combo).
-                            SuppressAltMenuActivationViaSyntheticKey();
-                        } else if (autoRepeat) {
+                            // The user's Alt or Win release must not open a menu, now that the only other key of
+                            // the combo is gone.
+                            SuppressMenuActivation(impl->hk.mods);
+                        } else if (todo == hotkey::HeldHotkey::OnDownDo::Swallow) {
                             // Already-pressed repeat of the hotkey vk while
                             // we own the press — swallow to avoid leaking
                             // duplicate Space presses to the foreground app.
                             swallow = true;
                         }
                     } else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
-                        const bool wasPressed = impl->pressed.exchange(false, std::memory_order_acq_rel);
+                        const bool wasPressed = impl->held.Up();
                         if (wasPressed && impl->onRelease) {
                             try {
                                 impl->onRelease();
@@ -238,7 +241,7 @@ LRESULT CALLBACK HotkeyMsgWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     if (msg == WM_HOTKEY && static_cast<int>(wParam) == kRegisteredHotkeyId) {
         // In-focus path: RegisterHotKey fired. The LL hook also fired (LL hook
         // is process-global and sees all key events) so onPress already ran
-        // and `pressed` is true — we suppress the duplicate here. Release is
+        // and `held` knows of it — we suppress the duplicate here. Release is
         // detected by the LL hook on WM_KEYUP.
         return 0;
     }
@@ -394,7 +397,7 @@ bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback 
     impl_->hk = hk;
     impl_->onPress = std::move(onPress);
     impl_->onRelease = std::move(onRelease);
-    impl_->pressed.store(false, std::memory_order_release);
+    impl_->held.Reset();
     {
         std::lock_guard<std::mutex> lk(impl_->startupMutex);
         impl_->startupDone = false;
@@ -428,7 +431,7 @@ void GlobalHotkey_Win32::UnregisterOsHook() {
         return;
     }
     StopHookThread(*impl_);
-    impl_->pressed.store(false, std::memory_order_release);
+    impl_->held.Reset();
     impl_->onPress = PressCallback();
     impl_->onRelease = ReleaseCallback();
 }

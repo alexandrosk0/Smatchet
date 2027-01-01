@@ -16,6 +16,8 @@
 // own static function so the doctest rig can validate the parse without
 // linking cpr. Only Transcribe() itself reaches the network.
 
+#include "WhisperStopCheck.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -54,20 +56,28 @@ class WhisperApiClient {
     /// `wavBytes` must be a complete RIFF/WAVE buffer (see WavWriter).
     /// Suggested input format: 16 kHz mono 16-bit PCM, < 25 MB (OpenAI's
     /// documented file-size cap).
-    bool Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                    const std::string& apiKey,
-                    std::string& outText,
+    bool Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey, std::string& outText,
                     std::string& outError);
 
     /// Phase F language-aware overload. `language` is a two-letter ISO code
     /// (e.g. "en", "fr") forwarded to OpenAI's multipart `language` field;
     /// "auto" / empty omit the field so Whisper autodetects. All other
     /// semantics match the no-arg `Transcribe` above.
-    bool Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                    const std::string& apiKey,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError);
+    bool Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey, const std::string& language,
+                    std::string& outText, std::string& outError);
+
+    /// The same, ended early once `stop` returns true: the call then fails with `kStoppedError`, within about a second
+    /// even when the server sends nothing.
+    bool Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey, const std::string& language,
+                    const StopCheck& stop, std::string& outText, std::string& outError);
+
+  private:
+    friend struct WhisperApiClientTestAccess; // the tests run a server of their own
+
+    /// The request behind `Transcribe`, sent to `url` with the key.
+    static bool TranscribeAt(const std::string& url, const std::vector<std::uint8_t>& wavBytes,
+                             const std::string& apiKey, const std::string& language, const StopCheck& stop,
+                             std::string& outText, std::string& outError);
 };
 
 namespace pure {
@@ -77,9 +87,7 @@ namespace pure {
 // `verbose_json` adds segments / language fields which we ignore. Returns
 // false when the JSON is malformed or missing the `text` field.
 // Pure helper — exposed for the doctest rig.
-bool ParseWhisperResponse(const std::string& jsonBody,
-                          std::string& outText,
-                          std::string& outError);
+bool ParseWhisperResponse(const std::string& jsonBody, std::string& outText, std::string& outError);
 
 // Endpoint used by the cloud client. Exposed as a string constant so the
 // doctest rig can assert it without linking cpr.

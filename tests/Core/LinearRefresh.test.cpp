@@ -1,6 +1,8 @@
 // The ticket monitor on Linear: what changed, what left the view, whether an issue still exists, and why it left. A
 // scripted server on the loopback address stands in for Linear.
 
+#include "../support/LinearTestAccounts.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "HttpRequestCapture.h"
 #include "JiraCatalogHttpFixture.h"
@@ -8,6 +10,7 @@
 #include "ScopedLimits.h"
 #include "Sync/RemoteVersionPure.h"
 #include "TimeNowPure.h"
+#include "Tracker/NamedIssueView.h"
 #include "TunableLimits.h"
 
 #include <doctest/doctest.h>
@@ -110,6 +113,23 @@ TEST_CASE("Linear refresh: the changed issues and the keys of the view come from
     CHECK(sent[0]["variables"]["filter"]["team"]["key"]["eq"] == "ENG");
     CHECK(sent[0]["variables"]["filter"].contains("state"));
     CHECK(sent[1]["variables"]["after"] == "c1");
+}
+
+TEST_CASE("Linear refresh: a view with a list of keys is the whole team") {
+    MonitoredLinear linear;
+    linear.Config.JqlQuery = "key in (\"ENG-1\")";
+    linear.Answer = [](const nlohmann::json&) {
+        return IssueList(nlohmann::json::array({Issue("ENG-1"), Issue("ENG-2")}));
+    };
+    const auto rows = linear.Changed();
+    REQUIRE(rows.has_value());
+    CHECK(rows.value().size() == 2);
+    const auto keys = linear.KeysOfView();
+    REQUIRE(keys.has_value());
+    CHECK(keys.value().size() == 2);
+    const std::vector<nlohmann::json> sent = linear.Sent();
+    REQUIRE(sent.size() == 2);
+    CHECK(sent[1]["variables"]["filter"] == nlohmann::json::parse(R"({"team":{"key":{"eq":"ENG"}}})"));
 }
 
 TEST_CASE("Linear refresh: a list that may be incomplete is an error") {
@@ -395,4 +415,192 @@ TEST_CASE("Linear refresh: histories of issues that were not asked for are left 
         REQUIRE_FALSE(changes.has_value());
         CHECK(changes.error().Kind == TrackerErrorKind::Parse);
     }
+}
+
+namespace {
+
+// A Linear whose API key is known to be of the workspace "acme".
+struct NamedLinear : MonitoredLinear {
+    NamedLinear() {
+        smatchet::linear_account::LinearAccount account =
+            smatchet_tests::KnownLinearAccount(Config.LinearApiKey, "org-1", "user-1");
+        account.Host = smatchet::cache_keys::LinearApiHost(Config);
+        account.WorkspaceUrlName = "acme";
+        Config.LinearAccounts.push_back(account);
+        Name({"ENG-7", "ENG-1", "ENG-9"});
+        Answer = [](const nlohmann::json&) {
+            return IssueList(nlohmann::json::array({Issue("ENG-1"), Issue("OPS-7"), Issue("ENG-7")}));
+        };
+    }
+
+    void Name(const std::vector<std::string>& keys) {
+        Config.JqlQuery = smatchet::named_view::BuildNamedQuery("Linear", keys, "linear.app/acme/eng");
+        REQUIRE(smatchet::named_view::ReadNamedView("Linear", Config.JqlQuery).Kind ==
+                smatchet::named_view::NamedViewKind::Named);
+    }
+
+    std::vector<std::string> Sync(TrackerIssueFetchSummary& summary, const ViewsStore* views = nullptr) {
+        std::vector<std::string> ids;
+        summary = Client.FetchIssuesStreamed(
+            [&ids](std::vector<CachedTicket>&& batch) {
+                for (const CachedTicket& row : batch) {
+                    ids.push_back(row.id);
+                }
+            },
+            []() { return false; }, &Config, views);
+        return ids;
+    }
+};
+
+ViewsStore StoreWith(const std::string& query) {
+    ViewsStore views;
+    ViewDefinition view;
+    view.Id = "v";
+    view.Jql = query;
+    views.Views.push_back(view);
+    views.ActiveViewId = "v";
+    return views;
+}
+
+} // namespace
+
+TEST_CASE("Linear named view: the issues are read by key, and nothing else is listed (#3518)") {
+    NamedLinear linear;
+    TrackerIssueFetchSummary summary;
+    CHECK(linear.Sync(summary) == std::vector<std::string>{"ENG-7", "ENG-1"}); // the order of the query
+    CHECK(summary.FetchError.empty());
+    CHECK(summary.UnansweredKeys.empty()); // ENG-9 is an answer: Linear does not have it
+    CHECK_FALSE(summary.FullSyncCompleted);
+    bool complete = true;
+    CHECK(linear.Client.FetchIssues(&complete, &linear.Config, nullptr, nullptr, nullptr, nullptr).size() == 2);
+    CHECK_FALSE(complete);
+    const auto changed = linear.Changed();
+    REQUIRE(changed.has_value());
+    CHECK(changed.value().size() == 2);
+    const std::vector<nlohmann::json> sent = linear.Sent();
+    REQUIRE(sent.size() == 3);
+    for (const nlohmann::json& request : sent) {
+        const std::string filter = request["variables"]["filter"].dump();
+        CHECK(filter.find("number") != std::string::npos);
+        CHECK(filter.find("updatedAt") == std::string::npos);
+    }
+    const auto keys = linear.KeysOfView();
+    REQUIRE_FALSE(keys.has_value());
+    CHECK(keys.error().RequestNotSent);
+    CHECK(linear.Sent().size() == 3);
+}
+
+TEST_CASE("Linear named view: a view of another place, or a changed one, sends nothing (#3518)") {
+    NamedLinear linear;
+    bool passes = false; // whether trying again later can help
+    SUBCASE("another workspace") { linear.Config.LinearAccounts.back().WorkspaceUrlName = "other"; }
+    SUBCASE("another team in the settings") { linear.Config.LinearTeamKey = "OPS"; }
+    SUBCASE("a team known by its id only") {
+        linear.Config.LinearTeamKey.clear();
+        linear.Config.LinearTeamId = "team-id";
+    }
+    SUBCASE("a changed query") { linear.Config.JqlQuery += " AND status = Todo"; }
+    SUBCASE("the workspace of the API key is not known yet") {
+        linear.Config.LinearAccounts.clear();
+        linear.Config.LinearWorkspaceUrl = "https://linear.app/acme";
+        passes = true;
+    }
+    TrackerIssueFetchSummary summary;
+    CHECK(linear.Sync(summary).empty());
+    CHECK_FALSE(summary.FetchError.empty());
+    CHECK(summary.Error.RequestNotSent);
+    CHECK(summary.Error.IsRetryable() == passes);
+    std::string error;
+    CHECK(linear.Client.FetchIssues(nullptr, &linear.Config, nullptr, &error, nullptr, nullptr).empty());
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(linear.Changed().has_value());
+    CHECK_FALSE(linear.KeysOfView().has_value());
+    CHECK(linear.Sent().empty());
+}
+
+TEST_CASE("Linear named view: a failed read is an error, and says nothing about the issues (#3518)") {
+    NamedLinear linear;
+    linear.Fixture.ScriptStatus(kPath, 503, "POST");
+    TrackerIssueFetchSummary summary;
+    CHECK(linear.Sync(summary).empty());
+    CHECK(summary.Error.IsRetryable());
+    CHECK(summary.UnansweredKeys.empty());
+    CHECK_FALSE(linear.Changed().has_value());
+}
+
+TEST_CASE("Linear named view: the query of the settings decides, not the text the view was saved with (#3518)") {
+    NamedLinear linear;
+    TrackerIssueFetchSummary summary;
+    SUBCASE("named now, ordinary when it was saved") {
+        const ViewsStore views = StoreWith("status = Todo");
+        CHECK(linear.Sync(summary, &views).size() == 2);
+        CHECK(linear.Sent()[0]["variables"]["filter"].dump().find("Todo") == std::string::npos);
+    }
+    SUBCASE("ordinary now, named when it was saved") {
+        const ViewsStore views = StoreWith(linear.Config.JqlQuery);
+        linear.Config.JqlQuery = "status = \"Todo\"";
+        CHECK(linear.Sync(summary, &views).size() == 3);
+        CHECK(linear.Sent()[0]["variables"]["filter"].dump().find("Todo") != std::string::npos);
+        CHECK(summary.Warning.empty());
+    }
+}
+
+namespace {
+
+// Linear's own rules: an archived issue is listed only on request, one in the trash is archived too, and nothing says
+// that it is in the trash unless the field is asked for.
+nlohmann::json ListWithArchived(const nlohmann::json& request) {
+    const std::string query = request["query"].get<std::string>();
+    nlohmann::json nodes = nlohmann::json::array({Issue("ENG-1")});
+    if (query.find("includeArchived: true") != std::string::npos) {
+        nodes.push_back(Issue("ENG-7"));
+        nodes.push_back(Issue("ENG-9"));
+        if (query.find("trashed") != std::string::npos) {
+            nodes[1]["trashed"] = nullptr;
+            nodes[2]["trashed"] = true;
+        }
+    }
+    return IssueList(nodes);
+}
+
+std::vector<std::string> IdsOf(const Result<std::vector<CachedTicket>, TrackerError>& rows) {
+    std::vector<std::string> ids;
+    REQUIRE(rows.has_value());
+    for (const CachedTicket& row : rows.value()) {
+        ids.push_back(row.id);
+    }
+    return ids;
+}
+
+} // namespace
+
+TEST_CASE("Linear archived issues: a list of issues leaves them out") {
+    MonitoredLinear linear;
+    linear.Answer = ListWithArchived;
+    const std::vector<std::string> active{"ENG-1"};
+    CHECK(IdsOf(linear.Changed()) == active);
+    const auto keys = linear.KeysOfView();
+    REQUIRE(keys.has_value());
+    CHECK(keys.value() == active);
+    bool truncated = true;
+    const auto children = linear.Client.FetchChildrenOfKeysReportingTruncation(
+        linear.Config, {"ENG-5"}, ViewsStore(), []() { return false; }, truncated);
+    CHECK(IdsOf(children) == active);
+    CHECK(linear.Client.FetchIssues(nullptr, &linear.Config, nullptr, nullptr, nullptr, nullptr).size() == 1);
+}
+
+TEST_CASE("Linear archived issues: a read by key") {
+    MonitoredLinear linear;
+    linear.Answer = ListWithArchived;
+    CHECK(IdsOf(linear.Client.FetchIssuesForKeys(linear.Config, {"ENG-1", "ENG-7", "ENG-9"}, ViewsStore())) ==
+          std::vector<std::string>{"ENG-1", "ENG-7"}); // archived; ENG-9 is in the trash
+}
+
+TEST_CASE("Linear archived issues: a view that names its issues (#3518)") {
+    NamedLinear linear;
+    linear.Answer = ListWithArchived;
+    TrackerIssueFetchSummary summary;
+    CHECK(linear.Sync(summary) == std::vector<std::string>{"ENG-7", "ENG-1"});
+    CHECK(summary.UnansweredKeys.empty());
+    CHECK(IdsOf(linear.Changed()) == std::vector<std::string>{"ENG-1", "ENG-7"}); // the pane keeps it
 }

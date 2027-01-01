@@ -106,7 +106,9 @@ void AppController::resumePaneCatalogFetch_(const std::string& paneId) {
         return; // nothing parked (the usual case: every backend install posts this), or still no backend
     }
     // Copies: the kick rewrites the state it reads them from.
-    const TrackerConfig cfg = *state.Config;
+    TrackerConfig cfg = *state.Config;
+    // The request may be from before the workspace of a new Linear key was known: it would park again for good.
+    (void)ConfigManager::AdoptLinearAccounts(cfg);
     const std::string viewQuery = state.AwaitingViewQuery;
     LOG_INFO("AppController::resumePaneCatalogFetch_ pane='%s': the backend is installed; starting the parked catalog "
              "fetch.",
@@ -460,9 +462,7 @@ AppController::PaneCatalogWriteOutcome AppController::writePaneCatalog_(GridCont
         return PaneCatalogWriteOutcome::KeptExisting; // a saved catalog never replaces the one the pane already has
     }
     previousWarning = cat.LastTrackerFieldCatalogWarning;
-    cat.AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(result.Fields));
-    cat.AvailableComponents = std::move(result.Components);
-    cat.AvailableIssueTypeMeta = std::move(result.IssueTypeMeta);
+    cat.ReplaceListsLocked(std::move(result.Fields), std::move(result.Components), std::move(result.IssueTypeMeta));
     // Pinned with the catalog it describes: the components editor trusts the catalog's list for a row only when
     // this names the row's project (GetPaneFieldCatalogProjectKey / ComponentOptionsPickPure.h).
     cat.currentCatalogProjectKey_ = result.ProjectKey;

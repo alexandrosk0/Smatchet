@@ -371,6 +371,8 @@ endif()
 # SET TO C++14 FOR MAXIMUM ENGINE COMPATIBILITY
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# -std=c++14, not gnu++14: a GNU extension that MSVC refuses must not compile on Linux.
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(SMATCHET_UNREAL_THIRDPARTY_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet"
@@ -378,7 +380,7 @@ set(SMATCHET_UNREAL_THIRDPARTY_DIR
 
 # Stronger warnings on first-party targets only (FetchContent deps keep their own flags).
 option(SMATCHET_ENABLE_STRICT_WARNINGS
-    "Apply /W4 or -Wall -Wextra -Wunused-* to Smatchet libraries and standalone (not ImGui/GLFW)"
+    "Apply /W4 or -Wall -Wextra and the stage S0 flags to first-party targets (not to third-party ones)"
     ON)
 # Default OFF for external/raw-cmake/Unreal consumers; force-ON via the
 # _smatchet-msvc-base / _smatchet-clang-base presets so every first-party dev +
@@ -462,7 +464,80 @@ set(SMATCHET_STANDALONE_ORIGINAL_FILENAME "${SMATCHET_STANDALONE_OUTPUT_NAME}.ex
 set(SMATCHET_WITH_MCP_UNREAL OFF)
 
 
+# Format strings are checked as errors whatever SMATCHET_WARNINGS_AS_ERRORS says: a mismatch is undefined behaviour.
+# Clang and GCC check every function marked SMATCHET_PRINTF_LIKE (CompilerAttributes.h) and refuse a format that is not
+# a literal. MSVC's C4473 (too few arguments) and C4477 (wrong type) see the C runtime's own functions only, so the
+# clang-cl builds are what checks Windows code. tests/compile_fail/ proves that the flags bite.
+if(MSVC)
+    set(SMATCHET_FORMAT_CHECK_FLAGS /we4473 /we4477)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND SMATCHET_FORMAT_CHECK_FLAGS -Wformat -Werror=format -Werror=format-nonliteral)
+endif()
+function(smatchet_apply_format_checks _target)
+    target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${SMATCHET_FORMAT_CHECK_FLAGS}>")
+endfunction()
+
+# Warning stage S0 (plan first-party-quality-campaign, slice 0-B): conformance switches, and warnings that find real defects
+# and that the tree is clean of. scripts/dev/check-warning-flags.py holds a second copy of this list and checks it for each
+# target. Every option is limited to C++, because rc.exe refuses the ones it does not know.
+#   C4263, C4264: a function hides a virtual one instead of overriding it.  C4265: virtual functions and a
+#   non-trivial destructor that is not virtual (documented; a class marked final is not reported).
+#   C4287, C4296: an unsigned value compared with what it can never be.  C4311, C4826: a pointer cut or sign-extended.
+#   C4555: an expression without effect.   C4905, C4906: a wide string literal cast to a narrow pointer, or the reverse.
+#   C4928: more than one user conversion.  C5038: members initialized in another order than declared.
+set(SMATCHET_S0_FLAGS "")
+if(MSVC)
+    list(APPEND SMATCHET_S0_FLAGS /utf-8 /permissive- /Zc:__cplusplus /Zc:inline)
+    # Most of these are off by default. /we turns one on as an error, /w1 as a warning.
+    foreach(_code 4263 4264 4265 4287 4296 4311 4555 4826 4905 4906 4928 5038)
+        if(SMATCHET_WARNINGS_AS_ERRORS)
+            list(APPEND SMATCHET_S0_FLAGS "/we${_code}")
+        else()
+            list(APPEND SMATCHET_S0_FLAGS "/w1${_code}")
+        endif()
+    endforeach()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        # clang-cl reports these as unused arguments; it treats the SDK and standard library as system headers by itself.
+        list(APPEND SMATCHET_S0_FLAGS /Zc:throwingNew /external:W0 /external:anglebrackets)
+    endif()
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND SMATCHET_S0_FLAGS
+        -Wformat=2 -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough -Wvla)
+endif()
+
+# Lists the third-party include directories as system ones; the list is filled at the end of this file. CMake passes a
+# directory as a system directory when any linked target lists it as one, whichever target it came from. So linking this
+# is enough, and an include list elsewhere does not have to say SYSTEM.
+add_library(SmatchetSystemIncludes INTERFACE)
+
+# Checks the flags in compile_commands.json before any target that carries them is compiled, so one target without them
+# fails the build of all others. Building only a target that never called the function below does not run it. It cannot
+# run without that file, and is off without /WX or -Werror, which it asserts too.
+if(SMATCHET_ENABLE_STRICT_WARNINGS AND SMATCHET_WARNINGS_AS_ERRORS AND CMAKE_EXPORT_COMPILE_COMMANDS
+        AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        set(_smatchet_flag_stamp "${CMAKE_BINARY_DIR}/warning-flags.stamp")
+        set(_smatchet_flag_checker "${CMAKE_CURRENT_SOURCE_DIR}/scripts/dev/check-warning-flags.py")
+        add_custom_command(OUTPUT "${_smatchet_flag_stamp}"
+            COMMAND "${Python3_EXECUTABLE}" "${_smatchet_flag_checker}" "${CMAKE_BINARY_DIR}/compile_commands.json"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${_smatchet_flag_stamp}"
+            DEPENDS "${_smatchet_flag_checker}" "${CMAKE_BINARY_DIR}/compile_commands.json"
+            COMMENT "Checking the warning flags of every first-party target"
+            VERBATIM)
+        add_custom_target(SmatchetWarningFlagCheck DEPENDS "${_smatchet_flag_stamp}")
+    else()
+        message(WARNING "Warning flags: Python 3 not found, so the flags per target are not checked in this build.")
+    endif()
+endif()
+
+# smatchet_apply_strict_warnings(<target> [CL_REPORT_ONLY])
+#   Every target that compiles first-party C++ calls this. CL_REPORT_ONLY: cl.exe reports warnings but does not fail on
+#   them (S0 and the format checks still fail); the other compilers are not affected.
 function(smatchet_apply_strict_warnings _target)
+    cmake_parse_arguments(PARSE_ARGV 1 _warn "CL_REPORT_ONLY" "" "")
     if(NOT SMATCHET_ENABLE_STRICT_WARNINGS)
         return()
     endif()
@@ -479,25 +554,35 @@ function(smatchet_apply_strict_warnings _target)
         # Raw UTF-8 characters in literals and numeric escapes in plain
         # literals are unaffected. tests/Core/U8HexEscapeGuard.test.cpp catches
         # the same mistake on the non-MSVC rigs.
-        target_compile_options("${_target}" PRIVATE /W4)
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        # Omit -Wunused-parameter: callback-heavy UI code (ImGui, etc.) is very noisy.
-        target_compile_options(
-            "${_target}"
-            PRIVATE
-            -Wall
-            -Wextra
-            -Wunused-function
-            -Wunused-variable
-            $<$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-Wunused-but-set-variable>
-        )
-    endif()
-    if(SMATCHET_WARNINGS_AS_ERRORS)
-        if(MSVC)
-            target_compile_options("${_target}" PRIVATE /WX)
-        elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options("${_target}" PRIVATE -Werror)
+        # Not -Wall as well: clang-cl reads that as -Weverything. Its /W4 is -Wall -Wextra.
+        set(_flags /W4)
+        set(_error_flag /WX)
+        if(_warn_CL_REPORT_ONLY AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            set(_error_flag "")
         endif()
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set(_flags -Wall -Wextra)
+        set(_error_flag -Werror)
+    endif()
+    list(APPEND _flags ${SMATCHET_S0_FLAGS})
+    if(SMATCHET_WARNINGS_AS_ERRORS)
+        list(APPEND _flags ${_error_flag})
+    endif()
+    # First, so that the -Wformat=2 of S0 comes after its -Wformat: GCC uses the last level it is given.
+    smatchet_apply_format_checks("${_target}")
+    target_compile_options("${_target}" PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${_flags}>")
+    target_link_libraries("${_target}" PRIVATE SmatchetSystemIncludes)
+    if(TARGET SmatchetWarningFlagCheck)
+        add_dependencies("${_target}" SmatchetWarningFlagCheck)
+    endif()
+endfunction()
+
+# For a target that holds tests only: cl.exe reports the /W4 warnings of these and does not fail on them.
+# The test sources call getenv, fopen and sscanf, which MSVC marks deprecated.
+function(smatchet_apply_test_warnings _target)
+    smatchet_apply_strict_warnings("${_target}" CL_REPORT_ONLY)
+    if(MSVC)
+        target_compile_definitions("${_target}" PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
 endfunction()
 
@@ -533,6 +618,7 @@ include(FetchContent)
 include(cmake/Hardening.cmake)
 smatchet_enable_hardening()
 include(cmake/SmatchetThirdParty.cmake)
+include(cmake/SmatchetLuaWorkBudget.cmake)
 include(cmake/Sanitizers.cmake)
 include(cmake/SmatchetDepManifest.cmake)
 include(cmake/SmatchetFontAssets.cmake)
@@ -630,7 +716,13 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmatchetIconBytes.h.in" "${SMA
 # every target (incl. SmatchetTests). No-op unless real MSVC cl + SMATCHET_SANITIZER=asan.
 smatchet_strip_msvc_rtc_for_asan()
 
-option(SMATCHET_FETCHCONTENT_VERBOSE "Log each third-party dependency during configure" OFF)
+# On in CI, so that a download that hangs or fails is named in the log.
+if(DEFINED ENV{CI})
+    set(_smatchet_fetch_verbose_default ON)
+else()
+    set(_smatchet_fetch_verbose_default OFF)
+endif()
+option(SMATCHET_FETCHCONTENT_VERBOSE "Log each third-party dependency during configure" ${_smatchet_fetch_verbose_default})
 function(smatchet_fetch_status _msg)
     if(SMATCHET_FETCHCONTENT_VERBOSE)
         message(STATUS "${_msg}")
@@ -641,20 +733,10 @@ if(NOT SMATCHET_FETCHCONTENT_VERBOSE)
     message(STATUS "FetchContent: sources under ${FETCHCONTENT_BASE_DIR} (SMATCHET_FETCHCONTENT_VERBOSE=ON for per-dependency log)")
 endif()
 
+smatchet_limit_stalled_git_transfers()
+
 smatchet_fetch_status("Fetching nlohmann/json...")
-# GIT_SUBMODULES "" — skip json's submodule fetch (test-data only; not needed for
-# the header-only lib). The submodule-update sub-step runs `git submodule` via a
-# cmd.exe spawn whose PATH (under a vcvars64-sourced shell) drops Git's
-# libexec/git-core, so the helper `git-sh-setup` can't be found and the clone
-# fails with "Failed to update submodules in: .../json-src". Declaring no
-# submodules sidesteps it entirely. See docs/guides/offline-builds.md
-# § Troubleshooting + BUILD.md § Troubleshooting.
-# Pinned to the exact commit the v3.11.3 lightweight tag resolves to (reproducible
-# builds / supply chain) — same content the floating tag points to today, zero
-# behaviour change. Lightweight tag (points straight at the commit); resolved via:
-# git ls-remote https://github.com/nlohmann/json.git refs/tags/v3.11.3
-FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03  # json v3.11.3
-    GIT_SUBMODULES "")
+smatchet_declare_json()
 FetchContent_MakeAvailable(json)
 
 # cpr (libcurl HTTP) is app-only — the headless TSan subset links no HTTP client.
@@ -673,8 +755,8 @@ smatchet_declare_curl()
 # supply chain) — same content the floating tag points to today, zero behaviour
 # change. 1.9.2 is a lightweight tag (points straight at the commit); resolved
 # via: git ls-remote https://github.com/libcpr/cpr.git 1.9.2
-# GIT_SUBMODULES "" — same fresh-worktree/CI-cold-cache failure mode as json
-# (above): FetchContent runs `git submodule update --init` unconditionally after
+# GIT_SUBMODULES "" — a fresh worktree or a cold CI cache fails without it:
+# FetchContent runs `git submodule update --init` unconditionally after
 # the clone, and that bare `git submodule` wrapper resolves `git-sh-setup` via a
 # vcvars64-sourced PATH that drops Git's libexec/git-core, dying with
 # "git-sh-setup: file not found" → "Failed to update submodules in: .../cpr-src"
@@ -719,7 +801,7 @@ smatchet_prepare_sqlitecpp()
 # GIT_SUBMODULES "" — SQLiteCpp vendors googletest as a `.gitmodules` submodule
 # (test-only; we build with tests off). Two reasons to skip it: it spares a
 # googletest clone we never link, AND it avoids the same fresh-worktree/CI
-# cold-cache failure as json/cpr above — FetchContent's unconditional
+# cold-cache failure as cpr above — FetchContent's unconditional
 # `git submodule update --init` dies on `git-sh-setup: file not found` under the
 # vcvars64-stripped PATH ("Failed to update submodules in: .../sqlitecpp-src").
 FetchContent_Declare(sqlitecpp GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git GIT_TAG df0a28ca9733f687ab7ce77f070c0df84368a45e  # SQLiteCpp 3.4.0
@@ -765,7 +847,7 @@ smatchet_prepare_httplib()
 # vcvars64-sourced PATH that drops Git's libexec/git-core and dies with
 # "git-sh-setup: file not found" → "Failed to update submodules". Empirically
 # confirmed: httplib fails the fresh fetch with NO `.gitmodules` present. Skip
-# the step. Same fix as json/cpr/sqlitecpp/sol2 above.
+# the step. Same fix as cpr/sqlitecpp/sol2 above.
 FetchContent_Declare(httplib GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git GIT_TAG c419c904da4ed0d057f169c225c58cc795c07e4d  # cpp-httplib v0.61.0
     GIT_SUBMODULES "")
 FetchContent_MakeAvailable(httplib)
@@ -786,7 +868,7 @@ FetchContent_Declare(md4c
     # GIT_SUBMODULES "" — md4c has no submodules we link, but FetchContent runs
     # `git submodule update --recursive --init` unconditionally; on a fresh
     # worktree/CI cold cache that wrapper dies on "git-sh-setup: file not found"
-    # under the vcvars64-stripped PATH. Skip it. Same fix as json/cpr/httplib.
+    # under the vcvars64-stripped PATH. Skip it. Same fix as cpr/httplib.
     GIT_SUBMODULES ""
 )
 FetchContent_GetProperties(md4c)
@@ -815,7 +897,7 @@ FetchContent_Declare(ghc_filesystem
     # FetchContent runs `git submodule update --recursive --init` unconditionally;
     # on a fresh worktree/CI cold cache that wrapper dies on "git-sh-setup: file
     # not found" under the vcvars64-stripped PATH. Skip it. Same fix as
-    # json/cpr/httplib.
+    # cpr/httplib.
     GIT_SUBMODULES ""
 )
 
@@ -878,7 +960,7 @@ if(NOT ANDROID AND NOT IOS)
     # GIT_SUBMODULES "" — glfw has no submodules we link, but FetchContent runs
     # `git submodule update --recursive --init` unconditionally; on a fresh
     # worktree/CI cold cache that wrapper dies on "git-sh-setup: file not found"
-    # under the vcvars64-stripped PATH. Skip it. Same fix as json/cpr/httplib.
+    # under the vcvars64-stripped PATH. Skip it. Same fix as cpr/httplib.
     FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 7482de6071d21db77a7236155da44c172a7f6c9e  # glfw 3.3.8
         GIT_SUBMODULES "")
     FetchContent_MakeAvailable(glfw)
@@ -948,6 +1030,11 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
 
     file(GLOB LUA_SOURCES "${LUA_SRC_DIR}/src/*.c")
     list(REMOVE_ITEM LUA_SOURCES "${LUA_SRC_DIR}/src/lua.c" "${LUA_SRC_DIR}/src/luac.c")
+    # The string and table libraries are compiled from copies whose long loops charge the script work
+    # budget (cmake/SmatchetLuaWorkBudget.cmake, Source/Core/include/Lua/LuaWorkBudget.h).
+    smatchet_lua_work_budget_sources(_lua_work_budget_sources "${LUA_SRC_DIR}")
+    list(REMOVE_ITEM LUA_SOURCES "${LUA_SRC_DIR}/src/lstrlib.c" "${LUA_SRC_DIR}/src/ltablib.c")
+    list(APPEND LUA_SOURCES ${_lua_work_budget_sources})
 
     # Build Lua 5.3 as C++ so LUAI_THROW expands to `throw` instead of `longjmp`. With
     # longjmp, a luaL_error inside a sol2 protected_function skips C++ destructors between
@@ -1001,6 +1088,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     endforeach()
 
     target_include_directories(Smatchet_Lua_Internal PUBLIC "$<BUILD_INTERFACE:${LUA_SRC_DIR}/src>")
+    target_include_directories(Smatchet_Lua_Internal PRIVATE "${CMAKE_SOURCE_DIR}/Source/Core/include")
     # sol2 checks the `self` of a method call only under this switch (Lua/LuaArgCheck.h). Every target that
     # compiles sol2 must agree on it, so it also stands on SmatchetCoreInterface (Source/Core/CMakeLists.txt).
     target_compile_definitions(Smatchet_Lua_Internal PUBLIC SOL_SAFE_USERTYPE=1)
@@ -1016,9 +1104,10 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     #   git ls-remote https://github.com/ThePhD/sol2.git 'refs/tags/v2.20.6^{}'
     # GIT_SUBMODULES "" — sol2 vendors Catch as a `.gitmodules` submodule
     # (test-only; never linked here). Skips the Catch clone AND avoids the same
-    # fresh-worktree/CI cold-cache failure as json/cpr/sqlitecpp above:
+    # fresh-worktree/CI cold-cache failure as cpr/sqlitecpp above:
     # FetchContent's unconditional `git submodule update --init` dies on
     # `git-sh-setup: file not found` under the vcvars64-stripped PATH.
+    smatchet_fetch_status("Fetching sol2...")
     FetchContent_Declare(sol2 GIT_REPOSITORY https://github.com/ThePhD/sol2.git GIT_TAG 902ceaf8a1d53ea1b70cf9f3f0302da87f5a7f8c  # sol2 v2.20.6
         GIT_SUBMODULES "")
 
@@ -1128,6 +1217,29 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
             "catch (...) {\n\t\t\t\tthrow; // smatchet: a Lua error keeps its text\n\t\t\t}"
             "sol2 sol.hpp trampolines rethrow Lua errors")
 
+        # The helper that measures how much memory a userdata needs walked a pointer that starts at null. That is
+        # undefined behaviour, and it stopped a UBSan build at the first Lua object (#3481).
+        smatchet_patch_or_die(_sol2_single_patched
+            [=[
+			char* start = static_cast<char*>(alignment);
+			auto specific_align = [&alignment](std::size_t a, std::size_t s) {
+				std::size_t space = (std::numeric_limits<std::size_t>::max)();
+				alignment = align(a, s, alignment, space);
+				alignment = static_cast<void*>(static_cast<char*>(alignment) + s);
+			};
+			(void)detail::swallow{ int{}, (specific_align(std::alignment_of<Args>::value, sizeof(Args)), int{})... };
+			return static_cast<char*>(alignment) - start;
+]=]
+            [=[
+			// smatchet: the same layout, computed on integers. Pointer arithmetic on a null pointer is undefined (#3481).
+			const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(alignment);
+			std::uintptr_t cursor = start;
+			auto specific_align = [&cursor](std::size_t a, std::size_t s) { cursor += (a - cursor % a) % a + s; };
+			(void)detail::swallow{ int{}, (specific_align(std::alignment_of<Args>::value, sizeof(Args)), int{})... };
+			return static_cast<std::size_t>(cursor - start);
+]=]
+            "sol2 sol.hpp aligned_space_for on integers")
+
         if(NOT _sol2_single_patched STREQUAL _sol2_single_contents)
             file(WRITE "${_sol2_single_header}" "${_sol2_single_patched}")
         endif()
@@ -1184,7 +1296,7 @@ if(SMATCHET_WITH_WHISPER AND SMATCHET_WHISPER_LOCAL_BACKEND)
         # link); FetchContent's unconditional `git submodule update --init`
         # otherwise dies on "git-sh-setup: file not found" under the
         # vcvars64-stripped PATH on a fresh worktree/CI cold cache. Same fix as
-        # json/cpr/httplib.
+        # cpr/httplib.
         GIT_SUBMODULES "")
     FetchContent_MakeAvailable(whisper_cpp)
 endif()
@@ -1200,7 +1312,7 @@ FetchContent_Declare(imgui
         # FetchContent runs `git submodule update --recursive --init`
         # unconditionally; on a fresh worktree/CI cold cache that wrapper dies on
         # "git-sh-setup: file not found" under the vcvars64-stripped PATH. Skip
-        # it. Same fix as json/cpr/httplib.
+        # it. Same fix as cpr/httplib.
         GIT_SUBMODULES ""
 )
 
@@ -1364,6 +1476,33 @@ if(SMATCHET_LTO_TESTS)
         endif()
     endforeach()
 endif()
+
+# The third-party include directories (see SmatchetSystemIncludes above), after every dependency has been declared.
+# ImGuiLib is not in the list of targets: its include directories hold Source/Core/include too, and a compiler reports
+# nothing for a header in a system directory.
+foreach(_smatchet_dep nlohmann_json md4c SQLiteCpp sqlite3 cpr ghc_filesystem glfw Smatchet_Lua_Internal whisper
+        native_app_glue doctest)
+    if(TARGET ${_smatchet_dep})
+        set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+            "$<TARGET_PROPERTY:${_smatchet_dep},INTERFACE_INCLUDE_DIRECTORIES>")
+    endif()
+endforeach()
+if(imgui_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+endif()
+if(imgui_test_engine_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${imgui_test_engine_SOURCE_DIR}" "${imgui_test_engine_SOURCE_DIR}/imgui_test_engine")
+endif()
+if(glfw_SOURCE_DIR)
+    set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        "${glfw_SOURCE_DIR}/include")
+endif()
+set_property(TARGET SmatchetSystemIncludes APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty/IconsFontAwesome6"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit")
 
 # ---------------------------------------------------------------------------
 # SmatchetBuildInfoGen ordering edges. Deliberately at the very end of the file,

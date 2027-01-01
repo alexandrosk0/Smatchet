@@ -3,11 +3,13 @@
 #include "FieldOptionsJsonPure.h"
 #include "TimeNowPure.h"
 
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
 #include "Tracker/GitHubNativeFieldFamilyPure.h"
+#include "Tracker/PlaneFieldCatalogPure.h"
 #include "Tracker/StatusOptionMergePure.h"
 
 #include <algorithm>
@@ -680,6 +682,16 @@ std::string EffectiveLinearBaseUrl(const TrackerConfig& cfg) {
 
 namespace FieldCatalogCache {
 
+namespace {
+/// The team id and, once it is known, the account: another workspace can have a team with the same key (#3421), and
+/// each user has their own lists (ADR 0028).
+std::string LinearCatalogTeam(const TrackerConfig& cfg) {
+    const std::string site = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    const std::string::size_type workspace = site.find('#');
+    return workspace == std::string::npos ? cfg.LinearTeamId : cfg.LinearTeamId + site.substr(workspace);
+}
+} // namespace
+
 std::string BuildFieldCatalogCacheKey(const TrackerConfig& cfg, const std::string& projectKey) {
     const std::string bk = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
     if (bk == "Plane") {
@@ -692,7 +704,7 @@ std::string BuildFieldCatalogCacheKey(const TrackerConfig& cfg, const std::strin
     }
     if (bk == "Linear") {
         return std::string("Linear|") + NormalizeEndpointForCache(EffectiveLinearBaseUrl(cfg)) + "|" +
-               cfg.LinearTeamId + "|" + projectKey;
+               LinearCatalogTeam(cfg) + "|" + projectKey;
     }
     return std::string("Jira|") + NormalizeEndpointForCache(cfg.Domain) + "|" + projectKey;
 }
@@ -705,7 +717,7 @@ FieldCatalogIndexIdentity BuildFieldCatalogIndexIdentity(const TrackerConfig& cf
     } else if (id.backend == "GitHub") {
         id.endpoint = EffectiveGitHubBaseUrl(cfg) + "|" + cfg.GitHubOwner + "/" + cfg.GitHubRepo;
     } else if (id.backend == "Linear") {
-        id.endpoint = EffectiveLinearBaseUrl(cfg) + "|" + cfg.LinearTeamId;
+        id.endpoint = EffectiveLinearBaseUrl(cfg) + "|" + LinearCatalogTeam(cfg);
     } else {
         id.endpoint = cfg.Domain;
     }
@@ -889,6 +901,12 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
                 field.Family = smatchet::github::NativeFieldFamily(field.Id);
             }
         }
+    }
+
+    // Until the next catalog fetch a snapshot saved by 0.7.0 would offer one Plane assignee where the cell now holds
+    // several, and the pick would remove the others (#3608).
+    if (resolvedKey.rfind("Plane|", 0) == 0) {
+        std::for_each(outFields.begin(), outFields.end(), smatchet::plane::UpgradeSavedPlaneField);
     }
 
     // Record the read for the LRU order and report the save time, both from this one parse. The touch stays in

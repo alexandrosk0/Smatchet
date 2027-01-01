@@ -89,7 +89,8 @@ class ITicketSyncDeps {
     /// Swap the active backend (e.g. when the user changes tracker type from Jira to Plane).
     /// Takes ownership; passing `nullptr` clears the backend. `cacheKey` names the site the client was built for and
     /// is published with it as one value, so a write latched on another thread during the swap never pairs one site's
-    /// client with the other site's key (#2871).
+    /// client with the other site's key (#2871). When the site changes, the pane's field catalog and users go with the
+    /// old client.
     virtual void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) = 0;
     /// Factory for creating fresh `ITrackerBackend` instances when the tracker type changes.
     /// May be null if `Initialize` has not yet wired the default factory.
@@ -118,10 +119,20 @@ class ITicketSyncDeps {
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.
     virtual void PublishViewListedIds(const std::vector<std::string>& /*ids*/) {}
-    /// A backend swap has just emptied the roster and stamped the new site's key: show that site's saved rows while the
-    /// first fetch runs, since offline that fetch brings none (Pillar 6). UI thread, no lock held, before the session
-    /// starts; an implementation reads the cache on a worker. Defaulted no-op for the test fakes.
+    /// A backend swap has just taken the previous site's rows out of the roster (rows of the same Linear user stay) and
+    /// stamped the new site's key: show that site's saved rows while the first fetch runs, since offline that fetch
+    /// brings none (Pillar 6). The rows of a sync that runs or ends meanwhile are newer and stay. UI thread, no lock
+    /// held, before the session starts; an implementation reads the cache on a worker. Defaulted no-op for the test
+    /// fakes.
     virtual void OnRosterClearedByBackendSwap() {}
+
+    /// A sync of the view in `cfg` was asked for, and starts or is queued next: from here on the pane shows only rows
+    /// of that view (Sync/PaneRowRule.h). UI thread, before OnRosterClearedByBackendSwap.
+    virtual void OnViewAsked(const TrackerConfig& /*cfg*/) {}
+
+    /// The tracker answered a view that names its issues, with rows; it does not have the issues in `absent`. `cfg` is
+    /// the session's, valid for the call. UI thread, after PublishOwnedTicketIds.
+    virtual void OnNamedIssuesAnswered(const TrackerConfig& /*cfg*/, const std::vector<std::string>& /*absent*/) {}
     /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
     /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
     /// the test fakes.
@@ -150,6 +161,16 @@ class ITicketSyncDeps {
         }
     }
 
+    /// Ask the tracker whose API key `cfg` holds, when the settings do not say (Sync/TrackerAccountService.h), and put
+    /// the answer in `cfg.LinearAccounts`. Worker only: it may wait for the network. False when the tracker could not
+    /// be reached, so that nobody knows yet; true when there is nothing left to ask. Defaulted to nothing so test
+    /// fakes need no stub.
+    virtual bool IdentifyTrackerAccount(TrackerConfig& /*cfg*/) { return true; }
+
+    /// Move the queued writes that are proven to belong to the workspace `cfg` names to its cache key (they were
+    /// written before it was known). Worker only: a database write. Defaulted to nothing so test fakes need no stub.
+    virtual void AdoptProvenQueuedWrites(const TrackerConfig& /*cfg*/) {}
+
     // ---- Connectivity + sync-warning banner -------------------------------------------
     /// `transient` = the warning stems from a transport-shaped failure (offline / DNS / timeout /
     /// 5xx-style), classified at the fetch seam that composed it (N12 slice 1). Consumers (the
@@ -162,8 +183,8 @@ class ITicketSyncDeps {
     virtual void OnTicketsRemotelyChanged(const std::vector<std::string>& /*ids*/) {}
     virtual void SetLastTrackerConnectivityState(ConnectivityState state) = 0;
     virtual void SetNextTrackerConnectivityProbeAt(std::chrono::steady_clock::time_point at) = 0;
-    /// Forward to `OfflineQueueService::PushReplayTimersForward`. AppController routes this so
-    /// the two services don't need direct knowledge of each other.
+    /// The pane's tracker is down: its queues get no pass for a while. The adapter hands this to
+    /// `OfflineQueueService::PushReplayTimersForward`, so the two services don't need direct knowledge of each other.
     virtual void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now) = 0;
     virtual void RequestDeferredLiveTrackerBackendSuccessNotify() = 0;
     /// Surface a transient user-facing sync notification (a toast in the GUI build; a no-op /
@@ -195,6 +216,30 @@ class ITicketSyncDeps {
     /// The current value of that revision. Read it under `ActiveTicketsMutex` together with the roster: the apply
     /// drain keeps its id -> index map across frames and trusts it only while this value is the one it recorded.
     virtual std::uint64_t ActiveTicketsRevisionNow() const = 0;
+
+    // ---- Local edits made while a session runs -----------------------------------------
+    /// A number that is lower than that of every local edit made from here on. Taken when a session starts: the tracker
+    /// may answer it before such an edit was saved there. UI thread. Defaulted, like the others below, for the test
+    /// fakes.
+    virtual std::uint64_t MarkLocalEdits() { return 0; }
+    /// Whether ticket `id` was edited in this pane after `mark` was taken, so a row the session fetched may be the one
+    /// from before the edit. Any thread; the caller holds `ActiveTicketsMutex`.
+    virtual bool LocallyEditedSince(const std::string& /*id*/, std::uint64_t /*mark*/) const { return false; }
+    /// A sync session starts: forget the issues added to this pane before it, which its listing can name. UI thread,
+    /// called without `ActiveTicketsMutex` held. Defaulted, like the one below, for the test fakes.
+    virtual void ResetLocallyAddedIds() {}
+    /// Whether the app added ticket `id` to this pane since `ResetLocallyAddedIds`, so the session may have listed the
+    /// view before the issue existed. Any thread; the caller holds `ActiveTicketsMutex`.
+    virtual bool LocallyAddedDuringSync(const std::string& /*id*/) const { return false; }
+    /// Puts the fields edited in this pane shortly before back into each of `rows` that is still the version from
+    /// before the edit: the tracker's search can lag behind a save (LocalRefreshGate::KeepRecentEdit). Any thread; the
+    /// caller holds `ActiveTicketsMutex`.
+    virtual void KeepRecentEdits(std::vector<CachedTicket>& /*rows*/) const {}
+    /// Saves the pane's shown copies of `ids` to the cache again, after the local edits already queued there: the
+    /// session may have stored an older copy over an edit. The rows lose their stored tracker version, so the next
+    /// delta session reads them again. Any thread, called without `ActiveTicketsMutex` held; the write runs on a
+    /// worker.
+    virtual void ResaveShownRows(const std::vector<std::string>& /*ids*/) {}
 
     // ---- Edit-meta + Lua glue ---------------------------------------------------------
     virtual void PruneEditMetaCacheToActiveTickets() = 0;

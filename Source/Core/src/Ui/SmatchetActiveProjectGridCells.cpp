@@ -23,10 +23,12 @@
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
+#include "Tracker/CommentBlobFormatPure.h"
 #include "Ui/IssueWebAddress.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/ActionKeysPure.h"
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -129,25 +131,22 @@ bool EscapeIsTheGrids(const GridPane& pane) {
 // Pillar 2 — fetch the thread on a worker, format+store on the UI-thread post-back. Mirrors
 // the comments modal's worker pattern (capture by value; AppController& and the UiDrawSession
 // outlive the app). FetchIssueComments latches the FOCUSED backend and
-// UpdateCachedCommentsFromThread writes into the FOCUSED snapshot, so the kick-time pane must
-// still be the focused pane — with the SAME backend — when the post-back runs: callers only
-// kick from the focused pane (pane.focused mirrors d.focusedPaneId), and the post-back
-// re-checks BOTH the focused pane id AND that pane's live backendKey against the captured
-// values, so a mid-flight focus switch or a same-pane backend swap drops the result instead
-// of writing a same-keyed row in a DIFFERENT backend's pane (issue ids are only unique
-// within one backend, so an unguarded write could cross-contaminate). A dropped id stays in
-// the pane's kicked set; the pane's next (backendKey, revision) pair clears it and re-arms
-// one fetch. Accepted residual (same class the comments modal accepts):
+// UpdateCachedCommentsFromThread writes into the FOCUSED snapshot, so callers only kick from the
+// focused pane (pane.focused mirrors d.focusedPaneId), and the post-back drops the result when
+// focus moved, or when that pane's cache key by then names another tracker, site or Linear user:
+// issue ids are only unique within one site, and one user's answer is not another's to keep. A
+// dropped id stays in the pane's kicked set; the pane's next (backendKey, revision) pair clears it
+// and re-arms one fetch. Accepted residual (same class the comments modal accepts):
 // a focus flip AWAY AND BACK inside the worker's flight window can still latch the other
 // backend for the fetch itself — needs a backend-pinned fetch API to close fully.
 void KickCommentsTooltipFetch(AppController& app, UiDrawSession& d, const std::string& paneId,
-                              const std::string& backendKey, const std::string& issueId) {
+                              const std::string& paneCacheKey, const std::string& issueId) {
     AppController* appPtr = &app;
     UiDrawSession* dPtr = &d;
     const std::string capturedPaneId = paneId;
-    const std::string capturedBackendKey = backendKey;
+    const std::string capturedCacheKey = paneCacheKey;
     const std::string capturedIssueId = issueId;
-    app.LaunchBackgroundTask([appPtr, dPtr, capturedPaneId, capturedBackendKey, capturedIssueId]() {
+    app.LaunchBackgroundTask([appPtr, dPtr, capturedPaneId, capturedCacheKey, capturedIssueId]() {
         std::vector<TrackerIssueComment> comments;
         std::string err;
         bool ok = false;
@@ -156,28 +155,26 @@ void KickCommentsTooltipFetch(AppController& app, UiDrawSession& d, const std::s
             return; // id stays in the kicked set — no retry until the pane's next snapshot
         }
         appPtr->PostToMainThread(
-            [appPtr, dPtr, capturedPaneId, capturedBackendKey, capturedIssueId, comments = std::move(comments)]() {
+            [appPtr, dPtr, capturedPaneId, capturedCacheKey, capturedIssueId, comments = std::move(comments)]() {
                 if (dPtr->focusedPaneId != capturedPaneId) {
                     return; // focus moved mid-flight — don't write into a different pane's snapshot
                 }
-                for (const GridPane& p : dPtr->gridPanes) {
-                    if (p.id == capturedPaneId) {
-                        if (p.backendKey != capturedBackendKey) {
-                            return; // pane swapped backend mid-flight — result belongs to the old one
-                        }
-                        break;
-                    }
-                }
-                appPtr->UpdateCachedCommentsFromThread(capturedIssueId, comments);
+                appPtr->UpdateCachedCommentsFromThread(capturedCacheKey, capturedIssueId, comments);
             });
     });
 }
 
-// The first-hover lazy fetch runs only for a blob not yet fetched, from the focused pane, and never
+// The first-hover lazy fetch runs only for a blob not yet fetched or one an older version made from
+// GitHub HTML (it stays on screen until the new one is there), from the focused pane, and never
 // while the tracker is offline (Pillar 6): it would only spend the retry window, and with no kick
 // recorded the first hover after reconnecting fetches.
-bool ShouldLazyFetchCommentsTooltip(const AppController& app, const GridPane& pane, const std::string& commentBlob) {
-    return commentBlob.empty() && pane.focused && !app.IsTrackerOffline();
+bool ShouldLazyFetchCommentsTooltip(const AppController& app, const GridPane& pane, const std::string& backendKey,
+                                    const CachedTicket& ticket) {
+    static const std::string kNoThread;
+    const auto thread = ticket.fieldRichValues.find(kCommentThreadRichKey);
+    return smatchet::tracker::ShouldFetchCommentsForTooltip(
+        pane.focused, app.IsTrackerOffline(), backendKey, ticket.GetFieldValueRef("comment"),
+        thread != ticket.fieldRichValues.end() ? thread->second : kNoThread);
 }
 
 // Hover tooltip for the comments cell. `commentBlob` is the precomputed Markdown thread
@@ -318,6 +315,16 @@ void BindRejectedCellFeedback(SpreadsheetState& gridState,
     gridState.CellRejectedMessage = &it->second.Message;
 }
 
+// The phone's key cell opens the ticket, so it is underlined as a link is. In the text's own colour: it stays readable
+// on every theme. The key's Selectable is the last item.
+void DrawKeyLinkLine(const std::string& id) {
+    const ImVec2 min(ImGui::GetCursorScreenPos().x, ImGui::GetItemRectMin().y);
+    const float width = ImGui::CalcTextSize(id.c_str(), id.c_str() + id.size()).x;
+    const float y = (min.y + ImGui::GetItemRectMax().y + ImGui::GetFontSize()) * 0.5f;
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(min.x, y), ImVec2(min.x + width, y), ImGui::GetColorU32(ImGuiCol_Text),
+                                        ImMax(1.0f, ImGui::GetFontSize() / 16.0f));
+}
+
 } // namespace
 
 void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const CachedTicket& ticket,
@@ -361,6 +368,9 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                     ticket, [&app, &d](const std::string& key) { return app.BuildIssueBrowseUrl(d.cfg, key); }));
             }
         }
+        if (ctx.embedded) {
+            DrawKeyLinkLine(ticket.id);
+        }
         DrawPendingRowCue(ctx.currentRowPending, cellOriginForSel.x, cellOriginForSel.y, hierarchyIndent, ticket.id,
                           cellWidthForSel);
         ImGui::EndGroup();
@@ -373,8 +383,11 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                                          &ctx.catalogIndex, &pane.gridState.RectSel, clippedRow};
         DrawGridCellRightClickPopups(BuildCellKey(ticket.id, "id"), ticket.id, std::string(), column.Label, ticket.id,
                                      std::string(), &app, &d, readOnlyMode, &ticket, &keyMenu);
-        handleActiveProjectCellRectSel(ctx, clippedRow, colIndex, cellOriginForSel.x, cellWidthForSel, cellGroupMin.y,
-                                       cellGroupMax.y, true, ticket.id, activeIssueWasThisRow);
+        // On a phone the key is the way into Details: the whole height of the row takes the tap, not only the text.
+        const float rowEdge = ctx.embedded ? ImGui::GetStyle().CellPadding.y : 0.0f;
+        handleActiveProjectCellRectSel(ctx, clippedRow, colIndex, cellOriginForSel.x, cellWidthForSel,
+                                       cellGroupMin.y - rowEdge, cellGroupMax.y + rowEdge, true, ticket.id,
+                                       activeIssueWasThisRow);
         return;
     }
 
@@ -501,7 +514,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
             // Kick only from the FOCUSED pane: the fetch resolves the focused backend and the
             // post-back writes the focused snapshot, so an unfocused pane's hover keeps the
             // static hint until the pane is focused (see KickCommentsTooltipFetch).
-            if (ShouldLazyFetchCommentsTooltip(app, pane, commentBlob)) {
+            if (ShouldLazyFetchCommentsTooltip(app, pane, ctx.cacheBackendKey, ticket)) {
                 // New snapshot for this pane (re-sync / backend swap / project switch) → allow
                 // one fresh kick per issue: the rebuilt cache may have wiped a lazily-fetched
                 // blob. Keyed on the (backendKey, revision) PAIR: per-context revision counters
@@ -514,7 +527,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
                 }
                 // A cached count of "0" already proves the thread is empty — no fetch to run.
                 if (currentValue != "0" && pane.CommentsTooltipFetchKicked.insert(ticket.id).second) {
-                    KickCommentsTooltipFetch(app, d, pane.id, pane.backendKey, ticket.id);
+                    KickCommentsTooltipFetch(app, d, pane.id, ctx.cacheBackendKey, ticket.id);
                 }
             }
             RenderCommentsCellTooltip(commentBlob);
@@ -747,6 +760,7 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
         const bool ctrlHeld = ImGuiEffectiveKeyCtrl();
         if (isIdCol) {
             ApplyKeyCellClick(ctx, rowIdx, colIdx, issueId, activeIssueWasThisRow, shiftHeld, ctrlHeld);
+            ctx.d.mobileDetailsRequested = ctx.embedded && !shiftHeld && !ctrlHeld;
         } else {
             ApplyValueCellClick(ctx, rowIdx, colIdx, issueId,
                                 shiftHeld && !ctrlHeld && (sel.Active || (gs.ActiveRow >= 0 && gs.ActiveCol >= 0)));
@@ -816,10 +830,9 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
-    const bool readOnlyMode = ctx.readOnlyMode;
 
     // The new-issue draft is session-level state (one draft) — focused pane only.
-    if (!readOnlyMode && ctx.pane.focused) {
+    if (smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode) && ctx.pane.focused) {
         SMATCHET_UI_PERF_SCOPE("activeProject:grid.newIssue");
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {
