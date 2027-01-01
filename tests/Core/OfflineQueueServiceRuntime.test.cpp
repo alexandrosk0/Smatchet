@@ -10,6 +10,7 @@
 // (N12 13a — the `IsTrackerTransportErrorText` text sniff is deleted in slice 3). Both the full
 // test target and the TSan subset link the cpr-free `TrackerHttpPure.cpp` for `RedactHttpBodyForLog`.
 
+#include "../support/AuditEventWindow.h"
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/LinearTestAccounts.h"
@@ -772,8 +773,11 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
+    const smatchet_tests::AuditEventWindow audit;
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
     svc.TickOfflineFieldEdits();
+    CHECK(audit.Attributions("offline_field_edit_conflict") ==
+          std::vector<std::string>{"begin replay replay", "result replay replay"}); // the pass found it, not the user
 
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
     const auto row = svc.GetPendingFieldEdits().front();
@@ -2384,7 +2388,10 @@ TEST_CASE("RunLegacyProjectSweepOn recovers a queued create's project from its p
     const std::int64_t id = deps.CacheImpl->EnqueuePendingCreate("Jira@test#1", IssueDraftHelpers::ToJson(draft));
     REQUIRE(id > 0);
 
+    const smatchet_tests::AuditEventWindow audit;
     CHECK(svc.RunLegacyProjectSweepOn(*deps.CacheImpl, "Jira")); // it changed a row
+    CHECK(audit.Attributions("offline_legacy_project_sweep") ==
+          std::vector<std::string>{"result startup_migration app"}); // nobody asked for it
     const std::vector<PendingCreate> after = deps.CacheImpl->LoadPendingCreates();
     REQUIRE(after.size() == 1u);
     IssueDraft recovered;

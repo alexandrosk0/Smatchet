@@ -32,6 +32,7 @@ void AppendBegin(const std::string& action, const std::string& source, const std
 void AppendResult(const std::string& action, const std::string& source, const std::string& issueKey,
                   const std::string& operationId, bool success, const std::string& error,
                   const nlohmann::json& data = nlohmann::json::object());
+/// Also records `caller`: FieldEditAuditSource::Current() of the calling thread. `Source` names what wrote the row.
 void AppendEvent(const AuditEvent& event);
 // Blocks until every event posted so far has been written (or dropped) by the async writer, or until
 // `timeout` passes. True when the writer is idle. For a caller that is about to remove or move the

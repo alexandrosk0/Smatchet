@@ -266,6 +266,26 @@ TEST_CASE("Offline queue rows: a delete is audited under the one who asked for i
     CHECK(rows == 2);
 }
 
+TEST_CASE("Offline queue rows: a replayed write is sent as the replay, whoever started the pass") {
+    RowActionsRig rig;
+    std::string sender;
+    rig.Tracker->OnSend = [&sender]() { sender = FieldEditAuditSource::Current(); };
+    SUBCASE("a create") {
+        rig.QueueCreate("one");
+        rig.Tracker->EnqueueCreateIssueSuccess("PROJ-1");
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        rig.ReplayCreates();
+    }
+    SUBCASE("a field edit") {
+        rig.QueueEdit("PROJ-1");
+        rig.Tracker->EnqueueUpdateIssueFieldsSuccess();
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        rig.ReplayEdits();
+    }
+    CHECK(sender == "replay");
+    CHECK(std::string(FieldEditAuditSource::Current()) == "ui");
+}
+
 TEST_CASE("Offline queue rows: a row that is gone counts as failed, never as restored or deleted (#2996)") {
     RowActionsRig rig;
     const std::int64_t create = rig.QueueCreate("one");

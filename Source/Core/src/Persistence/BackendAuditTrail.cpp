@@ -6,7 +6,10 @@
 #include "FileIo.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Persistence/FieldEditAuditSource.h"
+#include "Privacy/TextRedaction.h"
 #include "StringUtil.h"
+#include "Utf8RepairPure.h"
 
 #include <algorithm>
 #include <atomic>
@@ -120,7 +123,16 @@ std::string TruncateAuditString(const std::string& s) {
     if (s.size() <= kMaxAuditString) {
         return s;
     }
-    return s.substr(0, kMaxAuditString) + "... [truncated]";
+    std::string cut = s.substr(0, kMaxAuditString);
+    smatchet::utf8::TrimPartialTail(cut);
+    return cut + "... [truncated]";
+}
+
+/// A string of an audit row whose key is not sensitive. A tracker's own words are in an error, so it is also scrubbed
+/// by shape; before the cut, which could split a secret.
+std::string AuditStringOf(const std::string& key, const std::string& value) {
+    const bool trackerText = key == "error" || key == "attachment_failure_summary";
+    return TruncateAuditString(trackerText ? smatchet::privacy::RedactLogLine(value) : value);
 }
 
 void TrimCache(AuditReadCache& cache, std::size_t maxEvents) {
@@ -151,7 +163,7 @@ nlohmann::json RedactJsonWithKey(const std::string& key, const nlohmann::json& v
         return out;
     }
     if (value.is_string()) {
-        return TruncateAuditString(value.get<std::string>());
+        return AuditStringOf(key, value.get<std::string>());
     }
     return value;
 }
@@ -342,7 +354,7 @@ std::string RedactText(const std::string& key, const std::string& value) {
     if (LooksSensitiveKey(key)) {
         return "[redacted]";
     }
-    return TruncateAuditString(value);
+    return AuditStringOf(key, value);
 }
 
 nlohmann::json MakeFieldDiffUnknownBefore(const nlohmann::json& fields) {
@@ -393,6 +405,7 @@ void AppendEvent(const AuditEvent& event) {
         j["timestamp_local"] = NowLocalIso();
         j["action"] = event.Action;
         j["source"] = event.Source.empty() ? "app" : event.Source;
+        j["caller"] = FieldEditAuditSource::Current();
         j["issue_key"] = event.IssueKey;
         j["operation_id"] = event.OperationId.empty() ? MakeOperationId(event.Action) : event.OperationId;
         j["phase"] = event.Phase.empty() ? "result" : event.Phase;
@@ -402,7 +415,8 @@ void AppendEvent(const AuditEvent& event) {
         }
         j["data"] = RedactJson(event.Data);
         // Post serialised line to the async writer; returns immediately without touching disk.
-        Writer().Post(j.dump());
+        // A server's text can hold invalid UTF-8, which a strict dump refuses: the row would be lost.
+        Writer().Post(j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     } catch (...) {
         // catch-all-ok: audit must never block or fail backend mutations.
         LOG_DEBUG("BackendAuditTrail::Record: failed to serialize/post audit event");
