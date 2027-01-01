@@ -417,7 +417,6 @@ Open, with who answers:
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
 - 0-A · `COR-04`, `PLT-24` · printf-like functions are format-checked by Clang and GCC (`CompilerAttributes.h`), the four `%d`-for-`long` log calls are fixed, `tests/compile_fail/` proves the flags at configure time.
-- 5-C, step 0 · `APP-25` · `scripts/dev/check-appcontroller-growth.py` fails when `AppController` and its `Impl` together gain a data member, a synchronisation member or a public method against the merge base (rule `app-controller-growth`; `pre-ship.sh` and the comment-noise CI job run it).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -425,13 +424,11 @@ Open, with who answers:
 - 0-A: MSVC does not check our own functions. `/we4473 /we4477` are on, but they cover calls to the C runtime only, so the clang-cl lanes check the Windows code.
 - 0-A: two additions. `SMATCHET_FORMAT_ARG` keeps the check through `TranslateSourceAsFormat`; `AppendInfoLine` (`McpServerInfoTextPure.h`), a printf-like function the register did not list, is marked too.
 - 0-A: `-Werror=format-nonliteral` found one more defect. The text-limit toast (`SmatchetInput.cpp`) formatted a translated string without the specifier guard; it now goes through `SmatchetLocalization::Format`.
-- 5-C, step 0: no line ratchet for `AppController.h`, although § Prevention ledger lists one: more than half of the header is comments. The cap is the merge base's own count, so there is no row in a baseline file, and the check lives in this repository, not in the agent layer. The rest of step 0 (`APP-02`, `APP-09`, `APP-21`, the include clean-up) stays with its own slices.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
 - 0-A: on the unmodified files Clang reports exactly the four mismatches `COR-04` lists. With the change, the whole core compiles under `posix-core-check`; the Lua, MCP, AI, Whisper and standalone sources, and 96 files with Windows code (Clang, MinGW target), have no format diagnostic. The review checked the 113 UI-test sources, which join `SmatchetStandalone`: one helper passed its format through a parameter and is now a direct call. The negative-compile test passes on Clang 18 to 21, GCC 13 and MinGW GCC, and fails without the flags. Not run here: MSVC, `SmatchetCore_DX12`, the Android NDK and an Unreal editor build.
-- 5-C, step 0: `tests/bats/appcontroller_growth.bats` (18 cases) proves red for each of the three kinds and an error for a macro that may declare a member, a missing file, a missing merge base and unreadable code. Clang's syntax tree of `AppController.h` with Lua, MCP and AI on gives the same 113 data members and 373 public methods as the script. For `AppControllerImpl.h` it was compared without Lua; the Lua block (29 members, 42 methods) was compared with the source by reading.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
