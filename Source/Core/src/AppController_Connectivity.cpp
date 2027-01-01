@@ -223,7 +223,7 @@ class ReplayCounter {
     ReplayCounts Down;     ///< wait for their tracker
     int Held = 0;          ///< wait for something else: `mayGo` was false, or no open pane can send them
 
-    void Count(SyncQueue queue, std::int64_t id, const std::string& rowKey, bool mayGo, int ReplayCounts::*kind) {
+    void Count(SyncQueue queue, std::int64_t id, const std::string& rowKey, bool mayGo, int ReplayCounts::* kind) {
         if (discards_ != nullptr && discards_->IsHeld(queue, id)) {
             return; // gone for the user, though its Undo is on offer
         }
@@ -289,6 +289,9 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
         rows.Count(SyncQueue::Creates, row.Id, row.BackendKey, !inDraft && createMayGo(row), &ReplayCounts::Creates);
     }
     for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
+        if (offlineQueue_ && offlineQueue_->IsFieldEditRowHeld(*cache, row.Id)) {
+            continue; // the edit is still in memory, on its way
+        }
         const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount, row.FieldId).empty();
         rows.Count(SyncQueue::FieldEdits, row.Id, row.BackendKey, !row.HasMergeConflict && here,
                    &ReplayCounts::FieldEdits);

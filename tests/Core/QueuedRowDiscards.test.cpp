@@ -55,7 +55,8 @@ struct Rig {
     DiscardDeps deps;
     std::shared_ptr<ISyncCache> cache{deps.CacheImpl.get(), [](ISyncCache*) {}};
     bool hold = false;
-    OfflineQueueService queue{deps};
+    const std::unique_ptr<OfflineQueueService> queueOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& queue = *queueOwner;
     PendingActionQueueService actions{deps};
     std::unique_ptr<QueuedRowDiscards> discards;
     // After `discards`: a task that never ran calls into it while it is destroyed.

@@ -57,7 +57,8 @@ TEST_CASE("queue backend_key replay matching: context A's tick replays only A-ro
     PrimeCreateHappy(deps);
     deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-1");
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     // A-row through the service (stamped with the context's key)...
     REQUIRE(svc.QueueCreateOffline(MakeDraft("jira row")) > 0);
     CHECK(deps.CacheImpl->LoadPendingCreates().front().BackendKey == "Jira");
@@ -90,7 +91,8 @@ TEST_CASE("queue backend_key replay matching: field-edit tick is backend-scoped 
     FakeOfflineQueueDeps deps; // context key "Jira"
     deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
                                       std::string()) > 0);
@@ -117,7 +119,8 @@ TEST_CASE("dead-letter restore via the SERVICE preserves the original backend ke
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps; // focused-context key is "Jira" — every dead row below is NOT Jira
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
 
     // Dead CREATE queued under "Plane", payload updating an existing issue.
     IssueDraft draft = MakeDraft("plane create");
@@ -172,7 +175,8 @@ TEST_CASE("a field edit queued while the cache is being recreated fails with a '
     // loudly (never a silent drop, never queued into the file that is about to be deleted), and says why.
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     deps.CacheImpl.reset();
     deps.CacheRecreatingImpl = true;
     std::string err;
@@ -192,7 +196,8 @@ TEST_CASE("an offline field edit or create during the early recreate window (cac
     // write into it, and have the row wiped with the file. Every enqueue path checks the gate before taking the cache.
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     deps.CacheRecreatingImpl = true; // the cache is NOT reset: it is still there
 
     std::string err;

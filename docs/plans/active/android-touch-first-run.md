@@ -95,7 +95,7 @@ N/A — nothing is extracted; the first-run page is new code in its own file.
 ## Risks / non-goals
 
 - **Order of two edits of one cell.** A newer edit of a cell whose earlier edit is being sent is not written by the save: it stays in memory behind the started one, so the two can never replay out of order. The cost is in the next bullet.
-- **A request in flight when the process is killed** is not written to the queue by the save (the task asks that a started request is not queued a second time). If the process dies before that request ends, the edit is lost; desktop differs, because its clean exit queues a cancelled send. A newer edit of the same cell also stays in memory until the request ends. Follow-up: `docs/self-improvement/categories/debt/2026-12-30-android-kill-loses-the-edit-being-sent.md`.
+- **A request in flight when the process is killed** is not written to the queue by the save (the task asks that a started request is not queued a second time). If the process dies before that request ends, the edit is lost; desktop differs, because its clean exit queues a cancelled send. A newer edit of the same cell also stays in memory until the request ends. Follow-up: `docs/plans/android-inflight-edit-survives-kill.md`.
 - **Not saved at suspend**: text still inside an open inline editor, ticket-write-lane jobs that have not started, and the last moments of drafts and settings (their workers have no flush).
 - **Package visibility (Android 11+)**: `startActivity` is called without a query first; `ActivityNotFoundException` gives the failure toast.
 - **Desktop behaviour must not change**: every new branch is behind the Android host, the installed launcher, or the mobile shell; the desktop suites run unchanged.

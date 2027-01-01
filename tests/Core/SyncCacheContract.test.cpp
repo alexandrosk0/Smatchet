@@ -813,6 +813,40 @@ TEST_CASE_TEMPLATE("ISyncCache: an undone field edit still belongs to the accoun
     CHECK(cache->LoadPendingFieldEdits()[0].QueuedAccount == "0123456789abcdef");
 }
 
+TEST_CASE_TEMPLATE("ISyncCache: a sent value survives load, archive, restore and discard-undo; blank is not never sent",
+                   M, RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    PendingFieldEditRecord edit;
+    edit.BackendKey = "Jira";
+    edit.IssueKey = "ABC-1";
+    edit.FieldId = "status";
+    edit.FieldsPayloadJson = "{}";
+    edit.HasSentDisplayValue = true;
+    SUBCASE("a value") { edit.SentDisplayValue = "In Progress"; }
+    SUBCASE("a cleared field") {}
+    SUBCASE("never sent") { edit.HasSentDisplayValue = false; }
+
+    std::int64_t id = cache->AddPendingFieldEdit(edit);
+    const auto same = [&]() {
+        const std::vector<PendingFieldEditRecord> rows = cache->LoadPendingFieldEdits();
+        REQUIRE(rows.size() == 1);
+        id = rows[0].Id;
+        CHECK(rows[0].HasSentDisplayValue == edit.HasSentDisplayValue);
+        CHECK(rows[0].SentDisplayValue == edit.SentDisplayValue);
+    };
+    same();
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::FieldEdits, id));
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::FieldEdits, id));
+    same();
+    cache->ArchivePendingFieldEdit(id, "cap", "err");
+    REQUIRE(cache->RestoreDeadPendingFieldEdit(id));
+    same();
+    // The user has decided: what an earlier send left at the tracker no longer matters.
+    cache->ResolveFieldEditConflict(id, "{}");
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1);
+    CHECK_FALSE(cache->LoadPendingFieldEdits()[0].HasSentDisplayValue);
+}
+
 TEST_CASE_TEMPLATE("ISyncCache: a discarded row that was sent or failed meanwhile cannot be undone", M, RealCacheMaker,
                    FakeCacheMaker) {
     std::unique_ptr<ISyncCache> cache = M::Make();
@@ -955,6 +989,24 @@ TEST_CASE_TEMPLATE("ISyncCache: a row changes its account only while it still is
         CHECK(after.Kept == kept);
         CHECK_FALSE(cache->ReassignPendingRow(queue, id, from, to)); // a second click finds another row
     }
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: an edit moved to another account was not sent there", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    PendingFieldEditRecord edit;
+    edit.BackendKey = "old";
+    edit.IssueKey = "ENG-1";
+    edit.FieldId = "summary";
+    edit.FieldsPayloadJson = "{}";
+    edit.QueuedAccount = "mark-1";
+    edit.HasSentDisplayValue = true;
+    edit.SentDisplayValue = "New";
+    const std::int64_t id = cache->AddPendingFieldEdit(edit);
+    REQUIRE(cache->ReassignPendingRow(SyncQueue::FieldEdits, id, {"old", "mark-1", "{}"}, {"new", "mark-2", "{}"}));
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(cache->LoadPendingFieldEdits().front().HasSentDisplayValue);
+    CHECK(cache->LoadPendingFieldEdits().front().SentDisplayValue.empty());
 }
 
 TEST_CASE_TEMPLATE("ISyncCache: a claimed create keeps its account until it is released", M, RealCacheMaker,

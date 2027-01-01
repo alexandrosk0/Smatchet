@@ -1198,7 +1198,7 @@ bool CliOverridesAllowCache(const ConfigManager::CliOverrides& cli) {
 #if defined(_WIN32) || defined(__ANDROID__)
 // The legacy-secret migration re-save (see LoadImpl's ordering note). Not ConfigManager::Save: that
 // drains a queued UI snapshot and then writes this older image on top, reverting the snapshot's edits.
-// Returns false when the file now holds an image other than `cfg`.
+// Returns false when the file now holds an image other than `cfg`, or the migration is not done.
 bool RunLegacySecretMigration(const TrackerConfig& cfg, const nlohmann::json& j, const SecretMigrationFlags& migrate) {
 #if defined(__ANDROID__)
     (void)migrate;
@@ -1403,7 +1403,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     // With running values in `j` it is not the file's content: the migration waits for the next start.
     if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
-        // would hand later Load() callers values the disk no longer has.
+        // would hand later Load() callers values the disk no longer has. Or the migration is not done yet:
+        // a cached image would keep the next load from trying again.
         canUseCache = false;
     }
 #endif

@@ -449,6 +449,8 @@ class FakeSyncCache : public ISyncCache {
             row->OriginalRichValue.clear();
             row->OriginalValue.clear();
             row->HasOriginalValue = false;
+            row->HasSentDisplayValue = false;
+            row->SentDisplayValue.clear();
             row->FieldsPayloadJson = resolvedPayloadJson;
         }
     }
@@ -481,6 +483,8 @@ class FakeSyncCache : public ISyncCache {
         bases.Rich = row->OriginalRichValue;
         bases.Scalar = row->OriginalValue;
         bases.HasScalar = row->HasOriginalValue;
+        bases.Sent = row->SentDisplayValue;
+        bases.HasSent = row->HasSentDisplayValue;
         bases.Account = row->QueuedAccount;
         parkedBases_[dead.DeadId] = bases;
         EraseById(edits_, id);
@@ -522,6 +526,8 @@ class FakeSyncCache : public ISyncCache {
             row.OriginalRichValue = parked->second.Rich;
             row.OriginalValue = parked->second.Scalar;
             row.HasOriginalValue = parked->second.HasScalar;
+            row.SentDisplayValue = parked->second.Sent;
+            row.HasSentDisplayValue = parked->second.HasSent;
             row.QueuedAccount = parked->second.Account;
             parkedBases_.erase(parked);
         }
@@ -774,6 +780,8 @@ class FakeSyncCache : public ISyncCache {
             row.OriginalRichValue = parkedBases_[dead->DeadId].Rich;
             row.OriginalValue = parkedBases_[dead->DeadId].Scalar;
             row.HasOriginalValue = parkedBases_[dead->DeadId].HasScalar;
+            row.SentDisplayValue = parkedBases_[dead->DeadId].Sent;
+            row.HasSentDisplayValue = parkedBases_[dead->DeadId].HasSent;
             row.QueuedAccount = parkedBases_[dead->DeadId].Account;
             row.Attempts = dead->Attempts;
             row.LastError = dead->LastError;
@@ -843,6 +851,8 @@ class FakeSyncCache : public ISyncCache {
                 return false;
             }
             row->QueuedAccount = to.Account;
+            row->HasSentDisplayValue = false;
+            row->SentDisplayValue.clear();
             return true;
         }
         case SyncQueue::Actions: {
@@ -903,6 +913,8 @@ class FakeSyncCache : public ISyncCache {
         std::string Scalar;
         bool HasScalar = false;
         std::string Account;
+        std::string Sent;
+        bool HasSent = false;
     };
 
     static std::int64_t NowEpochSec() {
