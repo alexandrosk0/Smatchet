@@ -27,8 +27,8 @@ void SmatchetRequestFontReload(const std::string& fontName, float fontSizePixels
 // not know return false.
 bool SmatchetIsFontAvailable(const std::string& fontName);
 
-// Full path of a file in the system font folder, on whichever drive Windows is. Empty for a null or empty name, when
-// the folder is not known, and on other systems. Does not check that the file exists.
+// Full path, in UTF-8, of a file in the system font folder, on whichever drive Windows is. Empty for a null or empty
+// name, when the folder is not known, and on other systems. Does not check that the file exists.
 std::string SmatchetSystemFontPath(const char* fileName);
 
 // Check if a font reload is pending and reload the font if so. Returns true if a reload happened.

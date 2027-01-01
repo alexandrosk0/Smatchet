@@ -50,6 +50,10 @@ if(WIN32)
     else()
         message(WARNING "Smatchet icon not found at ${_SMATCHET_ICO_DEST}; building without embedded icon.")
     endif()
+    if(MSVC)
+        # UTF-8 code page, long paths and DPI mode. CMake merges a .manifest source into the linker's own (cl, clang-cl).
+        list(APPEND STANDALONE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone/smatchet.manifest")
+    endif()
 endif()
 
 add_executable(SmatchetStandalone ${STANDALONE_SOURCES} ${CORE_SOURCES})

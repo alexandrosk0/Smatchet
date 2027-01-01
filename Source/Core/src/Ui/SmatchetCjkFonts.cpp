@@ -16,10 +16,11 @@
 #include <windows.h>
 #endif
 
+#include <ghc/filesystem.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <exception>
-#include <fstream>
 #include <future>
 #include <string>
 #include <utility>
@@ -62,7 +63,8 @@ const std::streamoff kMinFontBytes = 1024; // cut off: ImGui asserts on a file t
 
 FontBytes ReadFontFile(const std::string& path) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50ms — only reached through the std::async in StartReading.
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    // ghc stream: the path is UTF-8, and a narrow std::ifstream would read it in the Windows code page.
+    ghc::filesystem::ifstream in(ghc::filesystem::path(path), std::ios::binary | std::ios::ate);
     const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : 0;
     if (size < kMinFontBytes || size > kMaxFontBytes) {
         return FontBytes();

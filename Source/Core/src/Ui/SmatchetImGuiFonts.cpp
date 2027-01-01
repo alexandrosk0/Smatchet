@@ -1,5 +1,6 @@
 #include "SmatchetImGuiFonts.h"
 #include "Logger.h"
+#include "Platform/Win32Text.h"
 #include "Ui/SmatchetCjkFonts.h"
 #include "imgui_internal.h"
 
@@ -607,10 +608,10 @@ std::string SmatchetSystemFontPath(const char* fileName) {
 #if defined(_WIN32)
     if (fileName != nullptr && fileName[0] != '\0') {
         // The shared Windows folder, whichever drive it is on; GetWindowsDirectory can name a private one per user.
-        char dir[MAX_PATH] = {0};
-        const UINT length = GetSystemWindowsDirectoryA(dir, MAX_PATH);
-        if (length > 0 && length < MAX_PATH) {
-            return std::string(dir, length) + "\\Fonts\\" + fileName;
+        const std::string dir = smatchet::win32::WideToUtf8(smatchet::win32::ReadString(
+            [](wchar_t* buffer, unsigned long size) { return GetSystemWindowsDirectoryW(buffer, size); }));
+        if (!dir.empty()) {
+            return dir + "\\Fonts\\" + fileName;
         }
     }
 #else
