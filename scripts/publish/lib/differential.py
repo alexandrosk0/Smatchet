@@ -49,9 +49,10 @@ each a function with its own tests, including a case it must not hide:
                      source's lines, and every line, stay; a change in order between two sources is
                      not seen, for any tracker
   prefetch-row       the saved-permissions rows of GitHub (lookup_cache, no project in the key:
-                     `|task`) and the one of Plane for a created issue (`<project>|task`; the issues it
-                     lists have no type) are not compared, contents included: the build makes one if it
-                     draws an issue it has just created before the next sync; every other one stays
+                     `|task`) and the one of Plane and Linear for a created issue (`<project>|task`; the
+                     issues they list have no type) are not compared, contents included: the build makes
+                     one if it draws an issue it has just created before the next sync; every other one
+                     stays
   catalog-read       the GitHub sessions after the first: whether the assignees, labels and milestones of
                      the repository are read again is not compared (a build that finds them stored reads
                      them at start or not), unless one build sends it more than READ_COUNT_MIN_EXTRA
@@ -1005,7 +1006,8 @@ def _cell(value):
 def _is_prefetch_row(table, row):
     backend, key = str(row.get("backend_key")), str(row.get("cache_key"))
     return (table == "lookup_cache" and row.get("kind") == "editmeta_project_type"
-            and ((backend.startswith("GitHub") and key.startswith("|")) or (backend.startswith("Plane") and key.endswith("|task"))))
+            and ((backend.startswith("GitHub") and key.startswith("|"))
+                 or (backend.startswith(("Plane", "Linear")) and key.endswith("|task"))))
 
 
 def _rows(table, description, context):
