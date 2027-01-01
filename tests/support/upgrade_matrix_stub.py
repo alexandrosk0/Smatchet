@@ -31,6 +31,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -54,7 +55,7 @@ FAULTS = (
     "no-edit-queue", "lose-edit", "change-edit", "edit-not-sent", "edit-sent-twice", "edit-differs", "edit-requeued-at-quit", "edit-held-at-quit", "edit-not-shown",
     "older-edit-stays", "old-sends-newer-edit-twice", "old-syncs-before-it-sends", "older-edit-not-counted", "older-edit-sent-unlisted",
     "old-rollback-create-twice", "old-empties-newer-cache", "resends-after-rollback", "edits-after-rollback",
-    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable", "older-queue-other-file",
     "old-forgets-setting", "old-drops-newer-setting",
     "token-lost", "token-lost-at-replay-quit", "token-not-saved", "token-of-other-site", "old-loses-token",
     "old-pane-goes-back", "pane-never-follows",
@@ -282,6 +283,8 @@ class App:
 
     def log(self, text):
         if self.log_path and not (FAULT == "no-log" and self.current):
+            if self.current:  # a build after 0.7.0 leaves the user's folder name out of its log (#3612)
+                text = re.sub(r"(/home/)[^/]+", r"\1[user]", text)
             with open(self.log_path, "a", encoding="utf-8") as handle:
                 handle.write(text + "\n")
 
@@ -307,8 +310,9 @@ class App:
             if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
                 self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
             elif waiting and not imported and FAULT != "older-queue-not-told":
+                named = legacy.replace("Programs", "Elsewhere") if FAULT == "older-queue-other-file" else legacy
                 self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
-                         % (legacy, waiting))
+                         % (named, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "

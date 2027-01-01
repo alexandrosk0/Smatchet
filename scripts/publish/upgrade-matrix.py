@@ -1817,6 +1817,25 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+def _comparable(text):
+    return text.replace("\\", "/").lower()
+
+
+def names_in_log(path):
+    """How the log of a build may name `path`, as _comparable text. Since #3612 a build writes [user]
+    for the folder below `Users` or `home`, which is the user's name. The rest of the path is there in every build.
+    A profile folder elsewhere (D:/profiles/<name>/AppData) is hidden in the log too and not known here: the row fails."""
+    whole = _comparable(path)
+    return whole, re.sub(r"(/(?:users|home)/)[^/]+(?=/)", r"\1[user]", whole)
+
+
+def older_caches_in_log(log_text):
+    """What a log says of older cache files: each file as the log spells it, and the number of changes it counts
+    there. Nothing else of the line, for a failure that is printed in a public job log."""
+    found = re.findall(r"older cache '([^'\n]*)'(?:[^\n]*?\bholds (-?\d+) queued change)?", log_text)
+    return "; ".join("%s: %s" % (name, count or "no count") for name, count in found) or "nothing"
+
+
 def rollback_queued_row(row, machine, options, old_tag, old_installer):
     """The user upgrades, goes back to the old build, queues creates and a field edit there offline, and installs
     the candidate again: it must list those changes, or say where they are (#3460)."""
@@ -1865,10 +1884,10 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         # No command reports the notice Preferences shows for another cache file. The log line written together
         # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
         # and count every change queued there. A line that only mentions the file says nothing to the user.
-        plain = older.replace("\\", "/").lower()
+        names = names_in_log(older)
         counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % (len(ROLLBACK_SUMMARIES) + 1))
         said = [line.strip() for line in log_text.splitlines()
-                if plain in line.replace("\\", "/").lower() and counted.search(line)]
+                if any(name in _comparable(line) for name in names) and counted.search(line)]
         edits = list(after["pending_field_edits"].values())
         found = (all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
                  and edits == list(state["pending_field_edits"].values()))
@@ -1876,7 +1895,8 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
               "file (%s) in %d line(s): %s" % (row.name, _short(listed), len(edits), older, len(said), _short(said)))
         row.check("%s: the changes queued during the rollback are listed, or the user is told of the older cache file"
                   % label, found or bool(said), "queued in %s; the candidate lists %s and %d field edit(s), and its log "
-                  "does not report them" % (older, _short(listed), len(edits)))
+                  "does not report them (it says of older cache files: %s)"
+                  % (older, _short(listed), len(edits), older_caches_in_log(log_text)))
         mark = backend.mark()
         backend.up()
         with session(row, machine, "candidate again online", options.renderer) as current:

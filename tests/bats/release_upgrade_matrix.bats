@@ -24,8 +24,9 @@ setup() {
     STUB="$REPO_ROOT/tests/support/upgrade_matrix_stub.py"
     PY="$(command -v python3 || command -v python)"
     W="$BATS_TEST_TMPDIR"
-    export LOCALAPPDATA="$W/profile/Local" APPDATA="$W/profile/Roaming"
-    export UPGRADE_MATRIX_REGISTRY_FILE="$W/profile/registry.json"
+    # Below `home`, and with a space: a build after 0.7.0 writes [user] for that folder's name in its log (#3612).
+    export LOCALAPPDATA="$W/home/Ann Lee/Local" APPDATA="$W/home/Ann Lee/Roaming"
+    export UPGRADE_MATRIX_REGISTRY_FILE="$W/home/registry.json"
     export UPGRADE_MATRIX_SETTLE=0.02
     # As on a runner: a credential in the environment (the stub refuses to start if it is handed one), and
     # a console that cannot encode the ticket text the matrix prints.
@@ -240,11 +241,41 @@ PY
 
 @test "a candidate that says nothing of the queue in the older cache fails (#3460)" {
     _fails_with queued-v0.6.9 older-queue-not-told "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+    [[ "$output" == *"(it says of older cache files: nothing)"* ]] || { echo "$output"; false; }
     [[ "$output" == *"FAIL  back to v0.6.9, queue there, upgrade again"* ]]
 }
 
 @test "a candidate that names the older cache file without its queued creates fails (#3460)" {
     _fails_with queued-v0.7.0 older-queue-unreadable "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+}
+
+@test "a candidate that reports the queue for another file than the older cache fails" {
+    _fails_with queued-v0.7.0 older-queue-other-file "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+    # The failure shows what the log said, so that a path spelled in another way is seen at once.
+    [[ "$output" == *"(it says of older cache files: "*"/home/[user]/Local/Elsewhere/Smatchet/Smatchet_LocalCache.sqlite: 3)"* ]] || { echo "$output"; false; }
+}
+
+@test "the older cache file is recognised in a log with and without the profile folder's name, and no other file is" {
+    "$PY" - "$MATRIX" <<'PY'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("upgrade_matrix", sys.argv[1])
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
+def named(path, line):
+    return any(name in matrix._comparable(line) for name in matrix.names_in_log(path))
+cache = r"C:\Users\Ann Lee\AppData\Local\Programs\Smatchet\Smatchet_LocalCache.sqlite"
+hidden = cache.replace("Ann Lee", "[user]")
+for spelled in (cache, hidden, hidden.replace("\\", "/")):
+    assert named(cache, "the older cache '%s' holds 3" % spelled), spelled
+for other in (hidden.replace("Programs\\", ""), cache.replace("Ann Lee", "Bob")):
+    assert not named(cache, "the older cache '%s' holds 3" % other), other
+assert named("D:/smatchet/a.sqlite", "the older cache 'D:/smatchet/a.sqlite' holds 3")
+assert not named("D:/smatchet/a.sqlite", "the older cache 'D:/[user]/a.sqlite' holds 3")
+said = matrix.older_caches_in_log
+assert said("x the older cache 'A' cannot be looked at now: private\nthe older cache 'B' holds 3 queued change(s) y") == "A: no count; B: 3"
+assert said("a log without one") == "nothing"
+PY
 }
 
 # ---- the queued field edit -------------------------------------------------------------------------
