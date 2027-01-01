@@ -499,7 +499,7 @@ void DrawPlanDocViewer(UiDrawSession& d) {
 
     // Rich render + selection overlay. Scrolling lives on the inner BeginChild
     // so the body can be longer than the window; HorizontalScrollbar handles
-    // wide fenced-code blocks. selectableId opens a fresh SelectableText
+    // wide tables. selectableId opens a fresh SelectableText
     // Context per frame inside the render — the doc is one logical surface so
     // one Context per render is right.
     ImGui::BeginChild("##plan_doc_body", ImVec2(0.0f, 0.0f), false, ImGuiWindowFlags_HorizontalScrollbar);

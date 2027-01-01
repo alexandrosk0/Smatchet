@@ -240,6 +240,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-dialog-contract`](shipped/input-ux-w2-dialog-contract.md) | 2026-11-16 | Plan — Input UX Wave 2: one dialog contract (audit § 4.1) |
 | [`input-ux-w2-text-field`](shipped/input-ux-w2-text-field.md) | 2026-11-16 | Plan — input UX Wave 2 piece 4.2: a shared text field |
 | [`pane-picker-jira-sites`](shipped/pane-picker-jira-sites.md) | 2026-11-16 | Plan — "+ ▾" new-pane caret with two Jira sites |
+| [`bulk-edit-rows`](shipped/bulk-edit-rows.md) | 2026-11-17 | Plan — Bulk-edit one field across selected grid rows |
 | [`input-ux-w2-action-keys`](shipped/input-ux-w2-action-keys.md) | 2026-11-19 | Plan — Input UX Wave 2 piece 4.4: a key for every primary action |
 | [`input-ux-w2-one-matcher`](shipped/input-ux-w2-one-matcher.md) | 2026-11-19 | Plan — input UX Wave 2 piece 4.7: one matcher |
 | [`input-ux-w2-tolerant-parsing`](shipped/input-ux-w2-tolerant-parsing.md) | 2026-11-19 | input UX Wave 2 piece 4.5 — one parse-and-explain layer (durations, dates, issue URLs, site URLs, queries) with a shared inline error under the field, plus a toast on every remaining silent failure |
@@ -267,14 +268,18 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`grid-undo-claims-ctrl-z`](shipped/grid-undo-claims-ctrl-z.md) | 2026-12-15 | Plan — the focused grid owns Ctrl+Z |
 | [`input-ux-menu-edit-items`](shipped/input-ux-menu-edit-items.md) | 2026-12-15 | Plan — Input UX: File > Exit and the standard Edit menu (#159) |
 | [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
+| [`tab-keys-wave`](shipped/tab-keys-wave.md) | 2026-12-16 | Plan — tab keys wave (Ctrl+W, Ctrl+T, Ctrl+Tab, Ctrl+1..9, pane.reopen) |
 | [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
+| [`input-ux-leftover-30`](shipped/input-ux-leftover-30.md) | 2026-12-25 | Plan — Input UX audit: the last 30 findings |
 | [`release-gate-r1-r2`](shipped/release-gate-r1-r2.md) | 2026-12-25 | Plan — Release gates R1 and R2 |
+| [`bulk-edit-one-request`](shipped/bulk-edit-one-request.md) | 2026-12-26 | Plan — Bulk edit: one request for many rows |
 | [`release-gate-r3-upgrade-matrix`](shipped/release-gate-r3-upgrade-matrix.md) | 2026-12-26 | Release gate R3 — install each published release, create data with its own CLI, upgrade with the candidate installer, assert the data, the queue replay and the layout; uninstall; one downgrade. |
 | [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
 | [`release-gate-r6-contract-snapshots`](shipped/release-gate-r6-contract-snapshots.md) | 2026-12-26 | release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts |
 | [`linear-account-identity`](shipped/linear-account-identity.md) | 2026-12-27 | Plan — Linear writes and rows belong to their account |
 | [`release-gate-r5-differential`](shipped/release-gate-r5-differential.md) | 2026-12-28 | Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. |
 | [`release-gate-r7-soak`](shipped/release-gate-r7-soak.md) | 2026-12-28 | Plan — Release gate R7: soak the candidate |
+| [`offline-replay-every-open-tracker`](shipped/offline-replay-every-open-tracker.md) | 2026-12-30 | Plan — offline replay for every open tracker |
 | [`release-gate-r9-escape-ledger`](shipped/release-gate-r9-escape-ledger.md) | 2026-12-30 | Plan — Release gate R9: every release escape becomes a permanent test |
 <!-- END auto-plan-index -->
 

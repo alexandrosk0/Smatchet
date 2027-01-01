@@ -84,6 +84,8 @@ cd "$(dirname "$0")/../.."
 # ui_test_capture: the wedge-proof, bounded run of each --spawn scenario (below).
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . scripts/dev/lib/ui-test-driver.sh
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. scripts/publish/lib/own-processes.sh
 
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
@@ -115,6 +117,9 @@ if [ ! -f "$EXE" ]; then
 fi
 
 mkdir -p "$GOLDEN_DIR"
+
+# The apps that already run from this file. They are not this script's to end.
+RUNNING_BEFORE="$(pids_started_from "$EXE")"
 
 # Build the diff helper once (TU-local; no CMake side-effects).
 DIFF_BIN="${SCREENSHOT_DIFF_BIN:-$TMP_DIR/screenshot_diff}"
@@ -298,9 +303,9 @@ run_scenario() {
         --spawn --yes
     out="$UI_TEST_OUTPUT"
     # A killed run leaves its --spawn child holding $TEST_PORT, which would fail every later
-    # scenario as spawn-failed. Reap it where taskkill exists (the Windows CI runner).
-    if ui_test_timed_out && command -v taskkill >/dev/null 2>&1; then
-        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+    # scenario as spawn-failed. End it, but no Smatchet that someone else has open.
+    if ui_test_timed_out; then
+        kill_started_from "$EXE" "$RUNNING_BEFORE"
     fi
     echo "$out" | tail -20
 

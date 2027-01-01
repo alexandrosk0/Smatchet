@@ -730,7 +730,12 @@ namespace {
 // table so the headers and the inline "+ new issue" row stay usable.
 
 // Begin a horizontally-centered fixed-width child for a state block. Pair with EndChild.
-bool BeginCenteredGridStateBlock(const char* id, float blockW) {
+// `phone`: the mobile shell draws this block. blockW is in desktop px and a phone's text is larger by the host
+// density, so the block takes the width there is.
+bool BeginCenteredGridStateBlock(const char* id, float blockW, bool phone = false) {
+    if (phone) {
+        blockW = ImGui::GetContentRegionAvail().x;
+    }
     const float avail = ImGui::GetContentRegionAvail().x;
     if (avail > blockW) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - blockW) * 0.5f);
@@ -745,7 +750,7 @@ bool BeginCenteredGridStateBlock(const char* id, float blockW) {
 // choices with token deep-links, and the path forward (Preferences > Tracker).
 void DrawGridWelcomeState(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (!BeginCenteredGridStateBlock("##GridWelcomeState", 560.0f)) {
+    if (!BeginCenteredGridStateBlock("##GridWelcomeState", 560.0f, d.effectiveUiMode == EffectiveUiMode::Mobile)) {
         ImGui::EndChild();
         return;
     }
@@ -823,7 +828,7 @@ void RequestGridLoadRetry(UiDrawSession& d) {
 // reason (same text as the status bar / banner) plus an explicit Retry.
 void DrawGridErrorState(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (!BeginCenteredGridStateBlock("##GridErrorState", 480.0f)) {
+    if (!BeginCenteredGridStateBlock("##GridErrorState", 480.0f, d.effectiveUiMode == EffectiveUiMode::Mobile)) {
         ImGui::EndChild();
         return;
     }

@@ -11,9 +11,16 @@ One more row installs the newest published release over the candidate (a downgra
 that nothing is destroyed, then installs the candidate again and replays the queue.
 
 Two more rows per release go back to it after the upgrade. In the first the candidate has delivered
-the old build's queue, and the old build must send none of it again (#3454). In the second the old
-build queues creates after the way back, and the candidate, installed again, must list them or report
-them in the older cache file, and send nothing twice (#3460).
+the old build's queue: the old build must send none of it again (#3454), deliver a create queued now
+once and leave the candidate's cache as it was, and the candidate, installed once more, must send
+nothing. In the second the old build queues changes after the way back, and the candidate, installed
+again, must list them or report them in the older cache file, and send nothing twice (#3460).
+
+The queued changes are two creates and one edit of a field of an existing issue.
+
+The last row per release runs on Linear (lib/differential_linear.py). A create that 0.6.9 or 0.7.0 queued names no
+account, so the candidate must keep it, say that it is held, and send nothing (#3421). One queued by a later release
+names its account and must be sent once.
 
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
@@ -31,7 +38,8 @@ Everything fails closed. A release that cannot be listed, downloaded or installe
 that cannot create the data, a session that does not exit 0 and a row that did not run are
 failures. No flag skips a row or a check of a candidate that is about to be published
 (--candidate-is-published, for the workflow that tries this script against a published installer, is
-refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). --only-rows, for the tests of this script, does skip
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX and
+RELEASES_WITHOUT_LINEAR_ACCOUNT). --only-rows, for the tests of this script, does skip
 rows, and a run that left one out never exits with 0. A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
 comparisons made item by item read it; any other check is changed itself, in the same way). One difference
@@ -79,6 +87,7 @@ def _load(name, relative):
 # Starting and driving a released build is R4's code (release fixtures); it is reused, not copied.
 capture = _load("capture_release_fixtures", "capture-release-fixtures.py")
 recording_jira = _load("recording_jira", os.path.join("lib", "recording_jira.py"))
+differential_linear = _load("differential_linear", os.path.join("lib", "differential_linear.py"))
 
 APP_ID_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A63A3FA-86B2-4574-B0F6-7C8781B10C0F}_is1"
 SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
@@ -115,6 +124,11 @@ VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
 CONTROL_SUMMARY = "Upgrade matrix control create"
 # One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
 PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+# The queued field edit: another value for the first issue's summary. The second one is queued on the way back.
+EDIT_FIELD = "summary"
+EDIT_ISSUE = "%s-1" % PROJECT_KEY
+EDIT_VALUE = "Upgrade matrix queued edit \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"
+ROLLBACK_EDIT_VALUE = "Upgrade matrix rollback edit \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"
 # What the build keeps for its Create issue window. A build before the two commands creates no draft.
 DRAFT = {"summary": "Upgrade matrix kept draft \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "description": "First line\nSecond line, never sent."}
 DRAFT_COMMANDS = frozenset(("draft.save", "draft.list"))
@@ -160,6 +174,10 @@ KNOWN_EXIT_DEFECTS = {
 # workflow that tries this script (--candidate-is-published): what they do after a rollback is known, and is not
 # what that run is about. A build that is about to be published is never excused.
 RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
+
+# Published releases that queue a change for Linear without naming the workspace and the user it was written with
+# (#3421, ADR-0028). A newer build cannot know whose it is and holds it. One of them as the candidate holds nothing.
+RELEASES_WITHOUT_LINEAR_ACCOUNT = ("v0.6.9", "v0.7.0")
 
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
@@ -594,7 +612,7 @@ def read_state(current):
     for item in capture.items_of(pending.get("creates") if isinstance(pending, dict) else None):
         if isinstance(item, dict) and "id" in item:
             creates[str(item["id"])] = _payload(item.get("payload"))
-    edits = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
+    edits = listed_edits(pending)
     config = current.call("config.get") or {}
     drafts = listed_drafts(current)
     return {
@@ -604,10 +622,18 @@ def read_state(current):
         "panes": panes,
         "focused_pane": pane_data.get("focusedId") if isinstance(pane_data, dict) else None,
         "pending_creates": creates,
-        "pending_field_edits": len(edits),
+        "pending_field_edits": edits,
         "config": config if isinstance(config, dict) else {},
         "drafts": drafts,
     }
+
+
+def listed_edits(pending):
+    """The queued field edits in an answer of offline.list_pending: row id -> the issue and the field. The build
+    does not list the value; the cache database and the request that is sent show that one."""
+    items = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
+    return {str(item["id"]): {"issue": item.get("ticketId"), "field": item.get("fieldId")}
+            for item in items if isinstance(item, dict) and "id" in item}
 
 
 def listed_drafts(current):
@@ -700,6 +726,12 @@ def pending_identity(database):
         for entry in entries:
             rows["%s#%s" % (table, entry.get("id"))] = {k: v for k, v in entry.items() if k not in ROW_IDENTITY_SKIP}
     return rows
+
+
+def only_known_columns(rows, before):
+    """`rows` without the columns the same row does not have in `before`: a newer build may add one to a table."""
+    return {key: {name: value for name, value in entry.items() if name in before[key]} if key in before else entry
+            for key, entry in rows.items()}
 
 
 def dead_count(database):
@@ -815,23 +847,76 @@ def wait_synced(current, backend, at_least=False):
     current.row.check("%s: %s" % (current.label, what), True)
 
 
-def wait_replayed(current, backend, mark, count):
-    """Waits until the tracker received `count` creates since `mark` AND the build lists an empty queue. The
-    empty list alone proves nothing: a build also answers with it while its cache is still opening."""
+def wait_replayed(current, backend, mark, count, edit=None):
+    """Waits until the tracker received `count` creates since `mark`, and the queued edit to `edit` when there is
+    one, AND the build lists an empty queue. The empty list alone proves nothing: a build also answers with it
+    while its cache is still opening."""
     seconds = max(4, int(240 * SETTLE))
     current.poll("offline.list_pending", {"limit": 200},
                  lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
+                 and (edit is None or any(request["method"] == "PUT" for request in backend.other_writes_since(mark)))
                  and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
-                 seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count,
+                 seconds, "the tracker receives %d queued create(s)%s and the queue is then empty"
+                 % (count, " and the queued field edit" if edit is not None else ""),
                  more=lambda: "the tracker received %d; it answered %d request(s) of this session, and refused %d without "
                  "the user's token" % (len(backend.creates_since(mark)), backend.accepted_since(mark),
                                        len(backend.refused_since(mark))))
 
 
-def queue_create(current, summary):
-    data = current.call("ticket.create", {"projectKey": PROJECT_KEY, "summary": summary, "offline": True}, confirm=True)
+def wait_linear_creates(current, backend, mark):
+    """Waits until Linear accepted both queued creates and the build lists none any more."""
+    current.poll("offline.list_pending", {"limit": 200},
+                 lambda data: len(backend.creates_since(mark)) >= len(PENDING_SUMMARIES)
+                 and isinstance(data, dict) and not capture.items_of(data.get("creates")),
+                 max(4, int(240 * SETTLE)), "Linear accepts the queued creates and the queue is then empty")
+
+
+def queue_create(current, summary, project=PROJECT_KEY):
+    data = current.call("ticket.create", {"projectKey": project, "summary": summary, "offline": True}, confirm=True)
     current.row.require("%s: the build queues %r" % (current.label, summary),
                         isinstance(data, dict) and data.get("queued") is True, "it answered %s" % _short(data))
+
+
+def wait_fields_read(current, backend):
+    """Waits until the tracker has answered this session's request for its field list, before the tracker is taken
+    down for an edit. 0.6.9 and 0.7.0 forget the fields when that request fails, and then queue no edit. A build that
+    does not ask in every session is not failed here: queue_edit requires the edit itself."""
+    deadline = time.time() + max(2.0, 30 * SETTLE)
+    while time.time() < deadline:
+        if any(request["path"] == recording_jira.FIELDS_PATH and request["status"] == 200
+               for request in backend.requests_since(current.mark)):
+            time.sleep(SETTLE)  # answered is not yet stored
+            return
+        time.sleep(0.2)
+
+
+def queue_edit(current, value):
+    """Queues one field edit with the tracker out of reach. A current build queues it with ticket.set_field. 0.6.9
+    and 0.7.0 only send with that command: it fails there, with nobody listening, and changes nothing. In those two
+    only the grid queues an edit, and debug.grid.edit-burst commits one the way the grid does (later builds keep
+    that command and queue nothing with it, so it cannot be the first choice)."""
+    # The grid path needs the field's type: without it the build takes the edit for one it cannot queue.
+    current.poll("fields.list_available", {"limit": 200},
+                 lambda data: any(isinstance(item, dict) and item.get("id") == EDIT_FIELD
+                                  for item in capture.items_of(data)),
+                 max(4, int(60 * SETTLE)), "the build knows the tracker's fields")
+    answer = current.instance.call("ticket.set_field", {"id": EDIT_ISSUE, "field": EDIT_FIELD, "value": value,
+                                                        "__confirm": True}, required=False, record=True)
+    if not isinstance(answer, dict) or answer.get("queued") is not True:
+        current.call("debug.grid.edit-burst", {"count": 1, "field": EDIT_FIELD, "issue": EDIT_ISSUE, "value": value})
+    wanted = [{"issue": EDIT_ISSUE, "field": EDIT_FIELD}]
+    current.poll("offline.list_pending", {"limit": 200}, lambda data: list(listed_edits(data).values()) == wanted,
+                 max(4, int(60 * SETTLE)), "the build queues the edit of %s" % EDIT_ISSUE)
+
+
+def split_edits(writes, value):
+    """(the accepted requests that set the edited field to `value` and nothing else, every other write)."""
+    wanted = ("PUT", "%s/%s" % (recording_jira.CREATE_PATH, EDIT_ISSUE), {"fields": {EDIT_FIELD: value}}, 204)
+    edits, others = [], []
+    for request in writes:
+        same = (request["method"], request["path"], request["body"], request["status"]) == wanted
+        (edits if same else others).append(request)
+    return edits, others
 
 
 def _has_token(settings):
@@ -915,9 +1000,11 @@ def create_data(row, machine, label, backend, renderer):
             time.sleep(SETTLE)
         current.poll("pane.list", {}, bound, max(4, int(60 * SETTLE)), "the new pane shows the new view and `main` keeps another view")
         # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
+        wait_fields_read(current, backend)
         backend.down()
         for summary in PENDING_SUMMARIES:
             queue_create(current, summary)
+        queue_edit(current, EDIT_VALUE)
         save_draft(current)
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
@@ -967,15 +1054,18 @@ def snapshot_disk(row, machine, label):
             "drafts": read_drafts(machine)}
 
 
-def without_sent(state, disk, sent_summaries):
-    """A build's reported state and disk snapshot, minus the queued creates whose summary is in `sent_summaries`."""
+def without_sent(state, disk, sent_summaries, edit_sent):
+    """A build's reported state and disk snapshot, minus the queued creates whose summary is in `sent_summaries`,
+    and minus the queued field edit when `edit_sent`."""
     sent = set(sent_summaries)
     state = dict(state, pending_creates={key: payload for key, payload in state["pending_creates"].items()
                                          if _summary_of(payload) not in sent})
+    if edit_sent:
+        state["pending_field_edits"] = {}
     databases = []
     for database in disk["databases"]:
         pending = {table: [entry for entry in entries if _summary_of(_payload(entry.get("payload"))) not in sent]
-                   for table, entries in database["pending"].items()}
+                   for table, entries in database["pending"].items() if not (edit_sent and table == "pending_field_edits")}
         databases.append(dict(database, pending=pending))
     return state, dict(disk, databases=databases)
 
@@ -1008,11 +1098,14 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
               before["pending_creates"], after["pending_creates"])
     row.check("%s: no queued create was added" % label, len(after["pending_creates"]) == len(before["pending_creates"]),
               "%d before, %d now" % (len(before["pending_creates"]), len(after["pending_creates"])))
+    row.check("%s: the queued field edit is listed, for the same issue and field" % label,
+              before["pending_field_edits"] == after["pending_field_edits"],
+              "was %s, is %s" % (_short(before["pending_field_edits"]), _short(after["pending_field_edits"])))
 
     old_db = queue_database(before_disk)
     new_db = queue_database(after_disk)
     row.equal("%s: every queued row is in the cache database, unchanged" % label,
-              pending_identity(old_db), pending_identity(new_db))
+              pending_identity(old_db), only_known_columns(pending_identity(new_db), pending_identity(old_db)))
     row.check("%s: no queued row was given up as dead" % label, dead_count(new_db) == dead_count(old_db),
               "%d dead row(s) before, %d now: %s" % (dead_count(old_db), dead_count(new_db), _short(new_db["dead"])))
     # No key at all is possible only where no row is expected (a downgrade after which the old build sent
@@ -1065,15 +1158,16 @@ def offline_session(row, machine, label, backend, renderer, expect_version, tick
         return state, current.log_text()
 
 
-def replay_session(row, machine, label, backend, renderer, control, summaries, kept):
-    """Starts the installed build with the tracker in reach: the queue must replay, each row once, as the
-    control request with only the summary replaced. `kept`: what this build listed in its session before.
-    Returns what it lists in this one, for the session after."""
+def replay_session(row, machine, label, backend, renderer, control, summaries, kept, edit=EDIT_VALUE):
+    """Starts the installed build with the tracker in reach: the queue must replay, each row once, the creates as
+    the control request with only the summary replaced. `edit`: the value of the queued field edit, None when none
+    is queued. `kept`: what this build listed in its session before. Returns what it lists in this one, for the
+    session after."""
     backend.up()
     mark = backend.mark()
     seen = [kept]
     with session(row, machine, label + " replay", renderer) as current:
-        wait_replayed(current, backend, mark, len(summaries))
+        wait_replayed(current, backend, mark, len(summaries), edit)
         try:
             seen[0] = _rest_of_replay_session(row, label, current, backend, kept)
         finally:
@@ -1082,7 +1176,11 @@ def replay_session(row, machine, label, backend, renderer, control, summaries, k
             current.close()
             time.sleep(SETTLE)
             _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
-            _check_no_other_writes(row, label + ": the replay", backend.other_writes_since(mark))
+            edits, others = split_edits(backend.other_writes_since(mark), edit)
+            if edit is not None:
+                row.check("%s: the queued field edit is sent once, with the value that was queued" % label, len(edits) == 1,
+                          "sent %d time(s)" % len(edits))
+            _check_no_other_writes(row, label + ": the replay", others)
     return seen[0]
 
 
@@ -1113,6 +1211,11 @@ def second_start(row, machine, label, backend, renderer, kept):
         state = read_state(current)
         row.check("%s: after a second start no create is queued" % label, not state["pending_creates"],
                   "the build lists %s" % _short(state["pending_creates"]))
+        row.check("%s: after a second start no field edit is queued" % label, not state["pending_field_edits"],
+                  "the build lists %s" % _short(state["pending_field_edits"]))
+        shown = (state["tickets"].get(EDIT_ISSUE) or {}).get("summary")
+        row.check("%s: after a second start the edited issue is listed with the new summary" % label, shown == EDIT_VALUE,
+                  "%s is listed as %s" % (EDIT_ISSUE, _short(shown)))
         _check_kept_since_quit(row, label + ": after the replay session quit", kept, state)
         current.quit()
     time.sleep(SETTLE)
@@ -1246,9 +1349,10 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
 
 
 def _check_no_other_writes(row, label, writes):
-    """The queue holds creates and nothing else, so nothing else may be written: an edit, a delete or a refused
-    create against the stand-in would be a change to the user's tracker against the real one."""
-    row.check("%s writes nothing to the tracker but the queued creates" % label, not writes,
+    """`writes`: what the tracker received beyond the creates and the field edit that were queued. Nothing else may
+    be written: another edit, a delete or a refused create against the stand-in would be a change to the user's
+    tracker against the real one."""
+    row.check("%s writes nothing to the tracker but what was queued" % label, not writes,
               "%d other request(s): %s" % (len(writes), _short(
                   ["%s %s -> %s" % (request["method"], request["path"], request["status"]) for request in writes])))
 
@@ -1494,7 +1598,10 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
             time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
             current.quit()
         time.sleep(SETTLE)  # the stand-in records a request on its own thread
-        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+        edits_by_old, others = split_edits(backend.other_writes_since(mark), EDIT_VALUE)
+        _check_no_other_writes(row, "%s: the old build's online session" % label, others)
+        row.check("%s: the old build did not send the candidate's queued field edit twice" % label, len(edits_by_old) <= 1,
+                  "sent %d times" % len(edits_by_old))
         sent_by_old = backend.creates_since(mark)
         already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
         wanted = recording_jira.comparable(control)
@@ -1506,9 +1613,20 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   all(summary in PENDING_SUMMARIES for summary in already_sent), "sent: %s" % _short(already_sent))
         row.check("%s: the old build sent none of the candidate's queued creates twice" % label,
                   len(already_sent) == len(set(already_sent)), "sent: %s" % _short(already_sent))
-        # From here on the expectation is the candidate's data without the creates the old build delivered.
-        expected, expected_disk = without_sent(before, before_disk, already_sent)
+        # From here on the expectation is the candidate's data without the changes the old build delivered.
+        expected, expected_disk = without_sent(before, before_disk, already_sent, bool(edits_by_old))
         queue_expected = queue_database(expected_disk)
+
+        # A build that sends the edit reads its issues at the same moment, so its cache may still hold the summary from
+        # before the edit. The candidate must then list that one while offline, and the new one after the next sync
+        # (second_start). Only the tracker's own first summary is excused.
+        first_summary = recording_jira.SEED_ISSUES[0][0]
+        cached_by_old = cached_tickets(row, queue_before["path"])[0].get(EDIT_ISSUE) or {}
+        if edits_by_old and cached_by_old.get("summary") == first_summary and EDIT_ISSUE in expected["tickets"]:
+            print("[%s] note: %s sent the queued edit after it had read its issues; the next sync must show it"
+                  % (row.name, old_tag))
+            edited = dict(expected["tickets"][EDIT_ISSUE], summary=first_summary)
+            expected = dict(expected, tickets=dict(expected["tickets"], **{EDIT_ISSUE: edited}))
 
         mid_disk = snapshot_disk(row, machine, old_tag)
         survivors = [database for database in mid_disk["databases"] if database["path"] == queue_before["path"]]
@@ -1543,7 +1661,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
-        replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
+        replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after,
+                                  None if edits_by_old else EDIT_VALUE)
         saved, keys = saved_layout_files(machine), cached_tickets(row, queue_before["path"])[1]
         listed = second_start(row, machine, "candidate again", backend, options.renderer, replayed)
         check_last_quit(row, machine, "candidate again", saved, queue_before["path"], listed, keys)
@@ -1568,8 +1687,10 @@ def _require_version(row, current, label, version):
 
 
 def rollback_delivered_row(row, machine, options, old_tag, old_installer):
-    """The old build queues creates offline, the candidate delivers them, and the user goes back to the old
-    build and starts it with the tracker in reach: the tracker must get no create a second time (#3454)."""
+    """The old build queues changes offline, the candidate delivers them, and the user goes back to the old
+    build and starts it with the tracker in reach: the tracker must get none of them a second time (#3454). The old
+    build still works as a build: a create queued now is delivered, once. It leaves the candidate's cache as it
+    was, and the candidate installed once more, as the next update does, sends nothing."""
     old_version = old_tag.lstrip("v")
     backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
@@ -1584,6 +1705,7 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
                                    len(before["tickets"]), known_exit_defect(options, options.candidate_tag, True))
         # Checks that each queued create reached the tracker once: what follows must add none.
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+        newer = queue_database(snapshot_disk(row, machine, "the candidate"))
 
         install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
         label = "%s -> candidate -> %s" % (old_tag, old_tag)
@@ -1592,12 +1714,51 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
             _require_version(row, current, old_tag + " again", old_version)
             wait_synced(current, backend, at_least=True)
             time.sleep(12 * SETTLE)
+            again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+            row.check("%s: the old build sends no create the candidate had delivered" % label, not again,
+                      "%d create request(s) received a second time: %s" % (len(again), _short(again)))
+            _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+            # Queued as a user on the way back would, and in reach again before the build quits.
+            mark = backend.mark()
+            backend.down()
+            queue_create(current, ROLLBACK_SUMMARIES[0])
+            backend.up()
+            current.quit()
+        with session(row, machine, old_tag + " again replay", options.renderer) as current:
+            wait_replayed(current, backend, mark, 1)
+            time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick
             current.quit()
         time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        sent = backend.creates_since(mark)
+        row.check("%s: a create queued in the old build now is sent once, as before the update" % label,
+                  [recording_jira.summary_of(request) for request in sent] == [ROLLBACK_SUMMARIES[0]]
+                  and recording_jira.comparable(sent[0]) == recording_jira.comparable(control),
+                  "sent: %s" % _short([request["body"] for request in sent]))
+        _check_no_other_writes(row, "%s: the old build's replay" % label, backend.other_writes_since(mark))
+        # Compared by what it holds, not by its bytes: a later release may keep its cache in the same file.
+        kept = [database for database in snapshot_disk(row, machine, old_tag)["databases"]
+                if database["path"] == newer["path"]]
+        lost = sorted(set(newer["tickets"]) - set(kept[0]["tickets"])) if kept else sorted(newer["tickets"])
+        row.check("%s: the candidate's cache holds what the candidate left in it" % label,
+                  bool(kept) and not lost and pending_identity(kept[0]) == pending_identity(newer)
+                  and dead_count(kept[0]) == dead_count(newer),
+                  "tickets gone: %s; queued rows: %s; dead rows: %d before, %d now"
+                  % (lost, _short(pending_identity(kept[0])), dead_count(newer), dead_count(kept[0])) if kept
+                  else "%s is gone" % newer["path"])
+
+        install_build(row, machine, options.candidate_installer, "the candidate once more", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        mark = backend.mark()
+        with session(row, machine, "candidate once more online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
         again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
-        row.check("%s: the old build sends no create the candidate had delivered" % label, not again,
-                  "%d create request(s) received a second time: %s" % (len(again), _short(again)))
-        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+        row.check("%s: the candidate sends no create again" % label, not again,
+                  "%d create request(s) received: %s" % (len(again), _short(again)))
+        _check_no_other_writes(row, "%s: the candidate's online session" % label, backend.other_writes_since(mark))
         row.finished = True
     finally:
         backend.close()
@@ -1606,8 +1767,8 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
 
 
 def rollback_queued_row(row, machine, options, old_tag, old_installer):
-    """The user upgrades, goes back to the old build, queues creates there offline, and installs the candidate
-    again: it must list those creates, or say where they are (#3460)."""
+    """The user upgrades, goes back to the old build, queues creates and a field edit there offline, and installs
+    the candidate again: it must list those changes, or say where they are (#3460)."""
     old_version = old_tag.lstrip("v")
     backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
@@ -1629,9 +1790,11 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         with session(row, machine, old_tag + " again", options.renderer) as current:
             _require_version(row, current, old_tag + " again", old_version)
             wait_synced(current, backend)
+            wait_fields_read(current, backend)
             backend.down()
             for summary in ROLLBACK_SUMMARIES:
                 queue_create(current, summary)
+            queue_edit(current, ROLLBACK_EDIT_VALUE)
             state = read_state(current)
             current.quit(known_exit_defect(options, old_tag, False))
         row.require("%s again lists the creates it queued" % old_tag,
@@ -1649,17 +1812,19 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         listed = [_summary_of(payload) for payload in after["pending_creates"].values()]
         # No command reports the notice Preferences shows for another cache file. The log line written together
         # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
-        # and count every create queued there. A line that only mentions the file says nothing to the user.
+        # and count every change queued there. A line that only mentions the file says nothing to the user.
         plain = older.replace("\\", "/").lower()
-        counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % len(ROLLBACK_SUMMARIES))
+        counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % (len(ROLLBACK_SUMMARIES) + 1))
         said = [line.strip() for line in log_text.splitlines()
                 if plain in line.replace("\\", "/").lower() and counted.search(line)]
-        found = all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
-        print("[%s] note: the candidate lists %s; its log reports the creates in the older cache file (%s) in %d line(s): %s"
-              % (row.name, _short(listed), older, len(said), _short(said)))
-        row.check("%s: the creates queued during the rollback are listed, or the user is told of the older cache file"
-                  % label, found or bool(said), "queued in %s; the candidate lists %s and its log does not report them"
-                  % (older, _short(listed)))
+        edits = list(after["pending_field_edits"].values())
+        found = (all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
+                 and edits == list(state["pending_field_edits"].values()))
+        print("[%s] note: the candidate lists %s and %d field edit(s); its log reports the changes in the older cache "
+              "file (%s) in %d line(s): %s" % (row.name, _short(listed), len(edits), older, len(said), _short(said)))
+        row.check("%s: the changes queued during the rollback are listed, or the user is told of the older cache file"
+                  % label, found or bool(said), "queued in %s; the candidate lists %s and %d field edit(s), and its log "
+                  "does not report them" % (older, _short(listed), len(edits)))
         mark = backend.mark()
         backend.up()
         with session(row, machine, "candidate again online", options.renderer) as current:
@@ -1670,6 +1835,135 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         sent = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
         row.check("%s: the candidate sends each create it listed once, and no other" % label,
                   sorted(sent) == sorted(listed), "it listed %s and sent %s" % (_short(listed), _short(sent)))
+        sent_edits, others = split_edits(backend.other_writes_since(mark), ROLLBACK_EDIT_VALUE)
+        row.check("%s: the candidate sends the field edit once if it listed it, and not otherwise" % label,
+                  len(sent_edits) == len(edits), "it listed %d and sent %d" % (len(edits), len(sent_edits)))
+        _check_no_other_writes(row, "%s: the candidate's online session" % label, others)
+        row.finished = True
+    finally:
+        backend.close()
+        check_token_kept(row, backend)
+        _keep_evidence(row, machine)
+
+
+def _linear_requests(backend, mark, root):
+    """The requests since `mark` whose GraphQL document asks for the field or operation `root`, whatever the
+    stand-in answered: the real tracker might accept a write it refused."""
+    found = []
+    for request in backend.requests_since(mark):
+        document = str((request["body"] if isinstance(request["body"], dict) else {}).get("query"))
+        if re.search(r"\b%s\b" % root, document):
+            found.append(request)
+    return found
+
+
+def _wait_linear_account(current, backend):
+    """Waits until a build that has no account in its settings yet has asked whose API key it uses. Before the answer
+    it can neither name an account in what it queues nor compare one, so what it holds then proves nothing."""
+    deadline = time.time() + max(4.0, 60 * SETTLE)
+    while time.time() < deadline and not _linear_requests(backend, current.mark, "viewer"):
+        time.sleep(0.2)
+    current.row.require("%s: the build asks Linear whose API key it uses" % current.label,
+                        bool(_linear_requests(backend, current.mark, "viewer")), "no request asked for the viewer")
+
+
+def linear_row(row, machine, options, old_tag, old_installer):
+    """The old build queues two creates for Linear offline and the candidate is installed over it. A release that
+    names no account in a queued change leaves rows the candidate must keep, hold and report as held, with nothing
+    sent. The creates of a later release must be sent, once and in order. No field edit: 0.6.9 and 0.7.0 look the
+    issue up first, fail with the tracker out of reach, and queue none for Linear."""
+    old_version = old_tag.lstrip("v")
+    names_account = old_tag not in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    team = differential_linear.TEAM
+    backend = row.tracker = differential_linear.DifferentialLinear(
+        os.path.join(row.work, "tracker-requests.jsonl"), recording_jira.free_port(), FIXTURE_TOKEN)
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        # config.set takes no Linear key, so the build starts with a settings file that holds them.
+        os.makedirs(machine.user_data, exist_ok=True)
+        capture.write_json(os.path.join(machine.user_data, SETTINGS_FILE), {
+            "read_only_mode": False, "tracker_type": "Linear", "linear_base_url": backend.address,
+            "linear_team_key": team["key"], "linear_team_id": team["id"], "log_min_level": "debug"})
+        with session(row, machine, old_tag + " Linear", options.renderer) as current:
+            _require_version(row, current, old_tag, old_version)
+            wait_synced(current, backend)
+            if names_account:
+                _wait_linear_account(current, backend)
+                time.sleep(4 * SETTLE)  # answered is not yet stored
+            backend.down()
+            for summary in PENDING_SUMMARIES:
+                queue_create(current, summary, team["key"])
+            before = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s lists the creates it queued for Linear" % old_tag,
+                    sorted(_summary_of(payload) for payload in before["pending_creates"].values())
+                    == sorted(PENDING_SUMMARIES), "it lists %s" % _short(before["pending_creates"]))
+        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+        row.require("%s saved the Linear API key with its settings" % old_tag,
+                    any(settings.get(key) for key in ("linear_api_key_enc", "linear_api_key")),
+                    "%s has no API key; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
+        row.token_saved_at = backend.mark()
+        queued = pending_identity(queue_database(snapshot_disk(row, machine, old_tag)))
+
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate, Linear" % old_tag
+        known = known_exit_defect(options, options.candidate_tag, True)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known)
+        row.equal("%s: every ticket is listed with the same summary and status" % label, before["tickets"], after["tickets"])
+
+        def check_listed(when, listed):
+            row.equal("%s: %s every queued create is listed unchanged" % (label, when), before["pending_creates"], listed)
+            row.check("%s: %s no queued create was added to the list" % (label, when),
+                      len(listed) == len(before["pending_creates"]), "it lists %s" % _short(listed))
+
+        def check_kept(when):
+            """No command and no listing shows a row the build set aside, so the cache database is read as well."""
+            database = queue_database(snapshot_disk(row, machine, "the candidate"))
+            row.equal("%s: %s every queued create is in the cache database, unchanged" % (label, when), queued,
+                      only_known_columns(pending_identity(database), queued))
+            row.check("%s: %s no queued row was added to the cache database" % (label, when),
+                      len(pending_identity(database)) == len(queued), "%d before, %d now"
+                      % (len(queued), len(pending_identity(database))))
+            row.check("%s: %s no queued row was given up as dead" % (label, when), dead_count(database) == 0,
+                      "%d dead row(s)" % dead_count(database))
+
+        check_listed("in the offline session", after["pending_creates"])
+        check_kept("after the offline session")
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            if names_account:  # the old build may have saved the account, so the candidate need not ask for it
+                wait_linear_creates(current, backend, mark)
+            else:
+                _wait_linear_account(current, backend)
+                time.sleep(12 * SETTLE)  # a replay, if this build does a wrong one, comes with its first ticks
+                asked = current.call("offline.replay_now", confirm=True) or {}
+                row.check("%s: asked to send the queue, the candidate says the changes are held" % label,
+                          asked.get("triggered") is False and asked.get("reason") == "held-rows" and bool(asked.get("message")),
+                          "it answered %s" % _short(asked))
+                time.sleep(4 * SETTLE)
+                check_listed("with the tracker in reach", read_state(current)["pending_creates"])
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        sent = _linear_requests(backend, mark, "mutation")
+        if names_account:
+            # What Linear accepted, and no more attempts than that: it answers a refusal with status 200 too.
+            titles = [request["body"]["variables"]["input"].get("title") for request in backend.creates_since(mark)]
+            row.check("%s: each queued create is accepted by Linear once, in order, and nothing else is sent" % label,
+                      titles == list(PENDING_SUMMARIES) and len(sent) == len(titles),
+                      "Linear accepted %s of %d write(s)" % (_short(titles), len(sent)))
+            dead = dead_count(queue_database(snapshot_disk(row, machine, "the candidate")))
+            row.check("%s: after the online session no queued row was given up as dead" % label, dead == 0,
+                      "%d dead row(s)" % dead)
+        else:
+            row.check("%s: nothing is sent to Linear" % label, not sent, "%d request(s): %s"
+                      % (len(sent), _short([request["body"] for request in sent])))
+            check_kept("after the online session")
         row.finished = True
     finally:
         backend.close()
@@ -1823,6 +2117,11 @@ def run(options):
         plan.append(("delivered-" + tag, "back to %s after the upgrade delivered its queue" % tag,
                      rollback_delivered_row, tag))
         plan.append(("queued-" + tag, "back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
+    without_account = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_LINEAR_ACCOUNT
+    if without_account:
+        print("upgrade-matrix: note: no Linear rows: %s was published before #3421 was fixed" % options.candidate_tag)
+    for tag in () if without_account else tags:
+        plan.append(("linear-" + tag, "Linear: upgrade from %s with a queue" % tag, linear_row, tag))
     whole = len(plan)
     if options.only_rows is not None:
         plan = selected_rows(plan, options.only_rows)

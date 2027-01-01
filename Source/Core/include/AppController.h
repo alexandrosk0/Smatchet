@@ -2509,6 +2509,8 @@ class AppController : public IAppThreading,
     // the rest of the engine state, ADR-0018).
     GridContextFieldCatalog& fieldCatalog() { return focusedContext().fieldCatalog; }
     const GridContextFieldCatalog& fieldCatalog() const { return focusedContext().fieldCatalog; }
+    /// The focused pane's issue types: an immutable snapshot, never null.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> issueTypeCreateMeta_() const;
     // LastTrackerTicketSyncWarning moved into ConnectivityMonitorService (Phase 3) as its single
     // owner; reached via `connectivity_->LastTicketSyncWarning()` / `SetLastTicketSyncWarning(...)`.
     // `AutomationLogSinks` moved to LuaAutomationHost in Phase 1A of the item 14 extraction.
@@ -2713,7 +2715,7 @@ class AppController : public IAppThreading,
     void reapFinishedBackgroundWorkersLocked_();
 
     // The connectivity-probe FSM (DrainProbeFuture / ApplyProbeResult / MapReachabilityProbeKind /
-    // IsConnectivityDegradedForProbeInterval / PushOfflineReplayTimersDuringTransportOutage /
+    // IsConnectivityDegradedForProbeInterval /
     // requestDeferred / applyLive) and its 9 state members were lifted into ConnectivityMonitorService
     // (god-object decomposition Phase 3). They live on `connectivity_` below; the public connectivity
     // methods above are thin delegators forwarding into that service.
@@ -2754,10 +2756,6 @@ class AppController : public IAppThreading,
         const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
         const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
                                                                            const TrackerConfig&)>& call) const;
-    // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
-    // override forwards here, and AppController routes it on into the connectivity service (which adds
-    // the transport-down delay + the null-queue-guarded deps push).
-    void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
 
     std::atomic<bool> shuttingDown_{false};
     /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.

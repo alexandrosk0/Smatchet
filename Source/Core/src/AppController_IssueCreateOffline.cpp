@@ -3,6 +3,7 @@
 #include "AppController.h"
 #include "AppControllerImpl.h"
 #include "Config/CacheBackendKeyPure.h"
+#include "GridContextDepsAdapter.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
 #include "LaunchClaim.h"
@@ -12,6 +13,7 @@
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/HeldRowSend.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/QueueCreateOfflineAsync.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
 
@@ -327,6 +329,44 @@ std::int64_t AppController::QueueCreateOffline(const IssueDraft& draft, const st
     LOG_TRACE("AppController::QueueCreateOffline: project=%s backendKey=%s", draft.ProjectKey.c_str(),
               backendKey.empty() ? "(focused pane, read now)" : backendKey.c_str());
     return offlineQueue_->QueueCreateOffline(draft, backendKey, &outError);
+}
+
+std::future<IssueCreateResult> smatchet::QueueCreateOfflineAsync(AppController& app, const IssueDraft& draft,
+                                                                 const std::string& backendKey) {
+    const std::shared_ptr<std::promise<IssueCreateResult>> promise =
+        std::make_shared<std::promise<IssueCreateResult>>();
+    std::future<IssueCreateResult> future = promise->get_future();
+    const std::string key = backendKey.empty() ? app.FocusedCacheBackendKey() : backendKey;
+    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draft.QueuedAccount);
+    // The draft can be closed while this waits, and its own lease ends with it: a replay of another row that shares the
+    // files must not delete them before the new row names them. In a holder, as in LaunchIssueCreate_.
+    const auto lease = std::make_shared<smatchet::staging::StagedCopyLeases::Lease>(
+        GridContextDepsAdapter(app).StagedLeases().AcquireWithoutWaiting(OfflineQueueService::StagedIdsOf(draft)));
+    app.LaunchBackgroundTask([&app, claim, promise, draft, key, lease]() {
+        if (!claim->TakeForRun()) {
+            return;
+        }
+        IssueCreateResult result;
+        result.QueuedAccount = draft.QueuedAccount;
+        try {
+            result.QueuedOfflineId = app.QueueCreateOffline(draft, key, result.Error);
+        } catch (const std::exception& ex) { // a text that is not UTF-8, for one: nothing was saved
+            LOG_ERROR("QueueCreateOfflineAsync: the draft was not saved: %s", ex.what());
+            result.Error = ex.what();
+        }
+        if (result.QueuedOfflineId <= 0) {
+            result.ErrorTransient = true; // nothing was sent or saved: it can be tried again
+            if (result.Error.empty()) {
+                result.Error = app.OfflineCreateRefusal();
+            }
+            if (result.Error.empty()) {
+                result.Error = "The local database did not take it.";
+            }
+        }
+        lease->reset(); // before the result: the row names the files now, or nothing was saved
+        promise->set_value(std::move(result));
+    });
+    return future;
 }
 
 std::string AppController::OfflineCreateRefusal() const {
@@ -682,6 +722,7 @@ void AppController::RetryOfflineQueuesNow() {
     // queues (on a worker), so the panel and the replay decide from what the database holds now, rows
     // written outside the queue services included. Replay starts once the reread view is published.
     const auto now = std::chrono::steady_clock::now();
+    impl_->replayReachability_.CheckAll(now); // a tracker that was down is asked before anything is sent
     if (offlineQueue_) {
         offlineQueue_->RequestSnapshotRefresh();
         offlineQueue_->RestartReplayTimersNow(now);

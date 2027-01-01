@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -154,6 +155,9 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster&
                          const bool& liveConfigLoaded);
 void RegisterConfigCommands(CommandRegistry& reg, const builtin_detail::LiveConfig& live);
 void RegisterPerfCommands(CommandRegistry& reg, AppController& app);
+/// Test seam for debug.grid.edit-burst: how long one UI-thread pass may spend on edits, in microseconds (0: one edit
+/// a pass). It only shortens: a value above a built-in budget leaves that budget as it is. Negative restores them.
+void SetGridEditBurstPassBudgetForTests(std::int64_t microseconds);
 void RegisterTicketsCommands(CommandRegistry& reg, IAppTicketData& app);
 void RegisterTicketMutationCommands(CommandRegistry& reg, IAppTicketMutations& app);
 void RegisterDebugCommands(CommandRegistry& reg, IAppDebug& app, IMainThreadPoster& poster);

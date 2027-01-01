@@ -125,7 +125,12 @@ TEST_CASE("HtmlToMarkdown: <img>") {
 
 TEST_CASE("HtmlToMarkdown: <br>") { CHECK(Md("a<br>b") == "a  \nb"); }
 
-TEST_CASE("HtmlToMarkdown: <hr>") { CHECK(Md("a<hr>b") == "a\n---\n\nb"); }
+TEST_CASE("HtmlToMarkdown: <hr>") {
+    // The blank line keeps `a` from being read as a heading, which `a` right above `---` is.
+    CHECK(Md("a<hr>b") == "a\n\n---\n\nb");
+    CHECK(Html(Md("<p>a</p><hr><p>b</p>")) == "<p>a</p><hr/><p>b</p>");
+    CHECK(Html(Md("a<hr>b")) == "<p>a</p><hr/><p>b</p>");
+}
 
 TEST_CASE("HtmlToMarkdown: <ul> unordered list") { CHECK(Md("<ul><li>a</li><li>b</li></ul>") == "\n- a\n- b\n\n"); }
 

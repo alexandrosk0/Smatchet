@@ -24,6 +24,8 @@ set -euo pipefail
 # Shared bucket-E preamble (exe staleness guard, throwaway profile, wedge-proof capture).
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$(dirname "$0")/lib/ui-test-driver.sh"
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. "$(dirname "$0")/../publish/lib/own-processes.sh"
 
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
@@ -173,13 +175,23 @@ scan_sentinels() {
     return "$hits"
 }
 
+# The apps that already run from this file. They are not this driver's to end.
+RUNNING_BEFORE="$(pids_started_from "$EXE")"
+
 rc=0
 index=0
 for name in "${FIXTURES[@]}"; do
     run_rc=0
     run_fixture "$index" "$name" || run_rc=$?
-    # The --spawn parent can return on its own deadline while its child still runs; reap it before the next run.
-    ui_test_reap_lingering
+    # The --spawn parent can return on its own deadline while its child still runs; end it before the next run.
+    left_rc=0
+    left="$(wait_started_from_gone "$EXE" "$RUNNING_BEFORE" 10)" || left_rc=$?
+    if [ "$left_rc" -eq 1 ]; then
+        echo "::warning::$name: this run's app was still running after 10 s (process: $left); ending it."
+        kill_started_from "$EXE" "$RUNNING_BEFORE"
+    elif [ "$left_rc" -ne 0 ]; then
+        echo "::warning::$name: the running processes could not be listed, so a leftover app was not looked for."
+    fi
     if [ "$run_rc" -eq 2 ]; then
         echo "Passed: 0  Failed: 0"
         exit 2

@@ -1,19 +1,19 @@
-// Two servers on one port, on every platform: the second must fail to bind. The plugin's own port tests
-// are POSIX-only (McpPluginLifecycle.posix.test.cpp), and Windows needs a different socket option.
+// Two servers on one port, on every platform: the second must fail to bind. The servers' own port tests are
+// POSIX-only (McpPluginLifecycle, MergeWatchNotifyServer), and Windows needs a different socket option.
 
-#include "McpListenSocket.h"
+#include "ExclusiveListenSocket.h"
 
 #include <doctest/doctest.h>
 
-TEST_CASE("a port an MCP server listens on is taken for every other server") {
+TEST_CASE("a port a local server listens on is taken for every other server") {
     httplib::Server running;
-    running.set_socket_options(smatchet::mcp::OwnPortExclusively);
+    running.set_socket_options(smatchet::net::OwnPortExclusively);
     const int port = running.bind_to_any_port("127.0.0.1");
     REQUIRE(port > 0);
 
-    SUBCASE("for a second MCP server, until the first one stops") {
+    SUBCASE("for a second local server, until the first one stops") {
         httplib::Server second;
-        second.set_socket_options(smatchet::mcp::OwnPortExclusively);
+        second.set_socket_options(smatchet::net::OwnPortExclusively);
         CHECK_FALSE(second.bind_to_port("127.0.0.1", port));
         second.stop(); // clears the failed bind, which would refuse the next one
         running.stop();

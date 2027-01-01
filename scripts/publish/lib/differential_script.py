@@ -459,8 +459,9 @@ SEQUENCES.update({
         step("sync.tracker_status"),
     ],
     "github-replay": [
-        # The sync at start drops the two issues just made from the view when it began before them and ended after
-        # them. A second sync brings them back; `sync.fetch_active_view` would not, it only returns what it fetched.
+        # In a build before #3569 (0.7.0 and older) the sync at start drops the two issues just made from the view when
+        # it began before them and ended after them. A second sync brings them back; `sync.fetch_active_view` would
+        # not, it only returns what it fetched.
         step("sync.incremental", settle=True),
         step("offline.list_pending", {"limit": 200}),
         step("tickets.list_active", {"limit": 200}),

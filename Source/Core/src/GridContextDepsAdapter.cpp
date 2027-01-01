@@ -4,7 +4,10 @@
 #include "AppControllerImpl.h" // the attachment staging store
 // The pImpl's inline constructor needs the Lua automation host complete in every TU that includes it.
 #include "LuaAutomationHost.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "ConnectivityMonitorService.h"
+#include "GridContextFieldCatalogOps.h"
 #include "GridLiveContext.h"
 #include "Sync/OfflineQueueService.h"
 #include "Sync/PaneRowRule.h"
@@ -85,9 +88,10 @@ std::shared_ptr<ITrackerCollaboration> GridContextDepsAdapter::CollaborationShar
     return std::shared_ptr<ITrackerCollaboration>(b, b->Collaboration());
 }
 
-LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
-    // One ctx() resolution and one latch: a focus-following adapter could otherwise mix two panes as well.
-    const GridLiveContext& pane = ctx();
+namespace {
+
+/// One pane's client with what belongs to it, from one latch.
+LatchedReplayBackend LatchPaneForReplay(const GridLiveContext& pane) {
     LatchedBackend latched = pane.LatchBackend();
     LatchedReplayBackend out;
     out.PaneId = pane.PaneId;
@@ -98,13 +102,60 @@ LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
         return out;
     }
     out.Reader = std::shared_ptr<ITrackerIssueReader>(client, &client->Reader());
+    out.Connectivity = std::shared_ptr<ITrackerConnectivity>(client, &client->Connectivity());
     if (ITrackerIssueMutations* const mutations = client->Mutations()) {
         out.Mutations = std::shared_ptr<ITrackerIssueMutations>(client, mutations);
     }
     if (ITrackerCollaboration* const collaboration = client->Collaboration()) {
         out.Collaboration = std::shared_ptr<ITrackerCollaboration>(client, collaboration);
     }
+    {
+        const GridContextFieldCatalog& cat = pane.fieldCatalog;
+        std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
+        out.Fields = cat.AvailableFields;
+        out.IssueTypes = cat.AvailableIssueTypeMeta;
+    }
+    if (pane.backendGeneration_.load() != latched.Generation) { // the catalog may be the next tracker's
+        out.Fields.reset();
+        out.IssueTypes.reset();
+    }
     return out;
+}
+
+} // namespace
+
+std::vector<const GridLiveContext*> GridContextDepsAdapter::OpenPanes() const {
+    std::vector<const GridLiveContext*> panes{&ctx()};
+    // Pointers only under the map lock (#1457 order); a pane retired meanwhile stays readable as a husk.
+    std::lock_guard<std::mutex> mapLk(app_.gridContextsMutex_);
+    for (const auto& entry : app_.gridContexts_) {
+        if (entry.second && entry.second.get() != panes.front()) {
+            panes.push_back(entry.second.get());
+        }
+    }
+    return panes;
+}
+
+std::vector<LatchedReplayBackend> GridContextDepsAdapter::LatchReplayTargets() const {
+    std::vector<LatchedReplayBackend> targets;
+    const std::vector<const GridLiveContext*> panes = OpenPanes();
+    for (const GridLiveContext* pane : panes) {
+        LatchedReplayBackend latched = LatchPaneForReplay(*pane);
+        if (!latched.Reader || latched.CacheKey.empty()) {
+            continue;
+        }
+        latched.Focused = pane == panes.front();
+        const auto same = std::find_if(targets.begin(), targets.end(), [&latched](const LatchedReplayBackend& target) {
+            return target.CacheKey == latched.CacheKey;
+        });
+        if (same == targets.end()) {
+            targets.push_back(std::move(latched));
+        } else if ((!same->Fields || same->Fields->empty()) && latched.Fields && !latched.Fields->empty()) {
+            same->Fields = std::move(latched.Fields); // a second pane on that tracker has loaded its catalog
+            same->IssueTypes = std::move(latched.IssueTypes);
+        }
+    }
+    return targets;
 }
 
 QueuedRowTracker GridContextDepsAdapter::TrackerForQueuedRow(const std::string& backendKey) const {
@@ -112,17 +163,7 @@ QueuedRowTracker GridContextDepsAdapter::TrackerForQueuedRow(const std::string& 
     if (backendKey.empty()) {
         return out;
     }
-    std::vector<const GridLiveContext*> panes{&ctx()}; // the focused pane first: its catalog is the likeliest loaded
-    {
-        // Pointers only under the map lock (#1457 order); a pane retired meanwhile stays readable as a husk.
-        std::lock_guard<std::mutex> mapLk(app_.gridContextsMutex_);
-        for (const auto& entry : app_.gridContexts_) {
-            if (entry.second && entry.second.get() != panes.front()) {
-                panes.push_back(entry.second.get());
-            }
-        }
-    }
-    for (const GridLiveContext* pane : panes) {
+    for (const GridLiveContext* pane : OpenPanes()) { // the focused pane's catalog is the likeliest loaded
         const LatchedBackend latched = pane->LatchBackend();
         if (!latched.Backend || latched.CacheKey != backendKey) {
             continue;
@@ -155,20 +196,6 @@ ITrackerConnectivity* GridContextDepsAdapter::BackendConnectivity() {
     return b ? &b->Connectivity() : nullptr;
 }
 
-// Per-context (multi-grid Slice 3): the catalog moved into GridLiveContext, so replay /
-// sync paths read THIS context's catalog — not whichever pane happens to be focused.
-std::shared_ptr<const std::vector<TrackerField>> GridContextDepsAdapter::AvailableFields() const {
-    const GridContextFieldCatalog& cat = ctx().fieldCatalog;
-    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-    return cat.AvailableFields;
-}
-
-RequiredFieldSet GridContextDepsAdapter::GetRequiredFieldSet(const std::string& projectKey,
-                                                             const std::string& issueTypeId,
-                                                             const std::string& issueTypeName) const {
-    return app_.GetRequiredFieldSet(projectKey, issueTypeId, issueTypeName);
-}
-
 void GridContextDepsAdapter::LaunchBackgroundTask(std::function<void()> task) {
     app_.LaunchBackgroundTask(std::move(task));
 }
@@ -195,6 +222,9 @@ void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latch
     pane.BackendKey = latched.CacheKey;
     pane.BackendGeneration = latched.Generation;
     app_.ShowSavedTicketsInPane_(pane, issueKeys);
+    if (issueKeys.empty()) {
+        return; // only rows it shows already have changed
+    }
     // The saved rows hold only what the draft had. The status, the reporter and the rest come from the tracker, as
     // after a direct create (#3511).
     const GridLiveContext* const context = app_.liveContextForTarget_(pane);
@@ -231,6 +261,7 @@ void GridContextDepsAdapter::NoteFieldEditSent(const std::string& backendKey, co
 }
 
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() {
+    NoteAnswered(CacheBackendKey());
     app_.requestDeferredLiveTrackerBackendSuccessNotify_();
 }
 
@@ -323,6 +354,13 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
             mutations->SetMutationCancelToken(app_.automationShutdownCancel_);
         }
     }
+    const std::string previousKey = ctx().CacheBackendKeyCopy();
+    if (cacheKey != previousKey &&
+        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), previousKey, cacheKey)) {
+        // The other site's catalog goes before its client does: no write is then checked or built by it, and it does
+        // not answer for the new site, so that one's catalog is fetched.
+        smatchet::catalogops::ClearCatalogInMemoryInto(ctx().fieldCatalog, /*clearUsers=*/true);
+    }
     // Live tracker swap. The replaced backend is RETIRED (defer-free) into the AppController-shared graveyard, not
     // freed, so any raw Reader/Mutations/Connectivity pointer a worker captured before the swap stays valid until
     // shutdown. See ADR 0012.
@@ -355,11 +393,84 @@ void GridContextDepsAdapter::AdoptProvenQueuedWrites(const TrackerConfig& cfg) {
 
 void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().SetCacheBackendKey(key); }
 
-bool GridContextDepsAdapter::IsTrackerKnownDown() const {
-    return smatchet::offline::IsOfflineState(app_.GetLastTrackerConnectivityState());
+smatchet::sync::ReplayGate GridContextDepsAdapter::AskReplayGate(const std::string& backendKey) const {
+    using smatchet::sync::ReplayGate;
+    const ReplayGate gate = app_.impl_->replayReachability_.Ask(backendKey, std::chrono::steady_clock::now());
+    // A client is asked with the active settings, which name another site than this one's: no answer about it.
+    return gate == ReplayGate::CheckFirst && smatchet::cache_keys::IsOffActiveSite(ConfigManager::Load(), backendKey)
+               ? ReplayGate::Wait
+               : gate;
 }
 
-void GridContextDepsAdapter::RequestConnectivityProbe() { app_.RequestTrackerProbeNow(); }
+bool GridContextDepsAdapter::CheckTargetAnswers(const LatchedReplayBackend& target) {
+    using smatchet::sync::ReplayGate;
+    smatchet::sync::ReplayReachability& reachability = app_.impl_->replayReachability_;
+    const ReplayGate gate = reachability.TakeCheck(target.CacheKey, std::chrono::steady_clock::now());
+    if (gate != ReplayGate::CheckFirst) {
+        return gate == ReplayGate::Send;
+    }
+    // From here on every way out reports the check, or this tracker would never be asked again.
+    TrackerReachabilityProbeResult answer;
+    answer.Kind = TrackerReachabilityProbeKind::TransportDown;
+    TrackerConfig cfg;
+    try {
+        if (target.Connectivity && !IsShuttingDown()) {
+            cfg = ConfigManager::Load();
+            cfg.TrackerType =
+                smatchet::cache_keys::CacheBackendKeyKind(target.CacheKey); // the settings name the focused pane's
+            answer = target.Connectivity->ProbeReachability(cfg);
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("GridContextDepsAdapter: the check before a replay failed: %s", ex.what());
+    } catch (...) {
+        LOG_WARN("GridContextDepsAdapter: the check before a replay failed with a non-std exception");
+    }
+    if (IsTrackerDown(answer.Kind)) {
+        reachability.NoteCheckFailed(target.CacheKey, std::chrono::steady_clock::now());
+        LOG_INFO("GridContextDepsAdapter: %s does not answer; its queued changes wait",
+                 smatchet::cache_keys::DescribeCacheBackendKey(target.CacheKey).c_str());
+        return false;
+    }
+    NoteAnswered(target.CacheKey);
+    smatchet::sync::NoteProbedAccount(cfg, answer.Account);
+    return true;
+}
+
+void GridContextDepsAdapter::RequestConnectivityProbe(const std::string& backendKey) {
+    app_.impl_->replayReachability_.NoteSuspect(backendKey, std::chrono::steady_clock::now());
+    if (backendKey == CacheBackendKey()) {
+        app_.RequestTrackerProbeNow(); // the status bar and the live writes learn of it too
+    }
+}
+
+void GridContextDepsAdapter::NoteTrackerAnswered(const std::string& backendKey) {
+    NoteAnswered(backendKey);
+    if (backendKey == CacheBackendKey()) {
+        app_.requestDeferredLiveTrackerBackendSuccessNotify_();
+    }
+}
+
+void GridContextDepsAdapter::NoteAnswered(const std::string& backendKey) const {
+    const auto now = std::chrono::steady_clock::now();
+    if (app_.impl_->replayReachability_.NoteAnswered(backendKey, now)) {
+        LOG_INFO("GridContextDepsAdapter: %s answers again; the queued changes are sent",
+                 smatchet::cache_keys::DescribeCacheBackendKey(backendKey).c_str());
+        RestartQueues(now);
+    }
+}
+
+std::string GridContextDepsAdapter::FocusedSiteKey() const { return app_.focusedContext().CacheBackendKeyCopy(); }
+
+void GridContextDepsAdapter::NoteProbedTracker(const std::string& siteKey, bool down) {
+    if (!down) {
+        NoteAnswered(siteKey);
+        return;
+    }
+    // The monitor asks this tracker again on the same plan. A pass asks only when the monitor has not by then: it
+    // pauses while the app is idle, and follows the focus.
+    constexpr std::chrono::seconds kMonitorHeadStart{15};
+    app_.impl_->replayReachability_.NoteCheckFailed(siteKey, std::chrono::steady_clock::now(), kMonitorHeadStart);
+}
 
 smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffic() const {
     const NetworkUsageSnapshot snap = NetworkUsageTracker::Instance().GetSnapshot();
@@ -456,6 +567,11 @@ void GridContextDepsAdapter::SetLastTrackerTicketSyncWarning(const std::string& 
 }
 
 void GridContextDepsAdapter::SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState state) {
+    if (smatchet::offline::IsOfflineState(static_cast<::TrackerConnectivityState>(state))) {
+        app_.impl_->replayReachability_.NoteDown(CacheBackendKey(), std::chrono::steady_clock::now());
+    } else if (state != ITicketSyncDeps::ConnectivityState::Unknown) {
+        NoteAnswered(CacheBackendKey());
+    }
     if (app_.connectivity_) {
         // Lockstep cast (Phase 3 R5): the deps-side connectivity-state enum mirrors the global
         // tracker connectivity-state enum, with values kept in sync and asserted by the fixture.
@@ -470,7 +586,8 @@ void GridContextDepsAdapter::SetNextTrackerConnectivityProbeAt(std::chrono::stea
 }
 
 void GridContextDepsAdapter::PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now) {
-    app_.PushOfflineReplayTimersDuringTransportOutage(now);
+    // This pane's tracker only. Through the connectivity monitor it would be the focused one's (#3303).
+    PushReplayTimers(CacheBackendKey(), now + ConnectivityMonitorService::ReplayDelayWhileDown());
 }
 
 // UI-glue: map the UI-free SyncNotifyLevel onto a ToastType and push a toast. This adapter is
@@ -603,15 +720,19 @@ GridContextDepsAdapter::GetActiveTicketsSnapshotsAllPanes() const {
     return app_.CollectActiveTicketSnapshotsAcrossContexts();
 }
 
-// Per-context, like AvailableFields above: a pane-frozen adapter answers from its own pane's catalog, so an
+// Per-context: a pane-frozen adapter answers from its own pane's catalog, so an
 // edit-meta check for an unfocused pane is never judged against the focused pane's field ids.
 std::shared_ptr<const TrackerField> GridContextDepsAdapter::FindFieldSnapshotById(const std::string& fieldId) const {
     return ctx().fieldCatalog.FindFieldSnapshot(fieldId);
 }
 
-// CONST overload, distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify above —
-// both forward to the same AppController method (which is itself const).
+// CONST overload, distinct from the non-const one above: its callers (field edits, editmeta) do not say which tracker
+// answered, and the focus may have moved since. So nothing is noted for the replay; when the focused tracker counts as
+// down, the monitor asks it now instead of at the end of its backoff.
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() const {
+    if (app_.impl_->replayReachability_.IsDown(CacheBackendKey())) {
+        app_.RequestTrackerProbeNow();
+    }
     app_.requestDeferredLiveTrackerBackendSuccessNotify_();
 }
 
@@ -703,16 +824,19 @@ void GridContextDepsAdapter::BumpFocusedFieldCatalogRevision() {
 
 // Null-queue guard lives here (moved off the service per the plan) so the service stays unaware of
 // offlineQueue_ lifetime. Forwards to OfflineQueueService's replay-timer controls.
-void GridContextDepsAdapter::PushReplayTimers(std::chrono::steady_clock::time_point pushTo) {
+void GridContextDepsAdapter::PushReplayTimers(const std::string& siteKey,
+                                              std::chrono::steady_clock::time_point pushTo) {
     if (app_.offlineQueue_) {
-        app_.offlineQueue_->PushReplayTimersForward(pushTo);
+        app_.offlineQueue_->PushReplayTimersForward(siteKey, pushTo);
     }
     if (app_.pendingActions_) {
-        app_.pendingActions_->PushReplayTimersForward(pushTo);
+        app_.pendingActions_->PushReplayTimersForward(siteKey, pushTo);
     }
 }
 
-void GridContextDepsAdapter::RestartReplayTimers(std::chrono::steady_clock::time_point now) {
+void GridContextDepsAdapter::RestartReplayTimers(std::chrono::steady_clock::time_point now) { RestartQueues(now); }
+
+void GridContextDepsAdapter::RestartQueues(std::chrono::steady_clock::time_point now) const {
     if (app_.offlineQueue_) {
         app_.offlineQueue_->RestartReplayTimersNow(now);
     }

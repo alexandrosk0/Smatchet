@@ -412,11 +412,9 @@ void DrawAboutActions(const AboutDrawCtx& ctx) {
 
     ImGui::SameLine();
     if (ImGui::Button("Copy to Clipboard")) {
-        // Same egress scrubber the bug-report path uses. It matches by shape
-        // (emails, tokens, URL userinfo) — not usernames — so it will not touch
-        // the filesystem paths; it is here so a tracker URL or address that ever
-        // reaches this report cannot be pasted into a public thread. Git SHAs are
-        // deliberately preserved by RedactLogLine.
+        // Same egress scrubber the bug-report path uses, so a tracker URL or address that ever reaches this report
+        // cannot be pasted into a public thread. BuildAboutReportText already took the user's name out of the folder
+        // paths. Git SHAs are deliberately preserved by RedactLogLine.
         const std::string report =
             smatchet::privacy::RedactLogText(smatchet::diagnostics::BuildAboutReportText(ctx.info));
         ::ImGui::SetClipboardText(report.c_str());

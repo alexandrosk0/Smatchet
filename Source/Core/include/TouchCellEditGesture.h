@@ -27,8 +27,8 @@ namespace SmatchetTouchEdit {
 
 // Compile-time: is this the mobile/touch build? The NDK toolchain auto-defines __ANDROID__ and
 // Source/Core has no other mobile gate today. Desktop is constexpr-false, so the touch branch in
-// ShouldOpenCellEditorOnGesture dead-eliminates and the gate collapses to the exact pre-existing
-// `clicked && (openOnClick || IsMouseDoubleClicked(0))` expression — byte-identical desktop codegen.
+// ShouldOpenCellEditorOnGesture is never taken there and the gate is the pre-existing
+// `clicked && (openOnClick || IsMouseDoubleClicked(0))` expression.
 #if defined(__ANDROID__)
 constexpr bool kMobileTouchBuild = true;
 #else
@@ -47,9 +47,18 @@ inline bool TouchBuild() { return kMobileTouchBuild || TouchRulesForTests(); }
 constexpr bool TouchBuild() { return kMobileTouchBuild; }
 #endif
 
+// Whether the host's touch router handles finger input this frame (installed, and touch gestures not Off). Written
+// once per frame by SmatchetUI, so this header needs nothing from Ui/. UI thread only.
+inline bool& GesturesRoutedRef() {
+    static bool routed = false;
+    return routed;
+}
+inline void SetGesturesRouted(bool routed) { GesturesRoutedRef() = routed; }
+inline bool GesturesRouted() { return GesturesRoutedRef(); }
+
 // Long-press hold threshold to open a cell editor on the touch build (seconds). A quick tap selects
 // the cell / scrolls the grid; a stationary hold past this opens the editor (the standard Android
-// disambiguator, since touch has no double-click).
+// disambiguator where no touch router turns two taps into a double click).
 constexpr float kCellLongPressOpenSeconds = 0.5f;
 
 // True this frame if the cell editor should open / arm. Call UNCONDITIONALLY right after the cell
@@ -58,9 +67,11 @@ constexpr float kCellLongPressOpenSeconds = 0.5f;
 //   cellSelectableClicked - the Selectable's return value (the desktop click/double-click path).
 //   openOnClick           - desktop single-click-to-edit affordance, folding any blank-cell rule
 //                           (an empty cell that opens on a single click). Ignored on the touch build,
-//                           where long-press is the sole open gesture.
+//                           while no touch router handles the finger: there long-press is the sole open
+//                           gesture. With the router, the touch build opens as desktop does (a double tap is a
+//                           double click, and the hold is the context menu).
 inline bool ShouldOpenCellEditorOnGesture(bool cellSelectableClicked, bool openOnClick) {
-    if (TouchBuild()) {
+    if (TicketFieldEditorCommitPolicyPure::CellEditorOpensByLongPress(TouchBuild(), GesturesRouted())) {
         // IsItemHovered() refers to the cell Selectable drawn immediately before this call.
         const ImGuiIO& io = ImGui::GetIO();
         // keyboard-equivalent: native(the drag test only tells scroll from long-press)

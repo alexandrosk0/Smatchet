@@ -45,6 +45,8 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
+#include "ToastHistoryTestHelpers.h"
+#include "ToastPressTestHelpers.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetToast.h"
@@ -421,56 +423,6 @@ smatchet_tests::FakeTrackerClient* FakeBackend(AppController& app) {
     return dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
 }
 
-// The newest toast whose title is `title`, or null.
-const ToastHistoryEntry* LastToastTitled(const std::string& title) {
-    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
-    for (auto it = history.rbegin(); it != history.rend(); ++it) {
-        if (it->Title == title) {
-            return &*it;
-        }
-    }
-    return nullptr;
-}
-
-// The hit window ("//name") of the newest toast on screen that has an Undo button: the finished job's. A plain toast
-// from elsewhere can be newer. Empty when there is none.
-std::string UndoToastWindow(ImGuiTestContext* ctx) {
-    for (std::size_t i = SmatchetToastManager::Instance().LiveCount(); i > 0; --i) {
-        if (i > SmatchetToastManager::Instance().LiveCount()) {
-            continue; // a toast ended while the last one was looked up
-        }
-        const std::string window = "//" + SmatchetToastManager::Instance().HitWindowName(i - 1);
-        if (ctx->ItemInfo((window + "/**/undo").c_str(), ImGuiTestOpFlags_NoError).ID != 0) {
-            return window;
-        }
-    }
-    return std::string();
-}
-
-// Clicks `item` of that toast. A toast from elsewhere moves it, also while the mouse is on its way: then it tries
-// again.
-bool ClickUndoToast(ImGuiTestContext* ctx, const char* item) {
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        const std::string window = UndoToastWindow(ctx);
-        if (window.empty()) {
-            return false;
-        }
-        const std::string target = window + item;
-        ctx->MouseMove(target.c_str(), ImGuiTestOpFlags_NoCheckHoveredId);
-        const ImGuiID id = ctx->ItemInfo(target.c_str(), ImGuiTestOpFlags_NoError).ID;
-        if (id == 0 || ImGui::GetHoveredID() != id) {
-            continue;
-        }
-        ctx->MouseDown(ImGuiMouseButton_Left);
-        const bool pressed = ImGui::GetActiveID() == id;
-        ctx->MouseUp(ImGuiMouseButton_Left);
-        if (pressed) {
-            return true;
-        }
-    }
-    return false;
-}
-
 std::string BulkToastTitle(const char* fieldName) {
     return SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName);
 }
@@ -780,7 +732,7 @@ static void RegisterPickSavesEveryRow(ImGuiTestEngine* engine) {
         }
 
         // One summary toast with the counts.
-        const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
+        const ToastHistoryEntry* toast = toast_ui_test::FindToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
             IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_saved", "%d saved", 5)) !=
@@ -983,7 +935,7 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(PriorityIs(*env.App, id, "High", "2") == (id != uneditableId));
         }
 
-        const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
+        const ToastHistoryEntry* toast = toast_ui_test::FindToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
             IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_saved", "%d saved",
@@ -1004,7 +956,7 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         }
         // A click on the toast opens the Notification Center.
         g_ui.showNotificationCenterWindow = false;
-        IM_CHECK_NO_RET(ClickUndoToast(ctx, "/body"));
+        IM_CHECK_NO_RET(toast_ui_test::ClickNewestUndoToast(ctx, "/body"));
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
         g_ui.showNotificationCenterWindow = false;
@@ -1065,7 +1017,7 @@ static void RegisterOfflineQueues(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(queuedIds == selectedIds);
 
-        const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
+        const ToastHistoryEntry* toast = toast_ui_test::FindToastTitled(BulkToastTitle("Priority"));
         IM_CHECK_NO_RET(toast != nullptr);
         if (toast != nullptr) {
             IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_queued", "%d queued", 3)) !=
@@ -1325,7 +1277,7 @@ static void RegisterBulkRequest(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(!PriorityIs(*env.App, id, pick.Name, pick.OptionId));
         }
 
-        const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Priority"));
+        const ToastHistoryEntry* toast = toast_ui_test::FindToastTitled(BulkToastTitle("Priority"));
         BULK_REQUIRE(toast != nullptr);
         IM_CHECK_NO_RET(toast->Type == ToastType::Warning);
         IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::Format("grid.bulk.n_unconfirmed", "%d not confirmed",
@@ -1736,7 +1688,7 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             SmatchetToastManager::Instance().ClearHistory();
             sendAndTakeBack();
             const ToastHistoryEntry* one =
-                LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
+                toast_ui_test::FindToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
             IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
 
             // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
@@ -1756,7 +1708,7 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             g_ui.bulkFieldEditJobs[job.Id] = job;
             edit.BulkJobId = job.Id;
             sendAndTakeBack();
-            const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
+            const ToastHistoryEntry* bulk = toast_ui_test::FindToastTitled(BulkToastTitle("Priority"));
             IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
         }
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
@@ -1932,8 +1884,8 @@ static void RegisterSaveBeforeSuspend(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(PriorityIs(*env.App, id, "Trivial", "5"));
         }
         IM_CHECK_NO_RET(QueuedRowsOf(*env.App, ids[0], kLabelsField).size() == 1);
-        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore); // written, not sent
-        IM_CHECK_NO_RET(LastToastTitled("Edits kept") != nullptr);              // one toast for the save
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);   // written, not sent
+        IM_CHECK_NO_RET(toast_ui_test::FindToastTitled("Edits kept") != nullptr); // one toast for the save
 
         // The app came back instead of being killed: no frame sends these edits a second time.
         ctx->Yield(30);
@@ -2097,7 +2049,7 @@ static void RegisterSaveBeforeSuspend(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(QueuedRowsOf(*env.App, id, kPriorityField).size() == 1);
             IM_CHECK_NO_RET(PriorityIs(*env.App, id, "Trivial", "5"));
         }
-        IM_CHECK_NO_RET(LastToastTitled("Edits kept") != nullptr);
+        IM_CHECK_NO_RET(toast_ui_test::FindToastTitled("Edits kept") != nullptr);
         // The later edit goes the ordinary way (the tracker is down, so it is queued), and nothing is applied twice.
         BULK_REQUIRE(StepUntil(ctx, 600, [] { return GridIsIdle(); }));
         ctx->Yield(30);
@@ -2694,7 +2646,7 @@ static void RegisterLabelsAddMode(ImGuiTestEngine* engine) {
             want.insert("beta");
             IM_CHECK_NO_RET(LabelsOf(*env.App, id) == want);
         }
-        const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Labels"));
+        const ToastHistoryEntry* toast = toast_ui_test::FindToastTitled(BulkToastTitle("Labels"));
         IM_CHECK_NO_RET(toast != nullptr);
         SelectRows({});
     };
@@ -3823,7 +3775,7 @@ std::string WatchQueuedItemRef(const std::string& issueId) {
 bool WaitForWatchToast(ImGuiTestContext* ctx, const char* titleKey, const char* title, const std::string& words,
                        ToastType type) {
     return StepUntil(ctx, 600, [&] {
-        const ToastHistoryEntry* const toast = LastToastTitled(SmatchetLocalization::T(titleKey, title));
+        const ToastHistoryEntry* const toast = toast_ui_test::FindToastTitled(SmatchetLocalization::T(titleKey, title));
         return toast != nullptr && toast->Type == type && toast->Message.find(words) != std::string::npos;
     });
 }
@@ -4141,7 +4093,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
 
         const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
         const std::uint64_t revertJob = g_ui.nextBulkJobId;
-        BULK_REQUIRE(ClickUndoToast(ctx, "/**/undo"));
+        BULK_REQUIRE(toast_ui_test::ClickNewestUndoToast(ctx, "/**/undo"));
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(revertJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, revertJob));
@@ -4155,11 +4107,11 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         const std::uint64_t secondJob = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Partly renamed again");
         BULK_REQUIRE(FindJob(secondJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, secondJob));
-        const ToastHistoryEntry* failedToast = LastToastTitled(BulkToastTitle("Summary"));
+        const ToastHistoryEntry* failedToast = toast_ui_test::FindToastTitled(BulkToastTitle("Summary"));
         BULK_REQUIRE(failedToast != nullptr);
         const std::function<void()> selectFailed = failedToast->RowAction;
         g_ui.showNotificationCenterWindow = false;
-        BULK_REQUIRE(ClickUndoToast(ctx, "/body"));
+        BULK_REQUIRE(toast_ui_test::ClickNewestUndoToast(ctx, "/body"));
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
         BULK_REQUIRE(static_cast<bool>(selectFailed));

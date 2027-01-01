@@ -7,7 +7,7 @@
 
 ## What happened
 
-Reviewers of the assistant and dictation work ([plan](../../../plans/active/input-ux-leftover-30.md)) reported these. Each was checked against the code by reading it; none was reproduced.
+Reviewers of the assistant and dictation work ([plan](../../../plans/shipped/input-ux-leftover-30.md)) reported these. Each was checked against the code by reading it; none was reproduced.
 
 1. **Dictated text is cut without a word at the box's 8 KB.** `DictationInsertionRouter::InsertIntoFocusedInputText` and `AiComposerSetText` (from `RegisterUnclaimedDictation`) keep what fits, and nothing tells the user about the rest. A paste that is too long shows a notice.
 2. **A reply can stay "in progress" for good.** `AiAssistantController::WorkerLoop` skips a turn that was cancelled before it began, and `RunRequest` returns when `RefreshProviderForTurn` fails. Neither tells the UI thread, so `assistantInFlight` stays set and a waiting message keeps waiting.

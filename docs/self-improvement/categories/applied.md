@@ -2248,7 +2248,7 @@ VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack. No plan owns the re
 
 Concrete next action:
 Pick the next PR from the groups above. Delete each bullet as its PR lands, and update the Open rows in
-`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/active/tab-keys-wave.md`.
+`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/tab-keys-wave.md`.
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
@@ -3037,3 +3037,18 @@ A marker per run on every client request: the run generates a random value, the 
 Applied 2026-12-30. The credential every client request already carries is the marker, so no product change was needed and the published builds send it too: `scripts/publish/differential-run.py` makes a new token for each run. The stand-in answers 401 to a request without it; the run then fails with a message that names the request, and the request stays out of the record. Tests: "a request without the run's credential fails the run and is no difference between the builds" and "the stand-in's credential is a new one in every run" in `tests/bats/release_differential.bats`.
 
 The request snapshots of gate R6 do not use this stand-in. They come from C++ tests with a recorder of their own (`tests/support/TrackerRequestRecorder.h`), where a stray request still shows as one failed local run.
+
+- 2026-12-23 · issue-2871-review · [debt] · P3 — A create replay takes the field catalog and required fields from the pane focused at that moment, not from the pane it replays for
+
+Details:
+Found by the review of the #2871 fix; it predates it. `OfflineQueueService::TickOfflineCreates` (`Source/Core/src/Sync/OfflineQueueService.cpp`) now takes the client, its cache key and the generation in one latch, but then reads `IOfflineQueueDeps::AvailableFields()` separately, and its worker calls `GetRequiredFieldSet()` once per row. The queue's adapter follows the focused pane, so after a focus change or a tracker switch a draft for one site can be checked against another site's required fields and built with its field shapes. The create still goes to the right client; it can be refused locally, or sent with a wrongly shaped field.
+
+Concrete next action:
+Take the catalog and the required-field source from the same pane as the latch (for example through `LatchedReplayBackend`), with a test that moves focus between the latch and the worker.
+
+Status: applied
+Last-reviewed: 2026-12-23
+
+## Resolution
+
+Applied 2026-12-30 (#3303, first part). `LatchedReplayBackend` now carries the field list and the issue types of the pane whose client was latched, so the whole pass reads them from there; `AvailableFields()` and `GetRequiredFieldSet()` are gone from `IOfflineQueueDeps`. A pane that changes tracker during the latch, or still has the lists of the site it left, gives neither, and the create waits. Tests: the "Replay trackers" cases, first "a queued create is checked by the rules of its own tracker, not the focused one" in `tests/Core/AppControllerReplayTrackers.posix.test.cpp`.

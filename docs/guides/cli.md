@@ -390,7 +390,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | Command | Params | Notes |
 |---|---|---|
 | `offline.list_pending` | `limit?`, `offset?` | Lists queued creates + field edits separately. From the palette it runs in the background and shows the totals as a toast, like the two below |
-| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for the current tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
+| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for every open tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
 | `offline.prune_dead` | — | Destructive (`--yes`). Delete all dead-letter items. Dry-run shows counts. |
 
 ---
@@ -484,7 +484,7 @@ A command line **attached to an open window** talks to that window over MCP, so 
 
 | Reserved | What |
 |---|---|
-| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
+| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `debug.grid.edit-burst`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
 | `bug.report` | Filing a report without showing the dialog |
 | `app.set_readonly` | Turning read-only mode **off** (turning it on is open to every caller) |
 | `config.set` | `domain`, `email`, `trackerType`, `planeUrl`, `planeWorkspaceSlug`, `mcpPort` (any value); turning **on** `mcpEnabled`, `mcpAllowRemote`, `mcpAllowLuaExecution`, `logTrackerHttpBodies`; turning **off** `readOnlyMode`. A `--dry-run` of one of these is refused the same way |
