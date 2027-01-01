@@ -604,6 +604,29 @@ TEST_CASE("an extra Jira site that a command made the first one keeps its token 
     CHECK(StoredSecret(StoredSite(StoredSettings(), "b.example.com"), "token") == "token-b");
 }
 
+TEST_CASE("the old row of a Jira site that became the first one goes when it has nothing to keep (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig live = StartWith(StoreTwoSites);
+    std::string token;
+    SUBCASE("the first site has a newer token of its own") {
+        token = "token-b9";
+        OtherInstanceChanges([](nlohmann::json& j) { PutFirstSite(j, "b.example.com", "token-b9"); });
+    }
+    SUBCASE("the row has no token") {
+        token = "token-a"; // still the one of the site before, and bound to that
+        OtherInstanceChanges([](nlohmann::json& j) {
+            j["domain"] = "b.example.com";
+            j["jira_backends"] = nlohmann::json::array({{{"domain", "b.example.com"}}});
+        });
+    }
+    REQUIRE(StoredSite(StoredSettings(), "b.example.com").is_object());
+    live.ShowLogWindow = !live.ShowLogWindow;
+    ConfigManager::Save(live);
+    CHECK(StoredSettings().value("domain", "") == "b.example.com");
+    CHECK(StoredSecret(StoredSettings(), "token") == token);
+    CHECK_FALSE(StoredSite(StoredSettings(), "b.example.com").is_object());
+}
+
 TEST_CASE("a Plane key entered in Preferences does not undo another instance's Jira token (DAT-07)") {
     const smatchet_tests::TestEnvGuard env;
     TrackerConfig live = StartWith(StoreTwoSites);
