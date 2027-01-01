@@ -258,16 +258,46 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         CHECK(created.error().Detail.find("Zed") == std::string::npos); // messages name nobody
         CHECK(capture.Snapshot().empty());
     }
-    SUBCASE("a label picked from the project on screen is refused, so the item keeps its labels") {
+    SUBCASE("a state or label picked from the list on screen is the one of that name in the issue's project (#3586)") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        Record(fx, kOtherItemsPath + kOtherIssueUuid + "/", "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const TrackerField status = OptionField("status", TrackerFieldFamily::Status, {{kState[0], "Todo"}});
+        const TrackerField labels = OptionField("labels", TrackerFieldFamily::Labels, {{kLabel[0], "ui"}});
+        const auto state = client.BuildFieldPayload(status, {kState[0]});
+        const auto label = client.BuildFieldPayload(labels, {"ui"});
+        REQUIRE(state.has_value());
+        REQUIRE(label.has_value());
+        CHECK(client.UpdateIssueFields("WEB-4", state.value()).IsOk());
+        CHECK(client.UpdateIssueFields("WEB-4", label.value()).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 2);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"state", kState[1]}});
+        CHECK(nlohmann::json::parse(bodies[1]) == nlohmann::json{{"labels", {kLabel[1]}}});
+    }
+    SUBCASE("a person picked from the list on screen is never another one of the same name") {
         ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
         const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
         Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
-        const TrackerField labels = OptionField("labels", TrackerFieldFamily::Labels, {{kLabel[0], "ui"}});
-        const auto edit = client.BuildFieldPayload(labels, {"ui"});
-        REQUIRE(edit.has_value());
-        const TrackerError err = client.UpdateIssueFields("WEB-4", edit.value());
+        const TrackerError err = client.UpdateIssueFields("WEB-4", nlohmann::json{{"assignee", kPerson[0]}});
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(itemPath) == 0);
+    }
+    SUBCASE("a label the issue's project does not have is refused, so the item keeps its labels") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        fx.ScriptJson(projects[1] + "/labels/", nlohmann::json{{"results", {{{"id", kLabel[1]}, {"name", "api"}}}}});
+        const TrackerError err = client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[0]}}});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.RequestNotSent);
+        CHECK(err.Detail.find("'ui'") != std::string::npos); // the name, not the id
+        const TrackerError unknown = client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kCycleUuid}}});
+        CHECK(unknown.Kind == TrackerErrorKind::InvalidRequest);
+        fx.ScriptJson(projects[1] + "/labels/", nlohmann::json{{"results", nlohmann::json::array()}}); // none at all
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[0]}}}).RequestNotSent);
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kCycleUuid}}}).RequestNotSent);
+        fx.ScriptJson(projects[1] + "/labels/", nlohmann::json{{"results", {{{"id", kLabel[1]}, {"name", "api"}}}}});
         CHECK(fx.RequestCount(itemPath) == 0);
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", nlohmann::json::array()}}).IsOk());
@@ -278,9 +308,111 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         CHECK(unread.Kind == TrackerErrorKind::Parse);
         CHECK(unread.RequestNotSent);
         fx.ScriptRaw(projects[1] + "/labels/", 403, "{}", "application/json"); // not readable for this account
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[0]}}}).RequestNotSent);
         CHECK(fx.RequestCount(itemPath) == 2);
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
         CHECK(fx.RequestCount(itemPath) == 3);
+    }
+    SUBCASE("a label name is matched as a whole, also with a comma in it") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const auto send = [&](const char* pickedName, const nlohmann::json& otherLabels) {
+            CAPTURE(pickedName);
+            fx.ScriptJson(projects[1] + "/labels/", nlohmann::json{{"results", otherLabels}});
+            const TrackerField labels = OptionField("labels", TrackerFieldFamily::Labels, {{kLabel[0], pickedName}});
+            REQUIRE(client.BuildFieldPayload(labels, {kLabel[0]}).has_value());
+            return client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[0]}}});
+        };
+        const nlohmann::json ui{{"id", kLabel[1]}, {"name", "ui"}};
+        const nlohmann::json ux{{"id", kCycleUuid}, {"name", "ux"}};
+        const nlohmann::json unnamed{{"id", "cccccccc-0000-0000-0000-000000000001"}, {"name", ""}};
+        const nlohmann::json both{{"id", kCycleUuid}, {"name", "ui, ux"}};
+        for (const char* name : {"ui, ux", "ui,", ",", "", kLabel[1]}) {
+            const TrackerError err = send(name, nlohmann::json::array({ui, ux, unnamed}));
+            CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+            CHECK(err.RequestNotSent);
+        }
+        CHECK(
+            send("ui", nlohmann::json::array({ui, {{"id", kCycleUuid}, {"name", "ui"}}})).RequestNotSent); // which one?
+        CHECK(fx.RequestCount(itemPath) == 0);
+        CHECK(send("ui, ux", nlohmann::json::array({ui, both})).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", {kCycleUuid}}});
+    }
+    SUBCASE("a view that was synced after the issue's field list was loaded brings states of another project") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        Record(fx, kOtherItemsPath + kOtherIssueUuid + "/", "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const TrackerConfig cfg = ConfigManager::Load(); // its view is of SMT
+        PlaneClient fresh;
+        REQUIRE(fresh.FetchFieldCatalog(cfg, "WEB").has_value());
+        (void)fresh.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, nullptr, &cfg, nullptr);
+        CHECK(fresh.UpdateIssueFields("WEB-4", nlohmann::json{{"state", kState[0]}}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"state", kState[1]}});
+    }
+    SUBCASE("a create with a state of the view's project waits for its name, or has it from the picked option") {
+        PlaneClient fresh;
+        draft.FieldValues = {{"summary", "new"}, {"status", kState[0]}};
+        const auto create = [&](const std::vector<TrackerField>& catalog) {
+            const auto body = fresh.BuildCreatePayload(draft, catalog);
+            REQUIRE(body.has_value());
+            return fresh.CreateIssue(body.value());
+        };
+        {
+            const smatchet_tests::AuditEventWindow audit; // the queue asks again on every pass, so no entries
+            const auto early = create({});
+            REQUIRE_FALSE(early.has_value());
+            CHECK(early.error().WaitsForSetup);
+            CHECK(early.error().RequestNotSent);
+            bool read = false;
+            CHECK(audit.FailedResults("issue_create", read).empty());
+            CHECK(read);
+        }
+        CHECK(capture.Snapshot().empty());
+        REQUIRE(create({OptionField("status", TrackerFieldFamily::Status, {{kState[0], "Todo"}})}).has_value());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]).value("state", "") == kState[1]);
+    }
+    SUBCASE("an edit queued before a restart waits until the names are known") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const nlohmann::json queued[] = {{{"state", kState[0]}}, {{"labels", {kLabel[0]}}}};
+        PlaneClient fresh;
+        for (const nlohmann::json& edit : queued) {
+            CAPTURE(edit.dump());
+            const TrackerError early = fresh.UpdateIssueFields("WEB-4", edit);
+            CHECK(early.WaitsForSetup); // the queue keeps the row and spends no attempt
+            CHECK(early.RequestNotSent);
+        }
+        CHECK(fx.RequestCount(itemPath) == 0);
+        CHECK(fresh.UpdateIssueFields("WEB-4", nlohmann::json{{"state", kState[1]}}).IsOk()); // its own needs no name
+        CHECK(fx.RequestCount(itemPath) == 1);
+        REQUIRE(fresh.FetchFieldCatalog(LoopbackPlaneConfig(fx), "SMT").has_value());
+        // The names stay known after the lists of the issue's own project took their place.
+        REQUIRE(fresh.FetchFieldCatalog(LoopbackPlaneConfig(fx), "WEB").has_value());
+        for (const nlohmann::json& edit : queued) {
+            CHECK(fresh.UpdateIssueFields("WEB-4", edit).IsOk());
+        }
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 3);
+        CHECK(nlohmann::json::parse(bodies[1]) == nlohmann::json{{"state", kState[1]}});
+        CHECK(nlohmann::json::parse(bodies[2]) == nlohmann::json{{"labels", {kLabel[1]}}});
+        // An id nobody can name is refused for good, although the lists on screen are the issue's own.
+        const TrackerError unknown = fresh.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kCycleUuid}}});
+        CHECK(unknown.RequestNotSent);
+        CHECK_FALSE(unknown.WaitsForSetup);
+        // While a saved field list stands in for a fetched one, the picked option brings the name.
+        PlaneClient served;
+        const TrackerField status = OptionField("status", TrackerFieldFamily::Status, {{kState[0], "Todo"}});
+        const auto picked = served.BuildFieldPayload(status, {kState[0]});
+        REQUIRE(picked.has_value());
+        CHECK(served.UpdateIssueFields("WEB-4", picked.value()).IsOk());
+        CHECK(nlohmann::json::parse(capture.Snapshot().back()) == nlohmann::json{{"state", kState[1]}});
     }
     SUBCASE("a list that cannot be read keeps the create queued") {
         fx.ScriptStatus(projects[1] + "/labels/", 503);

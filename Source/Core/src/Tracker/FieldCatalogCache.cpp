@@ -902,6 +902,16 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
         }
     }
 
+    // v0.7.0 saved a Plane assignee as one person. The cell holds all of them, so a pick from a single-choice list
+    // would replace them until the next catalog fetch.
+    if (resolvedKey.rfind("Plane", 0) == 0) {
+        for (TrackerField& field : outFields) {
+            if (field.Id == "assignee" && field.Family == TrackerFieldFamily::UserSingle) {
+                field.Family = TrackerFieldFamily::UserMulti;
+            }
+        }
+    }
+
     // Record the read for the LRU order and report the save time, both from this one parse. The touch stays in
     // memory (PendingTouches) and reaches disk with the next save; only an entry unused for a whole interval
     // (or re-indexed with no time) is rewritten here, so the file is not rewritten on every load.

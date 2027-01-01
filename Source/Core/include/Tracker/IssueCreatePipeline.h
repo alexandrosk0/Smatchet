@@ -60,7 +60,7 @@ struct IssueCreateResult {
     /// classified where the pipeline flattens it (N12 item 13b). Validation / payload-build failures
     /// and the "created, key unknown" shape keep false.
     bool ErrorTransient = false;
-    /// The client held the update of an existing issue back (TrackerError::WaitsForSetup) and sent nothing: a queued
+    /// The client held the create or the update back (TrackerError::WaitsForSetup) and sent nothing: a queued
     /// row stays queued and spends no attempt.
     bool ErrorWaits = false;
     /// Sending the draft again could create the issue twice: the create request went out and the tracker

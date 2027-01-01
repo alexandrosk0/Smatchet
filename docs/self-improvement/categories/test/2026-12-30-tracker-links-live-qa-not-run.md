@@ -22,4 +22,4 @@ Run those steps once with a real account of each tracker and write the result he
 4. Paste a Linear link copied from the browser, with its title: it opens.
 5. Paste a Linear issue that has moved to another team, by its old link: note what comes back.
 6. Paste an archived Linear issue: it shows. Paste one that was deleted: it is reported as not returned.
-7. Paste two Plane links of different projects on a self-hosted server: both open, and a status edit works on the issue of the first one's project. On the other issue the edit is refused, which is #3586.
+7. Paste two Plane links of different projects on a self-hosted server: both open, and a status edit works on both issues.

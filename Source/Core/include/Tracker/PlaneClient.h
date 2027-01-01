@@ -194,6 +194,12 @@ class PlaneClient : public ITrackerBackend,
         std::string Identifier;
     };
     const std::string siteKey_; // the workspace this client belongs to, as a cache key; empty when tied to none
+    struct SeenOption {
+        std::string Name;
+        std::string ProjectId; ///< empty while only the picked option is known
+    };
+    /// The states and labels of every project seen so far, by id: an id picked in one can be sent to another.
+    std::unordered_map<std::string, SeenOption> seenOptions_;
     ProjectRef listsProject_;   // the project the cached lists above were read from
     std::string listsAskedFor_; // the name it was asked for: UUID, identifier or display name
     // Projects already looked up, by the name they were asked for. Every sync of the view starts it again, because a
@@ -234,11 +240,29 @@ class PlaneClient : public ITrackerBackend,
     /// True when the cached lists are those of the project `projectKey` names.
     bool ListsAreOf(const std::string& projectKey) const;
 
-    /// What a payload's `state`, `labels` or `assignees` can hold in one project, read from the server.
+    /// What a payload's `state`, `labels` or `assignees` can hold in one project, read from the server. Only `labels`
+    /// can be empty: a project without labels.
     Result<std::vector<smatchet::plane::UserDisplayLookup>, TrackerError>
     FetchProjectOptions(const TrackerConfig& cfg, const std::string& projectId, const std::string& payloadKey);
+    /// Keeps the names of a loaded list and the project it is of. The caller holds `planeCacheMutex_`.
+    template <typename Options> void RememberListLocked(const Options& options, const std::string& projectId) {
+        for (const auto& option : options) {
+            seenOptions_[option.Id] = SeenOption{option.Name, projectId};
+        }
+    }
+    enum class OptionOrigin { ThisProject, Unknown, OtherProject };
+    /// Where state or label ids are from: this project when all are in its loaded lists, another one when at least one
+    /// is known to be of another.
+    OptionOrigin OriginOfOptions(const std::vector<std::string>& ids, const std::string& projectId) const;
+    /// Keeps the names of the options of `field` that `ids` names.
+    void RememberOptionNames(const TrackerField& field, const std::vector<std::string>& ids);
+    /// Replaces each state or label id that is not in `known`, the options of the project a write goes to, with the id
+    /// of the one option there that has its name. An error carries RequestNotSent, and WaitsForSetup while the name
+    /// can still become known.
+    TrackerError ResolveOtherProjectIds(const std::vector<smatchet::plane::UserDisplayLookup>& known, const char* noun,
+                                        std::vector<std::string>& values) const;
     /// Replaces the names in `wire`'s `state`, `labels` and `assignees` with the ids they have in the project the body
-    /// is sent to. Ids are left alone. An error carries RequestNotSent.
+    /// is sent to, and the ids of another project's states and labels likewise. An error carries RequestNotSent.
     TrackerError ResolveNamesInPlace(const TrackerConfig& cfg, const std::string& projectId, nlohmann::json& wire);
 
     /// GET the one work item named by a visual key, workspace-wide, with assignees / labels / state / parent expanded.
@@ -270,8 +294,12 @@ class PlaneClient : public ITrackerBackend,
     TrackerError SendAudited(const TrackerConfig& cfg, const Result<IssueWrite, TrackerError>& prepared,
                              const char* action, const char* operation, const std::string& issueKey,
                              const nlohmann::json& auditData, const nlohmann::json& resultData);
-    /// CreateIssue without the Backend Audit entries.
-    Result<std::string, TrackerError> SendIssueCreate(const nlohmann::json& fields);
+    /// The create that `fields` asks for, and in `outProject` the project it goes to.
+    Result<IssueWrite, TrackerError> PrepareIssueCreate(const TrackerConfig& cfg, const nlohmann::json& fields,
+                                                        ProjectRef& outProject);
+    /// Sends a prepared create, without the Backend Audit entries.
+    Result<std::string, TrackerError> SendIssueCreate(const TrackerConfig& cfg, const ProjectRef& project,
+                                                      const IssueWrite& write);
 
     /// Polled by the retry loop of a write and of its lookups, so a worker unwinds promptly at shutdown (#1529). Holds
     /// its own reference to the token, which keeps it alive across a backend swap. Empty when no token is installed.
@@ -282,7 +310,7 @@ class PlaneClient : public ITrackerBackend,
 
     /// Adds the fields a draft fills in to `payload`; a field it leaves out or blank is not sent.
     TrackerError AddDraftFields(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
-                                nlohmann::json& payload) const;
+                                nlohmann::json& payload);
 
     /// The ids behind the names or ids in `values`, checked against the loaded members / labels, or against
     /// `field`'s options before the first catalog load.

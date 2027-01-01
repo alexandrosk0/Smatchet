@@ -372,6 +372,22 @@ TEST_CASE("FieldCatalogCache: a lastUsedUnix ahead of the clock counts as used n
     }
 }
 
+// The families of `saved` after it was stored under `key` and read again.
+static std::vector<TrackerFieldFamily> FamiliesAfterLoad(const std::string& key,
+                                                         const std::vector<TrackerField>& saved) {
+    std::string err;
+    REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(key, "x", "y", "p", 16, saved, {}, {}, err));
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, fields, components, meta, err));
+    std::vector<TrackerFieldFamily> out;
+    for (const TrackerField& field : fields) {
+        out.push_back(field.Family);
+    }
+    return out;
+}
+
 TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families gets them on load (#3299)") {
     // Without one the offline queue refuses the edit, and an offline start cannot fetch the catalog again.
     smatchet_tests::TestEnvGuard env;
@@ -382,22 +398,24 @@ TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families get
     for (TrackerField& field : saved) {
         field.Family = TrackerFieldFamily::Unknown;
     }
-    std::string err;
-    const auto familiesAfterLoad = [&](const std::string& key) {
-        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(key, "x", "y", "p", 16, saved, {}, {}, err));
-        std::vector<TrackerField> fields;
-        std::vector<TrackerComponent> components;
-        std::vector<TrackerIssueTypeCreateMeta> meta;
-        REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, fields, components, meta, err));
-        std::vector<TrackerFieldFamily> out;
-        for (const TrackerField& field : fields) {
-            out.push_back(field.Family);
-        }
-        return out;
-    };
     using F = TrackerFieldFamily;
-    CHECK(familiesAfterLoad("GitHub|https://api.github.com|o/r|") == std::vector<F>{F::Text, F::Status, F::Unknown});
-    CHECK(familiesAfterLoad("Plane|https://p|w|") == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
+    CHECK(FamiliesAfterLoad("GitHub|https://api.github.com|o/r|", saved) ==
+          std::vector<F>{F::Text, F::Status, F::Unknown});
+    CHECK(FamiliesAfterLoad("Plane|https://p|w|", saved) == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
+}
+
+TEST_CASE("FieldCatalogCache: a Plane snapshot of v0.7.0 offers several assignees on load (#3608)") {
+    // It says one person, so a pick would replace everybody the cell shows.
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    std::vector<TrackerField> saved = OneField("assignee");
+    saved.push_back(OneField("reviewer").front());
+    for (TrackerField& field : saved) {
+        field.Family = TrackerFieldFamily::UserSingle;
+    }
+    using F = TrackerFieldFamily;
+    CHECK(FamiliesAfterLoad("Plane|https://p|w|", saved) == std::vector<F>{F::UserMulti, F::UserSingle});
+    CHECK(FamiliesAfterLoad("Jira|https://j|p", saved) == std::vector<F>{F::UserSingle, F::UserSingle}); // one person
 }
 
 TEST_CASE("FieldCatalogCache: an empty GitHub or Linear base URL keys and lists like its default") {

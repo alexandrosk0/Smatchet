@@ -19,6 +19,22 @@ TEST_CASE("Web address: the pages of a GitHub and a Plane server") {
     CHECK(NormalizePlaneWebBase("").empty());
 }
 
+TEST_CASE("Web address: a GitHub server with data residency has its API on a host of its own (#3587)") {
+    CHECK(GitHubWebHost("https://api.octo.ghe.com") == "https://octo.ghe.com");
+    CHECK(GitHubWebHost("https://API.Octo.GHE.com") == "https://octo.ghe.com");
+    CHECK(GitHubPlaceId("https://api.octo.ghe.com/", "acme", "app") == "octo.ghe.com/acme/app");
+    // The address decides which links are the user's own, so no other host may be taken for one.
+    for (const char* address :
+         {"https://api.ghe.com", "https://api..ghe.com", "https://api.a.b.ghe.com", "https://apix.octo.ghe.com",
+          "https://octo.ghe.com", "https://api.octoghe.com", "https://api.octo.ghe.com.evil.example",
+          "https://api.octo.ghe.com:8443", "https://api.octo.ghe.com/x", "https://evil@api.octo.ghe.com",
+          "https://api.ev/il.ghe.com", "https://api.ev@il.ghe.com", "https://api.ev?il.ghe.com",
+          "http://api.octo.ghe.com", "api.octo.ghe.com"}) {
+        CAPTURE(address);
+        CHECK(GitHubWebHost(address) == address);
+    }
+}
+
 TEST_CASE("Web address: a repository as a place") {
     CHECK(GitHubPlaceId("https://api.github.com", "Acme", "App.js") == "github.com/acme/app.js");
     CHECK(GitHubPlaceId("https://API.github.com/", "acme", "app") == "github.com/acme/app");
