@@ -129,6 +129,28 @@ TEST_CASE("the installer must be signed by the publisher of the running applicat
     CHECK(error.empty());
 }
 
+TEST_CASE("InstallerRefusal needs both a trusted signature and the running application's publisher") {
+    const std::string publisher = "CN=Example Publisher, O=Example Publisher, L=City, C=GR";
+    const std::string other = "CN=Somebody Else, O=Somebody Else, C=US";
+
+    CHECK(InstallerRefusal(kInstallerTrustOk, publisher, /*runningAppSigned=*/true, publisher).empty());
+
+    // Trusted, but another publisher's.
+    CHECK(InstallerRefusal(kInstallerTrustOk, other, true, publisher).find("not signed by the publisher") !=
+          std::string::npos);
+    CHECK(InstallerRefusal(kInstallerTrustOk, "", true, publisher).find("not signed by the publisher") !=
+          std::string::npos);
+
+    // The right name does not make up for a signature that failed, and the reason is the signature's.
+    CHECK(InstallerRefusal(kInstallerTrustUntrustedRoot, publisher, true, publisher).find("trusted root") !=
+          std::string::npos);
+    CHECK(InstallerRefusal(kInstallerTrustBadDigest, publisher, true, publisher).find("tampered") != std::string::npos);
+
+    // A running build without a signature still needs the installer's signature to be good.
+    CHECK(InstallerRefusal(kInstallerTrustOk, other, /*runningAppSigned=*/false, "").empty());
+    CHECK(InstallerRefusal(kInstallerTrustNoSignature, "", false, "").find("not code-signed") != std::string::npos);
+}
+
 TEST_CASE("the installer is only fetched from the release repository on github.com" *
           doctest::test_suite("[high-risk]")) {
     const std::string repo = "alexandrosk0/Smatchet";

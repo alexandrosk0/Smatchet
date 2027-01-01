@@ -370,21 +370,17 @@ VoidResult DownloadInstallerFileImpl(const std::string& downloadUrl, const std::
 
 // The production judge of a downloaded installer: empty when it may run, otherwise why not.
 // GitHub HTTPS authenticates the transport, not the file: a replaced release asset would otherwise
-// run with the user's rights. The signature must chain to a trusted root, must not be revoked, and
-// must be the publisher's (the signer of this running application). Nothing in the environment or
-// the settings relaxes any of it.
+// run with the user's rights. The signature must chain to a trusted root, must not be reported
+// revoked, and must carry the signer subject of this running application. Two cases have less to
+// check, and docs/security/attack-surface.md states them: revocation servers that cannot be reached,
+// and a running application without a verified signature of its own. No environment variable or
+// setting relaxes any of it.
 std::string JudgeInstallerBySignature(const std::wstring& localPath, void* heldFile) {
     const AuthenticodeResult verified = VerifyDownloadedInstaller(localPath, static_cast<HANDLE>(heldFile));
-    std::string refusal;
-    if (smatchet::app_update::ShouldLaunchDownloadedInstaller(verified.Status, refusal)) {
-        bool runningSigned = false;
-        const std::string runningSubject = RunningAppSignerSubject(runningSigned);
-        std::string publisherError;
-        if (!smatchet::app_update::InstallerPublisherAccepted(verified.SignerSubject, runningSigned, runningSubject,
-                                                              publisherError)) {
-            refusal = publisherError;
-        }
-    }
+    bool runningSigned = false;
+    const std::string runningSubject = RunningAppSignerSubject(runningSigned);
+    std::string refusal =
+        smatchet::app_update::InstallerRefusal(verified.Status, verified.SignerSubject, runningSigned, runningSubject);
     if (!refusal.empty()) {
         LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx",
                   static_cast<unsigned long>(verified.Status));

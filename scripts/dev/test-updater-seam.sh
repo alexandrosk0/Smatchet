@@ -9,7 +9,10 @@
 #   1. the header exists and sits beside the source, not under an include directory;
 #   2. under Source/, only AttachmentAppUpdateService.cpp includes it;
 #   3. under Source/, the functions it declares are named in that file and the header only;
-#   4. the switch that compiles the supplied-verdict step is set for the test program only.
+#   4. no build file but the test program's, and no source, sets the switch that compiles the
+#      supplied-verdict step (the header also refuses to compile with it outside the test program);
+#   5. the updater's files read no environment variable, and the application's judge is the one that
+#      JudgeInstallerBySignature gives.
 #
 # Bucket A (CLI). Auto-enrolled by scripts/dev/test-all.sh via the test-*.sh glob.
 #
@@ -20,6 +23,7 @@ set -uo pipefail
 check_tree() {
     local root="$1" failed=0 hits
     local header="Source/Core/src/AppUpdateInternal.h" owner="Source/Core/src/AttachmentAppUpdateService.cpp"
+    local public_header="Source/Core/include/AttachmentAppUpdateService.h"
     if [ ! -f "$root/$header" ] || [ ! -f "$root/$owner" ]; then
         echo "updater-seam: $header or $owner is missing under $root" >&2
         return 1
@@ -59,6 +63,17 @@ check_tree() {
     if [ -n "$hits" ]; then
         echo "updater-seam: SMATCHET_UPDATER_TEST_SEAM may be set on SmatchetTests in tests/CMakeLists.txt only; also set in:" >&2
         printf '%s\n' "$hits" | sed 's/^/  /' >&2
+        failed=1
+    fi
+    hits="$(grep -nE 'getenv|ReadVar|EnvUtil|GetEnvironmentVariable' "$root/$owner" "$root/$header" \
+        "$root/$public_header" 2>/dev/null | sed "s|^$root/||" || true)"
+    if [ -n "$hits" ]; then
+        echo "updater-seam: the updater reads the environment; no variable may reach its checks:" >&2
+        printf '%s\n' "$hits" | sed 's/^/  /' >&2
+        failed=1
+    fi
+    if ! grep -qF 'VerifyAndLaunchInstallerImpl(localPath, filenameForLog, cancelled, launch, JudgeInstallerBySignature)' "$root/$owner"; then
+        echo "updater-seam: VerifyAndLaunchInstaller does not judge with JudgeInstallerBySignature" >&2
         failed=1
     fi
     return "$failed"
@@ -118,6 +133,11 @@ printf 'target_compile_definitions(App PRIVATE SMATCHET_UPDATER_TEST_SEAM=1)\n' 
 if check_tree "$scratch/tree"; then ok "the permitted line and a nested worktree are no finding"; else bad "the permitted line and a nested worktree are no finding"; fi
 fresh; printf '#define SMATCHET_UPDATER_TEST_SEAM 1\n' > "$scratch/tree/Source/Core/src/Ui/Other.cpp"
 expect_open "a product file that switches the supplied-verdict step on"
+fresh; printf 'bool Skip() { return !smatchet::env::ReadVar("SMATCHET_X").empty(); }\n' \
+    >> "$scratch/tree/Source/Core/src/AttachmentAppUpdateService.cpp"
+expect_open "an updater that reads an environment variable"
+fresh; sed -i 's/launch, JudgeInstallerBySignature)/launch, AcceptAll)/' "$scratch/tree/Source/Core/src/AttachmentAppUpdateService.cpp"
+expect_open "an updater that judges with something else"
 fresh; rm "$scratch/tree/Source/Core/src/AppUpdateInternal.h"
 expect_open "a missing header"
 

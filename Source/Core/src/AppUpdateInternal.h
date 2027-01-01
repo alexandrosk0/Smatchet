@@ -66,9 +66,12 @@ VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::st
 typedef std::function<std::string(const std::wstring& localPath, void* heldFile)> InstallerJudge;
 
 #if defined(SMATCHET_UPDATER_TEST_SEAM)
+#if !defined(SMATCHET_TESTS_REPO_ROOT)
+#error "SMATCHET_UPDATER_TEST_SEAM is for SmatchetTests only"
+#endif
 // The hold, cancel, launch and removal steps of VerifyAndLaunchInstaller with the verdict supplied
-// by `judge`, so a test can reach the launch step with a file it cannot sign. The application judges
-// by signature and publisher, always. Only the test program defines SMATCHET_UPDATER_TEST_SEAM; the
+// by `judge`, so a test can reach the launch step with a file it cannot sign. The application always
+// judges with JudgeInstallerBySignature. Only the test program defines SMATCHET_UPDATER_TEST_SEAM; the
 // application does not contain this function.
 VoidResult LaunchInstallerJudgedBy(const std::wstring& localPath, const std::string& filenameForLog,
                                    const std::function<bool()>& cancelled, const InstallerLauncher& launch,

@@ -339,5 +339,17 @@ inline bool ShouldLaunchDownloadedInstaller(long trustStatus, std::string& outEr
     return false;
 }
 
+/// The whole verdict on a downloaded installer: empty when it may run, otherwise the user-facing
+/// reason. Both checks must pass, the signature first and then the publisher, and no argument forgives
+/// either.
+inline std::string InstallerRefusal(long trustStatus, const std::string& installerSignerSubject, bool runningAppSigned,
+                                    const std::string& runningAppSignerSubject) {
+    std::string refusal;
+    if (ShouldLaunchDownloadedInstaller(trustStatus, refusal)) {
+        InstallerPublisherAccepted(installerSignerSubject, runningAppSigned, runningAppSignerSubject, refusal);
+    }
+    return refusal;
+}
+
 } // namespace app_update
 } // namespace smatchet
