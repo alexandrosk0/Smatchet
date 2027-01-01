@@ -9,6 +9,8 @@
 // string). The queued payload ("mine") is in backend format (account / transition
 // ids, ADF) and plays no part in that comparison. Only a plain text, number or date
 // field also compares it with `theirs`, in OfflineQueueService::ServerHoldsQueuedValue.
+// An edit that was being sent when the app was killed carries the value it leaves
+// behind, which OfflineQueueService::SentValueArrived compares with `theirs`.
 
 #include "Sha256.h"
 #include "Sync/RemoteVersionPure.h"

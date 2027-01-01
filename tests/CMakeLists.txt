@@ -264,6 +264,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+        Core/HeldFieldEditRows.test.cpp
+        Core/KeptEditRows.test.cpp
         # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
         Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
@@ -1331,6 +1334,9 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+    Core/HeldFieldEditRows.test.cpp
+    Core/KeptEditRows.test.cpp
     # The run of edits one "saved" toast stands for, and why a grid cell is read-only. Header-only.
     Core/SavedToastRunPure.test.cpp
     Core/GridReadOnlyPure.test.cpp
