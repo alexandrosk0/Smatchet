@@ -599,6 +599,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/ConfigStoredSecret.test.cpp
         Core/ConfigFileLocks.test.cpp
         Core/ConfigOtherInstance.test.cpp
+        Core/ViewsOtherInstance.test.cpp
         Core/ConfigStoredValuesKept.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
@@ -635,6 +636,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/CompactDateFormatPure.cpp"
         # ConfigSaveConcurrency closure: ConfigSaveWorker (ConfigManager.cpp already linked).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Views.cpp"
         # The orphaned config temp sweep the worker runs at start, and its suite (real files in a temp dir).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"
         Core/ConfigTempSweep.test.cpp
@@ -2501,6 +2503,7 @@ add_executable(SmatchetTests
     # and Views.cpp are already linked above; no new production TUs.
     Core/ConfigManagerViews.test.cpp
     Core/ViewsClass.test.cpp
+    Core/ViewsOtherInstance.test.cpp
     # June 2026 view-create crash fix (Pillar 3) — deferred view-create latch core
     # (ApplyPendingViewCreateCore, inline in SmatchetViewsDashboardUi_detail.h):
     # consume-once apply, unset-latch no-mutation, duplicate-path source survival.
