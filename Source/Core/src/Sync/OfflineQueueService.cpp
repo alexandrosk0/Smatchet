@@ -20,6 +20,7 @@
 #include "Types/BoardFieldId.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/QueuedRowDiscards.h"
+#include "Sync/ReplayPassLaunch.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -53,6 +54,7 @@ bool IsReplayPaused(const std::string& backendKey) {
 }
 
 using smatchet::ScopeExit;
+using smatchet::sync::LaunchReplayPass;
 using smatchet::sync::ReplaySchedule;
 using ReplayPass = ReplaySchedule::Pass;
 using smatchet::sync::ReplayGate;
@@ -432,6 +434,7 @@ bool OfflineQueueService::RunLegacyProjectSweepOn(ISyncCache& cache, const std::
         return false;
     }
 
+    const FieldEditAuditSource::ScopedOverride attribution(FieldEditAuditSource::kApp); // nobody asked for it
     LegacyProjectSweepTally tally;
     for (const PendingCreate& pc : rows) {
         SweepOneLegacyPendingCreate(cache, pc, legacyForBackend, tally);
@@ -1185,7 +1188,7 @@ void OfflineQueueService::StartFieldEditPass(const LatchedReplayBackend& latched
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, latched, cache]() {
+        LaunchReplayPass(deps_, [this, &depsRef, pass, gate, latched, cache]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             FieldEditReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again (DR5). The view is republished
@@ -2575,7 +2578,7 @@ void OfflineQueueService::StartCreatePass(const LatchedReplayBackend& latched) {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, pass, gate, cache, latched]() {
+        LaunchReplayPass(deps_, [this, &depsRef, pass, gate, cache, latched]() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             CreateReplayTally tally;
             // On every exit, a throw included, or the queue would never be sent again. The view is republished first,

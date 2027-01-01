@@ -88,7 +88,7 @@ bool WindowIsLive(const char* title) {
 // focus-request flag every frame until the window is live activates the tab
 // (the draw fn consumes the flag in one frame, so we re-arm in the predicate),
 // exactly mirroring how the Windows-menu open path brings a docked panel forward.
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
@@ -151,6 +151,53 @@ void RegisterAuditWindowRenderSmoke(ImGuiTestEngine* engine) {
             SmatchetIconButtonImGuiLabel(SmatchetAreFaIconsLoaded(), ICON_FA_ARROWS_ROTATE, "Refresh");
         RunWindowRenderSmoke(ctx, &UiDrawSession::showAuditTrail, &UiDrawSession::requestAuditTrailFocus,
                              "Backend Audit", refresh.c_str());
+    };
+}
+
+// A layout saved before the Caller column was added names its columns by number, so it must not reach the table.
+void RegisterAuditWindowOlderLayout(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeWindowRender", "AuditWindow_AnOlderLayoutDoesNotSqueezeCaller");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto live = [] {
+            g_ui.requestAuditTrailFocus = true;
+            return WindowIsLive("Backend Audit");
+        };
+        const auto auditTable = []() -> ImGuiTable* {
+            ImGuiContext& g = *ImGui::GetCurrentContext();
+            for (int i = 0; i < g.Tables.GetMapSize(); ++i) {
+                ImGuiTable* const table = g.Tables.TryGetMapData(i);
+                if (table != nullptr && table->OuterWindow == ImGui::FindWindowByName("Backend Audit")) {
+                    return table;
+                }
+            }
+            return nullptr;
+        };
+        g_ui.showAuditTrail = true;
+        IM_CHECK(YieldUntil(ctx, live));
+        g_ui.showAuditTrail = false;
+        ctx->Yield(2);
+        IM_CHECK(auditTable() != nullptr);
+        ImGui::TableRemove(auditTable()); // as in a new run: the table is made anew and looks for a saved layout
+        const ImGuiID oldId = ImGui::FindWindowByName("Backend Audit")->GetID("BackendAuditTable");
+        ImGuiTableSettings* old = ImGui::TableSettingsFindByID(oldId);
+        old = old != nullptr ? old : ImGui::TableSettingsCreate(oldId, 8);
+        old->ColumnsCount = 8;
+        old->SaveFlags = ImGuiTableFlags_Resizable;
+        for (int i = 0; i < 8; ++i) {
+            ImGuiTableColumnSettings& column = old->GetColumnSettings()[i];
+            column.Index = static_cast<ImGuiTableColumnIdx>(i);
+            column.IsStretch = i >= 6 ? 1 : 0; // Error and Details
+            column.WidthOrWeight = i >= 6 ? 1.0f : 100.0f;
+        }
+        g_ui.showAuditTrail = true;
+        IM_CHECK(YieldUntil(ctx, live));
+        ctx->Yield(3);
+        const ImGuiTable* const audit = auditTable();
+        IM_CHECK(audit != nullptr);
+        IM_CHECK_STR_EQ(ImGui::TableGetColumnName(audit, 6), "Caller");
+        IM_CHECK_GE(audit->Columns[6].WidthGiven, 59.0f);
+        g_ui.showAuditTrail = false;
+        ctx->Yield();
     };
 }
 
@@ -453,6 +500,7 @@ void RegisterBugReportWindowRenderSmoke(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* engine) {
     RegisterLogWindowRenderSmoke(engine);
     RegisterAuditWindowRenderSmoke(engine);
+    RegisterAuditWindowOlderLayout(engine);
     RegisterPreferencesWindowRenderSmoke(engine);
 #if defined(SMATCHET_WITH_MCP)
     RegisterMcpServerWindowRenderSmoke(engine);
