@@ -2290,6 +2290,10 @@ TEST_CASE("OfflineQueueServiceRuntime: a Plane assignee conflict shows and takes
         RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "", "Ann Lee, Bo Ito");
         CHECK(PayloadAfterResolve(svc, "Ann Lee, Bo Ito", true) == nlohmann::json{{"assignee", both}});
     }
+    SUBCASE("an edit of a row read by 0.7.0, which kept the first assignee only, is asked about (#3608)") {
+        RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "Ann Lee",
+                             "Ann Lee, Bo Ito");
+    }
     SUBCASE("a cleared field taken from the tracker") {
         RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", both}}, "Ann Lee", "");
         const nlohmann::json ctx = nlohmann::json::parse(svc.GetPendingFieldEdits().front().ConflictContextJson);

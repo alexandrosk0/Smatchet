@@ -3063,6 +3063,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # The assignee and priority cells of a Plane profile upgraded from 0.7.0, before its field list is fetched (#3608).
+        Core/AppControllerPlaneUpgrade.posix.test.cpp
         # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
         Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
