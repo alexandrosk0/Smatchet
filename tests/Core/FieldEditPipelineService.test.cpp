@@ -1606,3 +1606,50 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue takes a several-people assign
         CHECK(rig.fieldDeps.Enqueued.back().OriginalValue == "bob, carol");
     }
 }
+
+TEST_CASE("PrepareKeptEdit gives the queue's own row plus the value the tracker will show" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const FieldEditCommitRequest req = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    const KeptFieldEdit kept = rig.svc.PrepareKeptEdit(req);
+
+    REQUIRE(kept.Ok);
+    CHECK(rig.fieldDeps.Enqueued.empty()); // nothing written or sent
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    const FieldEditCommitOutcome queued = rig.svc.QueueWithoutSending(req);
+    REQUIRE(queued.Kind == FieldEditCommitKind::QueuedOffline);
+    REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+    CHECK(kept.Row.IssueKey == rig.fieldDeps.Enqueued.front().IssueKey);
+    CHECK(kept.Row.FieldsPayloadJson == rig.fieldDeps.Enqueued.front().FieldsPayloadJson);
+    CHECK(kept.Row.HasSentDisplayValue);
+    CHECK(kept.Row.SentDisplayValue == queued.Apply.UpdatedDisplayValues.at(req.Field.Id));
+}
+
+TEST_CASE("PrepareKeptEdit refuses a field the queue cannot hold") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    FieldEditCommitRequest req = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    req.Field.Family = TrackerFieldFamily::StructuredSingle;
+    const KeptFieldEdit kept = rig.svc.PrepareKeptEdit(req);
+    CHECK_FALSE(kept.Ok);
+    CHECK_FALSE(kept.Error.empty());
+}
+
+TEST_CASE("QueueUnsentFieldEdits drops the kept copies only once every edit is queued") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    UnsentFieldEdits unsent;
+    int dropped = 0;
+    unsent.DropKeptRows = [&]() { ++dropped; };
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
+    int expected = 1;
+    SUBCASE("all queued") {}
+    SUBCASE("one refused") {
+        unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
+        unsent.Waiting.back().Field.Family = TrackerFieldFamily::StructuredSingle;
+        expected = 0;
+    }
+    (void)QueueUnsentFieldEdits(rig.svc, unsent);
+    CHECK(dropped == expected);
+}

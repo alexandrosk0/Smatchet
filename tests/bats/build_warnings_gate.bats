@@ -150,13 +150,29 @@ check_flags() {
 }
 
 @test "flags: a test target may report only on cl.exe, and nowhere else" {
-    database SmatchetTests tests/a.cpp "cl.exe $CL_FLAGS $CL_ONLY"
+    database SmatchetTests tests/a.cpp "cl.exe $CL_FLAGS $CL_ONLY /bigobj"
     check_flags
     [ "$status" -eq 0 ]
     database SmatchetTests tests/a.cpp "clang-cl.exe $CL_FLAGS $S0_FLAGS"
     check_flags
     [ "$status" -eq 1 ]
     [[ "$output" == *"missing /WX "* ]]
+}
+
+@test "flags: the large test target needs /bigobj on cl.exe, and nothing else does" {
+    database SmatchetTests tests/a.cpp "cl.exe $CL_FLAGS $CL_ONLY"
+    check_flags
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"missing /bigobj "* ]]
+    database SmatchetTests tests/a.cpp "cl.exe $CL_FLAGS $CL_ONLY -bigobj"
+    check_flags
+    [ "$status" -eq 0 ]
+    database SmatchetTests tests/a.cpp "clang-cl.exe $CL_FLAGS $S0_FLAGS /WX"
+    check_flags
+    [ "$status" -eq 0 ]
+    database SmatchetLuaTests tests/Lua/a.cpp "cl.exe $CL_FLAGS $CL_ONLY"
+    check_flags
+    [ "$status" -eq 0 ]
 }
 
 @test "flags: a switch that turns warnings off is reported" {

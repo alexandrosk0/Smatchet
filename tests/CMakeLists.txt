@@ -264,6 +264,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+        Core/HeldFieldEditRows.test.cpp
+        Core/KeptEditRows.test.cpp
         # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
         Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
@@ -1293,6 +1296,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which local file an icon path may name, and which paths reach the disk at all. Header-only.
+    Core/FieldIconPathConfine.test.cpp
     # Which Lua function names a scenario may bind as a cell provider. Header-only.
     Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
@@ -1331,6 +1336,9 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+    Core/HeldFieldEditRows.test.cpp
+    Core/KeptEditRows.test.cpp
     # The run of edits one "saved" toast stands for, and why a grid cell is read-only. Header-only.
     Core/SavedToastRunPure.test.cpp
     Core/GridReadOnlyPure.test.cpp
@@ -2659,6 +2667,8 @@ target_include_directories(SmatchetTests PRIVATE _helpers)
 target_include_directories(SmatchetTests PRIVATE monkey)
 target_include_directories(SmatchetTests PRIVATE
     "${CMAKE_SOURCE_DIR}/Source/Plugins/LuaConsole")
+# The updater's launch step with a supplied verdict (AppUpdateInternal.h) exists in this program only.
+target_compile_definitions(SmatchetTests PRIVATE SMATCHET_UPDATER_TEST_SEAM=1)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
 
@@ -2825,6 +2835,11 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiCol
 # Without /EHsc, doctest's CHECK_THROWS* static_asserts fire C2338. PRIVATE + the
 # MSVC generator-expression guard keep Clang/Linux test presets untouched.
 target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
+
+# cl.exe stops at 65,279 sections per object file (C1128). Core/OfflineQueueServiceRuntime.test.cpp got there once in
+# the Release build for ARM64, which runs after a merge only, and other test files are not far behind. For the whole
+# target, so that no list of large files needs care. scripts/dev/check-warning-flags.py fails a pull request without it.
+target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 
 # Pillar-3 sanitizer coverage of the doctest rig (infra: asan-doctest-rig-not-instrumented).
 # The ninja-msvc-asan preset historically instrumented only the app targets
@@ -3166,6 +3181,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        Core/FieldIconPathConfine.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp
         # Sending a report over loopback: every way it can fail, and what is removed again after a refusal.

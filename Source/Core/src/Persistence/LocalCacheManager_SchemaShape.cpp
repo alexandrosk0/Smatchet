@@ -31,9 +31,10 @@ struct TableShape {
 };
 
 /// What `AddColumnIfMissing` adds to the queue tables: a file of an older version may lack it.
-const char* const kLaterColumns[] = {
-    "archived_at",        "backend_key",        "claimed_at",          "claimed_by",     "conflict_context_json",
-    "has_merge_conflict", "has_original_value", "original_rich_value", "original_value", "queued_account"};
+const char* const kLaterColumns[] = {"archived_at",        "backend_key",           "claimed_at",
+                                     "claimed_by",         "conflict_context_json", "has_merge_conflict",
+                                     "has_original_value", "original_rich_value",   "original_value",
+                                     "queued_account",     "sent_display_value"};
 
 /// True when the statement uses AUTOINCREMENT, not when a quoted text or a comment only says so.
 bool SaysAutoIncrement(const std::string& sql) {

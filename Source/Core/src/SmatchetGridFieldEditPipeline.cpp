@@ -8,6 +8,7 @@
 #include "ConfigManager.h"
 #include "FieldEditPipelineService.h" // FieldEditCommitRequest / FieldEditCommitOutcome (CommitOrQueueFieldEdit)
 #include "GridListEdit.h"
+#include "KeptFieldEditStore.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "SmatchetLocalization.h"
@@ -19,7 +20,8 @@
 #include "TicketFieldEditorLongTextPure.h" // ValuesToSend
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
-#include "Ui/GridPastePure.h"            // IsFreeValueField
+#include "Ui/GridPastePure.h" // IsFreeValueField
+#include "Ui/KeptEditRows.h"
 #include "Ui/PendingActionSubmitAsync.h" // WaitsForSiteText
 #include "UiPerfMonitor.h"
 
@@ -238,16 +240,17 @@ void RecordUndoEntries(UiDrawSession& d, std::vector<PendingFieldEdit>& edits) {
     PruneUndoContext(d);
 }
 
-// Calls `visit` with every edit that a worker is sending and whose result is not applied yet.
+// Calls `visit` with every edit that a worker is sending and whose result is not applied yet, and its place in the
+// batch (0 for a single edit).
 template <class Visit> void ForEachInFlightEdit(const UiDrawSession& d, const Visit& visit) {
     if (d.inFlightBatch) {
         for (std::size_t i = 0; i < d.inFlightBatch->size(); ++i) {
             if (i >= d.inFlightBatchApplied.size() || d.inFlightBatchApplied[i] == 0) {
-                visit((*d.inFlightBatch)[i]);
+                visit((*d.inFlightBatch)[i], i);
             }
         }
     } else if (d.hasInFlightEdit) {
-        visit(d.inFlightEdit);
+        visit(d.inFlightEdit, 0);
     }
 }
 
@@ -258,7 +261,7 @@ bool HasUnlandedEdit(const UiDrawSession& d, const PendingActionTarget& target, 
                edit.Field->Id == change.FieldId;
     };
     bool inFlight = false;
-    ForEachInFlightEdit(d, [&](const PendingFieldEdit& edit) { inFlight = inFlight || sameCell(edit); });
+    ForEachInFlightEdit(d, [&](const PendingFieldEdit& edit, std::size_t) { inFlight = inFlight || sameCell(edit); });
     return inFlight || std::any_of(d.queuedFieldEdits.begin(), d.queuedFieldEdits.end(), sameCell);
 }
 
@@ -511,6 +514,7 @@ FieldEditCommitResult smatchet::grid::commit::ToCommitResult(FieldEditCommitOutc
     result.Error = std::move(o.Error);
     result.ApplyResult = std::move(o.Apply);
     result.QueuedAfterTransportFailure = o.QueuedAfterTransportFailure;
+    result.QueueId = o.QueueId;
     result.HeldForAccount = o.HeldForAccount;
     result.HeldForSite = o.HeldForSite;
     return result;
@@ -551,6 +555,34 @@ bool smatchet::grid::commit::LaunchCommitWorker(AppController& app, UiDrawSessio
         d.hasInFlightEdit = false;
         d.inFlightCommitStarted.reset(); // reported as not saved: a quit must not queue them after all
         return false;
+    }
+}
+
+void smatchet::grid::commit::SettleCommitted(AppController& app, KeptEditRows& rows, std::size_t i,
+                                             const FieldEditCommitResult& result) {
+    if (result.CommitKind == FieldEditCommitResult::Kind::QueuedOffline && result.QueueId != 0) {
+        rows.Settle(i, [&](std::int64_t ticket) { KeptFieldEditStore(app).TakePlaceOfQueued(ticket, result.QueueId); });
+    } else if (result.CommitKind != FieldEditCommitResult::Kind::Failed) {
+        rows.Settle(i, [&app](std::int64_t ticket) { KeptFieldEditStore(app).Settle(ticket); });
+    }
+}
+
+// Runs `settle` on a worker, as it writes SQLite. A row that is left when no worker can be made stays held; at the next
+// start it is a queued edit, sent again or found to have arrived.
+static void SettleOnWorker(AppController& app, std::function<void()> settle) {
+    try {
+        app.LaunchBackgroundTask(std::move(settle));
+    } catch (const std::exception& ex) {
+        LOG_WARN("GridFieldEdit: a kept edit's queue row could not be removed: %s", ex.what());
+    }
+}
+
+void smatchet::grid::commit::SettleShownFailure(AppController& app, const std::shared_ptr<KeptEditRows>& rows,
+                                                std::size_t i, const FieldEditCommitResult& result) {
+    if (result.CommitKind == FieldEditCommitResult::Kind::Failed && rows->Used()) {
+        SettleOnWorker(app, [&app, rows, i]() {
+            rows->Settle(i, [&app](std::int64_t ticket) { KeptFieldEditStore(app).Settle(ticket); });
+        });
     }
 }
 
@@ -611,13 +643,16 @@ FieldEditCommitResult CommitOnWorker(AppController& app, const PendingFieldEdit&
 // only reference and remains valid for the lifetime of the app (workers
 // are joined before destruction via JoinBackgroundTasks).
 void RunCommitWorker(AppController& app, UiDrawSession& d, const PendingFieldEdit& edit,
-                     const FieldEditCommitRequest& req) {
+                     const FieldEditCommitRequest& req,
+                     const std::shared_ptr<smatchet::grid::commit::KeptEditRows>& kept) {
     FieldEditCommitResult result = CommitOnWorker(app, edit, req);
+    smatchet::grid::commit::SettleCommitted(app, *kept, 0, result);
 
     // Hand the result back to the UI thread as a completion: it releases the pump's in-flight gate,
     // so a queue full of other posts must not evict it. The dispatcher's BeginShutdown-aware post is
     // safe even if the app is mid-teardown.
-    app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, edit, result]() mutable {
+    app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, edit, result, kept]() mutable {
+        smatchet::grid::commit::SettleShownFailure(app, kept, 0, result);
         // The next queued edit can go out on the following frame, whatever became of this one.
         d.hasInFlightEdit = false;
         smatchet::grid::commit::ApplyCommitResultOnUiThread(app, d, edit, std::move(result));
@@ -872,6 +907,9 @@ void DispatchSingleEdit(AppController& app, UiDrawSession& d) {
     d.inFlightRemainingEstimateSnapshot = req.RemainingEstimateSnapshot;
     d.inFlightIssueTypeKeySnapshot = req.IssueTypeKeySnapshot;
     d.inFlightDelayFrames = 0;
+    const std::shared_ptr<smatchet::grid::commit::KeptEditRows> kept =
+        std::make_shared<smatchet::grid::commit::KeptEditRows>(1);
+    d.inFlightKeptRows = kept;
 
     smatchet::grid::commit::SetSavingBadge(d, edit);
 
@@ -880,10 +918,19 @@ void DispatchSingleEdit(AppController& app, UiDrawSession& d) {
 
     // The worker posts the result back to the UI thread. AppController owns the worker thread and joins it
     // (JoinBackgroundTasks) before it is destroyed.
-    if (!smatchet::grid::commit::LaunchCommitWorker(app, d,
-                                                    [&app, &d, edit, req]() { RunCommitWorker(app, d, edit, req); })) {
+    if (!smatchet::grid::commit::LaunchCommitWorker(
+            app, d, [&app, &d, edit, req, kept]() { RunCommitWorker(app, d, edit, req, kept); })) {
         smatchet::grid::commit::ReportCommitNotStarted(d, edit);
     }
+}
+
+// The app came back from the background: the edits that wait are in memory, so the rows that kept them go.
+void DropWaitingKeptRows(AppController& app, UiDrawSession& d) {
+    const std::shared_ptr<smatchet::grid::commit::KeptEditRows> rows = std::move(d.waitingKeptRows);
+    d.waitingKeptRows.reset();
+    SettleOnWorker(app, [&app, rows]() {
+        rows->SettleAll([&app](std::int64_t ticket) { KeptFieldEditStore(app).Settle(ticket); });
+    });
 }
 
 } // namespace
@@ -900,6 +947,10 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
     if (d.pendingBulkConfirm.Active && FindGridPaneById(d.gridPanes, d.pendingBulkConfirm.PaneId) == nullptr) {
         LOG_INFO("GridBulkEdit: dropped the unconfirmed write of closed pane %s", d.pendingBulkConfirm.PaneId.c_str());
         d.pendingBulkConfirm = PendingBulkConfirm();
+    }
+
+    if (d.waitingKeptRows && !d.suspendSave) {
+        DropWaitingKeptRows(app, d);
     }
 
     // Dispatch the next queued edit, or the next run of bulk rows that share a value, to a worker thread. Only one of
@@ -940,12 +991,26 @@ namespace smatchet {
 namespace grid {
 namespace commit {
 
+/// An edit that stays in memory through a save, because a worker is sending it, and the newer edit of its cell.
+struct UnfinishedEdit {
+    FieldEditCommitRequest Request;
+    std::size_t Index = 0; ///< in SuspendSave::SendingRows
+    bool HasNewer = false;
+    FieldEditCommitRequest Newer;
+    std::size_t NewerIndex = 0; ///< in SuspendSave::WaitingRows
+};
+
 /// The edits one save gave to its worker. The UI thread fills it before the worker exists and reads `Results` only
 /// once `Done` is set.
 struct SuspendSave {
     std::vector<PendingFieldEdit> Edits;          ///< oldest first
     std::vector<FieldEditCommitRequest> Requests; ///< by index of Edits
     std::vector<FieldEditCommitResult> Results;   ///< by index of Edits; the worker's
+    std::vector<UnfinishedEdit> Unfinished;       ///< kept by a row each, and still in memory
+    std::shared_ptr<KeptEditRows> SendingRows;
+    std::shared_ptr<KeptEditRows> WaitingRows;
+    std::shared_ptr<KeptEditRows> EarlierWaitingRows; ///< an earlier save's, which WaitingRows replaces
+    bool AllKept = true;                              ///< every one of Unfinished has its row; the worker's
     /// Set by whoever takes the rows: the worker as it starts, or a quit that came before it ran.
     std::atomic<bool> Claimed{false};
     std::mutex Mutex;
@@ -961,6 +1026,63 @@ struct SuspendSave {
 namespace {
 
 using smatchet::grid::commit::SuspendSave;
+
+// Worker: writes the row of an edit that stays in memory. False when there is none.
+bool KeepRow(AppController& app, smatchet::grid::commit::KeptEditRows& rows, std::size_t i, const KeptFieldEdit& kept) {
+    std::string error = "it cannot be queued"; // its own message can hold what the user typed
+    const bool safe = kept.Ok && rows.Keep(i, [&]() { return KeptFieldEditStore(app).Keep(kept.Row, error); });
+    if (!safe) {
+        LOG_WARN("GridFieldEdit: an unfinished edit has no copy in the offline queue issue=%s field=%s: %s",
+                 kept.Row.IssueKey.c_str(), kept.Row.FieldId.c_str(), error.c_str());
+    }
+    return safe;
+}
+
+// Worker: an edit on its way, and then the newer edit of its cell, which starts from what the first one leaves. With
+// its own base the replay would take the first one for somebody else's change.
+bool KeepUnfinishedEdit(AppController& app, SuspendSave& save, const smatchet::grid::commit::UnfinishedEdit& edit) {
+    const KeptFieldEdit sent = KeptFieldEditStore(app).Prepare(edit.Request);
+    const bool kept = KeepRow(app, *save.SendingRows, edit.Index, sent);
+    if (!edit.HasNewer) {
+        return kept;
+    }
+    FieldEditCommitRequest newer = edit.Newer;
+    if (sent.Ok) {
+        newer.OriginalValue = sent.Row.SentDisplayValue;
+        newer.HasOriginalValue = true;
+        newer.OriginalRichValue = sent.SentRichValue;
+    }
+    KeptFieldEdit waiting = KeptFieldEditStore(app).Prepare(newer);
+    waiting.Row.HasSentDisplayValue = false; // it has not been sent
+    waiting.Row.SentDisplayValue.clear();
+    return KeepRow(app, *save.WaitingRows, edit.NewerIndex, waiting) && kept;
+}
+
+// Worker: the unfinished edits, first of all: a kill loses them, while nothing else holds them.
+void KeepUnfinishedEdits(AppController& app, SuspendSave& save) {
+    for (const smatchet::grid::commit::UnfinishedEdit& edit : save.Unfinished) {
+        try {
+            save.AllKept = KeepUnfinishedEdit(app, save, edit) && save.AllKept;
+        } catch (const std::exception& ex) {
+            save.AllKept = false;
+            LOG_ERROR("GridFieldEdit: keeping an unfinished edit before suspend threw issue=%s: %s",
+                      edit.Request.IssueId.c_str(), ex.what());
+        }
+    }
+}
+
+// Worker, last of all. An earlier save's row may hold an edit that this save wrote as an ordinary queue row, because
+// the edit it waited for has finished. Without every new row the earlier ones may be all that is left: they go with
+// save.WaitingRows then.
+void DropEarlierWaitingRows(AppController& app, SuspendSave& save) {
+    const bool allQueued =
+        std::all_of(save.Results.begin(), save.Results.end(), [](const FieldEditCommitResult& result) {
+            return result.CommitKind == FieldEditCommitResult::Kind::QueuedOffline;
+        });
+    if (save.EarlierWaitingRows && save.AllKept && allQueued) {
+        save.EarlierWaitingRows->SettleAll([&app](std::int64_t ticket) { KeptFieldEditStore(app).Settle(ticket); });
+    }
+}
 
 // Worker: one offline-queue row per edit, in the order they waited. A throw is that edit's failed result.
 void WriteSuspendSave(AppController& app, SuspendSave& save) {
@@ -1004,9 +1126,10 @@ void FinishSuspendSave(AppController& app, UiDrawSession& d, const std::shared_p
         const PendingFieldEdit& edit = save->Edits[i];
         const FieldEditCommitResult& result = save->Results[i];
         if (result.CommitKind != FieldEditCommitResult::Kind::QueuedOffline) {
+            // Not its message, which can hold what the user typed.
             LOG_WARN("GridFieldEdit: not written to the offline queue before suspend, so it stays to be sent "
-                     "issue=%s field=%s: %s",
-                     edit.IssueId.c_str(), edit.Field->Id.c_str(), result.Error.c_str());
+                     "issue=%s field=%s",
+                     edit.IssueId.c_str(), edit.Field->Id.c_str());
             back.push_back(edit);
             continue;
         }
@@ -1060,7 +1183,9 @@ void LaunchSuspendSave(AppController& app, UiDrawSession& d, const std::shared_p
         if (save->Claimed.exchange(true)) {
             return;
         }
+        KeepUnfinishedEdits(app, *save);
         WriteSuspendSave(app, *save);
+        DropEarlierWaitingRows(app, *save);
         {
             std::lock_guard<std::mutex> lock(save->Mutex);
             save->Done = true;
@@ -1068,6 +1193,58 @@ void LaunchSuspendSave(AppController& app, UiDrawSession& d, const std::shared_p
         save->Finished.notify_all();
         app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, save]() { FinishSuspendSave(app, d, save); });
     });
+}
+
+// UI thread: moves the waiting edits into `save`. An edit that a worker is sending stays in memory, and so does a newer
+// edit of its cell: that worker's result is applied after this save and would put the older value back over it. Both
+// get a row that only a kill brings into play.
+void TakeEditsForSuspendSave(AppController& app, UiDrawSession& d, SuspendSave& save) {
+    using smatchet::grid::commit::KeptEditRows;
+    std::unordered_map<std::string, std::size_t> sendingCells; // to its place in save.Unfinished
+    ForEachInFlightEdit(d, [&](const PendingFieldEdit& sending, std::size_t i) {
+        smatchet::grid::commit::UnfinishedEdit edit;
+        edit.Request = BuildGridCommitRequest(app, sending);
+        edit.Index = i;
+        sendingCells[QueuedCellKey(sending)] = save.Unfinished.size();
+        save.Unfinished.push_back(std::move(edit));
+    });
+    // Requests are built while every edit is still in the queue, so a failure here leaves the queue whole.
+    std::vector<char> stays;
+    stays.reserve(d.queuedFieldEdits.size());
+    save.Edits.reserve(d.queuedFieldEdits.size());
+    std::size_t newer = 0;
+    for (PendingFieldEdit& edit : d.queuedFieldEdits) {
+        BindToFocusedPaneIfUnbound(app, edit);
+        const auto sending = sendingCells.find(QueuedCellKey(edit));
+        stays.push_back(sending != sendingCells.end() ? 1 : 0);
+        if (sending == sendingCells.end()) {
+            save.Requests.push_back(BuildGridCommitRequest(app, edit));
+            continue;
+        }
+        smatchet::grid::commit::UnfinishedEdit& first = save.Unfinished[sending->second];
+        first.Newer = BuildGridCommitRequest(app, edit); // the queue holds one edit per cell
+        first.NewerIndex = newer++;
+        first.HasNewer = true;
+    }
+    if (!save.Unfinished.empty() && !d.inFlightKeptRows) {
+        d.inFlightKeptRows = std::make_shared<KeptEditRows>(d.inFlightBatch ? d.inFlightBatch->size() : 1);
+    }
+    save.SendingRows = d.inFlightKeptRows;
+    if (save.SendingRows) {
+        save.SendingRows->MarkUsed();
+    }
+    save.WaitingRows = std::make_shared<KeptEditRows>(newer);
+    save.EarlierWaitingRows = std::move(d.waitingKeptRows);
+    save.WaitingRows->Replace(save.EarlierWaitingRows);
+    d.waitingKeptRows = newer > 0 || save.EarlierWaitingRows ? save.WaitingRows : nullptr;
+
+    std::deque<PendingFieldEdit> staying;
+    for (std::size_t i = 0; i < stays.size(); ++i) {
+        (stays[i] != 0 ? staying.push_back(std::move(d.queuedFieldEdits[i]))
+                       : save.Edits.push_back(std::move(d.queuedFieldEdits[i])));
+    }
+    d.queuedFieldEdits = std::move(staying);
+    save.Results.resize(save.Edits.size());
 }
 
 } // namespace
@@ -1091,46 +1268,12 @@ bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d,
     }
     LOG_INFO("GridFieldEdit: save before suspend: %zu edit(s) waiting, %s being sent", d.queuedFieldEdits.size(),
              d.hasInFlightEdit ? "one" : "none");
-    if (d.queuedFieldEdits.empty()) {
+    if (d.queuedFieldEdits.empty() && !d.hasInFlightEdit) {
         return true;
     }
-    // An edit of a cell whose earlier edit is with its worker stays where it is: that worker's result is applied
-    // after this save and would put the older value back over it, and the queue would replay the two out of order.
-    std::set<std::string> sendingCells;
-    ForEachInFlightEdit(
-        d, [&sendingCells](const PendingFieldEdit& sending) { sendingCells.insert(QueuedCellKey(sending)); });
     const std::shared_ptr<SuspendSave> save = std::make_shared<SuspendSave>();
-    // Requests are built while every edit is still in the queue, so a failure here leaves the queue whole.
-    std::vector<char> stays;
-    stays.reserve(d.queuedFieldEdits.size());
-    save->Edits.reserve(d.queuedFieldEdits.size());
-    for (PendingFieldEdit& edit : d.queuedFieldEdits) {
-        BindToFocusedPaneIfUnbound(app, edit);
-        const bool behindSending = sendingCells.count(QueuedCellKey(edit)) != 0;
-        stays.push_back(behindSending ? 1 : 0);
-        if (!behindSending) {
-            save->Requests.push_back(BuildGridCommitRequest(app, edit));
-        }
-    }
-    std::deque<PendingFieldEdit> staying;
-    for (std::size_t i = 0; i < stays.size(); ++i) {
-        if (stays[i] != 0) {
-            staying.push_back(std::move(d.queuedFieldEdits[i]));
-        } else {
-            save->Edits.push_back(std::move(d.queuedFieldEdits[i]));
-        }
-    }
-    d.queuedFieldEdits = std::move(staying);
-    const bool allTaken = d.queuedFieldEdits.empty();
-    if (!allTaken) {
-        LOG_WARN("GridFieldEdit: %zu edit(s) wait for an earlier edit of their cell and were not written before "
-                 "suspend",
-                 d.queuedFieldEdits.size());
-    }
-    if (save->Edits.empty()) {
-        return false;
-    }
-    save->Results.resize(save->Edits.size());
+    TakeEditsForSuspendSave(app, d, *save);
+    const std::size_t staying = d.queuedFieldEdits.size();
     d.suspendSave = save;
     try {
         LaunchSuspendSave(app, d, save);
@@ -1138,6 +1281,7 @@ bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d,
         LOG_ERROR("GridFieldEdit: could not start the save before suspend; %zu edit(s) stay to be sent: %s",
                   save->Edits.size(), ex.what());
         d.suspendSave.reset();
+        d.waitingKeptRows = save->EarlierWaitingRows;
         // Back in front of the ones that stayed: they are older.
         d.queuedFieldEdits.insert(d.queuedFieldEdits.begin(), std::make_move_iterator(save->Edits.begin()),
                                   std::make_move_iterator(save->Edits.end()));
@@ -1145,12 +1289,13 @@ bool SaveUnsentGridFieldEditsBeforeSuspend(AppController& app, UiDrawSession& d,
     }
     if (!WaitForSuspendSave(*save, deadline)) {
         LOG_WARN("GridFieldEdit: %zu edit(s) were still being written to the offline queue after %lld ms",
-                 save->Edits.size(), static_cast<long long>(budget.count()));
+                 save->Edits.size() + save->Unfinished.size(), static_cast<long long>(budget.count()));
         return false;
     }
     FinishSuspendSave(app, d, save);
-    LOG_INFO("GridFieldEdit: %zu unsent edit(s) handled before suspend", save->Edits.size());
-    return allTaken && d.queuedFieldEdits.empty();
+    LOG_INFO("GridFieldEdit: %zu unsent edit(s) handled before suspend, %zu on their way kept", save->Edits.size(),
+             save->Unfinished.size());
+    return save->AllKept && d.queuedFieldEdits.size() == staying;
 }
 
 bool SaveLayoutAndUnsentEditsBeforeSuspend(AppController& app, UiDrawSession& d, std::chrono::milliseconds budget) {
@@ -1228,6 +1373,24 @@ void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) 
             ++bulkRows;
         }
     }
+    // Rows that a save before suspend wrote for these same edits would be second copies. A commit that did run has
+    // settled its own.
+    const std::shared_ptr<smatchet::grid::commit::KeptEditRows> sending = std::move(d.inFlightKeptRows);
+    const std::shared_ptr<smatchet::grid::commit::KeptEditRows> waiting = std::move(d.waitingKeptRows);
+    if ((sending && sending->Used()) || waiting) {
+        const std::shared_ptr<const std::atomic<bool>> started = unsent.InFlightStarted;
+        unsent.DropKeptRows = [&app, sending, waiting, started]() {
+            const auto remove = [&app](std::int64_t ticket) { KeptFieldEditStore(app).Settle(ticket); };
+            if (sending && started && !started->load()) {
+                sending->SettleAll(remove);
+            }
+            if (waiting) {
+                waiting->SettleAll(remove);
+            }
+        };
+    }
+    d.inFlightKeptRows.reset();
+    d.waitingKeptRows.reset();
     d.queuedFieldEdits.clear();
     d.inFlightCommitStarted.reset();
     d.inFlightBatch.reset();
@@ -1374,7 +1537,7 @@ std::unordered_set<std::string> InFlightIssuesOf(const UiDrawSession* d, const P
                                                  const TrackerField& field) {
     std::unordered_set<std::string> saving;
     if (d != nullptr) {
-        ForEachInFlightEdit(*d, [&](const PendingFieldEdit& edit) {
+        ForEachInFlightEdit(*d, [&](const PendingFieldEdit& edit, std::size_t) {
             if (edit.Target.BackendKey == target.BackendKey && edit.Field->Id == field.Id) {
                 saving.insert(edit.IssueId);
             }

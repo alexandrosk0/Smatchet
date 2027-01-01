@@ -185,10 +185,71 @@ void RegisterBadBytesFallBackAndFetchOnce(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+// The two grid entry points load an icon that a script's map names from the tracker's site only.
+void RegisterScriptedMapFollowsSiteRule(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "FieldIcon", "ScriptedMap_LoadsFromTheTrackersSiteOnly");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        static int s_run = 0;
+        const std::string run = std::to_string(++s_run);
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK_NO_RET(app != nullptr);
+        if (app == nullptr) {
+            return;
+        }
+        const std::string site = "https://icon-map-site.example.invalid";
+        const std::string inlineOwn = site + "/inline-" + run + ".png";
+        const std::string cellOwn = site + "/cell-" + run + ".png";
+        const std::string inlineOther = "https://icon-map-other.example.invalid/inline-" + run + ".png";
+        const std::string cellOther = "https://icon-map-other.example.invalid/cell-" + run + ".png";
+        const std::shared_ptr<FetchLog> log = std::make_shared<FetchLog>();
+        Cleanup cleanup;
+        SmatchetFieldIconRender::SetIconFetchFnForTest(
+            [log](const std::string& requested) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
+                log->Record(requested);
+                return Result<SmatchetFieldIconDiskCache::IconBytes>::Err("not served");
+            });
+        SmatchetFieldIconRender::SetPriorityIconDomainForTest(site);
+
+        std::string error;
+        std::string summary;
+        IM_CHECK_NO_RET(app->ExecuteLuaConsoleSnippet(
+            "register_field_icon_map('icon_map_probe', { inline_own = '" + inlineOwn + "', cell_own = '" + cellOwn +
+                "', inline_other = '" + inlineOther + "', cell_other = '" + cellOther + "' })",
+            error, summary));
+        IM_CHECK_STR_EQ_NO_RET(error.c_str(), "");
+
+        TrackerField field;
+        field.Id = "icon_map_probe";
+        for (int frame = 0; frame < kFramesBound && (log->Calls(inlineOwn) == 0 || log->Calls(cellOwn) == 0); ++frame) {
+            for (const char* value : {"inline_other", "inline_own"}) {
+                SmatchetLoadedIconTexture icon;
+                std::string iconError;
+                IM_CHECK_NO_RET(
+                    !SmatchetFieldIconRender::TryGetInlineFieldIconTexture(*app, field, value, icon, iconError));
+            }
+            for (const char* value : {"cell_other", "cell_own"}) {
+                IM_CHECK_NO_RET(!SmatchetFieldIconRender::TryDrawFieldValueIcon(*app, field.Id, &field, value, 100.0f,
+                                                                                false, false));
+            }
+            ctx->Yield();
+        }
+        IM_CHECK_NO_RET(log->Calls(inlineOwn) == 1);
+        IM_CHECK_NO_RET(log->Calls(cellOwn) == 1);
+        IM_CHECK_NO_RET(log->Calls(inlineOther) == 0);
+        IM_CHECK_NO_RET(log->Calls(cellOther) == 0);
+        app->ExecuteLuaConsoleSnippet("unregister_field_icon_map('icon_map_probe')", error, summary);
+    };
+}
+#endif
+
 } // namespace
 
 extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine) {
     RegisterBadBytesFallBackAndFetchOnce(engine);
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    RegisterScriptedMapFollowsSiteRule(engine);
+#endif
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

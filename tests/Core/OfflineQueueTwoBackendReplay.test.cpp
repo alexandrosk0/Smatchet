@@ -98,8 +98,10 @@ TEST_CASE("two-backend interleaved offline replay: each backend replays ONLY its
     github.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
     github.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
 
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     // --- Both panes queue while offline, fully INTERLEAVED (the logical-concurrency schedule).
     std::string err;
@@ -199,8 +201,10 @@ TEST_CASE("two-backend dead-letter coexistence: dead rows under both keys restor
 
     SharedCacheDeps jira(&sharedCache, "Jira");
     SharedCacheDeps github(&sharedCache, "GitHub");
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     // Dead CREATE under each key, present simultaneously.
     const std::int64_t jCreate =
@@ -273,8 +277,10 @@ TEST_CASE("two-backend swap-mid-replay: a deferred Jira replay completes ONLY ag
     std::function<void()> capturedJira;
     jira.BackgroundTaskRunner = [&capturedJira](std::function<void()> t) { capturedJira = std::move(t); };
 
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     const std::int64_t jc = svcJira.QueueCreateOffline(MakeDraft("jira swap victim"));
     const std::int64_t gc = svcGitHub.QueueCreateOffline(MakeDraft("github bystander"));
@@ -363,7 +369,8 @@ TEST_CASE("one service sends the queues of two trackers at the same time (#3303)
     other.CacheBackendKeyImpl = "GitHub";
     PrimeCreate(other, "github-origin");
     deps.OtherTargets = {other.LatchOwnBackend()};
-    OfflineQueueService service(deps);
+    const auto serviceOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& service = *serviceOwner;
 
     constexpr int kEach = 6;
     std::atomic<int> inside{0};
