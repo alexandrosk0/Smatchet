@@ -432,6 +432,68 @@ PY
     _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-of-other-site "candidate saved the token for the site in use -- it is saved for 'http://other.invalid'"
 }
 
+# _published_after_0_7: v1.1.0 stands for a release after 0.7.0. It uses the token of the variable for one run only.
+_published_after_0_7() {
+    printf 'v1.1.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\n' > "$W/published/releases.txt"
+    _installer "$W/published/Smatchet-v1.1.0-windows-setup.exe" 1.1.0
+}
+
+@test "a first build that does not save the variable's token gets a stored one, encrypts it, and the older release reads that" {
+    _matrix --only-rows upgrade-v0.7.0,downgrade-v0.7.0
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"[downgrade to v0.7.0] ok: candidate keeps the token it was handed for one run out of its settings file"* ]]
+    [[ "$output" == *"[downgrade to v0.7.0] ok: candidate saved the tracker token encrypted only"* ]]
+    [[ "$output" == *"[downgrade to v0.7.0] ok: v0.7.0 online: the build reads the tracker with the token that was saved"* ]]
+    # 0.7.0 saves the variable's token, and is not given a stored one.
+    [[ "$output" == *"[upgrade from v0.7.0] ok: v0.7.0 saved the tracker token encrypted only"* ]]
+    if [[ "$output" == *"v0.7.0 keeps the token it was handed"* ]]; then false; fi
+}
+
+@test "every row passes from a published release that does not save the variable's token, and from one that does" {
+    _published_after_0_7
+    _matrix --baseline-tag v1.1.0
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"upgrade-matrix: OK (9 rows)"* ]]
+    local row
+    for row in "upgrade from v1.1.0" "back to v1.1.0 after the upgrade delivered its queue" "back to v1.1.0, queue there, upgrade again"; do
+        [[ "$output" == *"[$row] ok: v1.1.0 keeps the token it was handed for one run out of its settings file"* ]] || { echo "$row: $output"; false; }
+        [[ "$output" == *"[$row] ok: v1.1.0 saved the tracker token encrypted only"* ]] || { echo "$row: $output"; false; }
+    done
+    [[ "$output" == *"[Linear: upgrade from v1.1.0 with a queue] ok: v1.1.0 saved the Linear API key encrypted only"* ]]
+    [[ "$output" == *"[upgrade from v0.7.0] ok: v0.7.0 saved the tracker token with its settings"* ]]
+}
+
+@test "a candidate that stores the token it was handed for one run fails (#3600)" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-of-variable-saved "[downgrade to v0.7.0] FAIL: candidate keeps the token it was handed for one run out of its settings file -- smatchet_config.json has a token"
+}
+
+@test "a build that leaves a stored token in plain fails: whether the older release reads the encrypted one would stay unseen" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-left-plain "[downgrade to v0.7.0] FAIL: candidate saved the tracker token encrypted only -- smatchet_config.json holds it in plain"
+    rm -rf "$W/work"
+    _published_after_0_7
+    _fails_with linear-v1.1.0 token-left-plain "FAIL: v1.1.0 saved the Linear API key encrypted only -- smatchet_config.json holds it in plain"
+}
+
+@test "a first build that loses the stored token fails, in a release and in the candidate, for Jira and for Linear" {
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-lost-at-sync-quit "[downgrade to v0.7.0] FAIL: candidate saved the tracker token with its settings -- smatchet_config.json has no token"
+    [[ "$output" == *"[downgrade to v0.7.0] ok: candidate keeps the token it was handed for one run out of its settings file"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    # Its second session delivers the control create, so the same fault hits the quit of that one.
+    _fails_with upgrade-v0.7.0,downgrade-v0.7.0 token-lost-at-replay-quit "[downgrade to v0.7.0] FAIL: candidate data saved the tracker token with its settings -- smatchet_config.json has no token"
+    rm -rf "$W/work"
+    _published_after_0_7
+    _fails_with upgrade-v1.1.0 token-lost-at-sync-quit "[upgrade from v1.1.0] FAIL: v1.1.0 saved the tracker token with its settings -- smatchet_config.json has no token"
+    rm -rf "$W/work"
+    _fails_with linear-v1.1.0 token-not-saved "FAIL: v1.1.0 saved the Linear API key with its settings -- smatchet_config.json has no API key"
+}
+
+@test "a first build that sends a wrong token in place of the stored one fails, in its first session too" {
+    _published_after_0_7
+    _fails_with upgrade-v1.1.0 token-garbled "[upgrade from v1.1.0] FAIL: no request was sent without the user's tracker token -- "
+    [[ "$output" == *"[upgrade from v1.1.0] FAIL: v1.1.0 sync: the build syncs the tracker's issues"* ]] || { echo "$output"; false; }
+    if [[ "$output" == *"upgrade-matrix-fixture-token"* ]]; then false; fi
+}
+
 @test "a build that does not exit with code 0 fails, whatever else it got right" {
     _fails_with upgrade-v0.7.0 exit-nonzero "the build exits with code 0 -- the build exited with code 3"
     [[ "$output" == *"did not run to its end"* ]]

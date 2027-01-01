@@ -17,6 +17,9 @@ matrix depends on:
              later is named in the log. Only a current build has the draft commands and reads
              or writes the drafts file. A field edit is queued by ticket.set_field in a current
              build, and by debug.grid.edit-burst in an old one, as in the real ones.
+             An old build saves the token of SMATCHET_TRACKER_TOKEN with its settings; a current one
+             uses it for that run only (#3600). Both read a token stored in plain (`token`) and
+             encrypt it at their next save.
   uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
              script, listed or not, and refuses to start while another process holds one.
 
@@ -59,6 +62,7 @@ FAULTS = (
     "linear-create-lost-at-offline-quit", "linear-create-doubled-at-quit", "linear-create-unlisted-online", "linear-account-not-asked",
     "linear-known-create-held", "linear-known-create-refused", "linear-known-create-dead", "linear-known-create-also-edits", "linear-known-create-sent-twice",
     "token-garbled", "token-site-lost-at-replay-quit", "token-lost-at-last-quit",
+    "token-of-variable-saved", "token-left-plain", "token-lost-at-sync-quit",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -229,11 +233,16 @@ class App:
             write(os.path.join(INSTALL_DIR, HOOKS), "-- hooks\n")
         self.config_path = os.path.join(USER_DATA, "smatchet_config.json")
         self.config = read_json(self.config_path, {})
-        # The environment wins over the saved token, and is saved in its place, as in a real build.
-        given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
+        given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")  # wins over the saved token
         self.kind = self.config.get("tracker_type", "Jira")
         self.secret = "linear_api_key_enc" if self.kind == "Linear" else "token_enc"
-        self.tracker_token = given or unsealed(self.config.get(self.secret, ""))
+        plain = self.config.pop(self.secret[:-len("_enc")], "")  # read only where no encrypted one is stored
+        if self.current and self.kind == "Linear" and plain and "linear_accounts" not in self.config:
+            raise SystemExit("stub: a real build would take this profile for one an older release had written")
+        stored = unsealed(self.config.get(self.secret, "")) or plain
+        self.tracker_token = given or stored
+        # What a save stores instead of the token in use: a current build keeps the variable's out of the file.
+        self.kept_token = stored if given and self.current and FAULT != "token-of-variable-saved" else None
         self.token_site = None if given else self.config.get("token_site")  # None: the site in use
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
@@ -434,13 +443,21 @@ class App:
             self.config["log_min_level"] = "info"
 
     def with_token(self, config):
-        """`config` as it is written: with the token, encrypted anew."""
-        written = dict(config, **{self.secret: sealed(self.tracker_token)})
+        """`config` as it is written: with the token, encrypted anew. Without one, its keys are left out."""
+        token = self.tracker_token if self.kept_token is None else self.kept_token
+        written = dict(config, **{self.secret: sealed(token)})
+        if not token:
+            del written[self.secret]
+            written.pop("token_site", None)
+            return written
         if self.current and self.kind == "Jira":  # no build up to 0.7.0 notes the site
             written["token_site"] = ("http://other.invalid" if FAULT == "token-of-other-site"
                                      else self.token_site or config.get("domain", ""))
         if FAULT == "token-not-saved":
             del written[self.secret]
+        if FAULT == "token-left-plain" and self.current:  # it works with the token and never encrypts it
+            del written[self.secret]
+            written[self.secret[:-len("_enc")]] = token
         return written
 
     def save(self):
@@ -823,10 +840,12 @@ class App:
                     self.tracker_token = ""
                 if FAULT == "token-site-lost-at-replay-quit" and getattr(self, "delivered", None):
                     self.token_site = "http://other.invalid"
-                if FAULT == "token-lost-at-last-quit" and settled:
+                if FAULT == "token-lost-at-sync-quit" and self.kept_token is None and self.started_offline is False:
                     self.tracker_token = ""
                 # A real build encrypts its secrets again at each save: the value differs, the secret does not.
                 saved = self.with_token(self.config)
+                if FAULT == "token-lost-at-last-quit" and settled:
+                    del saved[self.secret]  # and no other setting
                 # A build that saves a setting back at its default as it goes; the next start reads the default.
                 if (FAULT == "settings-reset-at-offline-quit" and self.started_offline
                         or FAULT == "settings-reset-at-replay-quit" and getattr(self, "delivered", None)
