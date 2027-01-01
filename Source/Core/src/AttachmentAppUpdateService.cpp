@@ -178,6 +178,7 @@ using smatchet::version::CompareSemanticVersion;
 using smatchet::version::ParseSemanticVersion;
 using smatchet::version::SemanticVersion;
 
+#if defined(_WIN32)
 std::string FileNameFromUrl(const std::string& url) {
     const size_t slash = url.find_last_of('/');
     if (slash == std::string::npos || slash + 1 >= url.size()) {
@@ -186,7 +187,6 @@ std::string FileNameFromUrl(const std::string& url) {
     return url.substr(slash + 1);
 }
 
-#if defined(_WIN32)
 bool IsUpdateUnsignedOverrideSet(); // defined below, with the other environment switches
 
 // Closes a Win32 file handle on scope exit.

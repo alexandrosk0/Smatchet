@@ -1,8 +1,9 @@
 # Plan — Input UX audit: the last 30 findings
+<!-- plan-date: 2026-12-25 -->
 
 > **Slug**: `input-ux-leftover-30` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 

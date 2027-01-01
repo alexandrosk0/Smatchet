@@ -1,7 +1,7 @@
 #pragma once
 
 // What each ticket.set_field_bulk / ticket.revert_bulk job wrote, so ticket.revert_bulk can put it back
-// (docs/plans/active/bulk-edit-rows.md). In memory only, lost at exit: the newest jobs, up to kMaxBulkJobs of them
+// (docs/plans/bulk-edit-rows.md). In memory only, lost at exit: the newest jobs, up to kMaxBulkJobs of them
 // and kMaxBulkJobBytes of values. Thread-safe, because commands and their background workers run off the UI thread.
 
 #include <algorithm>

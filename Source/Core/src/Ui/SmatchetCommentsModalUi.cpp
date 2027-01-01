@@ -540,6 +540,7 @@ void DrawPendingComments() {
         st.PendingPlansFontSize = fontSize;
     }
     const MarkdownPreviewRender::Options bodyOpts = CommentBodyRenderOptions();
+    ImGui::PushID("pending"); // the comments of the thread are numbered too
     for (const PendingCommentView& view : st.PendingComments) {
         ImGui::PushID(static_cast<int>(view.QueueId));
         if (view.Failed) {
@@ -554,6 +555,7 @@ void DrawPendingComments() {
         ImGui::Separator();
         ImGui::PopID();
     }
+    ImGui::PopID();
 }
 
 /// Draws the scrollable read-only comment thread. Each comment: author • formatted time • Markdown

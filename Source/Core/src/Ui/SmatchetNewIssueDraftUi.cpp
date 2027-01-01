@@ -1463,6 +1463,22 @@ RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
     return s_rowDraftSynced.empty() || !s_rowDraftStored ? RowCloseOutcome::Lost : RowCloseOutcome::Kept;
 }
 
+void SettleNewIssueCreateAtShutdown(UiDrawSession& d) {
+    if (!d.newIssueCreateInFlight || !d.newIssueCreateFuture.valid()) {
+        return;
+    }
+    const IssueCreateResult r =
+        smatchet::ui::GetFutureOr(d.newIssueCreateFuture, smatchet::ui::CreateResultForFailedTask);
+    if (d.newIssueDraftActive) {
+        // As when a view change closes the row: that decides which text stays, also one typed for the next issue.
+        (void)KeepNewIssueRowDraftOnClose(d);
+        d.newIssueDiscardAsyncCreateResult = true;
+    }
+    d.newIssueCreateInFlight = false; // after the call above, which asks for it
+    (void)SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
+    d.newIssueDiscardAsyncCreateResult = false;
+}
+
 bool NewIssueRowDropZoneForTests(float& minY, float& maxY) {
     minY = s_lastDropZone.Min.y;
     maxY = s_lastDropZone.Max.y;

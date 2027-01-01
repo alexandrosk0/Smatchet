@@ -1,9 +1,9 @@
 """differential_jira.py -- the Jira stand-in of release gate R5 (scripts/publish/differential-run.py).
 
-recording_jira.RecordingJira answers what a build asks for on its own and accepts creates; that
-is all release gate R3 needs, and it stays as it is. R5 also sends edits, comments, worklogs
-and transitions, so this subclass answers those routes, serves a small field catalog, and
-keeps the compared request headers. Everything it holds is fixed, synthetic data: two builds
+recording_jira.RecordingJira answers what a build asks for on its own and accepts creates and an
+edit of the summary; that is all release gate R3 needs. R5 also sends comments, worklogs and
+transitions, so this subclass answers those routes and edits itself, serves a larger field
+catalog, and keeps the compared request headers. Everything it holds is fixed, synthetic data: two builds
 that send the same requests get the same answers.
 
 Standard library only.

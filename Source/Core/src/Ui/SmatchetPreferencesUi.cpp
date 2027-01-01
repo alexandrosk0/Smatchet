@@ -509,6 +509,23 @@ void UpdatePrefsOpenFocus(const UiDrawSession& d, bool openEdge) {
     s_prefsOpenFocus.searchBox = s_prefsOpenFocus.credentialBuf == nullptr;
 }
 
+// Phone layout (the mobile shell's Settings page and its first-run page): a label to the right of its field is cut
+// off on a narrow screen, so the label is drawn above a field that takes the row, less `trailingWidth` for what the
+// field draws after itself. Returns the label the field itself takes. Off everywhere else: the desktop rows are
+// drawn as before.
+bool s_phoneFieldLayout = false;
+// The first-run page shows only what a connection needs; the optional rows stay in Settings.
+bool s_firstRunCompact = false;
+
+std::string PhoneFieldLabel(const char* label, float trailingWidth) {
+    if (!s_phoneFieldLayout) {
+        return label;
+    }
+    ImGui::TextUnformatted(label);
+    ImGui::SetNextItemWidth(trailingWidth > 0.0f ? -trailingWidth : -FLT_MIN);
+    return std::string("##") + label;
+}
+
 // Gives the keyboard to the widget submitted next when it edits this open's focus target.
 void FocusNextItemIfOpenTarget(const char* buf) {
     if (s_prefsOpenFocus.credentialBuf == buf) {
@@ -524,6 +541,8 @@ void FocusNextItemIfOpenTarget(const char* buf) {
 // `hint` is an example value shown in the empty field: data, so it is not translated.
 bool CredentialInputText(const char* label, char* buf, std::size_t bufSize, ImGuiInputTextFlags flags = 0,
                          const char* hint = nullptr) {
+    const std::string fieldLabel = PhoneFieldLabel(label, 0.0f);
+    label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     SmatchetInput::TextOptions opts;
     opts.hint = hint;
@@ -584,6 +603,12 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
 
 // The masked variant of CredentialInputText.
 bool CredentialSecretInput(const char* label, char* buf, std::size_t bufSize) {
+    // Room for what the masked field draws after itself: the Show button and the character count.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float trailing = ImGui::CalcTextSize("Show").x + style.FramePadding.x * 2.0f +
+                           ImGui::CalcTextSize("(000 chars)").x + style.ItemSpacing.x * 2.0f;
+    const std::string fieldLabel = PhoneFieldLabel(label, trailing);
+    label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     bool enterPressed = false;
     SmatchetSecretInputText(label, buf, bufSize, nullptr, &enterPressed);
@@ -762,14 +787,16 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_api_token")) {
         enterPressed = CredentialSecretInput("API Token", d.tokenBuf, sizeof(d.tokenBuf)) || enterPressed;
     }
-    DrawTrackerJiraExtraBackends(d);
+    if (!s_firstRunCompact) {
+        DrawTrackerJiraExtraBackends(d);
+    }
     // A reveal request no row took (the site is not configured, or its rows are filtered out) ends here.
     d.preferencesRevealJiraHost.clear();
     // No "Project Key" preference row. Project is per-operation — picked
     // via the new-issue draft picker, derived from the active view's JQL, or supplied
     // on ticket.create. The "Recently used projects" section below surfaces cached
     // projects for visibility / Forget.
-    if (d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
         SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
@@ -803,7 +830,7 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_api_key")) {
         enterPressed = CredentialSecretInput("API Key", d.planeApiKeyBuf, sizeof(d.planeApiKeyBuf)) || enterPressed;
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
         SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
@@ -860,7 +887,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     if (d.githubProjectNumber < 0) {
         d.githubProjectNumber = 0; // no negative board numbers; 0 keeps the feature off
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.gh_project_number")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.gh_project_number")) {
         ImGui::InputInt("Project number", &d.githubProjectNumber);
         ImGui::SetItemTooltip("Projects v2 board number under Owner; 0 disables project fields.");
         ImGui::SameLine();
@@ -869,7 +896,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
                                    "When set, that board's custom fields appear as editable grid columns for "
                                    "issues on the board. 0 turns the feature off.");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
         SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
@@ -898,7 +925,7 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                        enterPressed;
         ImGui::SetItemTooltip("Team key, e.g. \"ENG\" (the TEAM-123 issue prefix).");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_team")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_team")) {
         enterPressed = CredentialInputText("Team", d.linearTeamIdBuf, sizeof(d.linearTeamIdBuf),
                                            ImGuiInputTextFlags_CharsNoBlank) ||
                        enterPressed;
@@ -909,12 +936,12 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                                            ImGuiInputTextFlags_CharsNoBlank, "https://api.linear.app/graphql") ||
                        enterPressed;
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
         SmatchetInput::TextBuf("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
                                SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
         ImGui::SetItemTooltip("Optional workspace URL / display hint.");
     }
-    if (d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
+    if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
         SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
@@ -1299,6 +1326,27 @@ void MissingFieldTooltip(const std::string& missingField) {
     ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
+// The verdict line of the last probe, in the colour of its kind, and a note once a field has moved on since.
+void DrawTrackerProbeVerdict(const UiDrawSession& d, const TrackerConfig& live) {
+    if (d.trackerPrefsTestResult.empty()) {
+        return;
+    }
+    const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
+    const ImVec4 col = d.trackerPrefsTestResultKind == 1
+                           ? sem.SuccessText
+                           : (d.trackerPrefsTestResultKind == 2 ? sem.WarningText : sem.ErrorText);
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::TextWrapped("%s", d.trackerPrefsTestResult.c_str());
+    ImGui::PopStyleColor();
+    // The verdict describes the values that were probed; once a field moved on, say so, or a
+    // green line sits over a token that was never tested (#76).
+    if (!d.trackerPrefsTestInFlight && !d.trackerPrefsTestProbedFingerprint.empty() &&
+        TrackerSetupPure::CredentialFingerprint(live) != d.trackerPrefsTestProbedFingerprint) {
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("prefs.tracker.test.changed", "Credentials changed since last test."));
+    }
+}
+
 // "Test connection" probe row for the Tracker tab (P2-M12): probes the CURRENT BUFFER
 // credentials (not the saved cfg) with a throwaway backend on a worker, then renders a
 // verdict line - the same pattern the Assistant and Whisper tabs already use. First-run
@@ -1353,22 +1401,7 @@ void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterR
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.test.testing", "Testing..."));
     }
-    if (!d.trackerPrefsTestResult.empty()) {
-        const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
-        const ImVec4 col = d.trackerPrefsTestResultKind == 1
-                               ? sem.SuccessText
-                               : (d.trackerPrefsTestResultKind == 2 ? sem.WarningText : sem.ErrorText);
-        ImGui::PushStyleColor(ImGuiCol_Text, col);
-        ImGui::TextWrapped("%s", d.trackerPrefsTestResult.c_str());
-        ImGui::PopStyleColor();
-        // The verdict describes the values that were probed; once a field moved on, say so, or a
-        // green line sits over a token that was never tested (#76).
-        if (!d.trackerPrefsTestInFlight && !d.trackerPrefsTestProbedFingerprint.empty() &&
-            TrackerSetupPure::CredentialFingerprint(live) != d.trackerPrefsTestProbedFingerprint) {
-            ImGui::TextDisabled(
-                "%s", SmatchetLocalization::T("prefs.tracker.test.changed", "Credentials changed since last test."));
-        }
-    }
+    DrawTrackerProbeVerdict(d, live);
 }
 
 // True when any field the Tracker tab edits differs between its stack buffer and the
@@ -1523,6 +1556,26 @@ bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
     return ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S);
 }
 
+// Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
+// fields still hold the values that were verified; an edit during the probe leaves the green
+// verdict, the "changed since last test" line and the Save & Sync button to the user.
+// Not under the close guard: "Discard" there must still have something to discard. prefsTrackerCloseGuardOpen
+// only asks for the dialog and is cleared as it opens, so an open dialog is asked for by name.
+void ApplyVerifiedConnectSave(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
+    if (!d.trackerPrefsConnectSavePending) {
+        return;
+    }
+    d.trackerPrefsConnectSavePending = false;
+    const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
+    if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
+        TrackerConfig toSave = d.cfg;
+        CopyTrackerBuffersToConfig(d, toSave);
+        if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
+            SavePrefsStagedEdits(ui, app, d);
+        }
+    }
+}
+
 // First-run explainer for the Tracker tab (dev-onboarding-first-run-quickstart, slice 2).
 // Shown while TrackerSetupPure::NeedsSetup reads true — i.e. the backend has never been
 // confirmed reachable, or a required credential field is still blank. Until a connection
@@ -1588,6 +1641,104 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
 
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
     SavePrefsStagedEdits(ui, app, d);
+}
+
+namespace {
+
+// Step 1 of the phone first-run page: the four trackers as two rows of finger-sized buttons. Writes the same
+// d.trackerTypeBuf the Settings picker does. Returns the chosen index.
+int DrawFirstRunBackendButtons(UiDrawSession& d) {
+    const char* items[] = {"Jira", "Plane", "GitHub", "Linear"};
+    int currentItem = TrackerBackendIndexFromBuf(d);
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float buttonW = (ImGui::GetContentRegionAvail().x - spacing) * 0.5f;
+    const float buttonH = ImGui::GetFrameHeight() * 1.5f;
+    for (int i = 0; i < IM_ARRAYSIZE(items); ++i) {
+        if ((i % 2) != 0) {
+            ImGui::SameLine();
+        }
+        const bool selected = (i == currentItem);
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        }
+        // Tracker names are product names: not translated.
+        const bool clicked = ::ImGui::Button(items[i], ImVec2(buttonW, buttonH));
+        if (selected) {
+            ImGui::PopStyleColor();
+        }
+        if (clicked && !selected) {
+            currentItem = i;
+            CopyStringToBuffer(d.trackerTypeBuf, items[i]);
+        }
+    }
+    return currentItem;
+}
+
+// Step 3: one full-width Connect. A touch screen has no hover, so the blank field that keeps it disabled is named
+// in a line under it, not in a tooltip.
+void DrawFirstRunConnect(AppController& app, UiDrawSession& d, bool enterRequested) {
+    const TrackerConfig& live = LiveCredentialConfig(d);
+    const std::string missingField = TrackerSetupPure::FirstMissingCredentialField(live);
+    // Latched for the Begin/EndDisabled pair: the click below sets the in-flight flag mid-frame.
+    const bool disabledThisFrame = d.trackerPrefsTestInFlight || !missingField.empty();
+    if (disabledThisFrame) {
+        ImGui::BeginDisabled();
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool clicked = ImGui::Button(SmatchetLocalization::T("prefs.tracker.connect.button", "Connect"),
+                                       ImVec2(-FLT_MIN, ImGui::GetFrameHeight() * 1.5f));
+    ImGui::PopStyleColor();
+    if (disabledThisFrame) {
+        ImGui::EndDisabled();
+    }
+    if (!disabledThisFrame && (clicked || enterRequested)) {
+        StartTrackerProbe(app, d, /*connect=*/true);
+    }
+    if (!missingField.empty()) {
+        const std::string need =
+            std::string(SmatchetLocalization::T("prefs.tracker.test.fill_field", "Fill in this field first: ")) +
+            SmatchetLocalization::TranslateSource(CredentialFieldLabel(missingField));
+        ImGui::TextDisabled("%s", need.c_str());
+    }
+    if (d.trackerPrefsTestInFlight) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.test.testing", "Testing..."));
+    }
+    DrawTrackerProbeVerdict(d, live);
+}
+
+} // namespace
+
+void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
+    struct LayoutScope {
+        LayoutScope() { s_phoneFieldLayout = s_firstRunCompact = true; }
+        ~LayoutScope() { s_phoneFieldLayout = s_firstRunCompact = false; }
+    } layoutScope;
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_backend", "1. Choose your tracker"));
+    const int currentItem = DrawFirstRunBackendButtons(d);
+    ImGui::Spacing();
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_credentials", "2. Enter your sign-in details"));
+    const bool enterInCredentials = DrawTrackerBackendConfig(d, currentItem);
+    ImGui::Spacing();
+    ImGui::SeparatorText(SmatchetLocalization::T("mobile.first_run.step_connect", "3. Connect"));
+    DrawFirstRunConnect(app, d, enterInCredentials);
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s", SmatchetLocalization::T("mobile.first_run.next",
+                                                     "Connect checks the sign-in, saves it on this device and loads "
+                                                     "your tickets. Nothing in your tracker is changed."));
+    ImGui::Spacing();
+    if (ImGui::Button(SmatchetLocalization::T("mobile.first_run.skip", "Look around first (read-only)"),
+                      ImVec2(-FLT_MIN, 0.0f))) {
+        d.trackerSetupSkipped = true;
+        // A check still running must not save on its own later, after the user chose not to connect now.
+        d.trackerPrefsConnectAfterProbe = false;
+        d.trackerPrefsConnectSavePending = false;
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.tracker_setup_skipped", "Read-only until you connect"),
+            SmatchetLocalization::T("mobile.first_run.skip.toast_body",
+                                    "Open Settings and choose Tracker when you are ready."),
+            ToastType::Info, 4000);
+    }
+    ApplyVerifiedConnectSave(ui, app, d);
 }
 
 } // namespace SmatchetPreferencesUiDetail
@@ -2120,6 +2271,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // child; skip the show-gate + beginPreferencesWindow/End chrome. Desktop path below is
     // byte-identical to the pre-slice-4 flow.
     NotePrefsOpenIntent(d, embedded);
+    s_phoneFieldLayout = embedded;
     if (!embedded) {
         if (!d.showPreferences) {
             // P2-H3: the Tracker tab is buffer-staged (unlike the mostly-autosaving
@@ -2231,22 +2383,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
                 ToastType::Info, 1500);
         }
     }
-    // Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
-    // fields still hold the values that were verified; an edit during the probe leaves the green
-    // verdict, the "changed since last test" line and the Save & Sync button to the user.
-    // Not under the close guard: "Discard" there must still have something to discard. prefsTrackerCloseGuardOpen
-    // only asks for the dialog and is cleared as it opens, so an open dialog is asked for by name.
-    if (d.trackerPrefsConnectSavePending) {
-        d.trackerPrefsConnectSavePending = false;
-        const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
-        if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
-            TrackerConfig toSave = d.cfg;
-            CopyTrackerBuffersToConfig(d, toSave);
-            if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
-                SavePrefsStagedEdits(*this, app, d);
-            }
-        }
-    }
+    ApplyVerifiedConnectSave(*this, app, d);
     // The open-focus target is good for one frame: a credential row that did not draw (its
     // section just collapsed, the page changed) must not take the keyboard on some later frame.
     s_prefsOpenFocus.credentialBuf = nullptr;
@@ -2290,6 +2427,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
         smatchet::ui::EndDialog(s_closeGuardDialog);
     }
 
+    s_phoneFieldLayout = false;
     if (!embedded) {
         ImGui::End();
     }

@@ -635,7 +635,11 @@ TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's na
     PlaneClient client; // empty cache, so the field's own options are used: no HTTP
     TrackerField labels;
     labels.Id = "labels";
-    labels.AllowedValueOptions = {TrackerFieldOption{"l1", "l2"}, TrackerFieldOption{"l2", "Bug"}};
+    labels.AllowedValueOptions.resize(2);
+    labels.AllowedValueOptions[0].Id = "l1";
+    labels.AllowedValueOptions[0].Value = "l2";
+    labels.AllowedValueOptions[1].Id = "l2";
+    labels.AllowedValueOptions[1].Value = "Bug";
     for (const char* const value : {"l2", "Bug"}) {
         const auto built = client.BuildFieldPayload(labels, {value});
         REQUIRE(built);

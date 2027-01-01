@@ -1,8 +1,9 @@
 # Plan — Bulk-edit one field across selected grid rows
+<!-- plan-date: 2026-11-17 -->
 
 > **Slug**: `bulk-edit-rows` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — P1 and P2 are built. P3 is replaced by `docs/plans/bulk-edit-one-request.md` (user decision, 2026-12-26).
+> **Status**: `shipped` — P1 and P2 are built, without a cancel button for a running job (tracked in `docs/self-improvement/categories/debt/2026-11-16-bulk-edit-no-cancel-token.md`). P3 was replaced by `docs/plans/bulk-edit-one-request.md` (user decision, 2026-12-26), which has shipped too.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -283,7 +284,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 
 - **#2746 — typed values and cell ranges** (merged 2026-12-17, `3df727595`). Ships the text / number / date part of P2, plus date-time and duration (Original Estimate). The menu item also shows on a right-click inside a cell range of 2+ rows and acts on the clicked column. Each type takes its value from the cell's own editor (full calendar, duration box, shared text field), and the write goes through the paste path (`RequestBulkFieldEdit`), so it gets the confirm step above 10 rows, the offline queue and the conflict base. In the same PR: Copy / Copy link on a selected key act on every selected row, and the summary toast lists the skipped rows and opens the Notification Center. Not handled: rich text / ADF, cascading select, user pickers with async lookup, special columns, read-only columns, Add / Remove for free values, multi-line non-ADF description.
 
-- **#2868 — the summary toast names the affected issues** (branch `claude/bulk-toast-keys`, not merged when this entry was written). "Saved:", "Queued:" and "Failed:" lines list the issue keys in row order, up to 10 per line, then "+ N more" (`BulkAffectedText`).
+- **#2868 — the summary toast names the affected issues**. "Saved:", "Queued:" and "Failed:" lines list the issue keys in row order, up to 10 per line, then "+ N more" (`BulkAffectedText`).
 
 - **P2 Revert** (the revised design above). Menu item "Revert last bulk edit (N rows)"; the summary toast keeps Undo when rows failed; `ticket.set_field_bulk` returns a `jobId` and `ticket.revert_bulk` takes it (`Commands/BulkJobLog.h`, newest 50, in memory); date and date-time edits are recorded for undo; the undo conflict check and offline replay compare date-times as instants (`SameFieldValue`); an undo, redo or revert write for a cell with a queued edit is queued behind it (`QueueBehindPending`, `IFieldEditDeps::HasQueuedFieldEdit`).
 
@@ -302,7 +303,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 - **P2 Revert reuses grid undo**, so there is no `MakeRevertJob` / `IsRevert`. No confirm step above 10 rows on a revert (same as `Ctrl+Z`), and the toast of a background command job shows the job id rather than an Undo button. The cancel token the P1 review planned with Revert is not built.
 - **`ticket.revert_bulk` is stricter than the grid's revert** (security and code review, 2026-12-23): it skips rows not loaded in the focused view and rich-text fields, keeps the rows it could not write under the same `jobId`, and returns no `jobId` for a job that wrote nothing. The job log also has a 32 MiB value limit.
 - **Not fixed by P2 Revert:** an ordinary second edit of a cell whose first edit is still queued is sent to the tracker at once, and the later replay of the queued row can overwrite it. Only undo, redo and revert writes queue behind.
-- **Plan stays in `active/`:** P1 and P2 are built (P2 without a cancel token or a live progress counter); P3 is not.
+- **P3 was not built here:** `docs/plans/bulk-edit-one-request.md` replaced it. P2 has no cancel token and no live progress counter.
 
 ## Verification (actual)
 - Doctests (`ninja-test-msvc`, `SmatchetTests.exe`): 4218 / 4218 passed, including the `TruncateUtf8WithEllipsis` and `BulkFieldEditPure` cases.
@@ -316,21 +317,3 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 - #2868: doctests 5575 passed, 0 failed, 1 skipped; `test-ui-bulk-field-edit` 21 / 21; lint rules passed. `test-all.sh` and the DX12 target were not run locally.
 - P2 Revert: doctests 5628 passed, 0 failed, 1 skipped; `test-ui-bulk-field-edit` 28 / 28; `test-ui-grid-spreadsheet` 25 / 25 (one arrow-key case failed on a first run and passed on the rerun); lint rules and duplicate audit passed; `SmatchetCore_DX12` built. One full unit run stalled and was stopped; the reruns passed. `test-all.sh` was not run locally. Not checked against a real tracker: the date text Plane and GitHub send back.
 - Manual residue: none.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*

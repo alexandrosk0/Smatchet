@@ -674,6 +674,14 @@ STUB
     grep -qx 'rc=0' <<<"$output"
 }
 
+@test "no driver ends the app by image name: a developer may have one open" {
+    # relaunch-smatchet.sh is left out: ending the running app is what it is for. The library's
+    # ui_test_reap_lingering is for a CI runner, so no script under scripts/dev may call it.
+    run grep -rnE --include='*.sh' --exclude=relaunch-smatchet.sh --exclude-dir=lib \
+        '^[^#]*(taskkill.*/IM|Stop-Process +-Name|pkill|killall|ui_test_reap_lingering)' "$REPO_ROOT/scripts/dev"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
 # ---------------------------------------------------------------------------
 # Drivers on the helper
 # ---------------------------------------------------------------------------

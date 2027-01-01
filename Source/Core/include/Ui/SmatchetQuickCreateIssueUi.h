@@ -16,3 +16,7 @@ struct UiDrawSession;
 /// in-flight create future so a submit finishes (toast) even if the window
 /// was closed meanwhile. UI-thread only.
 void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d);
+
+/// The app closes: waits for a create still running and settles the kept draft with its result, which no frame reads
+/// any more. Draws and shows nothing. UI thread; needs no ImGui context.
+void SmatchetQuickCreateIssueUi_SettleCreateAtShutdown(UiDrawSession& d);

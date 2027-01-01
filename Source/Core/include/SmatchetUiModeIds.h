@@ -28,7 +28,7 @@ enum class MobilePage : std::uint8_t { Grid = 0, Views = 1, Log = 2, Settings = 
 // Touch hit-target density preset → ScaleAllSizes / font multiplier.
 enum class MobileTouchDensity : std::uint8_t { Compact = 0, Comfortable = 1 };
 
-// Desktop touchscreen handling (Ui/TouchInputRouter). Auto: finger gestures are always on, and
+// Touchscreen handling on desktop and Android (Ui/TouchInputRouter). Auto: finger gestures are always on, and
 // hit targets grow at the first touch and stay grown for the rest of the session; On: hit targets
 // are always touch-sized; Off: a finger is treated exactly like a mouse.
 enum class TouchInputMode : std::uint8_t { Auto = 0, On = 1, Off = 2 };

@@ -528,8 +528,8 @@ struct UiDrawSession {
     // END-OF-FRAME on the Mobile->Desktop edge after the desktop ini is re-attached + reloaded,
     // so desktop windows first submit on the next frame against a live dock tree. See slice 5.
     bool mobileDockSeeded = false;
-    // True between mobile entry and the first MobileContentDock submit when no imgui_mobile.ini
-    // existed — triggers the one-shot DockBuilder seed (grid list / detail vertical split).
+    // True between mobile entry and the first MobileContentDock submit when the saved imgui_mobile.ini
+    // has no docked ticket list: triggers the one-shot DockBuilder seed (grid list / detail vertical split).
     bool mobileDockNeedsSeed = false;
     // Host-owned desktop imgui.ini path pointer captured on the Desktop->Mobile edge so the exact
     // pointer is restored to io.IniFilename on the way back (re-attaches ImGui's desktop auto-save).
@@ -1617,6 +1617,7 @@ struct UiDrawSession {
     // fields are read/written ONLY on the UI thread; the prefill worker posts its text back
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
+    bool quickCreateHiddenWithPanel = false; // its panel was hidden, the window not closed: its issue goes on
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"

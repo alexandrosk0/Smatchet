@@ -332,6 +332,9 @@ class SmatchetUI {
     // never learns about mobile mode — see the plan's "central architectural bet".
     void drawMobileShell(AppController& app, UiDrawSession& d);
     void drawMobileTopAppBar(AppController& app, UiDrawSession& d);
+    // Shown in place of the shell's bands until a tracker connection has worked once or the user chose to
+    // look around; the rule is FirstRunMenuLocked in TrackerSetupPure, the body is in SmatchetMobileFirstRunUi.
+    void drawMobileFirstRunPage(AppController& app, UiDrawSession& d);
     void drawMobilePageContent(AppController& app, UiDrawSession& d);
     void drawMobileBottomNav(AppController& app, UiDrawSession& d);
     void drawMobileDrawer(AppController& app, UiDrawSession& d);
