@@ -146,7 +146,7 @@ _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
     tests/support/NamedViewFakeClient.h
     tests/support/CommandContractEntries.h tests/support/ConfigContractEntries.h
     tests/support/ContractSnapshot.h tests/support/RequestedDomainLog.h
-    tests/support/ScriptedTrackerBackendFactory.h)
+    tests/support/ScopedLimits.h tests/support/ScriptedTrackerBackendFactory.h)
 
 # Seed for a configured profile (see ui_test_isolate_home --seed).
 UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true}'
