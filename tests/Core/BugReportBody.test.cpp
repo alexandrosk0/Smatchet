@@ -486,7 +486,7 @@ TEST_CASE("Bug report — a logged path does not name the user's folder" * docte
                 smatchet::privacy::RedactLogLine("[INFO] saved " + std::string(root) + name +
                                                  "/AppData/Roaming/Smatchet/bug_reports/_pending_123456789.png"));
             const std::string body = BuildMarkdownBody(BugReportOptions(), bundle, "");
-            CHECK(body.find(std::string(root) + "[user]") != std::string::npos);
+            CHECK(body.find("/[user]") != std::string::npos);
             for (const char* part : {"ann.", "Ann", "annlee", "Marie", "Lee", "M.", u8"J\u00fc", "rgen"}) {
                 CAPTURE(part);
                 CHECK(body.find(part) == std::string::npos);
@@ -500,6 +500,7 @@ TEST_CASE("Bug report — a folder name that is not UTF-8 does not stop the repo
     const std::string folder = "C:\\Users\\J\xFCrgen\\AppData\\x";
     bundle.Env["summary"]["user_data_dir"] = folder;
     bundle.Env["version"] = "1\xFC";
+    bundle.AuditEvents[0]["text"] = "caf\xC3... [truncated]"; // the audit trail cuts long strings at a byte
     bundle.LogLines.push_back("[WARN] cannot read " + folder);
     BugReportOptions opts;
     opts.UserDescription = "Crash in " + folder;
@@ -519,6 +520,36 @@ TEST_CASE("RedactLogLine — a secret after a profile folder is still removed wh
         const std::string redacted = smatchet::privacy::RedactLogLine(line);
         CHECK(redacted.find("SECRET") == std::string::npos);
         CHECK(redacted.find("ann") == std::string::npos);
+    }
+}
+
+TEST_CASE("RedactLogLine — a long run around a profile folder stays hidden" * doctest::test_suite("[high-risk]")) {
+    const std::string key = "AbCdEfGhIjKlMnOpQrStUvWxYz012345"; // below the long-token minimum on its own
+    struct Row {
+        std::string Line;
+        std::string Expected;
+    };
+    const Row rows[] = {
+        {"GET /api/v2/users/ann/keys/" + key, "GET <redacted>/users/[user]<redacted>"},
+        {"GET /keys/" + key + "/users/ann/x", "GET <redacted>/users/[user]<redacted>"},
+        {"https://bob:pw@h.test/users/ann/keys/" + key, "https://bob:<redacted>@h.<redacted>"},
+        {"/home/ann/" + key + " end", "/home/[user]<redacted> end"},
+        {"D:/Profiles/Ann Lee/AppData/" + key, "D:/Profiles/[user]<redacted>"},
+        {"D:/Profiles/annlee/AppData/" + key, "D:<redacted>/[user]<redacted>"},
+        {"/srv/" + key + "/ann/.config/x", "<redacted>/[user]<redacted>.config/x"},
+        {"/home/a-user-with-a-long-name/keys/0123456789", "/home/[user]<redacted>"},
+        // A second profile folder whose name is only partly in the run.
+        {"/home/ann/backup/2026-12-30/machine-01/home/bob.smith/notes", "/home/[user]<redacted>/notes"},
+        {"/home/ann/" + key + "/machine/home/Bob Smith/x", "/home/[user]<redacted>/x"},
+        {"/home/ann/" + key + "/machine/Bob Smith/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/machine/.bob/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/home/Cid Lee/x", "/home/[user]<redacted>/home/[user]/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/" + key + "/notes", "/home/[user]<redacted>"},
+        {"/home/ann/short/x", "/home/[user]/short/x"},
+    };
+    for (const Row& row : rows) {
+        CAPTURE(row.Line);
+        CHECK(smatchet::privacy::RedactLogLine(row.Line) == row.Expected);
     }
 }
 
