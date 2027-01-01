@@ -301,7 +301,7 @@ TEST_CASE("DR6: guarded AvailableIssueTypeMeta scan tolerates concurrent reassig
             }
             {
                 std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-                cat.AvailableIssueTypeMeta = std::move(next);
+                cat.AvailableIssueTypeMeta = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(std::move(next));
             }
             project = (project == "PROJ-A") ? "PROJ-B" : "PROJ-A";
             count = (count == 3) ? 7 : 3;
@@ -314,7 +314,7 @@ TEST_CASE("DR6: guarded AvailableIssueTypeMeta scan tolerates concurrent reassig
         while (!stop.load(std::memory_order_relaxed)) {
             std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
             std::string expected;
-            for (const auto& entry : cat.AvailableIssueTypeMeta) {
+            for (const auto& entry : *cat.AvailableIssueTypeMeta) {
                 if (expected.empty()) {
                     expected = entry.ProjectKey;
                 } else if (entry.ProjectKey != expected) {

@@ -339,7 +339,7 @@ TEST_CASE("Jira site switch (#2871): a write or replay latched on another thread
             if (!target.Backend || target.Backend->Connectivity().GetTrackerType() != target.BackendKey) {
                 ++mixed;
             }
-            const LatchedReplayBackend replay = adapter.LatchReplayBackend(); // offline.replay_now over MCP
+            const LatchedReplayBackend replay = adapter.LatchReplayTargets().front(); // offline.replay_now over MCP
             const auto* const client = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(replay.Mutations.get());
             if (client == nullptr || client->GetTrackerType() != replay.CacheKey) {
                 ++mixed;
@@ -625,9 +625,11 @@ TEST_CASE("the offline queue waits only while the tracker is known to be down (#
     GridContextDepsAdapter adapter(app);
     const IOfflineQueueDeps& queueDeps = adapter;
     using State = ITicketSyncDeps::ConnectivityState;
+    const std::string key = adapter.CacheBackendKey();
     const auto waitsIn = [&](State state) {
+        adapter.NoteTrackerAnswered(key);
         adapter.SetLastTrackerConnectivityState(state);
-        return queueDeps.IsTrackerKnownDown();
+        return queueDeps.AskReplayGate(key) == smatchet::sync::ReplayGate::Wait;
     };
     CHECK(waitsIn(State::TransportDown));
     CHECK(waitsIn(State::ServiceUnavailable));

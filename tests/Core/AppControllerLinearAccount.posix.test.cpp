@@ -308,6 +308,27 @@ TEST_CASE("Linear workspace (#3421): a pane whose workspace became known syncs a
     }
 }
 
+TEST_CASE("Linear workspace (#3303): a new client keeps the catalog of the same site and drops that of another one") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const TrackerConfig before = SavedLinearSettings();
+    AppController app;
+    GridLiveContext* const pane = app.EnsurePaneContextLive("linear", "Linear");
+    REQUIRE(pane != nullptr);
+    pane->SetCacheBackendKey(
+        smatchet::cache_keys::UnidentifiedLinearCacheKey(before, smatchet::linear_account::KeyHashOf("key")));
+    pane->fieldCatalog.fieldCatalogEverLoaded_ = true;
+    GridContextDepsAdapter deps(app, *pane);
+
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    const std::string known = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    REQUIRE(known != pane->CacheBackendKeyCopy());
+    deps.SetBackend(std::make_unique<smatchet_tests::FakeTrackerClient>("Linear"), known);
+    CHECK(pane->fieldCatalog.fieldCatalogEverLoaded_);
+
+    deps.SetBackend(std::make_unique<smatchet_tests::FakeTrackerClient>("Linear"), "Linear@api.linear.app/ops");
+    CHECK_FALSE(pane->fieldCatalog.fieldCatalogEverLoaded_);
+}
+
 TEST_CASE("Linear workspace (#3421): the queue view shows writes under the workspace they moved to") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TrackerConfig cfg = SavedLinearSettings();
