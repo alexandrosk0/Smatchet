@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <fstream>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -54,4 +55,35 @@ TEST_CASE("g_ui declaration: SmatchetUiSession.h holds the only one in Source/ a
         CHECK(path == "Source/Core/include/Ui/SmatchetUiSession.h");
     }
     CHECK(found.size() == 1);
+}
+
+// A fixed text buffer cuts a longer value without a word, and a save then stores the cut one: a stored API token of
+// 512 bytes or more was lost that way. New text fields edit a std::string (Ui/SmatchetInput.h).
+TEST_CASE("fixed text buffers: the UI gets no new one, and none holds a credential") {
+    constexpr std::size_t kMostAllowed = 21; // lower it when you remove one; never raise it
+    const std::regex fixedBuffer(R"(\bchar\s+(\w*Buf)\s*\[)");
+    const std::regex credential("token|key|pat(?!h)|secret|password", std::regex::icase);
+    const fs::path root(SMATCHET_TESTS_REPO_ROOT);
+    std::vector<std::string> found;
+    for (const char* dir : {"Source/Core/include/Ui", "Source/Core/src/Ui", "Source/Plugins/Whisper"}) {
+        for (const auto& entry : fs::recursive_directory_iterator(root / dir)) {
+            const std::string ext = entry.path().extension().string();
+            if (ext != ".cpp" && ext != ".h") {
+                continue;
+            }
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - unit test reading source files, no UI thread here
+            std::ifstream in(entry.path().string());
+            for (std::string line; std::getline(in, line);) {
+                std::smatch match;
+                if (std::regex_search(line, match, fixedBuffer)) {
+                    const std::string name = match[1].str();
+                    found.push_back(fs::relative(entry.path(), root).generic_string() + ": " + name);
+                    CAPTURE(found.back());
+                    CHECK_FALSE(std::regex_search(name, credential));
+                }
+            }
+        }
+    }
+    CHECK(found.size() > 0); // the scan still sees them
+    CHECK(found.size() <= kMostAllowed);
 }

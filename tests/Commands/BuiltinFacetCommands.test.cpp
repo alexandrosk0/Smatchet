@@ -11,6 +11,7 @@
 
 #include "../support/DataSyncFaultScope.h"
 #include "../support/LinearTestAccounts.h"
+#include "../support/ScopedEnvVar.h"
 #include "../support/TestEnvGuard.h"
 
 // Src-internal on purpose: the per-category registrars (RegisterTicketsCommands, …) are
@@ -51,11 +52,14 @@
 
 #include <doctest/doctest.h>
 
+#include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <future>
@@ -3255,6 +3259,461 @@ TEST_CASE("config.* — allowlist gate, dry-run preview, and persisted round-tri
         CHECK(r.Data->contains("enabled"));
         CHECK(r.Data->contains("intervalSec"));
     }
+}
+
+namespace {
+
+// A person edits smatchet_config.json in a text editor.
+void EditFileByHand(const std::string& jsonKey, const nlohmann::json& value) {
+    nlohmann::json j = ConfigManager::LoadMergedConfigJson();
+    j[jsonKey] = value;
+    std::ofstream out(ConfigManager::GetConfigPath(), std::ios::binary | std::ios::trunc);
+    out << j.dump(4);
+    REQUIRE(out.good());
+}
+
+struct ReloadRig : LiveConfigRig {
+    CommandRegistry Reg;
+    ReloadRig() {
+        smatchet::cmd::RegisterConfigCommands(Reg, Live());
+        SaveUnrelatedChange(Config); // the file now holds every key
+        Config = ConfigManager::Load();
+    }
+    CommandResult Reload(const CommandContext& ctx = AutomationCtx()) { return Reg.Dispatch("config.reload", {}, ctx); }
+};
+
+} // namespace
+
+TEST_CASE("config.get reads back every key config.set takes") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    const CommandResult all = rig.Reg.Dispatch("config.get", {}, AutomationCtx());
+    REQUIRE(all.Ok);
+    for (const std::string& key : AllowlistedKeys(rig.Reg)) {
+        CAPTURE(key);
+        const CommandResult dry =
+            rig.Reg.Dispatch("config.set", {{"key", key}, {"value", "1"}}, AutomationCtx(false, /*dryRun*/ true));
+        REQUIRE(dry.Ok);
+        const nlohmann::json stored = FileValue((*dry.Data)["wouldDo"]["jsonKey"].get<std::string>());
+        const CommandResult one = rig.Reg.Dispatch("config.get", {{"key", key}}, AutomationCtx());
+        CHECK(one.Ok);
+        if (one.Ok) {
+            CHECK((*one.Data)[key] == stored);
+        }
+        CHECK(all.Data->contains(key));
+    }
+}
+
+TEST_CASE("config.reload gives the running app what was edited into the file") {
+    for (const bool onUi : {true, false}) {
+        CAPTURE(onUi);
+        smatchet_tests::TestEnvGuard env;
+        ReloadRig rig;
+        rig.Poster.OnUi = onUi;
+        EditFileByHand("max_user_changes", 77);
+        const CommandResult r = rig.Reload();
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["changed"] == nlohmann::json::array({"maxUserChanges"}));
+        CHECK(rig.Config.MaxUserChanges == 77);
+        CHECK(rig.Applied == std::vector<std::string>{"max_user_changes"});
+        CHECK(ConfigManager::Load().MaxUserChanges == 77);
+        SaveUnrelatedChange(rig.Config); // and the next whole save keeps it
+        CHECK(FileValue("max_user_changes") == 77);
+        const CommandResult again = rig.Reload();
+        REQUIRE(again.Ok);
+        CHECK((*again.Data)["changed"] == nlohmann::json::array());
+    }
+}
+
+TEST_CASE("config.reload says so when it cannot apply the file") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+
+    SUBCASE("a key that waits for a restart was edited: nothing is half applied") {
+        EditFileByHand("max_user_changes", 77);
+        EditFileByHand("plane_url", "https://plane.example.test");
+        const std::string runs = ConfigManager::Load().PlaneUrl;
+        const int changesBefore = rig.Config.MaxUserChanges;
+        const CommandResult r = rig.Reload(AutomationCtx(/*confirmed*/ true));
+        CHECK_FALSE(r.Ok);
+        CHECK(r.Error.Message.find("planeUrl") != std::string::npos);
+        CHECK(rig.Config.MaxUserChanges == changesBefore);
+        CHECK(ConfigManager::Load().PlaneUrl == runs);
+        CHECK(FileValue("plane_url") == "https://plane.example.test");
+    }
+    SUBCASE("a tracker login was edited: this window still shows the old one") {
+        EditFileByHand("github_owner", "other-owner");
+        const CommandResult r = rig.Reload(AutomationCtx(/*confirmed*/ true));
+        CHECK_FALSE(r.Ok);
+        CHECK(r.Error.Message.find("github") != std::string::npos);
+        CHECK(ConfigManager::Load().GitHubOwner != "other-owner");
+    }
+    SUBCASE("another Jira site was made the active one") {
+        rig.Config.Domain = "first.atlassian.net";
+        rig.Config.JiraBackends.clear();
+        for (const char* domain : {"first.atlassian.net", "second.atlassian.net"}) {
+            JiraBackendInstance site;
+            site.Domain = domain;
+            rig.Config.JiraBackends.push_back(site);
+        }
+        rig.Config.ActiveJiraDomain = "first.atlassian.net";
+        SaveUnrelatedChange(rig.Config);
+        rig.Config = ConfigManager::Load();
+        REQUIRE(rig.Config.Domain == "first.atlassian.net");
+        EditFileByHand("active_jira_domain", "second.atlassian.net");
+        CHECK_FALSE(rig.Reload(AutomationCtx(/*confirmed*/ true)).Ok);
+        CHECK(ConfigManager::Load().Domain == "first.atlassian.net");
+    }
+    SUBCASE("the file is broken") {
+        std::ofstream(ConfigManager::GetConfigPath(), std::ios::binary | std::ios::trunc) << "{ not json";
+        const TrackerConfig before = rig.Config;
+        CHECK_FALSE(rig.Reload().Ok);
+        CHECK(rig.Config.MaxUserChanges == before.MaxUserChanges);
+        CHECK(rig.Applied.empty());
+    }
+    SUBCASE("a change this caller may not make itself") {
+        rig.Config.ReadOnlyMode = true;
+        SaveUnrelatedChange(rig.Config);
+        rig.Config = ConfigManager::Load();
+        REQUIRE(rig.Config.ReadOnlyMode);
+        EditFileByHand("read_only_mode", false);
+        CommandContext mcp = AutomationCtx(/*confirmed*/ true);
+        mcp.Source = CommandSource::Mcp;
+        const CommandResult r = rig.Reload(mcp);
+        CHECK_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::Forbidden);
+        CHECK(ConfigManager::Load().ReadOnlyMode);
+        const CommandResult unconfirmed = rig.Reload(); // the command line without --yes
+        CHECK_FALSE(unconfirmed.Ok);
+        CHECK(unconfirmed.Error.Code == ErrorCode::ConfirmRequired);
+        CHECK(rig.Config.ReadOnlyMode);
+    }
+}
+
+TEST_CASE("config.reload keeps a change the user has not saved yet") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    EditFileByHand("max_user_changes", 77);
+    EditFileByHand("user_activity_day_window", 9);
+    rig.Config.MaxUserChanges = 123; // typed in the User Info window; the save is still waiting
+    REQUIRE(rig.Reload().Ok);
+    CHECK(rig.Config.MaxUserChanges == 123);
+    CHECK(rig.Config.UserActivityDayWindow == 9);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("max_user_changes") == 123);
+    CHECK(FileValue("user_activity_day_window") == 9);
+}
+
+TEST_CASE("config.reload gives the window the file's value even when a load already read it") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    EditFileByHand("max_user_changes", 77);
+    ConfigManager::InvalidateCache();
+    REQUIRE(ConfigManager::Load().MaxUserChanges == 77); // a worker was first
+    REQUIRE(rig.Config.MaxUserChanges != 77);
+    REQUIRE(rig.Reload().Ok);
+    CHECK(rig.Config.MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload: a setting it does not apply takes effect nowhere") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    std::size_t count = 0;
+    const smatchet::limits::LimitDescriptor& limit = smatchet::limits::Descriptors(count)[0];
+    const int running = smatchet::limits::Get().*(limit.member);
+    REQUIRE(running != limit.maxValue);
+    EditFileByHand("max_user_changes", 77);
+    EditFileByHand("bugreport_relay_url", "https://relay.example.test");
+    EditFileByHand("annotate_allow_custom_commands", true);
+    EditFileByHand("limits", {{limit.key, limit.maxValue}});
+    const CommandResult r = rig.Reload();
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["changed"] == nlohmann::json::array({"maxUserChanges"}));
+    REQUIRE(r.Data->contains("notApplied"));
+    const TrackerConfig loaded = ConfigManager::Load();
+    CHECK(loaded.MaxUserChanges == 77);
+    CHECK(loaded.BugReportRelayUrl != "https://relay.example.test"); // the relay key must not go to another host
+    CHECK_FALSE(loaded.AnnotateAllowCustomCommands);
+    CHECK(smatchet::limits::Get().*(limit.member) == running);
+    EditFileByHand("max_user_changes", 78); // nobody checked this one
+    CHECK(ConfigManager::Load().MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload: a save between the read and the window's next frame does not stop it") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    HeldPostPoster poster;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, {poster, rig.Config, rig.Loaded, nullptr});
+    EditFileByHand("max_user_changes", 77);
+    EditFileByHand("user_activity_day_window", 9);
+    REQUIRE(reg.Dispatch("config.reload", {}, AutomationCtx()).Ok);
+    EditFileByHand("user_activity_day_window", 11);
+    TrackerConfig shown = rig.Config;
+    SaveUnrelatedChange(shown);
+    REQUIRE(FileValue("user_activity_day_window") == 11);
+    REQUIRE(poster.Held);
+    {
+        // Another save is writing: the window tries again in a later frame.
+        std::lock_guard<std::mutex> busy(smatchet::config_detail::GetConfigRmwMutexRef());
+        const std::function<void()> first = std::move(poster.Held);
+        poster.Held = nullptr;
+        std::thread([&first]() { first(); }).join();
+        CHECK(rig.Config.MaxUserChanges != 77);
+    }
+    REQUIRE(poster.Held);
+    poster.Held();
+    CHECK(rig.Config.MaxUserChanges == 77);
+    CHECK(rig.Config.UserActivityDayWindow != 9); // a newer value is in the file
+}
+
+TEST_CASE("config.reload leaves a key that the environment sets") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet_tests::ScopedEnvVars vars;
+    vars.Set("SMATCHET_LOG_LEVEL", "error");
+    ReloadRig rig;
+    const std::string shown = rig.Config.LogMinLevel;
+    EditFileByHand("log_min_level", "debug");
+    EditFileByHand("max_user_changes", 77);
+    REQUIRE(rig.Reload().Ok);
+    CHECK(rig.Config.LogMinLevel == shown);
+    CHECK(rig.Config.MaxUserChanges == 77);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("log_min_level") == "debug"); // and the person's own choice stays in the file
+}
+
+TEST_CASE("config.reload with a restart key that the environment sets and the user changed here") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet_tests::ScopedEnvVars vars;
+    vars.Set("SMATCHET_MCP_PORT", "9911");
+    ReloadRig rig;
+    REQUIRE(rig.Config.McpPort == 9911);
+    rig.Config.McpPort = 9000;
+    SaveUnrelatedChange(rig.Config);
+    REQUIRE(FileValue("mcp_port") == 9000);
+    EditFileByHand("max_user_changes", 77);
+    const CommandResult r = rig.Reload();
+    CHECK_MESSAGE(r.Ok, r.Error.Message);
+    CHECK(rig.Config.MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload after config.set of a restart key reloads the rest") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    rig.Config.Domain = "old.atlassian.net";
+    rig.Config.ApiToken = "jira-token"; // the next start drops it, because it belongs to the old site
+    rig.Config.PlaneUrl = "https://plane.example.test";
+    rig.Config.PlaneApiKey = "plane-key";
+    SaveUnrelatedChange(rig.Config);
+    rig.Config = ConfigManager::Load();
+    std::string key;
+    std::string value;
+    SUBCASE("a port") {
+        key = "mcpPort";
+        value = "8123";
+    }
+    SUBCASE("the Jira site") {
+        key = "domain";
+        value = "new.atlassian.net";
+    }
+    SUBCASE("the Plane address") {
+        key = "planeUrl";
+        value = "https://other.example.test";
+    }
+    const CommandContext confirmed = AutomationCtx(/*confirmed*/ true);
+    REQUIRE(rig.Reg.Dispatch("config.set", {{"key", key}, {"value", value}}, confirmed).Ok);
+    EditFileByHand("max_user_changes", 77);
+    const CommandResult r = rig.Reload();
+    CHECK_MESSAGE(r.Ok, r.Error.Message);
+    CHECK(rig.Config.MaxUserChanges == 77);
+    CHECK(rig.Config.Domain == "old.atlassian.net");
+    CHECK(rig.Config.PlaneUrl == "https://plane.example.test");
+}
+
+TEST_CASE("config.reload after a save has already taken in the edited file") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    EditFileByHand("max_user_changes", 77);
+
+    SUBCASE("the window gets the value and the answer names it, once") {
+        SaveUnrelatedChange(rig.Config);
+        REQUIRE(ConfigManager::Load().MaxUserChanges == 77);
+        REQUIRE(rig.Config.MaxUserChanges != 77);
+        const CommandResult r = rig.Reload();
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["changed"] == nlohmann::json::array({"maxUserChanges"}));
+        CHECK(rig.Config.MaxUserChanges == 77);
+        const CommandResult again = rig.Reload();
+        REQUIRE(again.Ok);
+        CHECK((*again.Data)["changed"] == nlohmann::json::array());
+    }
+    SUBCASE("a restart key is still named and nothing is applied") {
+        EditFileByHand("plane_url", "https://plane.example.test");
+        SaveUnrelatedChange(rig.Config);
+        const CommandResult r = rig.Reload(AutomationCtx(/*confirmed*/ true));
+        CHECK_FALSE(r.Ok);
+        CHECK(r.Error.Message.find("planeUrl") != std::string::npos);
+        CHECK(rig.Config.MaxUserChanges != 77);
+    }
+    SUBCASE("a remote caller is still refused") {
+        rig.Config.ReadOnlyMode = true;
+        SaveUnrelatedChange(rig.Config);
+        EditFileByHand("read_only_mode", false);
+        SaveUnrelatedChange(rig.Config);
+        CommandContext mcp = AutomationCtx(/*confirmed*/ true);
+        mcp.Source = CommandSource::Mcp;
+        CHECK_FALSE(rig.Reload(mcp).Ok);
+        CHECK(rig.Config.ReadOnlyMode);
+    }
+    SUBCASE("a restart key that was set back is no reason to refuse") {
+        const nlohmann::json before = FileValue("tracker_type");
+        EditFileByHand("tracker_type", "Plane");
+        SaveUnrelatedChange(rig.Config);
+        CHECK_FALSE(rig.Reload(AutomationCtx(/*confirmed*/ true)).Ok);
+        EditFileByHand("tracker_type", before);
+        SaveUnrelatedChange(rig.Config);
+        const CommandResult r = rig.Reload();
+        CHECK_MESSAGE(r.Ok, r.Error.Message);
+        CHECK(rig.Config.MaxUserChanges == 77);
+    }
+    SUBCASE("a token pasted in plain text is noticed") {
+        EditFileByHand("token", "pasted-token");
+        SaveUnrelatedChange(rig.Config);
+        CHECK_FALSE(rig.Reload(AutomationCtx(/*confirmed*/ true)).Ok);
+    }
+    SUBCASE("only a load took it in") {
+        EditFileByHand("plane_url", "https://plane.example.test");
+        ConfigManager::InvalidateCache();
+        REQUIRE(ConfigManager::Load().PlaneUrl == "https://plane.example.test");
+        CHECK_FALSE(rig.Reload(AutomationCtx(/*confirmed*/ true)).Ok);
+    }
+    SUBCASE("config.set of the same key") {
+        SaveUnrelatedChange(rig.Config);
+        REQUIRE(rig.Reg.Dispatch("config.set", {{"key", "maxUserChanges"}, {"value", "90"}}, AutomationCtx()).Ok);
+        const CommandResult r = rig.Reload();
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["changed"] == nlohmann::json::array());
+        CHECK(rig.Config.MaxUserChanges == 90);
+    }
+    SUBCASE("what the user changed here since is not reported") {
+        SaveUnrelatedChange(rig.Config);
+        rig.Config.MaxUserChanges = 88;
+        SaveUnrelatedChange(rig.Config);
+        const CommandResult r = rig.Reload();
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["changed"] == nlohmann::json::array());
+        CHECK(rig.Config.MaxUserChanges == 88);
+    }
+}
+
+TEST_CASE("config.reload: what it gave the window is no change of the window's own") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    EditFileByHand("max_user_changes", 77);
+    REQUIRE(rig.Reload().Ok);
+    REQUIRE(rig.Config.MaxUserChanges == 77);
+    EditFileByHand("max_user_changes", 80);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("max_user_changes") == 80);
+}
+
+TEST_CASE("config.reload reaches a save that is still queued") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    const QueuedSnapshot queued(rig.Config);
+    EditFileByHand("max_user_changes", 77);
+    REQUIRE(rig.Reload().Ok);
+    CHECK(QueuedSnapshot::Slot().MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload after a save that failed compares with what the next save stored") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    const std::string path = ConfigManager::GetConfigPath();
+    const std::string aside = path + ".aside";
+    const std::string email = rig.Config.Email;
+    REQUIRE(std::rename(path.c_str(), aside.c_str()) == 0);
+    ghc::filesystem::create_directory(path); // a folder in the file's place: the write fails
+    rig.Config.Email = "other@example.test";
+    SaveUnrelatedChange(rig.Config);
+    ghc::filesystem::remove_all(path);
+    REQUIRE(std::rename(aside.c_str(), path.c_str()) == 0);
+    REQUIRE(FileValue("email") == email);
+
+    rig.Config.Email = email;
+    SaveUnrelatedChange(rig.Config);
+    EditFileByHand("max_user_changes", 77);
+    const CommandResult r = rig.Reload();
+    CHECK_MESSAGE(r.Ok, r.Error.Message);
+    CHECK(rig.Config.MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload after config.set of a key the window does not take") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    REQUIRE(rig.Reg.Dispatch("config.set", {{"key", "jqlQuery"}, {"value", "project = NEW"}}, AutomationCtx()).Ok);
+    const CommandResult r = rig.Reload();
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["changed"] == nlohmann::json::array());
+    CHECK_FALSE(r.Data->contains("notApplied"));
+}
+
+TEST_CASE("config.reload after config.set before the window had its settings") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    rig.Loaded = false;
+    REQUIRE(rig.Reg.Dispatch("config.set", {{"key", "maxUserChanges"}, {"value", "90"}}, AutomationCtx()).Ok);
+    rig.Config = ConfigManager::Load();
+    rig.Loaded = true;
+    REQUIRE(rig.Config.MaxUserChanges == 90);
+    REQUIRE(rig.Reload().Ok);
+    const CommandResult again = rig.Reload();
+    REQUIRE(again.Ok);
+    CHECK((*again.Data)["changed"] == nlohmann::json::array());
+}
+
+TEST_CASE("config.reload switches vsync of the running window") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    const bool before = smatchet::vsync::Enabled();
+    const bool wanted = !rig.Config.VsyncEnabled;
+    smatchet::vsync::SetEnabled(!wanted);
+    EditFileByHand("vsync_enabled", wanted);
+    const CommandResult r = rig.Reload();
+    const bool now = smatchet::vsync::Enabled();
+    smatchet::vsync::SetEnabled(before);
+    REQUIRE(r.Ok);
+    CHECK(now == wanted);
+}
+
+TEST_CASE("config.reload before the window has loaded its settings leaves them to that load") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    rig.Loaded = false;
+    const int before = rig.Config.MaxUserChanges;
+    EditFileByHand("max_user_changes", 77);
+    REQUIRE(rig.Reload().Ok);
+    CHECK(rig.Config.MaxUserChanges == before);
+    CHECK(rig.Applied.empty());
+    CHECK(ConfigManager::Load().MaxUserChanges == 77);
+}
+
+TEST_CASE("config.reload on the UI thread reads the file on a worker") {
+    smatchet_tests::TestEnvGuard env;
+    ReloadRig rig;
+    rig.Poster.OnUi = false; // as the worker sees it
+    HeldTaskThreading ui;
+    CommandContext palette;
+    palette.Source = CommandSource::Palette;
+    palette.Threading = &ui;
+    EditFileByHand("max_user_changes", 77);
+    const CommandResult r = rig.Reload(palette);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["started"] == true);
+    CHECK(rig.Config.MaxUserChanges != 77);
+    REQUIRE(ui.Held);
+    ui.Held();
+    CHECK(rig.Config.MaxUserChanges == 77);
 }
 
 // The UI loads its config once and writes the whole copy back on any settings change, so a command that changed only
