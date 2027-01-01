@@ -3,12 +3,12 @@
 // Pure abort-decision policy for the automation worker's Lua instruction-count hook
 // in AppController::Impl::RunAutomationJob. Security finding #13 from the 2026-06-13
 // audit (Pillar 2 MEDIUM): the original count-hook fired every 50000 instructions but
-// its only escape was app_.shuttingDown_, leaving two exposures.
+// its only escape was the pool's shutdown flag, leaving two exposures.
 // Exposure A — shutdown / exit hold: the destructor raises automationWorkerShuttingDown_
-// BEFORE the blocking automationWorker_.join, but shuttingDown_ is raised only AFTER the
+// BEFORE the blocking automationWorker_.join, but the pool's shutdown flag is raised only AFTER the
 // join, so a long-running automation loop saw no abort signal during the join and the
 // destructor blocked on exit indefinitely. The hook must observe the early flag, not just
-// shuttingDown_. Exposure B — unbounded runaway: unlike the UI-thread hooks, the automation
+// the pool's shutdown flag. Exposure B — unbounded runaway: unlike the UI-thread hooks, the automation
 // hook had no instruction budget, so a runaway pure-Lua loop ran forever on the worker
 // thread; it never blocked the UI thread, but it pinned a core and held shutdown. A bounded
 // budget makes a runaway job self-abort even with no shutdown signal.
@@ -32,7 +32,7 @@ enum class AbortReason {
 };
 
 // Decide whether the running automation job should abort this hook tick.
-//   shuttingDown          - AppController::shuttingDown_ snapshot (set late, after the join).
+//   shuttingDown          - BackgroundTaskPool::HasBegunShutdown snapshot (set late, after the join).
 //   workerShuttingDown    - automationWorkerShuttingDown_ snapshot (set early, before the join).
 //                           Either flag means the job must yield so the dtor's join can complete.
 //   instructionsElapsed   - count-hook ticks * hookCountInterval accumulated for THIS job.

@@ -381,7 +381,7 @@ void AppController::SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const P
     // Fetched from the tracker just now: store each row with the version it carries (a plain SaveTicket would
     // drop the sync meta and make the next delta sync refetch the ticket).
     smatchet::sync::SaveFetchedRows(cache, cacheBackendKey, tickets);
-    if (shuttingDown_.load()) {
+    if (backgroundTasks_.HasBegunShutdown()) {
         return; // the tail flush at quit: the rows are stored, and nothing is left to show them
     }
 

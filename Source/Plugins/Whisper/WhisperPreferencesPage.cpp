@@ -592,7 +592,7 @@ void DrawWhisperTestMicrophone(IAppThreading& app, WhisperPrefsTabState& state) 
         state.micTestResultType = 0;
         WhisperPrefsTabState* st = &state;
         // Use the app-owned background task pool instead of a raw detached
-        // thread so AppController::JoinBackgroundTasks can join us at shutdown.
+        // thread so BackgroundTaskPool::JoinAll can join us at shutdown.
         // PostToMainThread is itself shutdown-safe (no-ops once the dispatcher's
         // shuttingDown_ atomic flips), but the worker thread dangling on a dead
         // dispatcher would still UB on the captured-by-reference access — the
@@ -831,7 +831,7 @@ void DrawWhisperTestE2E(IAppThreading& app, UiDrawSession& d, WhisperPrefsTabSta
         TrackerConfig cfgSnap = d.cfg;
         WhisperPrefsTabState* st = &state;
         // App-owned background task (see Test microphone block above for
-        // rationale): JoinBackgroundTasks at shutdown waits for the worker, and
+        // rationale): BackgroundTaskPool::JoinAll at shutdown waits for the worker, and
         // PostToMainThread is shutdown-safe via the dispatcher's shuttingDown_
         // atomic. No more dangling-reference UAF.
         app.LaunchBackgroundTask([cfgSnap, &app, st]() { RunE2ETestWorker(app, cfgSnap, st); });

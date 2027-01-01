@@ -62,8 +62,6 @@
 #include <vector>
 
 #include "BackendAuditTrail.h"
-#include "BackgroundTaskFirewall.h"
-#include "BackgroundWorkerReap.h"
 #include "ConfigManager.h"
 
 #include "Commands/BuiltinCommands.h"
@@ -410,7 +408,7 @@ void AppController::StashUnrunWrite(UnrunWrite write) {
 std::shared_ptr<smatchet::cmd::SerialWorkLane> AppController::TicketWriteLane() { return impl_->ticketWriteLane_; }
 
 void AppController::BeginClosing() {
-    closing_.store(true);
+    backgroundTasks_.BeginClosing();
     mainThreadDispatcher.BeginShutdown();
 }
 
@@ -517,7 +515,7 @@ AppController::~AppController() {
     smatchet::drafts::Stop(); // only now: a create that ended in the drain has settled its kept draft (#3581)
 
     FlushQueuesBeforeShutdownFlag_(); // queued snapshot / ticket / left-view writes reach their files
-    shuttingDown_.store(true);
+    backgroundTasks_.BeginShutdown();
 
     // Drain the in-flight connectivity probe future before joining the background pool — the FSM's
     // std::async worker must not outlive the service (Phase 3 R7). Ordering preserved from the prior
@@ -526,7 +524,7 @@ AppController::~AppController() {
         connectivity_->DrainProbeFuture();
     }
 
-    JoinBackgroundTasks();
+    backgroundTasks_.JoinAll();
 
     QueueUnsentFieldEditsAfterJoin_();    // #2448 / #2700: after the join, see the helper
     FlushSerialQueuesOnShutdownThread_(); // saves posted once the pool was flagged lost their drain: run them here
@@ -559,106 +557,14 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
 }
 
 LaunchResult AppController::TryLaunchBackgroundTask(std::function<void()> task) noexcept {
-    try {
-        try {
-            return launchBackgroundTask_(std::move(task));
-        } catch (const std::exception& ex) {
-            LOG_WARN("AppController: no background worker could start: %s", ex.what());
-        }
-    } catch (...) {
-        // catch-all-ok: the result says it. Reached when the log line itself fails, with memory exhausted.
-    }
-    return LaunchResult::Failed;
-}
-
-LaunchResult AppController::launchBackgroundTask_(std::function<void()> task) {
-
-    if (!task || shuttingDown_.load()) {
-
-        return LaunchResult::Refused;
-    }
-
-    // Shared with the worker, so that a thread that cannot start leaves the task here: its captures are then destroyed
-    // after the lock below is released, since a capture's destructor may launch another task.
-    const std::shared_ptr<std::function<void()>> work = std::make_shared<std::function<void()>>(std::move(task));
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    // Joined when this goes, after the lock below is released, so that no other launch waits for it.
-    struct JoinWhenGone {
-        std::vector<BackgroundWorker> Workers;
-        ~JoinWhenGone() {
-            for (BackgroundWorker& worker : Workers) {
-                worker.thread.join();
-            }
-        }
-    } finished;
-    // The shutdown re-check, the thread's creation and its registration happen under one hold of
-    // backgroundWorkersMutex_. ~AppController sets shuttingDown_ before JoinBackgroundTasks takes its
-    // snapshot under this mutex, so a launch racing shutdown either registers its thread before that
-    // snapshot (and is joined) or sees the flag here and creates no thread. Checking only above left a
-    // window in which a worker launching a task got its thread registered after the snapshot: nothing
-    // joined it, and destroying the joinable std::thread called std::terminate (#2308).
-    std::lock_guard<std::mutex> lock(backgroundWorkersMutex_);
-    if (shuttingDown_.load()) {
-        return LaunchResult::Refused;
-    }
-    // Amortized mid-session reap: drop any previously-finished workers so the vector
-    // tracks only in-flight (plus just-finished) work, not every task ever spawned.
-    takeFinishedBackgroundWorkersLocked_(finished.Workers);
-    // Grow before the thread exists: a push_back that failed to grow after construction would
-    // destroy a joinable std::thread (std::terminate). With the room in place the push cannot throw.
-    if (backgroundWorkers_.size() == backgroundWorkers_.capacity()) {
-        backgroundWorkers_.reserve(backgroundWorkers_.empty() ? 8 : backgroundWorkers_.size() * 2);
-    }
-    // The task, one this worker skips (shutdown came first) included, is destroyed here, on the worker, before the
-    // thread exits, so JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk
-    // job's StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
-    // The worker keeps the audit source of the thread that launched it: an MCP client's write stays that client's.
-    std::thread worker([this, work, done, source = FieldEditAuditSource::Current()]() {
-        const FieldEditAuditSource::ScopedOverride attribution(source);
-        if (!shuttingDown_.load()) {
-            // An exception escaping a worker thread function calls std::terminate
-            // (the UI-thread SEH guard does NOT cover worker threads) — a single
-            // throw in any background task (e.g. a backend-switch race in the
-            // sync worker, a JSON-parse failure on an unexpected API body) takes
-            // the whole app down. Contain it: log + abandon the one task, app
-            // stays up (Pillar-3 never-crash / graceful degradation). Firewall
-            // algorithm is the pure BackgroundTaskFirewall.h (unit-tested).
-            std::string what;
-            const smatchet::BackgroundTaskOutcome outcome = smatchet::RunBackgroundTaskFirewalled(*work, what);
-            if (outcome == smatchet::BackgroundTaskOutcome::StdException) {
-                LOG_ERROR("AppController: background task threw std::exception: %s — task abandoned, app continues.",
-                          what.c_str());
-            } else if (outcome == smatchet::BackgroundTaskOutcome::UnknownException) {
-                LOG_ERROR("AppController: background task threw a non-std exception — task abandoned, app continues.");
-            }
-        }
-        *work = nullptr;
-        // Mark complete LAST so the pool's reap (which joins only done workers) sees a thread that's past task() and
-        // past its captures' destructors (one may close a cache file) — join() then returns essentially immediately.
-        done->store(true, std::memory_order_release);
-    });
-    backgroundWorkers_.push_back(BackgroundWorker{std::move(worker), std::move(done)});
-    return LaunchResult::Started;
-}
-
-void AppController::takeFinishedBackgroundWorkersLocked_(std::vector<BackgroundWorker>& finished) {
-    const std::thread::id selfId = std::this_thread::get_id();
-    finished.reserve(backgroundWorkers_.size()); // so that no move below can throw and lose a thread
-    smatchet::ReapFinishedWorkers(
-        backgroundWorkers_,
-        [&](const BackgroundWorker& w) {
-            // Reapable = task finished (done set) AND not the calling worker itself (never
-            // self-join; leave that one for JoinBackgroundTasks at shutdown).
-            return w.done->load(std::memory_order_acquire) && w.thread.get_id() != selfId;
-        },
-        [&](BackgroundWorker& w) { finished.push_back(std::move(w)); });
+    return backgroundTasks_.TryLaunch(std::move(task));
 }
 
 void AppController::RetireBackend(std::shared_ptr<ITrackerBackend> old) {
     // Defer-free (ADR 0012): keep a swapped-out backend alive until shutdown so raw subobject
     // pointers (Reader/Mutations/Connectivity) captured by in-flight workers before the live
     // tracker swap can't dangle. Drained by ~retiredBackends_ in ~AppController, after every
-    // worker has been joined via JoinBackgroundTasks.
+    // worker has been joined via BackgroundTaskPool::JoinAll.
     if (!old) {
         return;
     }
@@ -667,41 +573,6 @@ void AppController::RetireBackend(std::shared_ptr<ITrackerBackend> old) {
     }
     std::lock_guard<std::mutex> lk(retiredBackendsMutex_);
     retiredBackends_.push_back(std::move(old));
-}
-
-void AppController::JoinBackgroundTasks() {
-
-    std::vector<BackgroundWorker> workers;
-
-    {
-
-        std::lock_guard<std::mutex> lock(backgroundWorkersMutex_);
-
-        workers = std::move(backgroundWorkers_);
-    }
-
-    const std::thread::id selfId = std::this_thread::get_id();
-
-    for (auto& worker : workers) {
-
-        if (!worker.thread.joinable()) {
-
-            continue;
-        }
-
-        if (worker.thread.get_id() == selfId) {
-            // A background worker called JoinBackgroundTasks — cannot self-join.
-            // Re-queue so ~AppController can join it from the main thread.
-            // Detaching was the previous behaviour but let detached threads outlive
-            // the controller and race against g_TrackerIssueFetchMutex teardown.
-            LOG_WARN("AppController::JoinBackgroundTasks: self-join detected; re-queuing thread for main-thread join.");
-            std::lock_guard<std::mutex> requeue_lock(backgroundWorkersMutex_);
-            backgroundWorkers_.push_back(std::move(worker));
-            continue;
-        }
-
-        worker.thread.join();
-    }
 }
 
 // App-update surface — thin delegators forwarding into AttachmentAppUpdateService (god-object

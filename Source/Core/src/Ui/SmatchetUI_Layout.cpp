@@ -502,7 +502,8 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     d.trackerGridAsync.watchSelfInProgress = false;
 
     // The grid edits not sent yet (a bulk job's remaining rows among them) go to the offline queue and replay on the
-    // next start (#2448). Only handed over here: ~AppController queues them on a worker after JoinBackgroundTasks.
+    // next start (#2448). Only handed over here: ~AppController queues them on a worker after
+    // BackgroundTaskPool::JoinAll.
     try {
         StashUnsentGridFieldEditsForShutdown(app, d);
     } catch (const std::exception& ex) { // a throw out of ~AppController would terminate

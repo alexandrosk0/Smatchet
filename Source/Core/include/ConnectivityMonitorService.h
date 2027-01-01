@@ -13,7 +13,7 @@
 // into this one instance (N writers, one service) via the three re-pointed ITicketSyncDeps setters.
 // Lifetime contract: AppController owns the service via std::unique_ptr and outlives it. The single
 // std::future the FSM launches (the reachability probe) is drained by DrainProbeFuture, which
-// ~AppController invokes after shuttingDown_.store(true) and before JoinBackgroundTasks while the
+// ~AppController invokes after BackgroundTaskPool::BeginShutdown and before BackgroundTaskPool::JoinAll while the
 // deps adapter is still live.
 // THREADING: the FSM state is UI-thread-only by contract (driven from the per-frame
 // TickTrackerConnectivityMonitor). No mutex — the std::future is the only cross-thread handle and
@@ -126,7 +126,7 @@ class ConnectivityMonitorService {
     static constexpr std::chrono::seconds ReplayDelayWhileDown() { return std::chrono::seconds(25); }
 
     /// Block on the in-flight probe future during shutdown so no async worker outlives the service.
-    /// Called from ~AppController after shuttingDown_.store(true), before JoinBackgroundTasks.
+    /// Called from ~AppController after BackgroundTaskPool::BeginShutdown, before BackgroundTaskPool::JoinAll.
     void DrainProbeFuture();
 
   private:

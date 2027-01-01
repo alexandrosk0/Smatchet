@@ -527,6 +527,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # The MCP server's activity lines and request times (Diagnostics/McpActivityLog.h): several threads.
         Core/McpActivityLog.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/McpActivityLog.cpp"
+        # The background tasks' threads (BackgroundTaskPool.h): launches, shutdown, joins.
+        Core/BackgroundTaskPool.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/BackgroundTaskPool.cpp"
         Core/LaunchClaim.test.cpp
         Core/StringUtilTrim.test.cpp
         Core/TrackerIssueExistsProbe.test.cpp
@@ -1789,6 +1792,9 @@ add_executable(SmatchetTests
     # The MCP server's activity lines and request times.
     Core/McpActivityLog.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/McpActivityLog.cpp"
+    # The background tasks' threads: launches, shutdown, joins.
+    Core/BackgroundTaskPool.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/BackgroundTaskPool.cpp"
     Core/LaunchClaim.test.cpp
     Core/BulkImportStatusPure.test.cpp
     Core/LazyEnrichmentCarryForwardPure.test.cpp

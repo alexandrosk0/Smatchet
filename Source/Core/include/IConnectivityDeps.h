@@ -10,7 +10,7 @@
 // Lifetime contract mirrors the sibling deps interfaces: the implementer (GridContextDepsAdapter)
 // is owned by AppController and outlives the service. The single std::future the FSM launches is
 // drained by ConnectivityMonitorService::DrainProbeFuture, which ~AppController invokes (after
-// shuttingDown_.store(true), before JoinBackgroundTasks) while the adapter is still live.
+// BackgroundTaskPool::BeginShutdown, before BackgroundTaskPool::JoinAll) while the adapter is still live.
 // FROZEN-vs-LIVE FOCUS (the load-bearing distinction): the connectivity FSM re-resolves the
 // FOCUSED context's backend and field catalog LIVE on every call (the production code reads
 // focusedContext().Backend and fieldCatalog(), both of which re-resolve focusedContextPtr_ per

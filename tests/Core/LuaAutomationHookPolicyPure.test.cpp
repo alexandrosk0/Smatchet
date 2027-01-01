@@ -11,7 +11,7 @@ using LuaAutomationHookPolicyPure::DecideAutomationAbort;
 // Security finding #13 (SECURITY_AUDIT_2026-06-13, Pillar 2): the automation worker's Lua
 // count-hook must abort on shutdown AND on a runaway instruction budget. The two exposures:
 //   (A) shutdown hold — the dtor raises automationWorkerShuttingDown_ BEFORE the blocking join,
-//       but shuttingDown_ only AFTER, so the hook must observe the worker flag, not just the
+//       but the pool's shutdown flag only AFTER, so the hook must observe the worker flag, not just the
 //       process flag.
 //   (B) unbounded runaway — a pure-Lua infinite loop must self-abort once the budget is exhausted
 //       even with no shutdown signal.
@@ -34,7 +34,7 @@ TEST_CASE("DecideAutomationAbort: process shutdown flag aborts (legacy escape st
 
 TEST_CASE("DecideAutomationAbort: worker-shutdown flag aborts — the #13 deadlock fix") {
     // automationWorkerShuttingDown_ is the flag raised BEFORE the dtor's blocking join. Checking
-    // shuttingDown_ alone (false here, set only after the join) is exactly the bug; the worker flag
+    // the pool's shutdown flag alone (false here, set only after the join) is exactly the bug; the worker flag
     // must release the running job so the join can complete.
     CHECK(DecideAutomationAbort(/*shuttingDown=*/false, /*workerShuttingDown=*/true,
                                 /*elapsed=*/0ULL, kBudget) == AbortReason::kShutdown);

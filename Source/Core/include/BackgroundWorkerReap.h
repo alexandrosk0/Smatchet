@@ -1,10 +1,10 @@
 #pragma once
 
-// BackgroundWorkerReap — the pure container half of AppController's background-worker reaping
+// BackgroundWorkerReap — the pure container half of BackgroundTaskPool's worker reaping
 // (docs/plans/shipped/memory-budget-and-lifetime-hardening.md § Phase 4). Extracted as a free
-// template so the reap algorithm is unit-testable with fakes, without instantiating the heavy
-// AppController or spawning real std::threads. AppController supplies the real predicates
-// (done-flag check + std::thread::join).
+// template so the reap algorithm is unit-testable with fakes, without spawning real
+// std::threads. BackgroundTaskPool supplies the real callbacks: the done-flag check, and the move of a
+// finished worker out of the vector to be joined.
 
 #include <algorithm>
 #include <cstddef>

@@ -283,7 +283,7 @@ bool GridContextDepsAdapter::StageAttachmentFromPath(StagedAttachment& file, std
         return false;
     }
     const smatchet::staging::StageResult staged = app_.impl_->attachmentStaging_->StageFromPath(
-        file.AbsPath, smatchet::staging::StageOrigin::Create, &app_.shuttingDown_);
+        file.AbsPath, smatchet::staging::StageOrigin::Create, app_.backgroundTasks_.ShutdownFlag());
     if (!staged.Ok) {
         outError = staged.Error;
         return false;

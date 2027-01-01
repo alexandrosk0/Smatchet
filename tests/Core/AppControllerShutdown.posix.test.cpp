@@ -1,7 +1,7 @@
 // ~AppController joins every background task, including one a background worker launches while
 // shutdown is starting (#2308). LaunchBackgroundTask used to check the shutdown flag, create the
 // thread, and only then take the worker-list lock to register it; a launch that passed the check
-// just before the flag flipped could register its thread after JoinBackgroundTasks had taken its
+// just before the flag flipped could register its thread after the join had taken its
 // snapshot, so nothing joined it and the joinable std::thread's destructor called std::terminate.
 // The check now happens under the same lock hold as the registration.
 //
@@ -96,7 +96,7 @@ TEST_CASE("~AppController joins tasks that background workers launch while shutd
                 std::this_thread::yield();
             }
             REQUIRE(runs->load(std::memory_order_relaxed) >= 16);
-        } // ~AppController: shutdown flag, then JoinBackgroundTasks
+        } // ~AppController: shutdown flag, then the join
         const long atDestruction = runs->load(std::memory_order_relaxed);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         CHECK(runs->load(std::memory_order_relaxed) == atDestruction);

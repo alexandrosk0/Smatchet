@@ -56,7 +56,7 @@ void AppController::initLeftViewHistory_() {
         mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
     };
     // A recreate joins every background task, so a tracker call in flight must stop waiting for it too.
-    deps.ShouldCancel = [this]() { return shuttingDown_.load() || cacheRecreating_.load(); };
+    deps.ShouldCancel = [this]() { return backgroundTasks_.HasBegunShutdown() || cacheRecreating_.load(); };
     deps.IsOffline = [this]() { return IsTrackerOffline(); };
     deps.MaxRows = []() { return smatchet::limits::Get().LeftViewHistoryMaxRows; };
     deps.MaxReasonKeys = []() { return smatchet::limits::Get().LeftViewReasonMaxKeys; };
@@ -97,8 +97,8 @@ void AppController::initLeftViewHistory_() {
 }
 
 void AppController::FlushLeftViewHistoryBeforeShutdown_(std::chrono::steady_clock::time_point deadline) {
-    // Once shuttingDown_ is set, LaunchBackgroundTask drops the queue's drain task, so a departure recorded just
-    // before quit would never reach SQLite. Bounded like the other pre-shutdown flushes.
+    // Once the pool's shutdown flag is set, LaunchBackgroundTask drops the queue's drain task, so a departure recorded
+    // just before quit would never reach SQLite. Bounded like the other pre-shutdown flushes.
     if (leftViewHistory_ && !leftViewHistory_->Flush(smatchet::RemainingUntil(deadline))) {
         LOG_WARN("AppController shutdown: a queued left-view history write did not finish within the shared "
                  "pre-shutdown budget.");

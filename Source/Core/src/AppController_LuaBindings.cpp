@@ -265,7 +265,7 @@ void AppController::RunFlatScriptAsync(const std::string& scriptPath) {
 void AppController::Impl::PrepareFreshLuaState(sol::state& state) {
     InitLuaCore(state);
     // The shutdown-watchdog hook in RunAutomationJob resolves `__smatchet_app_ui`
-    // as AppController::Impl* to read `app_.shuttingDown_`. InitLuaUi is intentionally not run
+    // as AppController::Impl* to read `app_.backgroundTasks_`. InitLuaUi is intentionally not run
     // on these off-UI-thread states (no ImGui surface) — UI-mutating bindings stay
     // no-ops here (see smatchet::lua::InitLuaCore) — so set the UI alias directly.
     state["__smatchet_app_ui"] = this;
@@ -354,9 +354,10 @@ void AppController::Impl::AutomationWorkerLoop() {
         {
             std::unique_lock<std::mutex> lock(automationJobMutex_);
             automationJobCv_.wait(lock, [this]() {
-                return app_.shuttingDown_.load() || automationWorkerShuttingDown_.load() || !automationJobs_.empty();
+                return app_.backgroundTasks_.HasBegunShutdown() || automationWorkerShuttingDown_.load() ||
+                       !automationJobs_.empty();
             });
-            if (app_.shuttingDown_.load() || automationWorkerShuttingDown_.load()) {
+            if (app_.backgroundTasks_.HasBegunShutdown() || automationWorkerShuttingDown_.load()) {
                 break;
             }
             job = std::move(automationJobs_.front());
@@ -433,9 +434,9 @@ void AppController::Impl::RunAutomationJob(sol::state& state, sol::environment& 
                 app = appObj.as<AppController::Impl*>();
             }
             // Shutdown abort must observe automationWorkerShuttingDown_ — it is raised BEFORE the
-            // dtor's blocking automationWorker_.join(), whereas shuttingDown_ is set only AFTER the
-            // join, so checking shuttingDown_ alone never released a long job during exit (#13 A).
-            const bool shuttingDown = app && app->app_.shuttingDown_.load();
+            // dtor's blocking automationWorker_.join(), whereas the pool's shutdown flag is set only AFTER the
+            // join, so checking the pool's shutdown flag alone never released a long job during exit (#13 A).
+            const bool shuttingDown = app && app->app_.backgroundTasks_.HasBegunShutdown();
             const bool workerShuttingDown = app && app->automationWorkerShuttingDown_.load();
             const LuaAutomationHookPolicyPure::AbortReason reason = LuaAutomationHookPolicyPure::DecideAutomationAbort(
                 shuttingDown, workerShuttingDown, g_automationInstructionsElapsed, kAutomationInstructionBudget);

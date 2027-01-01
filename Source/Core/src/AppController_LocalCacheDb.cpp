@@ -54,7 +54,7 @@
 namespace {
 
 // ~AppController flush budgets (SQLite writes must not be lost at quit). The pre-flag budget is shared by every queue
-// flushed before `shuttingDown_` is set; the tail budget by every queue flushed after the pool is joined.
+// flushed before the pool's shutdown flag is set; the tail budget by every queue flushed after the pool is joined.
 constexpr std::chrono::seconds kShutdownPreFlagBudget{5};
 constexpr std::chrono::seconds kShutdownTailBudget{3};
 
@@ -475,7 +475,7 @@ AppController::QuiescePaneSyncsForCacheGate_(std::vector<TicketSyncService*>& ou
 void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     // UI thread. The gate stays up from here until FinishStartupCacheOpen_: no sync starts (requests are held), and an
     // enqueue is refused with "still opening".
-    if (shuttingDown_.load()) {
+    if (backgroundTasks_.HasBegunShutdown()) {
         LOG_TRACE("cache.open: launch skipped: shutting down");
         return;
     }
@@ -558,7 +558,7 @@ void WarnUnscopedPlaneViews(ITrackerBackend* backend,
 
 void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen) {
     // UI thread, and no SQLite or file I/O: the worker did all of it.
-    if (outcome.Aborted || shuttingDown_.load()) {
+    if (outcome.Aborted || backgroundTasks_.HasBegunShutdown()) {
         LOG_TRACE("cache.open: publish skipped (%s)", outcome.Aborted ? "aborted" : "shutting down");
         return;
     }
@@ -665,7 +665,7 @@ void AppController::LiftPaneSyncGates_(bool foldFocused, bool restartCutOff) {
 
 VoidResult AppController::StartReopenLocalCache() {
     // UI thread.
-    if (shuttingDown_.load()) {
+    if (backgroundTasks_.HasBegunShutdown()) {
         LOG_TRACE("cache.open: Retry refused: shutting down");
         return VoidResult::Err("Application is shutting down.");
     }
@@ -740,8 +740,8 @@ void AppController::DrainCatalogWorkBeforeShutdown_(std::chrono::steady_clock::t
 }
 
 void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::time_point deadline) {
-    // Once shuttingDown_ is set, LaunchBackgroundTask drops the queue's drain task, so a save posted just before
-    // quit would never reach SQLite. Bounded by the budget shared with the catalog flush above.
+    // Once the pool's shutdown flag is set, LaunchBackgroundTask drops the queue's drain task, so a save posted just
+    // before quit would never reach SQLite. Bounded by the budget shared with the catalog flush above.
     if (!ticketSaves_.Flush(smatchet::RemainingUntil(deadline))) {
         LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within the %lld s budget.",
                  static_cast<long long>(kShutdownPreFlagBudget.count()));
@@ -763,7 +763,7 @@ void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::t
 
 void AppController::FlushSerialQueuesOnShutdownThread_() {
     // Pool joined: no drain runs, so Flush runs every stranded task on this thread. A task found here ran after
-    // `shuttingDown_` was set (SaveTicketThenRefresh_ then skips its grid re-read).
+    // the pool's shutdown flag was set (SaveTicketThenRefresh_ then skips its grid re-read).
     const auto deadline = std::chrono::steady_clock::now() + kShutdownTailBudget;
     const long long budgetSec = static_cast<long long>(kShutdownTailBudget.count());
     struct NamedQueue {
@@ -924,9 +924,10 @@ void AppController::MaybeStartCacheRetentionSweep_() {
         return;
     }
     nextRetentionCheckAt_ = now + std::chrono::minutes(10); // the worker decides from the stored last-run time
-    if (shuttingDown_.load() || cacheRecreating_.load() || retentionSweepRunning_.load()) {
+    if (backgroundTasks_.HasBegunShutdown() || cacheRecreating_.load() || retentionSweepRunning_.load()) {
         LOG_TRACE("cache.retention: check skipped (shutting_down=%d recreating=%d running=%d)",
-                  shuttingDown_.load() ? 1 : 0, cacheRecreating_.load() ? 1 : 0, retentionSweepRunning_.load() ? 1 : 0);
+                  backgroundTasks_.HasBegunShutdown() ? 1 : 0, cacheRecreating_.load() ? 1 : 0,
+                  retentionSweepRunning_.load() ? 1 : 0);
         return;
     }
     // Only a file this process owns: never a memory-only session cache, and never a file borrowed from an older
@@ -1130,7 +1131,7 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
         // Every chunk asks again, outside the connection guard: stop for shutdown or a cache that is being replaced,
         // and spare a key a pane has taken up since the scan.
         const std::function<bool()> shouldStop = [this, &cache]() {
-            return shuttingDown_.load() || cacheRecreating_.load() || cacheRecreateAbort_.load() ||
+            return backgroundTasks_.HasBegunShutdown() || cacheRecreating_.load() || cacheRecreateAbort_.load() ||
                    std::atomic_load(&Cache) != cache || cache->CorruptionSuspected();
         };
         const std::function<bool(const std::string&)> isKeyLive = [this](const std::string& key) {

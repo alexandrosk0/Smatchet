@@ -713,7 +713,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
                   capturedKey.c_str(), ticket.id.c_str(), ex.what());
         return;
     }
-    if (shuttingDown_.load()) {
+    if (backgroundTasks_.HasBegunShutdown()) {
         // The tail flush at quit runs a stranded save here: the row is stored; nothing is left to show it.
         return;
     }

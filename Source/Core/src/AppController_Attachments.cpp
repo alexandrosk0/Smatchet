@@ -120,7 +120,7 @@ void AppController::InitAttachmentStagingTickets_() {
             impl_->clipboardSource_ = smatchet::MakePlatformClipboardAttachmentSource();
         }
     }
-    impl_->stagingTicketBackend_ = std::make_unique<AppStagingTicketBackend>(*impl_, &shuttingDown_);
+    impl_->stagingTicketBackend_ = std::make_unique<AppStagingTicketBackend>(*impl_, backgroundTasks_.ShutdownFlag());
     impl_->stagingTickets_ = std::make_unique<smatchet::staging::AttachmentStagingTickets>(
         *impl_->stagingTicketBackend_, [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); });
 }

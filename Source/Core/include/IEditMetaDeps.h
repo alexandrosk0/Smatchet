@@ -8,7 +8,7 @@
 // and never touches AppController internals directly.
 // Lifetime contract mirrors `ITicketSyncDeps`: the implementer (GridContextDepsAdapter) is owned
 // by AppController and outlives the EditMetaCacheService. Background warm workers launched via
-// `LaunchBackgroundTask` join inside `AppController::JoinBackgroundTasks` (called by
+// `LaunchBackgroundTask` join inside `BackgroundTaskPool::JoinAll` (called by
 // ~AppController) before the adapter is destroyed.
 // Test fixtures implement this interface directly (see tests/support/FakeEditMetaDeps.h) so unit
 // tests can exercise EditMetaCacheService without constructing an AppController.
@@ -36,7 +36,7 @@ class IEditMetaDeps {
     virtual std::shared_ptr<ITrackerBackend> BackendShared() const = 0;
 
     /// Spawn `task` on a tracked background thread (never detached) — joined in
-    /// `JoinBackgroundTasks` before destruction. Same signature as `IOfflineQueueDeps`; the one
+    /// `BackgroundTaskPool::JoinAll` before destruction. Same signature as `IOfflineQueueDeps`; the one
     /// adapter override satisfies both. The task may be destroyed unrun (shutdown) or the call may
     /// throw: own any in-flight latch through a `LaunchClaim` (LaunchClaim.h).
     virtual void LaunchBackgroundTask(std::function<void()> task) = 0;

@@ -95,13 +95,14 @@ struct AppController::Impl {
     std::unique_ptr<smatchet::staging::AttachmentStagingTickets> stagingTickets_;
 
     /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
-    /// JoinBackgroundTasks.
+    /// BackgroundTaskPool::JoinAll.
     UnsentFieldEdits unsentFieldEdits_;
     /// The edits workers made whose grid update has not run yet; the next edit of the same ticket is built on them.
     UnappliedFieldEdits unappliedFieldEdits_;
     /// The rows of the field-edit jobs a quit destroyed unrun (#2700): stashed from any thread by the task's
-    /// LaunchClaim, queued by ~AppController after JoinBackgroundTasks. `unrunFieldEditsTaken_` is set when that
-    /// queueing takes them; a later stash is logged as lost. Both guarded by `unrunFieldEditsMutex_` (a leaf lock).
+    /// LaunchClaim, queued by ~AppController after BackgroundTaskPool::JoinAll. `unrunFieldEditsTaken_` is set when
+    /// that queueing takes them; a later stash is logged as lost. Both guarded by `unrunFieldEditsMutex_` (a leaf
+    /// lock).
     std::mutex unrunFieldEditsMutex_;
     std::vector<UnrunFieldEditJob> unrunFieldEdits_;
     std::vector<UnrunWrite> unrunWrites_; ///< the comments, worklogs and creates of the same kind (#2826); same mutex

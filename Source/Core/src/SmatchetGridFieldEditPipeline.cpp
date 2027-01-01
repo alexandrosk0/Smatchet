@@ -641,7 +641,7 @@ FieldEditCommitResult CommitOnWorker(AppController& app, const PendingFieldEdit&
 //
 // Captures own value copies of all fields needed; AppController& is the
 // only reference and remains valid for the lifetime of the app (workers
-// are joined before destruction via JoinBackgroundTasks).
+// are joined before destruction via BackgroundTaskPool::JoinAll).
 void RunCommitWorker(AppController& app, UiDrawSession& d, const PendingFieldEdit& edit,
                      const FieldEditCommitRequest& req,
                      const std::shared_ptr<smatchet::grid::commit::KeptEditRows>& kept) {
@@ -917,7 +917,7 @@ void DispatchSingleEdit(AppController& app, UiDrawSession& d) {
               edit.Field->Id.c_str());
 
     // The worker posts the result back to the UI thread. AppController owns the worker thread and joins it
-    // (JoinBackgroundTasks) before it is destroyed.
+    // (BackgroundTaskPool::JoinAll) before it is destroyed.
     if (!smatchet::grid::commit::LaunchCommitWorker(
             app, d, [&app, &d, edit, req, kept]() { RunCommitWorker(app, d, edit, req, kept); })) {
         smatchet::grid::commit::ReportCommitNotStarted(d, edit);

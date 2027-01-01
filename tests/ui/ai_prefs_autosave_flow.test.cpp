@@ -262,8 +262,8 @@ void RegisterVerifyOnSaveTestConnectionVariant(ImGuiTestEngine* engine) {
         // within the yield budget). TriggerProbe's completion is a two-step async
         // chain (AiPrefsTestConnection.cpp:231-236):
         //   1. app.LaunchBackgroundTask runs RunProbe on a JOINED pool thread
-        //      (AppController.cpp:1099 — a real std::thread tracked in
-        //      backgroundWorkers_, never detached, exception-firewalled so the
+        //      (BackgroundTaskPool.cpp — a real std::thread tracked in
+        //      workers_, never detached, exception-firewalled so the
         //      worker body always runs to completion), whose LAST act is
         //      dispatcher.PostToMainThread(PublishProbeResult).
         //   2. PublishProbeResult only runs — and only then clears

@@ -155,11 +155,12 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
     const bool notReady = localCacheState_.load(std::memory_order_acquire) !=
                           static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Ready);
     const std::string refusal =
-        repair ? smatchet::sync::CacheRepairStartRefusal(localCacheDbPath_.empty(), shuttingDown_.load(), false,
-                                                         notReady, IsLocalCacheOpening(), status.UsingLegacyPath,
-                                                         status.RepairSuggested)
-               : smatchet::sync::CacheRecreateStartRefusal(localCacheDbPath_.empty(), shuttingDown_.load(), false,
-                                                           notReady, IsLocalCacheOpening(), status.UsingLegacyPath);
+        repair
+            ? smatchet::sync::CacheRepairStartRefusal(localCacheDbPath_.empty(), backgroundTasks_.HasBegunShutdown(),
+                                                      false, notReady, IsLocalCacheOpening(), status.UsingLegacyPath,
+                                                      status.RepairSuggested)
+            : smatchet::sync::CacheRecreateStartRefusal(localCacheDbPath_.empty(), backgroundTasks_.HasBegunShutdown(),
+                                                        false, notReady, IsLocalCacheOpening(), status.UsingLegacyPath);
     if (!refusal.empty()) {
         cacheRecreating_.store(false);
         LOG_TRACE("cache.rebuild: %s refused (not_ready=%d legacy=%d repair_suggested=%d): %s",
@@ -281,7 +282,7 @@ bool AppController::TryStartCacheGateJoiner_() {
 
 void AppController::TickParkedCacheGate_() {
     // UI thread, once per frame.
-    if (!parkedCacheGate_ || shuttingDown_.load()) {
+    if (!parkedCacheGate_ || backgroundTasks_.HasBegunShutdown()) {
         return;
     }
     if (std::chrono::steady_clock::now() < parkedCacheGateRetryAt_) {
@@ -355,7 +356,7 @@ bool AppController::WithdrawCacheOnUiThread_(std::shared_ptr<LocalCacheManager>&
     });
     handedBack.reset(); // the posted task is now the promise's sole owner: a task the dispatcher drops breaks it
     while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-        if (cacheRecreateAbort_.load() || shuttingDown_.load()) {
+        if (cacheRecreateAbort_.load() || backgroundTasks_.HasBegunShutdown()) {
             LOG_TRACE("cache.rebuild: withdraw abandoned: shutting down");
             return false;
         }

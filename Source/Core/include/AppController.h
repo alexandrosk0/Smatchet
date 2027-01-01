@@ -41,6 +41,7 @@ struct McpToolDefinition;
 #include "GridLiveContext.h"
 #include "ITrackerBackend.h"
 #include "SmatchetResult.h" // VoidResult (field-edit delegators — #21 AppController public-API flip)
+#include "BackgroundTaskPool.h"
 #include "MainThreadDispatcher.h"
 #include "Commands/IAppThreading.h"
 #include "SmatchetMergeWatchNotifyServer.h"
@@ -1705,7 +1706,7 @@ class AppController : public IAppThreading,
     /// Defer-free graveyard (ADR 0012): a live tracker swap retires the OLD backend here
     /// instead of freeing it, so raw subobject pointers (Reader/Mutations/Connectivity)
     /// captured by in-flight workers before the swap stay valid. Drained only in
-    /// `~AppController` (after `JoinBackgroundTasks` joins all workers). Tracker switches are
+    /// `~AppController` (after the background task pool has joined all workers). Tracker switches are
     /// rare user actions, so this holds at most a handful of small backend objects per session.
     std::mutex retiredBackendsMutex_;
     std::vector<std::shared_ptr<ITrackerBackend>> retiredBackends_;
@@ -2086,7 +2087,7 @@ class AppController : public IAppThreading,
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,
                                                   const TrackerField& field,
                                                   const std::vector<std::string>& values) const;
-    /// ~AppController, after JoinBackgroundTasks: queue the grid's unsent edits (#2448), then the rows of every
+    /// ~AppController, after the pool's JoinAll: queue the grid's unsent edits (#2448), then the rows of every
     /// field-edit job a quit destroyed unrun (#2700) and the other unrun writes (#2826), on one joined worker.
     void QueueUnsentFieldEditsAfterJoin_();
     /// That queueing's second half: the rows of `jobs`, in order, through QueueUnsentFieldEdits. A row that cannot be
@@ -2682,7 +2683,7 @@ class AppController : public IAppThreading,
 
   public:
     /// IAppThreading — spawn `task` on a tracked background thread. Threads are
-    /// joined either when the producer completes or in `JoinBackgroundTasks`
+    /// joined once they are done or by `BackgroundTaskPool::JoinAll`
     /// before destruction — never detached. Post results back to the UI thread
     /// via `PostToMainThread` inside `task`.
     /// Public so non-member callers (grid field-edit pipeline, etc.) can
@@ -2697,7 +2698,7 @@ class AppController : public IAppThreading,
     /// True once shutdown has begun. Public so `EditMetaCacheService` (via the deps adapter) can
     /// poll it from its warm worker to bail out of long loops (god-object decomposition Phase 1).
     /// Also true once BeginClosing ran: a worker the host is about to join (an MCP call, a bulk job) stops sending.
-    bool IsShuttingDown() const override { return closing_.load() || shuttingDown_.load(); }
+    bool IsShuttingDown() const override { return backgroundTasks_.IsClosing(); }
 
     /// The host's first shutdown step, on the UI thread once the frame loop has stopped and before it stops the
     /// plugins (PluginHost::OnStop joins their workers). From here IsShuttingDown is true, so a bulk job queues its
@@ -2713,16 +2714,6 @@ class AppController : public IAppThreading,
     bool FlushPendingCacheWrites(std::chrono::milliseconds budget);
 
   private:
-    void JoinBackgroundTasks();
-    struct BackgroundWorker;
-    /// The throwing half of `TryLaunchBackgroundTask`: Started or Refused, or std::system_error / std::bad_alloc.
-    LaunchResult launchBackgroundTask_(std::function<void()> task);
-    /// Moves the workers that are done (task run and its captures destroyed) into `finished`, for the caller to join
-    /// once it has released `backgroundWorkersMutex_`, which it must hold here. Called on each new launch so the
-    /// worker vector stays bounded mid-session instead of accumulating dead-but-joinable
-    /// std::thread objects until shutdown (memory-budget-and-lifetime-hardening § Phase 4).
-    void takeFinishedBackgroundWorkersLocked_(std::vector<BackgroundWorker>& finished);
-
     // The connectivity-probe FSM (DrainProbeFuture / ApplyProbeResult / MapReachabilityProbeKind /
     // IsConnectivityDegradedForProbeInterval /
     // requestDeferred / applyLive) and its 9 state members were lifted into ConnectivityMonitorService
@@ -2766,25 +2757,16 @@ class AppController : public IAppThreading,
         const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
                                                                            const TrackerConfig&)>& call) const;
 
-    std::atomic<bool> shuttingDown_{false};
-    /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.
-    std::atomic<bool> closing_{false};
-    /// One tracked background worker. `done` flips true once the task has returned and its captures are
-    /// destroyed, so the pool can reap finished threads mid-session (a finished thread's join() is instant)
-    /// instead of letting joinable-dead std::thread objects pile up until shutdown.
-    struct BackgroundWorker {
-        std::thread thread;
-        std::shared_ptr<std::atomic<bool>> done;
-    };
-    std::vector<BackgroundWorker> backgroundWorkers_;
-    mutable std::mutex backgroundWorkersMutex_;
+    /// The tasks of LaunchBackgroundTask, and the two flags of the shutdown: BeginClosing sets the first before the
+    /// host joins the plugin workers, ~AppController the second.
+    smatchet::BackgroundTaskPool backgroundTasks_;
     /// UpdateTicket's cache writes, in call order, off the UI thread (Pillar 2). Drains run as background
     /// tasks, and one already running holds the cache, which a recreate waits for. At shutdown the
-    /// destructor flushes the queue before setting shuttingDown_, which would otherwise drop a queued drain.
+    /// destructor flushes the queue before the pool's shutdown begins, which would otherwise drop a queued drain.
     smatchet::SerialTaskQueue ticketSaves_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
     /// The field-catalog snapshot file's writes (and, once restores move here, its reads), in call order, off the
-    /// UI thread (Pillar 2). Drains are background tasks, so JoinBackgroundTasks waits for them; the destructor
+    /// UI thread (Pillar 2). Drains are background tasks, so the pool's JoinAll waits for them; the destructor
     /// also flushes the queue before shutdown flags the pool, so a save still queued reaches the file.
     smatchet::SerialTaskQueue catalogSnapshotIo_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
@@ -2906,7 +2888,7 @@ class AppController : public IAppThreading,
     /// UI thread: lift the gate on every service, refresh what the new (or missing) database changed, call `onDone`.
     void FinishCacheRecreate_(const smatchet::sync::CacheRecreateOutcome& outcome,
                               const std::function<void(const smatchet::sync::CacheRecreateOutcome&)>& onDone);
-    /// ~AppController, before `shuttingDown_` is set: every serial queue that writes (catalog snapshot, ticket
+    /// ~AppController, before the pool's shutdown begins: every serial queue that writes (catalog snapshot, ticket
     /// saves, left-view history, user roster, edit-permission scopes) flushes under ONE shared budget
     /// (`kShutdownPreFlagBudget`), not one budget each.
     void FlushQueuesBeforeShutdownFlag_();
@@ -2917,7 +2899,7 @@ class AppController : public IAppThreading,
     /// ~AppController: flush `ticketSaves_` (bounded) before shutdown makes LaunchBackgroundTask drop its drain.
     void FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
     void FlushLeftViewHistoryBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
-    /// ~AppController, after JoinBackgroundTasks: a Post that raced `shuttingDown_` had its drain dropped and its
+    /// ~AppController, after the pool's JoinAll: a Post that raced the pool's shutdown had its drain dropped and its
     /// task left queued. Runs those on this thread (they run to completion: the budget bounds only the wait on a
     /// drain another thread is still running); logs ERROR for what is left.
     void FlushSerialQueuesOnShutdownThread_();
