@@ -2,6 +2,7 @@
 
 #include "AsciiCharClass.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -439,6 +440,8 @@ void RedactPrefixedTokens(std::string& s) {
 
 bool IsLongTokenChar(char c) { return IsAlnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-'; }
 
+constexpr std::size_t kLongTokenMin = 40;
+
 // [A-Za-z0-9+/=_\-]{40,}  ->  <redacted>, except a run of exactly 40 lowercase hex digits (a git
 // SHA-1), which is kept so commit hashes survive in a report. A leftmost greedy match of this
 // pattern is always a whole maximal run of token characters.
@@ -458,7 +461,7 @@ void RedactLongTokens(std::string& s) {
             ++end;
         }
         const std::size_t length = end - i;
-        if (length >= 40 && !(length == 40 && lowerHex)) {
+        if (length >= kLongTokenMin && !(length == kLongTokenMin && lowerHex)) {
             rewriter.Replace(i, kRedacted, end);
         }
         i = end;
@@ -466,7 +469,219 @@ void RedactLongTokens(std::string& s) {
     rewriter.Finish(s);
 }
 
+bool IsPathSeparator(char c) { return c == '/' || c == '\\'; }
+
+bool IsNameChar(char c) { return IsAlnum(c) || static_cast<unsigned char>(c) >= 0x80; }
+
+// Whether s[i] ends a path component: a separator, a control character, one that no Windows file name can hold, or a
+// single quote or backtick around a path. Such a quote inside a word belongs to it ("O'Brien").
+bool EndsPathComponent(const std::string& s, std::size_t i) {
+    const char c = s[i];
+    if (c == '\'' || c == '`') {
+        return i == 0 || i + 1 >= s.size() || !IsNameChar(s[i - 1]) || !IsNameChar(s[i + 1]);
+    }
+    return IsPathSeparator(c) || static_cast<unsigned char>(c) < 0x20 || std::strchr("<>:\"|?*", c) != nullptr;
+}
+
+// End of the user's name in a profile path, for a component that starts at `begin`. A name can hold spaces only
+// when a separator or a quote follows it directly, it is no longer than a name can be, and it has none of the
+// characters that Windows forbids in one; anywhere else the first space ends it ("in C:\Users\ann then /tmp",
+// "/home/ann token=ab/cd").
+std::size_t ProfileNameEnd(const std::string& s, std::size_t begin) {
+    constexpr std::size_t kLongestName = 96; // bytes; Windows allows 20 characters and may add the domain
+    std::size_t end = begin;
+    std::size_t firstSpace = kNpos;
+    bool hasForbidden = false;
+    while (end < s.size() && !EndsPathComponent(s, end)) {
+        hasForbidden = hasForbidden || std::strchr("=+,;", s[end]) != nullptr;
+        if (s[end] == ' ' && firstSpace == kNpos) {
+            firstSpace = end;
+        }
+        ++end;
+    }
+    const bool isClosed = end < s.size() && (IsPathSeparator(s[end]) || std::strchr("\"'`", s[end]) != nullptr);
+    const bool isWhole = isClosed && !hasForbidden && end > begin && end - begin <= kLongestName && s[end - 1] != ' ';
+    return (isWhole || firstSpace == kNpos) ? end : firstSpace;
+}
+
+// End of the path component at `pos` when it is `folder` (lowercase), else kNpos.
+std::size_t MatchFolder(const std::string& s, std::size_t pos, const char* folder) {
+    const std::size_t end = MatchWordNoCase(s, pos, folder);
+    return end != kNpos && (end == s.size() || s[end] == ' ' || EndsPathComponent(s, end)) ? end : kNpos;
+}
+
+std::size_t SkipSeparators(const std::string& s, std::size_t pos) {
+    const std::size_t next = s.find_first_not_of("/\\", pos);
+    return next == kNpos ? s.size() : next;
+}
+
+// True when the "://" whose ':' is at `colon` starts an http or https address.
+bool StartsWebAddress(const std::string& s, std::size_t colon) {
+    return s.compare(colon, 3, "://") == 0 && ((colon >= 4 && MatchWordNoCase(s, colon - 4, "http") == colon) ||
+                                               (colon >= 5 && MatchWordNoCase(s, colon - 5, "https") == colon));
+}
+
+// Whether s[i] ends a web address, so that a path right after it is looked at again.
+bool EndsWebAddress(const std::string& s, std::size_t i) {
+    const char c = s[i];
+    return c == ' ' || c == '\\' || c == ',' || c == ')' || c == ']' ||
+           (c != '/' && c != ':' && c != '?' && EndsPathComponent(s, i));
+}
+
+struct Run {
+    std::size_t Begin;
+    std::size_t End;
+};
+
+// The maximal run of token characters around `pos` when RedactLongTokens would hide it, else an empty run at `pos`. A
+// run around a '/' is never the commit hash that pass keeps.
+Run LongRunAround(const std::string& s, std::size_t pos) {
+    Run run = {pos, pos};
+    while (run.Begin > 0 && IsLongTokenChar(s[run.Begin - 1])) {
+        --run.Begin;
+    }
+    while (run.End < s.size() && IsLongTokenChar(s[run.End])) {
+        ++run.End;
+    }
+    return run.End - run.Begin >= kLongTokenMin ? run : Run{pos, pos};
+}
+
+// True when the component that ends before the separators at `end` is `Users` or `home`.
+bool FollowsProfileRoot(const std::string& s, std::size_t end) {
+    while (end > 0 && IsPathSeparator(s[end - 1])) {
+        --end;
+    }
+    for (const char* root : {"/users", "/home"}) {
+        const std::size_t length = std::strlen(root);
+        if (end >= length && MatchWordNoCase(s, end - length, root) == end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+enum class LongRuns { Keep, Hide };
+
+// Hides a long run of token characters on both sides of a name that ReplaceUserFolders takes out of it: `[user]` would
+// split the run, and RedactLongTokens would measure only the pieces.
+class LongRunHider {
+  public:
+    LongRunHider(const std::string& s, SpanRewriter& rewriter, LongRuns longRuns)
+        : s_(s), rewriter_(rewriter), isActive_(longRuns == LongRuns::Hide) {}
+
+    // Hides what stands before the separator at `separator`, unless it is hidden already.
+    void HideStart(std::size_t separator) {
+        if (!isActive_ || separator < hiddenEnd_ || s_[separator] != '/') {
+            return;
+        }
+        // A name that HideRest hid can end inside this run.
+        const std::size_t begin = std::max(LongRunAround(s_, separator).Begin, hiddenEnd_);
+        if (begin < separator) {
+            rewriter_.Replace(begin, kRedacted, separator);
+        }
+    }
+
+    // Hides what follows the name that ends at `nameEnd`; returns where to go on.
+    std::size_t HideRest(std::size_t nameEnd) {
+        std::size_t end = nameEnd;
+        while (isActive_ && end < s_.size() && s_[end] == '/') {
+            const Run run = LongRunAround(s_, end);
+            if (run.End == end) {
+                break;
+            }
+            // The run can end inside the name of a second profile folder ("/home/ann.lee"): that name goes with it, and
+            // can itself end inside another long run.
+            const std::size_t lastBegin = s_.rfind('/', run.End - 1) + 1;
+            end = FollowsProfileRoot(s_, lastBegin) ? std::max(run.End, ProfileNameEnd(s_, lastBegin)) : run.End;
+        }
+        if (end > nameEnd) {
+            rewriter_.Replace(nameEnd, kRedacted, end);
+            hiddenEnd_ = end;
+        }
+        return end;
+    }
+
+  private:
+    const std::string& s_;
+    SpanRewriter& rewriter_;
+    bool isActive_;
+    std::size_t hiddenEnd_ = 0;
+};
+
+// RedactUserFolders, in place. The cost stays linear with LongRuns::Hide too: a short run is scanned at most 40 times,
+// and a long one is skipped once hidden.
+void ReplaceUserFolders(std::string& s, LongRuns longRuns) {
+    if (s.find_first_of("/\\") == kNpos) {
+        return; // most log lines
+    }
+    static const char kUser[] = "[user]"; // not "<user>", which a rendered issue drops as an HTML tag
+    SpanRewriter rewriter(s);
+    std::size_t componentBegin = kNpos; // of the component that ends at `i`, when a separator precedes it
+    bool inWebAddress = false;          // "/users/<name>" is an API route there
+    LongRunHider hider(s, rewriter, longRuns);
+    for (std::size_t i = 0; i < s.size();) {
+        if (inWebAddress && s.compare(i, sizeof(kRedacted) - 1, kRedacted) == 0) {
+            componentBegin = kNpos; // an earlier pass hid a part of this address, which goes on after it
+            i += sizeof(kRedacted) - 1;
+            continue;
+        }
+        if (!IsPathSeparator(s[i])) {
+            if (EndsPathComponent(s, i)) {
+                componentBegin = kNpos;
+            }
+            if (s[i] == ':' && StartsWebAddress(s, i)) {
+                inWebAddress = true;
+            } else if (EndsWebAddress(s, i)) {
+                inWebAddress = false;
+            }
+            ++i;
+            continue;
+        }
+        inWebAddress = inWebAddress && !EndsWebAddress(s, i);
+        const std::size_t next = SkipSeparators(s, i);
+        std::size_t folderEnd = MatchFolder(s, next, "users");
+        if (folderEnd == kNpos) {
+            folderEnd = MatchFolder(s, next, "home");
+        }
+        // C:\Users\<name>, /Users/<name>, /home/<name>, also below a share or a mounted drive.
+        if (!inWebAddress && folderEnd != kNpos && folderEnd < s.size() && IsPathSeparator(s[folderEnd])) {
+            const std::size_t nameBegin = SkipSeparators(s, folderEnd);
+            const std::size_t nameEnd = ProfileNameEnd(s, nameBegin);
+            componentBegin = kNpos; // the name is done; `AppData` after it must not replace it again
+            i = nameEnd;
+            if (nameEnd > nameBegin) {
+                hider.HideStart(next - 1);
+                rewriter.Replace(nameBegin, kUser, nameEnd);
+                i = hider.HideRest(nameEnd);
+                componentBegin = i > nameEnd ? i : kNpos;
+            }
+            continue;
+        }
+        // <name>\AppData and <name>/.config, wherever the profile folder is.
+        if (componentBegin != kNpos && componentBegin < i &&
+            (MatchFolder(s, next, "appdata") != kNpos || MatchFolder(s, next, ".config") != kNpos)) {
+            hider.HideStart(componentBegin - 1);
+            rewriter.Replace(componentBegin, kUser, i);
+            const std::size_t restEnd = hider.HideRest(i);
+            if (restEnd > i) {
+                componentBegin = restEnd; // what is left of a name before a second `AppData`
+                i = restEnd;
+                continue;
+            }
+        }
+        componentBegin = next;
+        i = next;
+    }
+    rewriter.Finish(s);
+}
+
 } // namespace
+
+std::string RedactUserFolders(const std::string& text) {
+    std::string s(text);
+    ReplaceUserFolders(s, LongRuns::Keep);
+    return s;
+}
 
 std::string RedactLogLine(const std::string& line) {
     try {
@@ -481,6 +696,9 @@ std::string RedactLogLine(const std::string& line) {
         RedactEmails(s);
         RedactPrefixedTokens(s);
         RedactUuids(s);
+        // Just before the long-token pass, which takes a run with '/' in it for a token: what that leaves of a path no
+        // longer shows where the user's name ends. After the named secrets, whose text could pass for a name.
+        ReplaceUserFolders(s, LongRuns::Hide);
         RedactLongTokens(s);
         return s;
     } catch (const std::exception&) {

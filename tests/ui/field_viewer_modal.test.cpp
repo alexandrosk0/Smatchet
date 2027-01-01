@@ -14,7 +14,9 @@
 #include "DraftStore.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "FakeNetworkSwitch.h"
-#include "FakeTrackerClient.h"  // the posts the fixture tracker received
+#include "FakeTrackerClient.h" // the posts the fixture tracker received
+#include "PendingActionPolicyPure.h"
+#include "Persistence/ISyncCache.h"
 #include "PendingActionTypes.h" // the pane the long-text editor acts for
 #include "SmatchetCommentsModalUi.h"
 #include "TicketFieldEditor.h"             // what a finished Save does with its draft
@@ -27,6 +29,7 @@
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetUiSession.h"  // g_ui: the grid edit pipeline a long-text Save goes through
 #include "two_tracker_panes.h"     // a second pane on another tracker
+#include "CodeScrollTestHelpers.h" // code blocks that scroll sideways
 #include "FontChangeTestHelpers.h" // another font of the same size
 #include "UiTestWriteScope.h"      // the fresh profile is read-only, which disables the inputs under test
 
@@ -359,6 +362,63 @@ static void RegisterFieldViewerHeightsFollowTheFont(ImGuiTestEngine* engine) {
         font_change_test::CheckHeightsFollowFont(ctx, "##ActivityLogScroll");
         CloseCommentsViewer(ctx);
         IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+    };
+}
+
+// OfflineFirst/Comments_QueuedCodeScrollsOnItsOwn: a queued comment and the comment of the thread that has the same
+// number scroll their wide code one by one (#3557).
+static void RegisterQueuedCommentCodeScrolls(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_QueuedCodeScrollsOnItsOwn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        AppController* app = SmatchetActiveUiTestAppController();
+        const std::shared_ptr<ITrackerBackend> backend = app != nullptr ? app->BackendShared() : nullptr;
+        auto* const fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        const std::shared_ptr<ISyncCache> cache = app != nullptr ? app->SyncCacheShared() : nullptr;
+        if (fake == nullptr || cache == nullptr) {
+            IM_CHECK_NO_RET(fake != nullptr);
+            IM_CHECK_NO_RET(cache != nullptr);
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset networkReset;
+        IM_CHECK_NO_RET(WaitForOnline(ctx, *app));
+
+        const std::string issue = "OFF-CODE"; // no other case reads its comments
+        const std::int64_t id = cache->EnqueuePendingAction(
+            app->FocusedCacheBackendKey(), PendingActionKindWire(PendingActionKind::CommentAdd), issue,
+            smatchet::pendingaction::BuildCommentActionPayload(code_scroll_test::CodeBlock(600), 1),
+            PendingActionState::kAmbiguous); // no replay sends it meanwhile
+        std::vector<TrackerIssueComment> comments(static_cast<std::size_t>(id) + 1);
+        for (std::size_t i = 0; i < comments.size(); ++i) {
+            comments[i].Id = "code-" + std::to_string(i);
+            comments[i].Author = "Ana";
+            comments[i].Body = code_scroll_test::CodeBlock(64);
+        }
+        fake->SetIssueComments(issue, comments);
+        app->RetryOfflineQueuesNow();
+        OpenCommentsModal(*app, issue);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, [] {
+            const CommentsModalSnapshot shown = GetCommentsModalSnapshotForTests();
+            return !shown.FetchInFlight && shown.PendingCommentCount == 1 &&
+                   font_change_test::FindPane("##CommentsThread") != nullptr;
+        }));
+        ImGuiWindow* const pane = font_change_test::FindPane("##CommentsThread");
+        IM_CHECK_NO_RET(pane != nullptr);
+        if (pane != nullptr) {
+            for (int i = 0; i < 3; ++i) { // the end moves while texts are measured
+                ctx->Yield(3);
+                ImGui::SetScrollY(pane, pane->ScrollMax.y);
+            }
+            ctx->Yield(3);
+            const std::size_t before = code_scroll_test::KeptValues(*pane).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *pane, -3.0f).size(), before + 1);
+        }
+        CloseCommentsViewer(ctx);
+        fake->SetIssueComments(issue, {});
+        cache->DeletePendingAction(id);
+        app->RetryOfflineQueuesNow();
     };
 }
 
@@ -1805,6 +1865,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterFieldViewerUnknownFieldRejected(engine);
     RegisterFieldViewerHistoryReplacesComments(engine);
     RegisterFieldViewerHeightsFollowTheFont(engine);
+    RegisterQueuedCommentCodeScrolls(engine);
     RegisterCommentsUserOpenPutsCaretInPostBox(engine);
     RegisterCommentsProgrammaticOpenLeavesKeyboard(engine);
     RegisterCommentsEscKeepsTypedText(engine);

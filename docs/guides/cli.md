@@ -484,7 +484,7 @@ A command line **attached to an open window** talks to that window over MCP, so 
 
 | Reserved | What |
 |---|---|
-| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
+| Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `debug.grid.edit-burst`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
 | `bug.report` | Filing a report without showing the dialog |
 | `app.set_readonly` | Turning read-only mode **off** (turning it on is open to every caller) |
 | `config.set` | `domain`, `email`, `trackerType`, `planeUrl`, `planeWorkspaceSlug`, `mcpPort` (any value); turning **on** `mcpEnabled`, `mcpAllowRemote`, `mcpAllowLuaExecution`, `logTrackerHttpBodies`; turning **off** `readOnlyMode`. A `--dry-run` of one of these is refused the same way |
