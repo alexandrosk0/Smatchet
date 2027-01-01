@@ -33,8 +33,7 @@ struct TooltipPlanRef {
 
 // Only one tooltip is visible at a time, so a single-slot plan cache skips the conversion,
 // md4c parse and per-word measurement on every frame the same value stays hovered (Pillar 1:
-// a comment thread or history blob is up to ~16 KB). Keyed on source kind, content AND font
-// size — the plan caches word widths measured at the font size of its first render.
+// a comment thread or history blob is up to ~16 KB). Keyed on source kind, content AND font size.
 TooltipPlanRef CachedTooltipPlan(const std::string& source, TooltipSource kind) {
     static MarkdownPreviewRender::PreviewPlanPtr s_plan;
     static std::uint64_t s_hash = 0;
@@ -65,7 +64,7 @@ TooltipPlanRef CachedTooltipPlan(const std::string& source, TooltipSource kind) 
 void RenderTooltipBody(const std::string& source, TooltipSource kind) {
     const TooltipPlanRef ref = CachedTooltipPlan(source, kind);
     const float wrapWidth = MarkdownTooltipWrapWidth();
-    // Width is not capped: prose wraps at wrapWidth, but indented lists, code lines and tables
+    // Width is not capped: prose and tables keep to wrapWidth, but indented lists and code lines
     // may be wider, and the tooltip grows to show them in full as it did before the child.
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImGui::GetIO().DisplaySize.y * 0.5f));
     if (ref.ContentChanged) {

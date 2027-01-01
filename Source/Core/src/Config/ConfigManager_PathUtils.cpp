@@ -143,7 +143,7 @@ bool EnsureDirectoryExists(const std::string& path) {
     }
     return GetLastError() == ERROR_ALREADY_EXISTS;
 #else
-    struct stat st{};
+    struct stat st {};
     if (::stat(path.c_str(), &st) == 0) {
         return S_ISDIR(st.st_mode) != 0;
     }
@@ -213,7 +213,7 @@ bool FileExists(const std::string& path) {
     const DWORD attrs = GetFileAttributesW(wPath.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 #else
-    struct stat st{};
+    struct stat st {};
     return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) != 0;
 #endif
 }
@@ -316,8 +316,8 @@ std::string UnprotectSecretFromConfig(const std::string& protectedBase64) {
 //     UnprotectSecretFromConfig below route every secret through the host-installed AndroidKeyStore
 //     AES-GCM provider, FAIL CLOSED (drop rather than persist cleartext) when no provider is wired.
 //     Filesystem perms are not a reliable owner-isolation boundary on Android, so the Keystore seal
-//     — not file mode — is the at-rest protection. ConfigManager Write/LoadSecretFields take a
-//     dedicated __ANDROID__ arm that persists only the sealed `_enc` keys.
+//     — not file mode — is the at-rest protection. SecretStorage::Keystore (WriteStoredSecret)
+//     persists only the sealed `_enc` keys.
 std::string ProtectSecretForConfig(const std::string& plainText) {
 #if defined(__ANDROID__)
     // Route through the host-installed Keystore provider when present (audit H2). Copy the
@@ -824,7 +824,7 @@ void WarnIfUserConfigModeIsLoose(const std::string& path, const struct stat& st)
 
 // Missing only when the file is known not to be there; see the Win32 sibling.
 RawRead ProbeFile(const std::string& path, std::string& reason) {
-    struct stat st{};
+    struct stat st {};
     if (::stat(path.c_str(), &st) != 0) {
         const int err = errno;
         reason = ErrnoFailure("reading its status", err);

@@ -1,5 +1,6 @@
 #include "JiraBackendInstancesPure.h"
 
+#include "ConfigManager_Internal.h"
 #include "StringUtil.h"
 
 #include <cstddef>
@@ -100,6 +101,12 @@ const JiraBackendInstance* FindByHost(const TrackerConfig& cfg, const std::strin
     return nullptr;
 }
 
+const std::string& TokenFor(const TrackerConfig& cfg, const JiraBackendInstance& site) {
+    // A site whose own token cannot be read has one: it goes without, as the first site does then.
+    const bool inherits = site.ApiToken.empty() && site.UnreadableToken.empty() && !cfg.JiraBackends.empty();
+    return inherits ? cfg.JiraBackends[0].ApiToken : site.ApiToken;
+}
+
 void ApplyActiveLiveFields(TrackerConfig& cfg) {
     EnsureHydrated(cfg);
     const std::string want = cfg.ActiveJiraDomain.empty() ? cfg.JiraBackends[0].Domain : cfg.ActiveJiraDomain;
@@ -110,7 +117,7 @@ void ApplyActiveLiveFields(TrackerConfig& cfg) {
     }
     cfg.Domain = inst->Domain;
     cfg.Email = inst->Email.empty() ? cfg.JiraBackends[0].Email : inst->Email;
-    cfg.ApiToken = inst->ApiToken.empty() ? cfg.JiraBackends[0].ApiToken : inst->ApiToken;
+    cfg.ApiToken = TokenFor(cfg, *inst);
 }
 
 bool SelectActive(TrackerConfig& cfg, const std::string& domain) {
@@ -154,11 +161,25 @@ bool ReplaceExtras(TrackerConfig& cfg, const std::vector<JiraBackendInstance>& e
             }
         }
     }
+    const std::vector<JiraBackendInstance> before(std::make_move_iterator(cfg.JiraBackends.begin() + 1),
+                                                  std::make_move_iterator(cfg.JiraBackends.end()));
     cfg.JiraBackends.resize(1);
     bool allAccepted = true;
-    for (std::size_t i = 0; i < extras.size(); ++i) {
-        if (!AddExtra(cfg, extras[i])) {
+    for (const JiraBackendInstance& extra : extras) {
+        if (!AddExtra(cfg, extra)) {
             allAccepted = false;
+            continue;
+        }
+        // The caller's rows hold what the user typed; a token that could not be decrypted is not among it.
+        JiraBackendInstance& added = cfg.JiraBackends.back();
+        if (!added.ApiToken.empty() || !added.UnreadableToken.empty()) {
+            continue;
+        }
+        for (const JiraBackendInstance& old : before) {
+            if (config_detail::SecretSiteOf(old.Domain) == config_detail::SecretSiteOf(added.Domain)) {
+                added.UnreadableToken = old.UnreadableToken;
+                break;
+            }
         }
     }
     if (activeHost.empty()) {

@@ -1,6 +1,7 @@
 #include "Tracker/CommentBlobFormatPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "StringUtil.h"
 #include "Tracker/CommentHtmlPure.h"
 #include "Tracker/TrackerFieldValueParser.h" // JsonIdToString, JsonGetStringIfString
 
@@ -644,9 +645,53 @@ std::string CleanCommentOutputAscii(const std::string& input) {
     return cleaned;
 }
 
+namespace {
+
+// The last line of a text that is cut for its length. The first one ends a comment that is not all there.
+constexpr const char* kCommentGoesOnNote = "*This comment goes on in the comments window.*";
+constexpr const char* kMoreCommentsNote = "*More comments are in the comments window.*";
+
+// The start of `md`, at most `maxBytes` long: whole lines, with a code block that is open at the end closed. A line
+// that would leave more than half of the room empty is cut too, at a space if there is one and never inside a
+// character. Empty when not even the start fits (a fence can be as long as the text).
+std::string CutMarkdown(const std::string& md, size_t maxBytes) {
+    FenceTracker fences;
+    size_t wholeLines = 0;   // where the last line ends after which the text can stop
+    size_t closingFence = 0; // what closing the block that is open takes
+    size_t start = 0;
+    while (start <= md.size()) {
+        const size_t end = (std::min)(md.find('\n', start), md.size());
+        if (end > maxBytes) {
+            break;
+        }
+        fences.Take(md.substr(start, end - start));
+        closingFence = fences.length == 0 ? 0 : 1 + fences.indent + fences.length;
+        if (end + closingFence <= maxBytes) {
+            wholeLines = end;
+        }
+        start = end + 1;
+    }
+    if (wholeLines < maxBytes / 2 && closingFence < maxBytes / 2) {
+        size_t end = Utf8PrefixLength(md, maxBytes - closingFence);
+        const size_t space = md.rfind(' ', end);
+        if (space != std::string::npos && space > maxBytes / 2) {
+            end = space;
+        }
+        const std::string cut = CloseOpenCodeFence(md.substr(0, end));
+        if (cut.size() <= maxBytes) {
+            return cut;
+        }
+    }
+    return CloseOpenCodeFence(md.substr(0, wholeLines));
+}
+
+} // namespace
+
 std::string FormatCommentBlob(const std::vector<TrackerIssueComment>& comments) {
     const size_t kMaxComments = 20;
     const size_t kMaxTotalLength = 12000;
+    const size_t kMinCutBodyLength = 200; // less of a comment is not worth showing
+    const size_t kMoreCommentsLength = std::strlen(kActivityEntrySeparator) + std::strlen(kMoreCommentsNote) + 1;
 
     if (comments.empty()) {
         return std::string();
@@ -676,18 +721,28 @@ std::string FormatCommentBlob(const std::vector<TrackerIssueComment>& comments) 
         if (body.empty()) {
             continue;
         }
-        const std::string entry =
-            ActivityEntryHeader(comment->Author, EpochSecToUtcDate(comment->CreatedAtSec)) + "\n\n" + body + "\n";
-        // Count the separator too so the cap holds for what is actually appended.
-        const size_t separatorLen = commentCount > 0 ? std::strlen(kActivityEntrySeparator) : 0;
-        const size_t appended = entry.size() + separatorLen;
-        if (result.size() + appended > kMaxTotalLength) {
-            break;
-        }
         if (commentCount > 0) {
             result += kActivityEntrySeparator;
         }
-        result += entry;
+        const std::string header =
+            ActivityEntryHeader(comment->Author, EpochSecToUtcDate(comment->CreatedAtSec)) + "\n\n";
+        // Unless it is the last one, a comment leaves room to say that there are more.
+        const size_t reserved = comment == ordered.back() ? 0 : kMoreCommentsLength;
+        const size_t used = result.size() + header.size() + 1;
+        if (used + body.size() + reserved > kMaxTotalLength) {
+            const std::string end = std::string("\n\n") + kCommentGoesOnNote;
+            const size_t endLength = (std::max)(end.size(), reserved); // so that the body is longer than its room
+            std::string cut;
+            if (used + endLength + kMinCutBodyLength <= kMaxTotalLength) {
+                cut = CutMarkdown(body, kMaxTotalLength - used - endLength);
+            }
+            result += cut.empty() ? std::string(kMoreCommentsNote) : header + cut + end;
+            result.push_back('\n');
+            break;
+        }
+        result += header;
+        result += body;
+        result.push_back('\n');
         commentCount++;
     }
     return result;
@@ -773,11 +828,31 @@ bool ParseCommentThread(const std::string& json, std::vector<TrackerIssueComment
     return true;
 }
 
+namespace {
+
+// Drops the note FormatCommentBlob ends a cut text with: it is not part of a comment.
+void DropLengthNote(std::vector<std::string>& lines) {
+    size_t count = TrimTrailingBlankLines(lines, 0, lines.size());
+    if (count == 0) {
+        return;
+    }
+    const std::string& last = lines[count - 1];
+    if (last == kCommentGoesOnNote) {
+        lines.resize(count - 1);
+    } else if (last == kMoreCommentsNote) {
+        count = TrimTrailingBlankLines(lines, 0, count - 1);
+        lines.resize(count > 0 && lines[count - 1] == "---" ? count - 1 : count);
+    }
+}
+
+} // namespace
+
 std::vector<TrackerIssueComment> ParseCommentBlob(const std::string& blob) {
     if (blob.empty()) {
         return std::vector<TrackerIssueComment>();
     }
-    const std::vector<std::string> lines = SplitLines(blob);
+    std::vector<std::string> lines = SplitLines(blob);
+    DropLengthNote(lines);
     // Same shape test as the tooltip renderer: a blob saved before the Markdown format starts "[".
     std::vector<TrackerIssueComment> comments =
         blob[0] == '[' ? ParsePlainCommentBlob(lines) : ParseMarkdownCommentBlob(lines);

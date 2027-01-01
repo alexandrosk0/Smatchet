@@ -1,55 +1,28 @@
-// Secret persistence for ConfigManager — the per-platform WriteSecretFields arms, legacy-key
-// purge, and the Save/Load secret entry points. Split out of ConfigManager.cpp for the
-// god-file-splits partition; behavior-identical body move. Concentrates the DPAPI / Android
-// Keystore secret-at-rest surface into one reviewable TU.
+// Secret persistence for ConfigManager: the table of stored secrets, how each platform stores one, and the Save/Load
+// secret entry points. Concentrates the DPAPI / Android Keystore secret-at-rest surface into one reviewable TU.
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
 
+#include "JiraBackendInstancesPure.h"
 #include "JsonParseUtil.h"
 #include "Logger.h"
-#include "NewIssueInheritDefaults.h"
-#include "SmatchetDefaults.h"
 #include "StringUtil.h"
 
-// Full nlohmann::json is needed here because we (a) define CommentTemplate's friend serializers
-// and (b) construct json values in the view-disk helpers and the per-method bodies below. The
-// public header (ConfigManager.h) only pulls <nlohmann/json_fwd.hpp> — every consumer pays the
-// 75-LOC fwd-decl parse cost instead of the full 30k-LOC json.hpp.
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <iterator>
-#include <mutex>
 #include <string>
-
-using smatchet::config_detail::GetCachedConfigRef;
-using smatchet::config_detail::GetCacheMutexRef;
-using smatchet::config_detail::GetConfigRmwMutexRef;
-using smatchet::config_detail::GetHasCachedConfigRef;
-using smatchet::config_detail::SanitizeConfigStringValue;
-
-#if defined(_WIN32) || defined(__ANDROID__)
-using smatchet::config_detail::ProtectSecretForConfig;
-using smatchet::config_detail::UnprotectSecretFieldFromConfig;
-#endif
-#if defined(_WIN32)
-using smatchet::config_detail::ApplySecretPersist;
-#endif
+#include <utility>
 
 namespace {
 
 // Purge legacy keys carried over from the deleted SMATCHET_WITH_AGENTIC config block.
 // Save() merges over existing on-disk JSON via LoadMergedConfigJson(); without explicit
-// j.erase() the agentic-era secrets + settings would persist indefinitely.
+// j.erase() the agentic-era settings would persist indefinitely.
 void PurgeLegacyAgenticKeys(nlohmann::json& j) {
-    j.erase("github_pat");
-    j.erase("github_pat_enc");
-    j.erase("linear_api_key");
-    j.erase("linear_api_key_enc");
     j.erase("agentic_poll_enabled");
     j.erase("agentic_poll_interval_sec");
     j.erase("agentic_poll_source");
@@ -68,119 +41,6 @@ void PurgeLegacyAgenticKeys(nlohmann::json& j) {
     j.erase("coderabbit_react");
     j.erase("ci_react");
 }
-
-// WriteSecretFields is defined once per platform — the #if/#elif/#else below compiles exactly one
-// definition. Splitting the platform switch across three separate function bodies (rather than one
-// function with the switch inside it) keeps each arm under the function-length lint cap; the per-arm
-// secret/erase contract is unchanged. See each arm's inline notes.
-#if defined(_WIN32)
-void WriteSecretFields(nlohmann::json& j, const TrackerConfig& config) {
-    // Every secret DPAPI-encrypts, then routes through ApplySecretPersist (Issue #1770): store the
-    // ciphertext on success, keep the plaintext fallback if protection FAILS (never drop the only
-    // copy of the credential), or clear both keys when there is no secret. This mirrors the Android
-    // arm's sealSecret lambda below — one contract, applied uniformly to every field.
-    auto writeSecret = [&j](const char* plainKey, const char* encKey, const std::string& value) {
-        ApplySecretPersist(j, plainKey, encKey, value, ProtectSecretForConfig(value));
-    };
-    writeSecret("token", "token_enc", config.ApiToken);
-    writeSecret("plane_api_key", "plane_api_key_enc", config.PlaneApiKey);
-    writeSecret("github_pat", "github_pat_enc", config.GitHubPat);
-    writeSecret("linear_api_key", "linear_api_key_enc", config.LinearApiKey);
-    // Bug-report PAT — persisted ONLY when the user opted in (BugReportPersistPat). When opt-out,
-    // both keys are erased so no token is ever written to config; when opt-in, the same
-    // encrypt-or-plaintext-fallback contract as the fields above.
-    j.erase("bugreport_github_pat");
-    j.erase("bugreport_github_pat_enc");
-    if (config.BugReportPersistPat && !config.BugReportGitHubPat.empty()) {
-        writeSecret("bugreport_github_pat", "bugreport_github_pat_enc", config.BugReportGitHubPat);
-    }
-    // Defense-in-depth (security backlog 2026-05-17): strip CR/LF/NUL from the header-bound secrets
-    // (MCP auth token, AI API keys) before DPAPI-encrypting them, so the value can never carry
-    // header-smuggling control chars once decrypted. Written only via Preferences UI -> Save; the
-    // config.set / Lua direct-write paths cannot reach these fields (absent from the config.set
-    // allowlist ConfigSetKeyTable, not funneled through Save) — any future allowlist addition of a
-    // header-bound field must also route through this sanitize.
-    writeSecret("mcp_auth_token", "mcp_auth_token_enc", SanitizeConfigStringValue(config.McpAuthToken));
-    writeSecret("ai_api_key", "ai_api_key_enc", SanitizeConfigStringValue(config.AiApiKey));
-    writeSecret("ai_anthropic_api_key", "ai_anthropic_api_key_enc",
-                SanitizeConfigStringValue(config.AiAnthropicApiKey));
-    writeSecret("ai_deepseek_api_key", "ai_deepseek_api_key_enc", SanitizeConfigStringValue(config.AiDeepSeekApiKey));
-#if defined(SMATCHET_WITH_WHISPER)
-    writeSecret("whisper_api_key", "whisper_api_key_enc", config.WhisperApiKey);
-#endif
-}
-#elif defined(__ANDROID__)
-void WriteSecretFields(nlohmann::json& j, const TrackerConfig& config) {
-    // SECURITY (audit H21357#1357): Android seals EVERY secret at rest through the host
-    // AndroidKeyStore AES-GCM provider. ProtectSecretForConfig routes to that provider and FAILS
-    // CLOSED — it returns empty when no provider is wired or the JNI seal fails. Unlike the Win32
-    // DPAPI arm above there is NO plaintext fallback: an Android profile file is not a reliable
-    // owner-only boundary the way a chmod-0600 desktop file is, so a secret we cannot seal is
-    // DROPPED rather than written cleartext. Every plaintext key is erased unconditionally; only a
-    // non-empty Keystore ciphertext is persisted.
-    const auto sealSecret = [&j](const char* plainKey, const char* encKey, const std::string& value) {
-        j.erase(plainKey);
-        const std::string enc = ProtectSecretForConfig(value);
-        if (!enc.empty()) {
-            j[encKey] = enc;
-        } else {
-            j.erase(encKey); // empty input, or fail-closed Keystore miss — drop, never cleartext.
-        }
-    };
-    sealSecret("token", "token_enc", config.ApiToken);
-    sealSecret("plane_api_key", "plane_api_key_enc", config.PlaneApiKey);
-    sealSecret("github_pat", "github_pat_enc", config.GitHubPat);
-    sealSecret("linear_api_key", "linear_api_key_enc", config.LinearApiKey);
-    // Bug-report PAT — persisted only on opt-in; otherwise both keys stay erased.
-    j.erase("bugreport_github_pat");
-    j.erase("bugreport_github_pat_enc");
-    if (config.BugReportPersistPat && !config.BugReportGitHubPat.empty()) {
-        const std::string bugPatEnc = ProtectSecretForConfig(config.BugReportGitHubPat);
-        if (!bugPatEnc.empty()) {
-            j["bugreport_github_pat_enc"] = bugPatEnc;
-        }
-    }
-    // Header-bound secrets: strip CR/LF/NUL before sealing (mirrors the Win32 arm).
-    sealSecret("mcp_auth_token", "mcp_auth_token_enc", SanitizeConfigStringValue(config.McpAuthToken));
-    sealSecret("ai_api_key", "ai_api_key_enc", SanitizeConfigStringValue(config.AiApiKey));
-    sealSecret("ai_anthropic_api_key", "ai_anthropic_api_key_enc", SanitizeConfigStringValue(config.AiAnthropicApiKey));
-    sealSecret("ai_deepseek_api_key", "ai_deepseek_api_key_enc", SanitizeConfigStringValue(config.AiDeepSeekApiKey));
-#if defined(SMATCHET_WITH_WHISPER)
-    sealSecret("whisper_api_key", "whisper_api_key_enc", config.WhisperApiKey);
-#endif
-}
-#else
-void WriteSecretFields(nlohmann::json& j, const TrackerConfig& config) {
-    j.erase("token_enc");
-    j.erase("plane_api_key_enc");
-    j.erase("github_pat_enc");
-    j.erase("linear_api_key_enc");
-    j.erase("bugreport_github_pat_enc");
-    j.erase("mcp_auth_token_enc");
-    j.erase("ai_api_key_enc");
-    j.erase("ai_anthropic_api_key_enc");
-    j.erase("ai_deepseek_api_key_enc");
-    j["token"] = config.ApiToken;
-    j["plane_api_key"] = config.PlaneApiKey;
-    j["github_pat"] = config.GitHubPat;
-    j["linear_api_key"] = config.LinearApiKey;
-    j.erase("bugreport_github_pat");
-    if (config.BugReportPersistPat && !config.BugReportGitHubPat.empty()) {
-        j["bugreport_github_pat"] = config.BugReportGitHubPat;
-    }
-    // Defense-in-depth (security backlog 2026-05-17): strip CR/LF/NUL from the header-bound secrets
-    // before they land as plaintext JSON, so the value can never carry header-smuggling control
-    // chars (mirrors the DPAPI path above — see its note re: the config.set allowlist).
-    j["mcp_auth_token"] = SanitizeConfigStringValue(config.McpAuthToken);
-    j["ai_api_key"] = SanitizeConfigStringValue(config.AiApiKey);
-    j["ai_anthropic_api_key"] = SanitizeConfigStringValue(config.AiAnthropicApiKey);
-    j["ai_deepseek_api_key"] = SanitizeConfigStringValue(config.AiDeepSeekApiKey);
-#if defined(SMATCHET_WITH_WHISPER)
-    j.erase("whisper_api_key_enc");
-    j["whisper_api_key"] = config.WhisperApiKey;
-#endif
-}
-#endif
 
 } // namespace
 
@@ -225,7 +85,138 @@ void ApplySecretPersist(nlohmann::json& j, const char* plainKey, const char* enc
     }
 }
 
+SecretStorage PlatformSecretStorage() {
+#if defined(_WIN32)
+    return SecretStorage::Dpapi;
+#elif defined(__ANDROID__)
+    return SecretStorage::Keystore;
+#else
+    return SecretStorage::Plain;
+#endif
+}
+
+LoadedSecret ReadStoredSecret(const nlohmann::json& holder, const char* plainKey, const char* encKey,
+                              SecretStorage storage, const SecretCodec& codec) {
+    LoadedSecret out;
+    std::string plain = JsonStringFieldOr(holder, plainKey);
+    std::string sealed = JsonStringFieldOr(holder, encKey);
+    out.PlainTextFound = storage != SecretStorage::Plain && !plain.empty();
+    if (!sealed.empty() && storage != SecretStorage::Plain) {
+        out.Value = codec.Unprotect(encKey, sealed);
+        if (!out.Value.empty()) {
+            out.Status = LoadedSecret::State::Ok;
+            out.PlainTextFound = false; // a plain-text sibling is ignored, and the next save drops it
+            return out;
+        }
+    }
+    // SECURITY (audit H21357#1357): on Android a stored ciphertext that cannot be unsealed (tampering, a rotated key, a
+    // file from another device) is never downgraded to a plain-text sibling, which someone may have injected.
+    const bool trustPlain = storage != SecretStorage::Keystore || sealed.empty();
+    if (trustPlain && !plain.empty()) {
+        out.Status = LoadedSecret::State::Ok;
+        out.Value = std::move(plain);
+    } else if (!sealed.empty()) {
+        out.Status = LoadedSecret::State::Undecryptable;
+        out.Ciphertext = std::move(sealed);
+    }
+    return out;
+}
+
+void WriteStoredSecret(nlohmann::json& holder, const char* plainKey, const char* encKey, const std::string& value,
+                       SecretStorage storage, const SecretCodec& codec) {
+    if (value.empty()) {
+        holder.erase(plainKey);
+        holder.erase(encKey);
+        return;
+    }
+    const std::string stored = storage == SecretStorage::Plain ? std::string() : JsonStringFieldOr(holder, encKey);
+    if (!stored.empty() && codec.Unprotect(encKey, stored) == value) {
+        holder.erase(plainKey);
+        return;
+    }
+    switch (storage) {
+    case SecretStorage::Dpapi:
+        ApplySecretPersist(holder, plainKey, encKey, value, codec.Protect(value));
+        break;
+    case SecretStorage::Keystore: {
+        // SECURITY (audit H21357#1357): fails closed. An Android profile file is no reliable owner-only boundary, so a
+        // secret that cannot be sealed is dropped rather than written as plain text.
+        holder.erase(plainKey);
+        const std::string sealed = codec.Protect(value);
+        if (sealed.empty()) {
+            holder.erase(encKey);
+        } else {
+            holder[encKey] = sealed;
+        }
+        break;
+    }
+    case SecretStorage::Plain:
+        holder[plainKey] = value;
+        holder.erase(encKey);
+        break;
+    }
+}
+
+void EncryptKeptSecret(nlohmann::json& holder, const char* plainKey, const char* encKey, SecretStorage storage,
+                       const SecretCodec& codec) {
+    if (storage == SecretStorage::Plain) {
+        return;
+    }
+    const LoadedSecret stored = ReadStoredSecret(holder, plainKey, encKey, storage, codec);
+    if (stored.Status == LoadedSecret::State::Ok) {
+        WriteStoredSecret(holder, plainKey, encKey, stored.Value, storage, codec);
+    } else {
+        holder.erase(plainKey); // Android: plain text beside a ciphertext it cannot read
+    }
+}
+
 namespace {
+
+const SecretCodec& PlatformSecretCodec() {
+    static const SecretCodec codec{ProtectSecretForConfig, UnprotectSecretFieldFromConfig};
+    return codec;
+}
+
+struct StoredSecret {
+    const char* PlainKey;
+    const char* EncKey;
+    std::string TrackerConfig::*Value;
+    // Goes into an HTTP header: CR, LF and NUL are stripped before it is stored (security backlog 2026-05-17).
+    // config.set and Lua cannot write these keys (ConfigSetKeyTable); if one ever becomes writable there, it needs the
+    // same.
+    bool HeaderBound;
+    // Windows: plain text found under the plain key is encrypted at the next load, not at the next save. May be null.
+    bool SecretMigrationFlags::*EagerMigration;
+};
+
+const StoredSecret kStoredSecrets[] = {
+    {"token", "token_enc", &TrackerConfig::ApiToken, false, nullptr},
+    {"plane_api_key", "plane_api_key_enc", &TrackerConfig::PlaneApiKey, false, nullptr},
+    {"github_pat", "github_pat_enc", &TrackerConfig::GitHubPat, false, nullptr},
+    {"linear_api_key", "linear_api_key_enc", &TrackerConfig::LinearApiKey, false, nullptr},
+    {"bugreport_github_pat", "bugreport_github_pat_enc", &TrackerConfig::BugReportGitHubPat, false, nullptr},
+    {"mcp_auth_token", "mcp_auth_token_enc", &TrackerConfig::McpAuthToken, true, &SecretMigrationFlags::McpAuthToken},
+    {"ai_api_key", "ai_api_key_enc", &TrackerConfig::AiApiKey, true, &SecretMigrationFlags::AiApiKey},
+    {"ai_anthropic_api_key", "ai_anthropic_api_key_enc", &TrackerConfig::AiAnthropicApiKey, true,
+     &SecretMigrationFlags::AiAnthropicApiKey},
+    {"ai_deepseek_api_key", "ai_deepseek_api_key_enc", &TrackerConfig::AiDeepSeekApiKey, true,
+     &SecretMigrationFlags::AiDeepSeekApiKey},
+#if defined(SMATCHET_WITH_WHISPER)
+    {"whisper_api_key", "whisper_api_key_enc", &TrackerConfig::WhisperApiKey, false,
+     &SecretMigrationFlags::WhisperApiKey},
+#endif
+};
+
+void NotePlainTextFound(const StoredSecret* secret, SecretMigrationFlags& migrate) {
+#if defined(__ANDROID__)
+    (void)secret;
+    migrate.LegacyPlaintext = true; // sealed, or dropped, by the save that follows this load
+#else
+    if (secret != nullptr && secret->EagerMigration != nullptr) {
+        migrate.*(secret->EagerMigration) = true;
+    }
+#endif
+}
 
 struct SiteBoundSecret {
     const char* PlainKey;
@@ -245,9 +236,93 @@ const SiteBoundSecret kSiteBoundSecrets[] = {
      &TrackerConfig::PlaneUrl, &TrackerConfig::PlaneApiKeyWithheld},
 };
 
-// True when a save of `config` must leave the stored secret alone: the load withheld it and no new one was entered.
-bool KeepsWithheldSecret(const nlohmann::json& j, const TrackerConfig& config, const SiteBoundSecret& s) {
-    return config.*s.Withheld && (config.*s.Secret).empty() && j.contains(s.SiteKey);
+// The keys without a recorded site. The AI keys are not here: two of them share one address field, which changes with
+// the provider, and a server of the user's own gets a key only after a separate consent.
+struct AddressedSecret {
+    std::string TrackerConfig::*Secret;
+    const char* UrlKey;
+    std::string TrackerConfig::*Url;
+    const char* DefaultUrl; // what an empty address means
+};
+
+const AddressedSecret kAddressedSecrets[] = {
+    {&TrackerConfig::GitHubPat, "github_base_url", &TrackerConfig::GitHubBaseUrl, "https://api.github.com"},
+    {&TrackerConfig::LinearApiKey, "linear_base_url", &TrackerConfig::LinearBaseUrl, "https://api.linear.app"},
+    {&TrackerConfig::BugReportGitHubPat, "bugreport_github_base_url", &TrackerConfig::BugReportGitHubBaseUrl,
+     "https://api.github.com"},
+};
+
+// Whether a save of `config` over `j` gives the secret another address than the one it is stored with.
+bool ChangesAddress(const nlohmann::json& j, const TrackerConfig& config, const StoredSecret& secret) {
+    for (const AddressedSecret& s : kAddressedSecrets) {
+        if (s.Secret != secret.Value) {
+            continue;
+        }
+        const std::string& next = config.*s.Url;
+        const auto siteOf = [&s](const std::string& url) {
+            const std::string site = SecretSiteOf(url);
+            return site.empty() ? std::string(s.DefaultUrl) : site;
+        };
+        return !IsSettingOverridden(config, s.UrlKey, next) && siteOf(JsonStringFieldOr(j, s.UrlKey)) != siteOf(next);
+    }
+    return false;
+}
+
+const SiteBoundSecret* FindSiteBound(const StoredSecret& secret) {
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if (s.Secret == secret.Value) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+LoadedSecret ReadPlatformSecret(const nlohmann::json& holder, const char* plainKey, const char* encKey) {
+    return ReadStoredSecret(holder, plainKey, encKey, PlatformSecretStorage(), PlatformSecretCodec());
+}
+
+// Trimmed, as Preferences does with what it shows.
+bool IsStoredValue(const nlohmann::json& j, const StoredSecret& secret, const std::string& value) {
+    return TrimCopyAsciiWhitespace(ReadPlatformSecret(j, secret.PlainKey, secret.EncKey).Value) ==
+           TrimCopyAsciiWhitespace(value);
+}
+
+// True when a save of `config` must leave the stored secret, and the site recorded for it, alone.
+bool KeepsStoredSecret(const nlohmann::json& j, const TrackerConfig& config, const StoredSecret& secret) {
+    const std::string& value = config.*secret.Value;
+    const SiteBoundSecret* const site = FindSiteBound(secret);
+    if (value.empty()) {
+        // The load withheld it, or could not decrypt it, and no new one was entered.
+        if (site != nullptr && config.*site->Withheld && j.contains(site->SiteKey)) {
+            return true;
+        }
+        const std::string stored = JsonStringFieldOr(j, secret.EncKey);
+        return !stored.empty() && std::any_of(config.UnreadableSecrets.begin(), config.UnreadableSecrets.end(),
+                                              [&](const UnreadableSecret& unreadable) {
+                                                  return unreadable.Key == secret.EncKey &&
+                                                         unreadable.Ciphertext == stored;
+                                              });
+    }
+    if (IsSecretOverridden(config, secret.EncKey, value)) {
+        return true;
+    }
+    // The stored token while the environment replaces its site: saved again, it would be recorded for that site.
+    return site != nullptr && IsSettingOverridden(config, site->UrlKey, config.*site->Url) &&
+           IsStoredValue(j, secret, value);
+}
+
+// A key is about to replace the stored one while the environment gives its address: the two belong together. A stored
+// key that cannot be read just now counts as replaced: that stores an address too many, the other way round a new key
+// could go to the old address.
+void KeepOverriddenAddressWithNewSecret(const nlohmann::json& j, const TrackerConfig& config,
+                                        const StoredSecret& secret) {
+    const std::string& value = config.*secret.Value;
+    for (const AddressedSecret& s : kAddressedSecrets) {
+        if (s.Secret == secret.Value && !value.empty() && IsSettingOverridden(config, s.UrlKey, config.*s.Url) &&
+            !IsStoredValue(j, secret, value)) {
+            config.Overrides->NoteChanged(s.UrlKey);
+        }
+    }
 }
 
 } // namespace
@@ -306,14 +381,7 @@ void RestoreSecretForEnvironmentSite(const nlohmann::json& j, TrackerConfig& cfg
     if (!(cfg.*s.Withheld) || !(cfg.*s.Secret).empty() || cfg.*s.Url != envSite) {
         return;
     }
-    TrackerConfig stored;
-    SecretMigrationFlags unused;
-    try {
-        LoadSecretFields(j, stored, unused);
-    } catch (const std::exception& ex) { // the fields read before the bad one are kept, as in the load itself
-        LOG_WARN("ConfigManager: reading the stored tracker token again stopped early: %s", ex.what());
-    }
-    cfg.*s.Secret = std::move(stored.*s.Secret);
+    cfg.*s.Secret = ReadPlatformSecret(j, s.PlainKey, s.EncKey).Value;
 }
 
 } // namespace
@@ -339,151 +407,71 @@ void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey) 
     }
 }
 
-// Purges legacy keys carried over from LoadMergedConfigJson() and writes the secret fields
-// (DPAPI-encrypted on Win32 with a plaintext fallback when protection fails; plaintext on other
-// platforms). One source-of-truth for the full secret/erase contract — see the inline notes.
-void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config) {
-    PurgeLegacyAgenticKeys(j);
-    nlohmann::json kept = nlohmann::json::object();
-    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
-        if (KeepsWithheldSecret(j, config, s)) {
-#if defined(__ANDROID__)
-            const char* const keys[] = {s.EncKey, s.SiteKey}; // plaintext never goes back to disk there
-#else
-            const char* const keys[] = {s.PlainKey, s.EncKey, s.SiteKey};
-#endif
-            for (const char* key : keys) {
-                if (j.contains(key)) {
-                    kept[key] = j[key];
-                }
-            }
+void SettleSitesOfKeptSecrets(nlohmann::json& j, const TrackerConfig& config) {
+    for (const StoredSecret& secret : kStoredSecrets) {
+        if (!KeepsStoredSecret(j, config, secret)) {
+            KeepOverriddenAddressWithNewSecret(j, config, secret);
+            continue;
         }
-        if ((config.*s.Secret).empty()) {
-            j.erase(s.SiteKey);
-        } else {
-            j[s.SiteKey] = SecretSiteOf(config.*s.Url, s.DefaultScheme);
+        if (const SiteBoundSecret* const site = FindSiteBound(secret)) {
+            RecordSecretSiteBeforeChange(j, site->UrlKey);
+        } else if (ChangesAddress(j, config, secret) &&
+                   !(JsonStringFieldOr(j, secret.PlainKey).empty() && JsonStringFieldOr(j, secret.EncKey).empty())) {
+            LOG_WARN(
+                "ConfigManager: the address for '%s' changed, so the stored key, which was not in use, is removed. "
+                "Enter a key for the new address in Preferences.",
+                secret.PlainKey);
+            j.erase(secret.PlainKey);
+            j.erase(secret.EncKey);
         }
     }
-    WriteSecretFields(j, config);
-    j.update(kept);
 }
 
-// All DPAPI-encrypted secret fields with their legacy-plaintext fallback + migration flagging.
-void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
-    (void)migrate;
-#if defined(_WIN32)
-    cfg.ApiToken = UnprotectSecretFieldFromConfig("token_enc", j.value("token_enc", std::string{}));
-    if (cfg.ApiToken.empty()) {
-        cfg.ApiToken = j.value("token", std::string{});
-    }
-    cfg.PlaneApiKey = UnprotectSecretFieldFromConfig("plane_api_key_enc", j.value("plane_api_key_enc", std::string{}));
-    if (cfg.PlaneApiKey.empty()) {
-        cfg.PlaneApiKey = j.value("plane_api_key", std::string{});
-    }
-    // GitHub PAT: same DPAPI + legacy-plaintext shape as PlaneApiKey.
-    cfg.GitHubPat = UnprotectSecretFieldFromConfig("github_pat_enc", j.value("github_pat_enc", std::string{}));
-    if (cfg.GitHubPat.empty()) {
-        cfg.GitHubPat = j.value("github_pat", std::string{});
-    }
-    // Linear API key — same DPAPI + legacy-plaintext shape as GitHubPat.
-    cfg.LinearApiKey =
-        UnprotectSecretFieldFromConfig("linear_api_key_enc", j.value("linear_api_key_enc", std::string{}));
-    if (cfg.LinearApiKey.empty()) {
-        cfg.LinearApiKey = j.value("linear_api_key", std::string{});
-    }
-    // Bug-report PAT — DPAPI + legacy-plaintext, same shape as GitHubPat.
-    cfg.BugReportGitHubPat =
-        UnprotectSecretFieldFromConfig("bugreport_github_pat_enc", j.value("bugreport_github_pat_enc", std::string{}));
-    if (cfg.BugReportGitHubPat.empty()) {
-        cfg.BugReportGitHubPat = j.value("bugreport_github_pat", std::string{});
-    }
-    cfg.McpAuthToken =
-        UnprotectSecretFieldFromConfig("mcp_auth_token_enc", j.value("mcp_auth_token_enc", std::string{}));
-    if (cfg.McpAuthToken.empty()) {
-        cfg.McpAuthToken = j.value("mcp_auth_token", std::string{});
-        migrate.McpAuthToken = !cfg.McpAuthToken.empty();
-    }
-    cfg.AiApiKey = UnprotectSecretFieldFromConfig("ai_api_key_enc", j.value("ai_api_key_enc", std::string{}));
-    if (cfg.AiApiKey.empty()) {
-        cfg.AiApiKey = j.value("ai_api_key", std::string{});
-        migrate.AiApiKey = !cfg.AiApiKey.empty();
-    }
-    cfg.AiAnthropicApiKey =
-        UnprotectSecretFieldFromConfig("ai_anthropic_api_key_enc", j.value("ai_anthropic_api_key_enc", std::string{}));
-    if (cfg.AiAnthropicApiKey.empty()) {
-        cfg.AiAnthropicApiKey = j.value("ai_anthropic_api_key", std::string{});
-        migrate.AiAnthropicApiKey = !cfg.AiAnthropicApiKey.empty();
-    }
-    cfg.AiDeepSeekApiKey =
-        UnprotectSecretFieldFromConfig("ai_deepseek_api_key_enc", j.value("ai_deepseek_api_key_enc", std::string{}));
-    if (cfg.AiDeepSeekApiKey.empty()) {
-        cfg.AiDeepSeekApiKey = j.value("ai_deepseek_api_key", std::string{});
-        migrate.AiDeepSeekApiKey = !cfg.AiDeepSeekApiKey.empty();
-    }
-#if defined(SMATCHET_WITH_WHISPER)
-    cfg.WhisperApiKey =
-        UnprotectSecretFieldFromConfig("whisper_api_key_enc", j.value("whisper_api_key_enc", std::string{}));
-    if (cfg.WhisperApiKey.empty()) {
-        cfg.WhisperApiKey = j.value("whisper_api_key", std::string{});
-        migrate.WhisperApiKey = !cfg.WhisperApiKey.empty();
-    }
-#endif
-#elif defined(__ANDROID__)
-    // SECURITY (audit H21357#1357): unseal every secret through the host Keystore provider.
-    // UnprotectSecretFieldFromConfig -> UnprotectSecretFromConfig FAILS SAFE to empty (no provider, a
-    // Keystore/JNI decrypt failure, or ciphertext minted on another device). Plaintext fallback is gated
-    // on the SEALED key being ABSENT — not on an empty unseal: a present-but-undecryptable `*_enc`
-    // (tamper, key rotation, foreign-device ciphertext) is DROPPED, never downgraded to a sibling
-    // plaintext an attacker could have injected. We fall back to legacy plaintext only when no sealed key
-    // exists (a pre-Keystore config), flagging a migration so Load() re-Saves — re-sealing via Keystore,
-    // or dropping fail-closed if no provider is wired. Either way pre-fix plaintext leaves disk on load.
-    const auto unsealSecret = [&j, &migrate](const char* encKey, const char* plainKey) -> std::string {
-        const std::string sealed = j.value(encKey, std::string{});
-        if (!sealed.empty()) {
-            // Sealed key present: trust ONLY a successful unseal. A failed unseal that coexists with a
-            // plaintext sibling still flags migration (purge on re-Save) but never surfaces it.
-            const std::string value = UnprotectSecretFieldFromConfig(encKey, sealed);
-            if (value.empty() && !j.value(plainKey, std::string{}).empty()) {
-                migrate.LegacyPlaintext = true; // purge stale plaintext on re-Save; do not trust it.
+void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config) {
+    PurgeLegacyAgenticKeys(j);
+    for (const StoredSecret& secret : kStoredSecrets) {
+        // The bug-report token is stored only while the user asks for it.
+        const bool wanted = secret.Value != &TrackerConfig::BugReportGitHubPat || config.BugReportPersistPat;
+        if (wanted && KeepsStoredSecret(j, config, secret)) {
+            EncryptKeptSecret(j, secret.PlainKey, secret.EncKey, PlatformSecretStorage(), PlatformSecretCodec());
+            continue;
+        }
+        if (config.Overrides && config.Overrides->Secrets.count(secret.EncKey) != 0) {
+            config.Overrides->NoteChanged(secret.EncKey);
+        }
+        std::string value = wanted ? config.*secret.Value : std::string();
+        if (secret.HeaderBound) {
+            value = SanitizeConfigStringValue(value);
+        }
+        WriteStoredSecret(j, secret.PlainKey, secret.EncKey, value, PlatformSecretStorage(), PlatformSecretCodec());
+        if (wanted && value.empty() && PlatformSecretStorage() == SecretStorage::Plain) {
+            j[secret.PlainKey] = ""; // over a value of the default settings, which would come back otherwise
+        }
+        if (const SiteBoundSecret* const site = FindSiteBound(secret)) {
+            if (value.empty()) {
+                j.erase(site->SiteKey);
+            } else {
+                j[site->SiteKey] = SecretSiteOf(config.*site->Url, site->DefaultScheme);
             }
-            return value;
         }
-        std::string value = j.value(plainKey, std::string{});
-        if (!value.empty()) {
-            migrate.LegacyPlaintext = true; // legacy plaintext, no sealed key — re-Save to seal/drop it.
+    }
+}
+
+void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
+    cfg.UnreadableSecrets.clear();
+    for (const StoredSecret& secret : kStoredSecrets) {
+        LoadedSecret loaded = ReadPlatformSecret(j, secret.PlainKey, secret.EncKey);
+        cfg.*secret.Value = std::move(loaded.Value);
+        if (loaded.Status == LoadedSecret::State::Undecryptable) {
+            cfg.UnreadableSecrets.push_back({secret.EncKey, std::move(loaded.Ciphertext)});
         }
-        return value;
-    };
-    cfg.ApiToken = unsealSecret("token_enc", "token");
-    cfg.PlaneApiKey = unsealSecret("plane_api_key_enc", "plane_api_key");
-    cfg.GitHubPat = unsealSecret("github_pat_enc", "github_pat");
-    cfg.LinearApiKey = unsealSecret("linear_api_key_enc", "linear_api_key");
-    cfg.BugReportGitHubPat = unsealSecret("bugreport_github_pat_enc", "bugreport_github_pat");
-    cfg.McpAuthToken = unsealSecret("mcp_auth_token_enc", "mcp_auth_token");
-    cfg.AiApiKey = unsealSecret("ai_api_key_enc", "ai_api_key");
-    cfg.AiAnthropicApiKey = unsealSecret("ai_anthropic_api_key_enc", "ai_anthropic_api_key");
-    cfg.AiDeepSeekApiKey = unsealSecret("ai_deepseek_api_key_enc", "ai_deepseek_api_key");
-#if defined(SMATCHET_WITH_WHISPER)
-    cfg.WhisperApiKey = unsealSecret("whisper_api_key_enc", "whisper_api_key");
-#endif
-#else
-    cfg.ApiToken = j.value("token", std::string{});
-    cfg.PlaneApiKey = j.value("plane_api_key", std::string{});
-    cfg.GitHubPat = j.value("github_pat", std::string{});
-    cfg.LinearApiKey = j.value("linear_api_key", std::string{});
-    cfg.BugReportGitHubPat = j.value("bugreport_github_pat", std::string{});
-    cfg.McpAuthToken = j.value("mcp_auth_token", std::string{});
-    cfg.AiApiKey = j.value("ai_api_key", std::string{});
-    cfg.AiAnthropicApiKey = j.value("ai_anthropic_api_key", std::string{});
-    cfg.AiDeepSeekApiKey = j.value("ai_deepseek_api_key", std::string{});
-#if defined(SMATCHET_WITH_WHISPER)
-    cfg.WhisperApiKey = j.value("whisper_api_key", std::string{});
-#endif
-#endif
+        if (loaded.PlainTextFound) {
+            NotePlainTextFound(&secret, migrate);
+        }
+    }
 }
 
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
-    (void)migrate;
     cfg.JiraBackends.clear();
     if (!j.contains("jira_backends") || !j["jira_backends"].is_array()) {
         return;
@@ -498,30 +486,32 @@ void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMi
         if (inst.Domain.empty()) {
             continue;
         }
-#if defined(_WIN32)
-        inst.ApiToken = UnprotectSecretFieldFromConfig("token_enc", item.value("token_enc", std::string{}));
-        if (inst.ApiToken.empty()) {
-            inst.ApiToken = item.value("token", std::string{});
+        LoadedSecret loaded = ReadPlatformSecret(item, "token", "token_enc");
+        inst.ApiToken = std::move(loaded.Value);
+        inst.UnreadableToken = std::move(loaded.Ciphertext);
+        if (loaded.PlainTextFound) {
+            NotePlainTextFound(nullptr, migrate);
         }
-#elif defined(__ANDROID__)
-        const std::string sealed = item.value("token_enc", std::string{});
-        if (!sealed.empty()) {
-            inst.ApiToken = UnprotectSecretFieldFromConfig("token_enc", sealed);
-            if (inst.ApiToken.empty() && !item.value("token", std::string{}).empty()) {
-                migrate.LegacyPlaintext = true;
-            }
-        } else {
-            inst.ApiToken = item.value("token", std::string{});
-            if (!inst.ApiToken.empty()) {
-                migrate.LegacyPlaintext = true;
-            }
-        }
-#else
-        inst.ApiToken = item.value("token", std::string{});
-#endif
         cfg.JiraBackends.push_back(std::move(inst));
     }
 }
+
+namespace {
+
+// The row `j` has for the extra Jira site `domain`; null when there is none.
+const nlohmann::json* FindStoredExtra(const nlohmann::json& j, const std::string& domain) {
+    const auto rows = j.find("jira_backends");
+    if (rows != j.end() && rows->is_array()) {
+        for (const nlohmann::json& row : *rows) {
+            if (row.is_object() && jira_backends::HostsMatch(JsonStringFieldOr(row, "domain"), domain)) {
+                return &row;
+            }
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
 
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
     nlohmann::json arr = nlohmann::json::array();
@@ -535,23 +525,25 @@ void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
         if (!inst.Email.empty()) {
             one["email"] = inst.Email;
         }
-#if defined(_WIN32)
-        ApplySecretPersist(one, "token", "token_enc", inst.ApiToken, ProtectSecretForConfig(inst.ApiToken));
-#elif defined(__ANDROID__)
-        one.erase("token");
-        const std::string enc = ProtectSecretForConfig(inst.ApiToken);
-        if (!enc.empty()) {
-            one["token_enc"] = enc;
+        if (inst.ApiToken.empty() && !inst.UnreadableToken.empty()) {
+            one["token_enc"] = inst.UnreadableToken;
         } else {
-            one.erase("token_enc");
+            if (const nlohmann::json* const stored = FindStoredExtra(j, inst.Domain)) {
+                one["token_enc"] = JsonStringFieldOr(*stored, "token_enc"); // which WriteStoredSecret may keep
+            }
+            WriteStoredSecret(one, "token", "token_enc", inst.ApiToken, PlatformSecretStorage(), PlatformSecretCodec());
         }
-#else
-        one.erase("token_enc");
-        if (!inst.ApiToken.empty()) {
-            one["token"] = inst.ApiToken;
-        }
-#endif
         arr.push_back(std::move(one));
+    }
+    // While the environment names an extra site as the first one, Preferences drops that extra as a duplicate.
+    if (IsSettingOverridden(config, "domain", config.Domain)) {
+        const nlohmann::json* const stored = FindStoredExtra(j, config.Domain);
+        const bool written = std::any_of(arr.begin(), arr.end(), [&config](const nlohmann::json& row) {
+            return jira_backends::HostsMatch(JsonStringFieldOr(row, "domain"), config.Domain);
+        });
+        if (stored != nullptr && !written) {
+            arr.push_back(*stored);
+        }
     }
     if (arr.empty()) {
         j.erase("jira_backends");
