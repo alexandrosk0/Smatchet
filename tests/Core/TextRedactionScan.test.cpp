@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <ctime>
 #include <random>
 #include <regex>
 #include <string>
@@ -271,15 +272,39 @@ TEST_CASE("RedactLogLine never shows a piece of a named value that the regex pip
     int compared = 0;
     for (int i = 0; i < 40000; ++i) {
         // Names, separators, quotes and the piece are drawn more often than from the common list.
-        static const char* const kDense[] = {
-            "token", "password", "api_key",  "access-token",   "secret", ":",   "=",   " ",
-            " ",     "\"",       "'",        "\\\"",           "Zq9",    "Zq9", "Zq9", "Bearer ",
-            "&",     "[",        "https://", "Authorization:", "@",      "{",   "]",   ",",
-            "[x]",   "{x}"};
+        static const char* const kDense[] = {"token",
+                                             "password",
+                                             "api_key",
+                                             "access-token",
+                                             "secret",
+                                             ":",
+                                             "=",
+                                             " ",
+                                             " ",
+                                             "\"",
+                                             "'",
+                                             "\\\"",
+                                             "Zq9",
+                                             "Zq9",
+                                             "Zq9",
+                                             "Bearer ",
+                                             "&",
+                                             "[",
+                                             "https://",
+                                             "Authorization:",
+                                             "@",
+                                             "{",
+                                             "]",
+                                             ",",
+                                             "[x]",
+                                             "{x}",
+                                             "http://h.io:80",
+                                             ";",
+                                             "@"};
         std::string line;
         const std::uint32_t pieces = 2 + rng() % 12;
         for (std::uint32_t k = 0; k < pieces; ++k) {
-            line += (rng() % 5 == 0) ? GenerateLine(rng).substr(0, 12) : kDense[rng() % 26];
+            line += (rng() % 5 == 0) ? GenerateLine(rng).substr(0, 12) : kDense[rng() % 29];
         }
         std::string before;
         if (!OracleRedact(line, before)) {
@@ -301,14 +326,22 @@ TEST_CASE("RedactLogLine never shows a piece of a named value that the regex pip
 
 TEST_CASE("RedactLogLine hides every part of a quoted named value" * doctest::test_suite("[high-risk]")) {
     std::mt19937 rng(0x2306u);
-    static const char* const kBefore[] = {"",  R"({"url":"https://h.io",)", R"({"url":"https://u:p@h.io/x",)",
-                                          "{", "GET https://h.io ",         R"({"user":"a@b.io","token":null,)"};
+    static const char* const kBefore[] = {"",
+                                          R"({"url":"https://h.io",)",
+                                          R"({"url":"https://u:p@h.io/x",)",
+                                          "{",
+                                          "GET https://h.io ",
+                                          R"({"user":"a@b.io","token":null,)",
+                                          R"({"url":"http://h.io:80",)",
+                                          R"({"url":"https://h.io","user":"bob",)",
+                                          "url=https://h.io:80;",
+                                          "url=https://h.io,"};
     static const char* const kName[] = {R"("password":)", R"("token": )",
                                         "secret=", "api_key := ", R"("client_secret" => )"};
     static const char* const kPart[] = {"Zq9", "@", " ", ":",      "https://", "[", "]",
                                         "}",   ",", "'", "token=", "Bearer ",  "&"};
     for (int i = 0; i < 20000; ++i) {
-        std::string line = std::string(kBefore[rng() % 6]) + kName[rng() % 5] + '"';
+        std::string line = std::string(kBefore[rng() % 10]) + kName[rng() % 5] + '"';
         const std::uint32_t parts = 1 + rng() % 8;
         for (std::uint32_t k = 0; k < parts; ++k) {
             line += kPart[rng() % 13];
@@ -319,6 +352,23 @@ TEST_CASE("RedactLogLine hides every part of a quoted named value" * doctest::te
             CAPTURE(line);
             CHECK(actual == "");
             break;
+        }
+    }
+}
+
+TEST_CASE("RedactLogLine shows no part of a user's name after the name of a secret" *
+          doctest::test_suite("[high-risk]")) {
+    for (const char* label : {"token: ", "secret=", "password: Bearer ", "https://h.io:80;token="}) {
+        for (const char* root : {R"(C:\Users\)", "/home/", "D:/Profiles/", R"(C:\Users\Ann Lee\b\home\)"}) {
+            for (const char* name : {"annlee", "Ann Lee", "Ann Marie Lee", "Ann O'Lee", "Ann&Lee", "Ann & Lee"}) {
+                const std::string line = std::string("x ") + label + root + name + "/AppData/f.txt next";
+                CAPTURE(line);
+                const std::string actual = RedactLogLine(line);
+                for (const char* part : {"ann", "Ann", "Marie", "Lee"}) {
+                    CHECK(CountOf(actual, part) == 0);
+                }
+                CHECK(CountOf(actual, " next") == 1);
+            }
         }
     }
 }
@@ -367,6 +417,30 @@ TEST_CASE("RedactLogLine redacts the keys of the services the app signs in to, b
     CHECK(RedactLogLine("smatchet::sk-") == "smatchet::sk-");
 }
 
+namespace {
+
+std::clock_t CostOfRepeated(const std::string& unit, std::size_t length) {
+    std::string line;
+    line.reserve(length + unit.size());
+    while (line.size() < length) {
+        line += unit;
+    }
+    const std::clock_t begin = std::clock();
+    const std::string redacted = RedactLogLine(line);
+    const std::clock_t cost = std::clock() - begin;
+    CHECK_FALSE(redacted.empty());
+    return cost;
+}
+
+// Eight times the text costs about eight times as much, or 64 times when a pass is quadratic. The limit lies well
+// between the two; the added second keeps a slow or busy machine from failing a cheap line.
+bool CostGrowsWithLength(const std::string& unit, std::size_t length) {
+    const std::clock_t part = CostOfRepeated(unit, length / 8);
+    return CostOfRepeated(unit, length) <= 30 * part + CLOCKS_PER_SEC;
+}
+
+} // namespace
+
 TEST_CASE("RedactLogLine stays linear and does not throw on long unbroken tokens (#2304)" *
           doctest::test_suite("[high-risk]")) {
     // The quadratic shapes: a long token with no '@' (email), no "://" (userinfo). 256 KiB each —
@@ -408,13 +482,18 @@ TEST_CASE("RedactLogLine stays linear and does not throw on long unbroken tokens
     SUBCASE("repeated names, quotes and brackets") {
         for (const char* unit : {"token \"", "token:\"\\", "Authorization: Bearer \"", "token=[", "token   ",
                                  "token:token ", "token 0123456789abcdef0123456789abcdef01234567 "}) {
-            CAPTURE(unit);
-            std::string repeated;
-            repeated.reserve(kLen + 64);
-            while (repeated.size() < kLen) {
-                repeated += unit;
-            }
-            CHECK_FALSE(RedactLogLine(repeated).empty());
+            CAPTURE(std::string(unit));
+            CHECK(CostGrowsWithLength(unit, kLen));
+        }
+    }
+    SUBCASE("repeated complete matches of every pass") {
+        for (const char* unit :
+             {"a://b:c@", "https://x:p@h ", "a://b:token=@", "http://h:1;token=", "http://h:1;token=p@ ",
+              "\"http://h:1\",\"Authorization\":\"p@s\" ", "token:/home/a b", "token:/home/a b/ ", "token=x ",
+              "a@b.cd ", "/home/ann/x ", "ghp_0123456789abcdef0123456789abcdef0123 ",
+              "01234567-89ab-cdef-0123-456789abcdef "}) {
+            CAPTURE(std::string(unit));
+            CHECK(CostGrowsWithLength(unit, kLen));
         }
     }
     SUBCASE("a long local part still becomes one redacted email") {
@@ -462,6 +541,29 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         // After a plain name a bracket can belong to the secret.
         {"token=[a b] next", "token=[<redacted>] next"},
         {"password=[x]hunter2", "password=<redacted>"},
+        {"secret=[password=x]hunter2 next", "secret=<redacted> next"},
+        // A host and a port before a named value with an '@' are no URL user and password.
+        {"Endpoint=http://h.io:8080;Password=p@ssw0rd next", "Endpoint=http://h.io:<redacted> next"},
+        {"proxy=http://h.io:3128&token=ab@cdef", "proxy=http://h.io:<redacted>"},
+        {R"({"url":"http://localhost:8080","password":"p@ss word","n":1})",
+         R"({"url":"http://localhost:<redacted>","n":1})"},
+        {R"({"url":"https://h.io","x":1,"token":["p@ss","word"]})", R"({"url":"https://h.io","x":<redacted>]})"},
+        {"https://h.io|password:p@ss next", "https://h.io|password:<redacted> next"},
+        {"(https://h.io)password:p@ss next", "(https://h.io)password:<redacted> next"},
+        {"http://h.io:80;Authorization=Basic@x y", "http://h.io:<redacted>"},
+        {R"({"url":"https://h.io:80","Authorization":"Basic@x y","n":1})",
+         R"({"url":"https://h.io:<redacted>","n":1})"},
+        {"url=https://h.io,password:p@ss", "url=https://h.io,password:<redacted>"},
+        {"https://u:password=p@ss/x", "https://u:<redacted>"},
+        {"https://x-access-token:abc@h.io/p", "https://x-access-token:<redacted>@h.io/p"},
+        // A path after the name of a secret: the user's name goes whole.
+        {R"(cannot read token: C:\Users\Ann Lee\x.txt)", R"(cannot read token: <redacted>)"},
+        {R"(cannot open secret: C:\Users\O'Brien\x.txt)", R"(cannot open secret: <redacted>)"},
+        {R"(cannot read token: D:\Profiles\Ann Lee\AppData\x)", R"(cannot read token: <redacted>)"},
+        {"token: /home/ann lee/x/home/bob ray/y next", "token: <redacted> next"},
+        {"token: /home/ann lee next", "token: <redacted> lee next"}, // where the name ends is not known
+        {"cannot read token: /home/ann lee/x", "cannot read token: <redacted>"},
+        {"secret=[a b]hunter2 next", "secret=<redacted> next"},
         {"password=[}hunter2]", "password=<redacted>"},
         {"token=[]abc next", "token=<redacted> next"},
         {"password={a}b&c=1", "password=<redacted>&c=1"},

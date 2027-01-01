@@ -192,10 +192,22 @@ std::size_t QuotedValueEnd(const std::string& s, std::size_t begin) {
     return s.size();
 }
 
-// Authorization, an optional quote, a separator, then a quoted value or the rest of the line -> <redacted>
-//   (ASCII case-insensitive)
+struct Span {
+    std::size_t Begin;
+    std::size_t End;
+};
+
+// The value of an Authorization header whose separator ends at `separatorEnd`: a quoted value, or the rest of the line.
 // A header's credentials can be one word, a scheme and a word, or a list of parameters, so an unquoted value has no
 // end that is safe to guess.
+Span AuthValueAt(const std::string& s, std::size_t separatorEnd) {
+    const std::size_t rawBegin = SkipSpaces(s, separatorEnd);
+    const std::size_t begin = SkipQuote(s, rawBegin);
+    return Span{begin, begin > rawBegin ? QuotedValueEnd(s, begin) : s.size()};
+}
+
+// Authorization, an optional quote, a separator, then a quoted value or the rest of the line -> <redacted>
+//   (ASCII case-insensitive)
 void RedactAuthHeaders(std::string& s) {
     SpanRewriter rewriter(s);
     std::size_t i = 0;
@@ -206,13 +218,11 @@ void RedactAuthHeaders(std::string& s) {
             ++i;
             continue;
         }
-        const std::size_t rawBegin = SkipSpaces(s, separatorEnd);
-        const std::size_t valueBegin = SkipQuote(s, rawBegin);
-        const std::size_t valueEnd = (valueBegin > rawBegin) ? QuotedValueEnd(s, valueBegin) : s.size();
-        if (valueEnd > valueBegin) {
-            rewriter.Replace(valueBegin, kRedacted, valueEnd);
+        const Span value = AuthValueAt(s, separatorEnd);
+        if (value.End > value.Begin) {
+            rewriter.Replace(value.Begin, kRedacted, value.End);
         }
-        i = valueEnd;
+        i = value.End;
     }
     rewriter.Finish(s);
 }
@@ -308,10 +318,8 @@ std::size_t AfterAuthScheme(const std::string& s, std::size_t begin, std::size_t
     return kNpos;
 }
 
-struct Span {
-    std::size_t Begin;
-    std::size_t End;
-};
+// `end`, or the end of the user's name when the unquoted value s[begin, end) is a path that stops inside one.
+std::size_t WholeProfileNameEnd(const std::string& s, std::size_t begin, std::size_t end);
 
 // What to hide of the value whose first character, or opening quote or bracket, is at `pos`. After a quoted name (JSON)
 // a bracket opens an array or object; after a plain one it can also be the first character of the secret, so text
@@ -323,10 +331,28 @@ Span SecretValueAt(const std::string& s, std::size_t pos, bool isNameQuoted) {
     }
     if (pos < s.size() && (s[pos] == '[' || s[pos] == '{')) {
         const std::size_t close = BracketEnd(s, pos);
-        const std::size_t plainEnd = isNameQuoted ? pos : UnquotedValueEnd(s, pos);
-        return plainEnd > close + 1 ? Span{pos, plainEnd} : Span{pos + 1, close};
+        const std::size_t after = close + 1;
+        const std::size_t plainEnd = (isNameQuoted || after >= s.size()) ? after : UnquotedValueEnd(s, after);
+        return plainEnd > after ? Span{pos, plainEnd} : Span{pos + 1, close};
     }
-    return Span{pos, UnquotedValueEnd(s, pos)};
+    // A path goes on after a name with a space in it ("C:\\Users\\Ann Lee\\x").
+    std::size_t end = UnquotedValueEnd(s, pos);
+    for (std::size_t nameEnd = WholeProfileNameEnd(s, pos, end); nameEnd > end;
+         nameEnd = WholeProfileNameEnd(s, pos, end)) {
+        end = UnquotedValueEnd(s, nameEnd);
+    }
+    return Span{pos, end};
+}
+
+// The value of the secret whose name ends at `nameEnd` and whose separator ends at `separatorEnd`.
+Span NamedValueAt(const std::string& s, std::size_t nameEnd, std::size_t separatorEnd) {
+    const bool isNameQuoted = SkipQuote(s, nameEnd) > nameEnd;
+    Span value = SecretValueAt(s, SkipSpaces(s, separatorEnd), isNameQuoted);
+    const std::size_t credentials = AfterAuthScheme(s, value.Begin, value.End);
+    if (credentials != kNpos) {
+        value.End = SecretValueAt(s, credentials, isNameQuoted).End;
+    }
+    return value;
 }
 
 // name separator value -> name separator <redacted>   (ASCII case-insensitive)
@@ -342,12 +368,7 @@ void RedactSecretParams(std::string& s) {
             ++i;
             continue;
         }
-        const bool isNameQuoted = SkipQuote(s, nameEnd) > nameEnd;
-        Span value = SecretValueAt(s, SkipSpaces(s, separatorEnd), isNameQuoted);
-        const std::size_t credentials = AfterAuthScheme(s, value.Begin, value.End);
-        if (credentials != kNpos) {
-            value.End = SecretValueAt(s, credentials, isNameQuoted).End;
-        }
+        const Span value = NamedValueAt(s, nameEnd, separatorEnd);
         // "https://x-access-token:<redacted>@host/path": the URL pass has hidden the password, the rest is no secret.
         const std::size_t markerEnd = value.Begin + sizeof(kRedacted) - 1;
         const bool isUrlPassword = value.Begin == separatorEnd && s[separatorEnd - 1] == ':' &&
@@ -364,6 +385,42 @@ void RedactSecretParams(std::string& s) {
 bool IsSchemeChar(char c) { return IsAlnum(c) || c == '+' || c == '.' || c == '-'; }
 bool IsUserInfoUserChar(char c) { return c != ':' && c != '/' && c != '?' && c != '#' && !IsSpace(c); }
 bool IsUserInfoPasswordChar(char c) { return c != '@' && c != '/' && c != '?' && c != '#' && !IsSpace(c); }
+
+bool IsPlainUserChar(char c) { return IsSchemeChar(c) || c == '_' || c == '%'; }
+
+// End of the value of a secret, or of an Authorization header, whose name starts at `pos`. kNpos when none does.
+std::size_t NamedValueEndAt(const std::string& s, std::size_t pos) {
+    const std::size_t authEnd = MatchWordNoCase(s, pos, "authorization");
+    const std::size_t nameEnd = (authEnd != kNpos) ? authEnd : MatchSecretParamName(s, pos);
+    const std::size_t separatorEnd = (nameEnd == kNpos) ? kNpos : SeparatorEnd(s, nameEnd);
+    if (separatorEnd == kNpos) {
+        return kNpos;
+    }
+    return (authEnd != kNpos) ? AuthValueAt(s, separatorEnd).End : NamedValueAt(s, nameEnd, separatorEnd).End;
+}
+
+// What looks like a URL's user and password can be a host, a port and then a named secret that holds an '@'
+// ("http://host:80;password=p@ss"). Nothing tells the two apart, so what is hidden reaches to the end of every named
+// value that starts in s[userBegin, passwordEnd). Not for a plain user that ends in a secret's name
+// ("https://x-access-token:<password>@host"): the separator after it is the URL's own. Every search is bounded by this
+// one address or by the value it hides, which keeps a line of many addresses linear.
+std::size_t NamedValuesEnd(const std::string& s, std::size_t userBegin, std::size_t userEnd, std::size_t passwordEnd) {
+    std::size_t plainEnd = userBegin;
+    while (plainEnd < userEnd && IsPlainUserChar(s[plainEnd])) {
+        ++plainEnd;
+    }
+    std::size_t end = passwordEnd;
+    for (std::size_t i = (plainEnd == userEnd) ? userEnd : userBegin; i < passwordEnd;) {
+        const std::size_t valueEnd = NamedValueEndAt(s, i);
+        if (valueEnd == kNpos) {
+            ++i;
+            continue;
+        }
+        end = std::max(end, valueEnd);
+        i = std::max(valueEnd, i + 1);
+    }
+    return end;
+}
 
 // ([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/?#\s]+:)([^@/?#\s]+)(@)  ->  $1<redacted>$3
 // Every match holds exactly one "://", directly after its scheme, so the scan visits each "://" and
@@ -402,7 +459,7 @@ void RedactUrlPasswords(std::string& s) {
         // hides whole. Taken for a URL password, it would lose its opening quote and be hidden up to the '@' only.
         if (IsQuote(s[userEnd - 1])) {
             const std::size_t nameEnd = s[userEnd - 2] == '\\' ? userEnd - 2 : userEnd - 1;
-            if (EndsWithSecretName(s, nameEnd)) {
+            if (EndsWithSecretName(s, nameEnd) && SeparatorEnd(s, nameEnd) != kNpos) {
                 continue;
             }
         }
@@ -414,9 +471,10 @@ void RedactUrlPasswords(std::string& s) {
         if (passwordEnd == passwordBegin || passwordEnd >= n || s[passwordEnd] != '@') {
             continue;
         }
-        rewriter.Replace(passwordBegin, kRedacted, passwordEnd); // the '@' is copied on
-        minStart = passwordEnd + 1;
-        from = minStart;
+        const std::size_t end = NamedValuesEnd(s, sep + 3, userEnd, passwordEnd);
+        rewriter.Replace(passwordBegin, kRedacted, end); // a password's '@' is copied on
+        minStart = end;
+        from = end;
     }
     rewriter.Finish(s);
 }
@@ -691,13 +749,36 @@ bool FollowsProfileRoot(const std::string& s, std::size_t end) {
     while (end > 0 && IsPathSeparator(s[end - 1])) {
         --end;
     }
-    for (const char* root : {"/users", "/home"}) {
+    for (const char* root : {"users", "home"}) {
         const std::size_t length = std::strlen(root);
-        if (end >= length && MatchWordNoCase(s, end - length, root) == end) {
+        if (end > length && IsPathSeparator(s[end - length - 1]) && MatchWordNoCase(s, end - length, root) == end) {
             return true;
         }
     }
     return false;
+}
+
+// Once the start of a path is hidden, ReplaceUserFolders cannot tell that the rest of a name is one.
+std::size_t WholeProfileNameEnd(const std::string& s, std::size_t begin, std::size_t end) {
+    if (end >= s.size() || IsPathSeparator(s[end]) || IsParamValueChar(s[end])) {
+        return end; // not inside a name
+    }
+    std::size_t nameBegin = end;
+    while (nameBegin > begin && !IsPathSeparator(s[nameBegin - 1])) {
+        --nameBegin;
+    }
+    if (nameBegin == begin) {
+        return end;
+    }
+    const std::size_t nameEnd = ProfileNameEnd(s, nameBegin);
+    if (nameEnd <= end || std::find(s.begin() + end, s.begin() + nameEnd, '=') != s.begin() + nameEnd) {
+        return end; // an '=' can end the name of another secret, which has a value of its own
+    }
+    const std::size_t next = SkipSeparators(s, nameEnd);
+    const bool isProfile =
+        FollowsProfileRoot(s, nameBegin) ||
+        (next > nameEnd && (MatchFolder(s, next, "appdata") != kNpos || MatchFolder(s, next, ".config") != kNpos));
+    return isProfile ? nameEnd : end;
 }
 
 enum class LongRuns { Keep, Hide };
@@ -830,8 +911,7 @@ std::string RedactLogLine(const std::string& line) {
         // secret-shape matching, and no later pass re-introduces a control byte, so the strip cannot
         // be evaded by hiding a control char mid-token (it is gone before the token is examined).
         StripControlAndAnsi(s);
-        // URLs first: the '@' that ends a URL's password can lie inside the value that another pass replaces. In
-        // return, when that password itself reads "password=", the text after its '@' counts as the host and stays.
+        // URLs first: the '@' that ends a URL's password can lie inside the value that another pass replaces.
         RedactUrlPasswords(s);
         RedactAuthHeaders(s);
         RedactSecretParams(s);
