@@ -11,6 +11,7 @@
 #include "Config/TrackerConfigSaveRepair.h"
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiSession.h"
+#include "../support/HeadlessImGui.h"
 #include "../support/TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
@@ -197,6 +198,41 @@ TEST_CASE("screenshot scenarios: the update-check suppression is lifted after th
             CHECK(g_ui.cfg.UpdateCheckEnabled);
             g_ui.cfg.UpdateCheckEnabled = false; // the user turns the check off: no hook may be left to undo that
             CHECK_FALSE(SavedImage().UpdateCheckEnabled);
+        }
+    }
+}
+
+TEST_CASE("screenshot scenarios: the text caret blinks during the run") {
+    using Factory = std::unique_ptr<smatchet::cmd::IScenario> (*)();
+    const Factory factories[] = {&MakeCodeSyntaxColoringScenario, &MakeCommandPaletteFuzzyScenario,
+                                 &MakeDockGapSentinelScenario};
+    smatchet_tests::TestEnvGuard env;
+    const SessionFields fields;
+    smatchet_tests::HeadlessImGui imgui;
+    AppController app;
+    const bool& blinks = ImGui::GetIO().ConfigInputTextCursorBlink;
+
+    for (const Factory make : factories) {
+        for (const bool cancel : {false, true}) {
+            std::unique_ptr<smatchet::cmd::IScenario> scenario = make();
+            const std::string name = scenario->Name(); // a copy: CAPTURE reads it on a failure, after the reset below
+            CAPTURE(name);
+            CAPTURE(cancel);
+            REQUIRE(blinks);
+            Start(*scenario, app);
+            smatchet::cmd::QuiesceCaptureFrame();
+            smatchet::cmd::QuiesceCaptureFrame();
+            CHECK(blinks);
+
+            if (cancel) {
+                scenario->OnCancel(app);
+            } else {
+                scenario->OnFinish(app);
+                scenario.reset();
+                CHECK(blinks);
+                smatchet::cmd::RunPendingPostCaptureRestore();
+            }
+            CHECK(blinks);
         }
     }
 }
