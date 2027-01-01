@@ -20,6 +20,8 @@ extern "C" {
 #define ImGui SmatchetLocalizedImGui
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -970,6 +972,13 @@ static void RenderHeadingBlock(const PreviewPlan::Block& b, RenderState& r) {
     }
 }
 
+// The height of a row of code, under the font that is pushed. A block without a known language is drawn as one text,
+// whose rows have no space between them, and which has no row behind its last line break.
+static float CodeRowHeight(smatchet::code_color::CodeLang lang) {
+    return lang == smatchet::code_color::CodeLang::Plain ? ImGui::GetTextLineHeight()
+                                                         : ImGui::GetTextLineHeightWithSpacing();
+}
+
 // Record-only selection segments for an inline code block, one per source line,
 // with hit-rects aligned to where DrawColoredCodeBlock painted each row. Kept at
 // one segment per line rather than per glyph so the hot AI-history path stays
@@ -977,16 +986,15 @@ static void RenderHeadingBlock(const PreviewPlan::Block& b, RenderState& r) {
 // glyphs), so it overlays the coloured draw above. Each segment includes its
 // trailing newline, when present, in the byte range so a multi-line drag-copy
 // preserves line breaks instead of collapsing the block.
-static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& r, const ImVec2& codeStart,
-                                      ImFont* monoFont) {
+// `codeStart` is where the lines start, also left of the block when it is scrolled; only `clip` (x: from, y: to) is
+// seen of them.
+static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& r, const ImVec2& codeStart, float rowH,
+                                      const ImVec2& clip, ImFont* monoFont) {
+    const std::size_t firstSegment = r.selCtx->segments.size();
     const char* const bufBegin = b.codeBuffer.c_str();
     const char* const bufEnd = bufBegin + b.codeBuffer.size();
     const char* lineBegin = bufBegin;
     int lineIdx = 0;
-    // lineH is measured under the mono font (PushFont by the caller) so the hit-rect height
-    // matches the glyphs' actual line advance, avoiding vertical drift when the mono
-    // font's line height differs from the default.
-    const float monoLineH = ImGui::GetTextLineHeightWithSpacing();
     while (lineBegin <= bufEnd) {
         const char* lineTextEnd = lineBegin;
         while (lineTextEnd < bufEnd && *lineTextEnd != '\n') {
@@ -994,9 +1002,9 @@ static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& 
         }
         // Segment byte range spans through the newline (if any) so copy keeps '\n'.
         const char* const segEnd = (lineTextEnd < bufEnd) ? lineTextEnd + 1 : lineTextEnd;
-        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * monoLineH);
+        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * rowH);
         const float lineWidth = ImGui::CalcTextSize(lineBegin, lineTextEnd).x;
-        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, monoLineH, monoFont, lineWidth,
+        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, rowH, monoFont, lineWidth,
                                         nullptr);
         if (lineTextEnd == bufEnd) {
             break;
@@ -1004,6 +1012,88 @@ static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& 
         lineBegin = lineTextEnd + 1;
         ++lineIdx;
     }
+    for (std::size_t i = firstSegment; i < r.selCtx->segments.size(); ++i) {
+        r.selCtx->segments[i].clipMinX = clip.x;
+        r.selCtx->segments[i].clipMaxX = clip.y;
+    }
+}
+
+// The scroll bar of a code block that is wider than the window, at the cursor, and the wheel over the whole block.
+// `scroll` counts from the next frame on.
+static void CodeBlockScrollBar(float blockTop, float viewW, float contentW, float& scroll) {
+    ImGuiWindow* const window = ImGui::GetCurrentWindow();
+    const ImGuiID id = window->GetID("##codescroll");
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImRect bar(pos, ImVec2(pos.x + viewW, pos.y + ImGui::GetStyle().ScrollbarSize));
+    ImGui::Dummy(bar.GetSize());
+    ImS64 value = static_cast<ImS64>(scroll);
+    ImGui::ScrollbarEx(bar, id, ImGuiAxis_X, &value, static_cast<ImS64>(viewW), static_cast<ImS64>(contentW));
+    scroll = static_cast<float>(value);
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(pos.x, blockTop), bar.Max)) {
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool shiftWheel = io.MouseWheelRequestAxisSwap; // the ordinary wheel with Shift
+        // A window that scrolls sideways itself stays.
+        ImGui::SetKeyOwner(shiftWheel ? ImGuiKey_MouseWheelY : ImGuiKey_MouseWheelX, id);
+        scroll -= std::floor((shiftWheel ? io.MouseWheel : io.MouseWheelH) * ImGui::GetFontSize() * 2.0f);
+    }
+}
+
+// Draws the lines of a code block at `start`, `viewW` wide, and registers them for the selection. When one is wider,
+// they are shifted by what the user scrolled, with a scroll bar below them.
+static void DrawCodeLines(const PreviewPlan::Block& b, RenderState& r, smatchet::code_color::CodeLang lang,
+                          ImFont* monoFont, const ImVec2& start, float viewW, int lineCount) {
+    ImGuiWindow* const window = ImGui::GetCurrentWindow();
+    ImGuiStorage& kept = window->StateStorage;
+    const char* const code = b.codeBuffer.c_str();
+    // What is kept belongs to this text: another one starts at its left edge. By its start only, because the code of a
+    // reply that comes in grows at the end.
+    ImGui::PushID(code, code + (std::min)(b.codeBuffer.size(), std::size_t{64}));
+    const ImGuiID scrollKey = window->GetID("##codescrollx");
+    const ImGuiID extraKey = window->GetID("##codeextraw");
+    const float measuredW = std::ceil(ImGui::CalcTextSize(code, code + b.codeBuffer.size()).x);
+    // Drawn piece by piece, each a whole number of pixels wide, a line is a little wider than that.
+    const float keptExtraW = kept.GetFloat(extraKey);
+    const float codeW = measuredW + keptExtraW;
+    const bool wide = viewW >= 1.0f && codeW > viewW;
+    const float keptScroll = kept.GetFloat(scrollKey);
+    float scroll = wide ? std::floor((std::min)((std::max)(keptScroll, 0.0f), std::ceil(codeW - viewW))) : 0.0f;
+    const float right = start.x + viewW;
+    const float outerMaxX = window->DC.CursorMaxPos.x;
+    window->DC.CursorMaxPos.x = start.x - scroll;
+    if (wide) {
+        ImGui::PushClipRect(ImVec2(start.x, window->ClipRect.Min.y), ImVec2(right, window->ClipRect.Max.y), true);
+    }
+    window->DC.Indent.x -= scroll; // each line starts at the indent
+    window->DC.CursorPos.x -= scroll;
+    smatchet::code_color::DrawColoredCodeBlock(code, lang, b.codeLang);
+    window->DC.Indent.x += scroll;
+    window->DC.CursorPos.x = start.x; // what follows is not shifted
+    if (wide) {
+        ImGui::PopClipRect();
+    }
+    const float drawnMaxX = window->DC.CursorMaxPos.x;
+    const float extraW = (std::max)(drawnMaxX - (start.x - scroll) - measuredW, 0.0f);
+    if (extraW != keptExtraW) {
+        kept.SetFloat(extraKey, extraW); // from the next frame on
+    }
+    if (r.selCtx) {
+        RegisterCodeBlockSegments(b, r, ImVec2(start.x - scroll, start.y), CodeRowHeight(lang),
+                                  wide ? ImVec2(start.x, right) : ImVec2(-FLT_MAX, FLT_MAX), monoFont);
+    }
+    // The first frame of a text that is too wide only as drawn has the bar too, so that its height and width stay.
+    const float shownW = measuredW + extraW;
+    const bool bar = viewW >= 1.0f && shownW > viewW;
+    if (bar) {
+        const float linesEnd = start.y + static_cast<float>(lineCount) * CodeRowHeight(lang);
+        ImGui::SetCursorScreenPos(ImVec2(start.x, (std::max)(ImGui::GetCursorScreenPos().y, linesEnd)));
+        CodeBlockScrollBar(start.y, viewW, shownW, scroll);
+    }
+    // Wide lines take no more room than the block, so nothing around them scrolls sideways for them.
+    window->DC.CursorMaxPos.x = (std::max)(outerMaxX, bar ? right : drawnMaxX);
+    if (scroll != keptScroll) {
+        kept.SetFloat(scrollKey, scroll); // zero again when the text is no longer too wide
+    }
+    ImGui::PopID();
 }
 
 // Full (non-tooltip) inline code block: language badge + hover tooltip + Copy
@@ -1049,12 +1139,14 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
     // fenced block INLINE in the outer window — no nested BeginChild —
     // so it shares the prose SelectableText context and the outer
     // End()'s input routing makes code drag-selectable with zero special
-    // handling. Trade-off (user-approved): the block loses its own
-    // horizontal scrollbar + 240px height clamp; a very wide line now
-    // extends into the outer page scroll.
+    // handling. A block with a line wider than the window shifts its
+    // lines and draws a scroll bar below them.
     ImFont* const monoFont = fonts.Mono ? fonts.Mono : ImGui::GetFont();
-    const float lineH = ImGui::GetTextLineHeightWithSpacing();
-    const int lineCount = 1 + static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
+    const float lineH = CodeRowHeight(lang);
+    const bool plain = lang == smatchet::code_color::CodeLang::Plain;
+    const bool lastRowDrawn = !plain || b.codeBuffer.empty() || b.codeBuffer.back() != '\n';
+    const int lineCount =
+        (lastRowDrawn ? 1 : 0) + static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
     const ImVec2 codeStart = ImGui::GetCursorScreenPos();
     const float codeBgPad = 6.0f;
     const float codeBlockH = static_cast<float>(lineCount) * lineH;
@@ -1071,10 +1163,7 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
     // line widths are measured under the same font the glyphs used.
     if (fonts.Mono)
         ImGui::PushFont(fonts.Mono);
-    smatchet::code_color::DrawColoredCodeBlock(b.codeBuffer.c_str(), lang, b.codeLang);
-    if (r.selCtx) {
-        RegisterCodeBlockSegments(b, r, codeStart, monoFont);
-    }
+    DrawCodeLines(b, r, lang, monoFont, codeStart, codeAvailW, lineCount);
     if (fonts.Mono)
         ImGui::PopFont();
     ImGui::PopID();
@@ -1344,7 +1433,7 @@ static void RenderPlanBlocksCulled(const PreviewPlan& plan, MarkdownPreviewRende
             SkipPlanBlock(b, ImVec2(size.width, size.height - spacingY), r);
             continue;
         }
-        // The block's own extent, so that a wide code line keeps the horizontal scroll range while it is skipped.
+        // The block's own extent, so that a wide table keeps the horizontal scroll range while it is skipped.
         const float outerMaxX = window->DC.CursorMaxPos.x;
         window->DC.CursorMaxPos.x = start.x;
         const bool above = start.y + size.height <= window->ClipRect.Min.y;

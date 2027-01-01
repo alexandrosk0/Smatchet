@@ -12,6 +12,7 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "SmatchetToast.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/SmatchetCjkFonts.h"
+#include "Ui/SmatchetQuickCreateIssueUi.h"
 
 #include <algorithm>
 #include <chrono>
@@ -509,9 +510,16 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     }
     d.hasInFlightEdit = false;
 
-    DrainFutureJoinQuiet(d.newIssueCreateFuture);
+    // A create that ends only now settles its kept draft too, or the issue is offered again at the next start (#3581).
+    // ~AppController writes the drafts after this.
+    try {
+        SettleNewIssueCreateAtShutdown(d);
+        SmatchetQuickCreateIssueUi_SettleCreateAtShutdown(d);
+    } catch (const std::exception& ex) { // a throw out of ~AppController would terminate
+        LOG_ERROR("Shutdown: the draft of an issue being created could not be settled: %s", ex.what());
+    }
+    DrainFutureJoinQuiet(d.newIssueCreateFuture); // when it was not waited for above
     d.newIssueCreateInFlight = false;
-
     DrainFutureJoinQuiet(d.quickCreateFuture);
     d.quickCreateInFlight = false;
 

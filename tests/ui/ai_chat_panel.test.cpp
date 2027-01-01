@@ -39,6 +39,7 @@
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
 
+#include "CodeScrollTestHelpers.h"
 #include "FontChangeTestHelpers.h"
 
 #include "imgui.h"
@@ -999,6 +1000,68 @@ void RegisterHistoryHeightsFollowTheFont(ImGuiTestEngine* engine) {
     };
 }
 
+// A code block that is too wide scrolls sideways, whatever code the other messages have, and a reply that is complete
+// stays where it was scrolled while it came in (#3557).
+void RegisterHistoryCodeScrollsAlone(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_WideCodeScrollsOnItsOwn");
+    static bool s_replyComesIn = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_replyComesIn) {
+            g_ui.assistantInFlight = true; // the panel clears it: no request runs
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const std::string savedBuf = g_ui.assistantStreamBuf;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        ImGuiWindow* const h = ready ? HistoryChild() : nullptr;
+        IM_CHECK_NO_RET(h != nullptr);
+        if (h != nullptr) {
+            // The pane can be low, so each step says which part of the two texts it needs.
+            const auto show = [ctx, h](float part) {
+                ctx->Yield(5);
+                g_ui.assistantAutoScrollAtTail = false;
+                ImGui::SetScrollY(h, h->ScrollMax.y * part);
+                ctx->Yield(3);
+            };
+            // Few characters, so that the first one fits, and many lines that are the same in both.
+            const std::string sameStart = "```\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n"
+                                          "x\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\n";
+            const std::string wide = sameStart + std::string(600, 'x') + "\n```";
+            g_ui.assistantHistory.clear();
+            g_ui.assistantHistoryRowIds.clear();
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = sameStart + "```";
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.5f); // the end of the first one and the start of the second one
+            std::size_t before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
+
+            g_ui.assistantHistory.pop_back();
+            g_ui.assistantHistoryRowIds.pop_back();
+            g_ui.assistantStreamBuf = wide;
+            s_replyComesIn = true;
+            show(0.7f);
+            before = code_scroll_test::KeptValues(*h).size();
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, -3.0f).size(), before + 1);
+            s_replyComesIn = false;
+            g_ui.assistantInFlight = false;
+            g_ui.assistantStreamBuf = savedBuf;
+            AppendTurn();
+            g_ui.assistantHistory.back().Content = wide;
+            show(0.7f);
+            IM_CHECK_EQ_NO_RET(code_scroll_test::WheelOverTheCode(ctx, *h, 100.0f).size(), before);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // A script cannot take over the reply the user is reading (#3135).
 void RegisterPromptAiWaitsForTheReply(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ScriptPrompt_RefusedWhileAReplyComesIn");
@@ -1294,6 +1357,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterHistorySelectionSurvivesScrolling(engine);
     RegisterRetryOpeningKeepsTurns(engine);
     RegisterHistoryHeightsFollowTheFont(engine);
+    RegisterHistoryCodeScrollsAlone(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);
 #endif
