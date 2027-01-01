@@ -60,7 +60,8 @@ struct RowActionsRig {
     OfflineQueueTestEnvGuard Env;
     FakeOfflineQueueDeps Deps;
     std::shared_ptr<HookedTracker> Tracker = std::make_shared<HookedTracker>();
-    OfflineQueueService Svc{Deps};
+    std::unique_ptr<OfflineQueueService> SvcOwner = smatchet_tests::NewQueueService(Deps);
+    OfflineQueueService& Svc = *SvcOwner;
 
     RowActionsRig() {
         Deps.BackendImpl = Tracker;
@@ -371,7 +372,8 @@ TEST_CASE("Offline queue rows: a conflict is resolved only in the database it wa
     OfflineQueueTestEnvGuard env;
     SwappableCacheDeps deps;
     deps.Live = std::make_shared<FakeSyncCache>();
-    OfflineQueueService service(deps);
+    const auto serviceOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& service = *serviceOwner;
     const std::int64_t id = deps.Live->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", R"({"summary":"mine"})");
     deps.Live->MarkFieldEditConflict(id, R"({"kind":"scalar","mine":"mine","theirs":"theirs"})");
     FieldEditResolution mine;
@@ -394,7 +396,8 @@ TEST_CASE("Offline queue rows: a conflict is resolved only in the database it wa
 TEST_CASE("Offline queue rows: a database recreate during a panel read does not free the cache under it (#2994)") {
     OfflineQueueTestEnvGuard env;
     SwappableCacheDeps deps;
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     const std::vector<std::function<void()>> reads = {
         [&]() { (void)svc.GetPendingCreates(); },
         [&]() { (void)svc.GetPendingCreateCount(); },

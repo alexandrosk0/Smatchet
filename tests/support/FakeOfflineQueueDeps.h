@@ -21,6 +21,7 @@
 #include "IssueDraft.h"
 #include "FakeSyncCache.h"
 #include "ISyncCache.h"
+#include "OfflineQueueService.h"
 #include "TrackerFieldSchema.h"
 
 #include <atomic>
@@ -279,6 +280,13 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         AttachmentFailureNotices.emplace_back(issueKey, summary);
     }
 };
+
+/// A queue service for one test. On the heap and not on the stack: ThreadSanitizer forgets a std::mutex only when its
+/// heap block is freed. On the stack, the next test's mutexes stand at the same addresses, and it joins the lock orders
+/// of both services into a deadlock that does not exist.
+inline std::unique_ptr<OfflineQueueService> NewQueueService(IOfflineQueueDeps& deps) {
+    return std::make_unique<OfflineQueueService>(deps);
+}
 
 } // namespace smatchet_tests
 

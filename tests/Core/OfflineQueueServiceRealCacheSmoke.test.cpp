@@ -62,7 +62,8 @@ TEST_CASE("real-cache smoke: offline create queues, replays, seeds the ticket, a
     deps.Fields = {f};
     deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-77");
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     IssueDraft draft;
     draft.ProjectKey = "PROJ";
     draft.IssueTypeId = "10001";
