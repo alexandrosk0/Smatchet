@@ -5,12 +5,16 @@
 // cache and interleave them in a fixed order: whatever the order, each sends only the rows of its own `backend_key`.
 // LocalCacheManager serializes its one SQLite connection itself, and FakeSyncCache locks every method.
 
+#include "../support/AuditEventWindow.h"
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
+#include "PendingActionPolicyPure.h"
+#include "Persistence/FieldEditAuditSource.h"
+#include "Sync/PendingActionQueueService.h"
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
@@ -411,5 +415,52 @@ TEST_CASE("one service sends the queues of two trackers at the same time (#3303)
     for (FakeTrackerClient* const client : {deps.BackendImpl.get(), other.BackendImpl.get()}) {
         CHECK(client->CreateIssueCallCount() == static_cast<std::size_t>(kEach)); // its own rows, each once
         CHECK(client->UpdateIssueFieldsCallCount() == static_cast<std::size_t>(kEach));
+    }
+}
+
+TEST_CASE("the replay of every open tracker is audited as the replay, whoever's tick started it (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreate(deps, "jira-origin");
+    FakeOfflineQueueDeps other; // only lends its client and lists
+    other.CacheBackendKeyImpl = "GitHub";
+    PrimeCreate(other, "github-origin");
+    for (const FakeOfflineQueueDeps* const owner : {&deps, &other}) {
+        FakeTrackerClient& client = *owner->BackendImpl;
+        client.EnableCollaboration(true);
+        client.EnqueueCreateIssueSuccess(owner->CacheBackendKeyImpl + "-new");
+        client.EnqueueUpdateIssueFieldsSuccess();
+        const std::string& key = owner->CacheBackendKeyImpl;
+        REQUIRE(deps.CacheImpl->EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(MakeDraft("queued"))) > 0);
+        REQUIRE(deps.CacheImpl->EnqueuePendingFieldEdit(key, key + "-1", "summary", FieldPayload("v")) > 0);
+        REQUIRE(deps.CacheImpl->EnqueuePendingAction(
+                    key, PendingActionKindWire(PendingActionKind::CommentAdd), key + "-1",
+                    smatchet::pendingaction::BuildCommentActionPayload("hello", 1780000000),
+                    PendingActionState::kPending) > 0);
+    }
+    deps.OtherTargets = {other.LatchOwnBackend()};
+    OfflineQueueService service(deps);
+    PendingActionQueueService actions(deps);
+    service.RequestSnapshotRefresh();
+    actions.RequestSnapshotRefresh();
+
+    const smatchet_tests::AuditEventWindow audit;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp); // e.g. offline.replay_now
+        service.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        actions.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        service.TickOfflineCreates();
+        service.TickOfflineFieldEdits();
+        actions.Tick();
+    }
+    CHECK(audit.Attributions("offline_replay_create") == std::vector<std::string>(2, "result offline_replay replay"));
+    CHECK(audit.Attributions("offline_replay_field_edit") ==
+          std::vector<std::string>(2, "result offline_field_replay replay"));
+    CHECK(audit.Attributions("offline_replay_action") ==
+          std::vector<std::string>(2, "result offline_action_replay replay"));
+    for (const char* const key : {"Jira", "GitHub"}) { // one row each, not two of one tracker
+        CHECK(audit.Holds("offline_replay_create", std::string(key) + "-new"));
+        CHECK(audit.Holds("offline_replay_field_edit", std::string(key) + "-1"));
+        CHECK(audit.Holds("offline_replay_action", std::string(key) + "-1"));
     }
 }

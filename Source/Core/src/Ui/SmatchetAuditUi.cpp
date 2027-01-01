@@ -134,6 +134,10 @@ bool TryCompleteAuditReload(UiDrawSession& d) {
     return true;
 }
 
+// ImGui keeps the widths a user set by column number under this name: a column that is added or moved needs a new one,
+// or it opens with the width of its predecessor.
+constexpr const char* kAuditTableId = "BackendAuditTable2";
+
 // Render the audit grid for the current page. Keeps the Begin/EndTable and
 // BeginPopup/EndPopup pairs together inside this helper so the orchestrator body stays
 // layout-only. Behaviour-identical to the original inline table block.
@@ -143,8 +147,7 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX;
-    if (!ImGui::BeginTable("BackendAuditTable", static_cast<int>(AuditGridColumns().size()), flags,
-                           ImVec2(0.0f, 360.0f))) {
+    if (!ImGui::BeginTable(kAuditTableId, static_cast<int>(AuditGridColumns().size()), flags, ImVec2(0.0f, 360.0f))) {
         return;
     }
     for (const AuditGridColumn& column : AuditGridColumns()) {
@@ -186,7 +189,7 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
         }
     }
     ImGui::EndTable();
-    smatchet::ui::ResizeTableColumnFromKeys("BackendAuditTable");
+    smatchet::ui::ResizeTableColumnFromKeys(kAuditTableId);
 }
 
 // Filter toolbar: search box, Action/Result combos, newest-first toggle, rows-per-page input,
