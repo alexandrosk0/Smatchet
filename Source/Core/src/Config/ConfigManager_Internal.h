@@ -305,9 +305,10 @@ bool HasLuaConsentKeys(const nlohmann::json& j);
 // newer than the file this Load read, and writing it re-seals every secret — and a file another writer
 // changed since the read is left alone (the next Load migrates again if anything is still unsealed).
 // Only otherwise is `migrated` written. Never writes a stale image over a newer one (#2191 class).
-// Returns true when `migrated` is what the file now holds; false when the file holds another image (or
-// the write failed, #2641), so the caller must not cache `migrated` as the current config. A queued
-// snapshot whose write fails here goes back to the worker (TrackerConfigSaveQueue.h).
+// Returns true when `migrated` was written. False when the file holds another image, when the write failed
+// (#2641), or when nothing could be protected and so nothing was written: the caller must not cache
+// `migrated`, so the next load tries again. A queued snapshot whose write fails here goes back to the
+// worker (TrackerConfigSaveQueue.h).
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom);
 // Put the running value of every key written with ConfigManager::KeyEffect::Restart into `j`, the file content a
 // `Load` read. Returns true when there was any. `seq`, when given, gets RunningValuesSeq's count as of that overlay.

@@ -799,13 +799,13 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
         return false;
     }
     // `migrated` was read from the file, so it says nothing about what the live config holds: the pending keys stay.
-    // A failed write leaves the file as it was, so the migration is not done: it runs again next load.
+    // A failed write leaves the file as it was, so the migration is not done: it runs again next load. So does one
+    // that could protect no secret just now: its image is what the file has, and writing that again changes nothing.
     nlohmann::json j;
     const bool built = ImageToJsonLocked(migrated, ConsentSource::Disk, j);
-    const bool isInFile = built && j == readFrom; // no secret could be protected: the write would change nothing
-    const bool written = built && !isInFile && ConfigManager::WriteConfigJson(j);
+    const bool written = built && j != readFrom && ConfigManager::WriteConfigJson(j);
     SettleCacheAfterMigration(written);
-    return isInFile || written;
+    return written;
 }
 
 bool ApplyRunningValues(nlohmann::json& j, std::uint64_t* seq) {

@@ -999,15 +999,15 @@ TEST_CASE("a secret migration that cannot write the file does not count as a cha
     CHECK(DomainOnDisk() == "migrated"); // a write that works also ends the failure episode
 }
 
-TEST_CASE("a secret migration that would write what the file already has does not count as a change") {
+TEST_CASE("a secret migration with nothing to write is not done, writes nothing and does not count as a change") {
     smatchet_tests::TestEnvGuard env;
     SeedDomain("same");
     ConfigManager::Save(ConfigManager::Load()); // a load fills in values that a default-built image lacks
     const TrackerConfig loaded = ConfigManager::Load();
     const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
     const std::uint64_t count = ConfigManager::ChangeCount();
-    DataSyncFaultScope fault; // a write would fail: none is tried
-    CHECK(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+    DataSyncFaultScope fault; // a write would fail and raise the notice: none is tried
+    CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
     CHECK(ConfigManager::ChangeCount() == count);
     CHECK_FALSE(ConfigManager::TakeConfigWriteFailureNotice());
 }
