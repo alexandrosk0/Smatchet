@@ -327,6 +327,150 @@ TEST_CASE("RenderPlan with a layout: Ctrl+A, Ctrl+C copies the text that is out 
     CHECK(copied.find("return value99;") != std::string::npos);
 }
 
+TEST_CASE("RenderPlan: each level of a nested list is one step further in, down to a limit (#3212)") {
+    // The x position of the first space of each line, the one after the bullet. (Words are not recorded here: this
+    // program has no preview fonts.)
+    const auto linesAt = [](const std::string& md) {
+        MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+        MarkdownPreviewRender::BuildPlan(md, *plan);
+        HeadlessImGui gui;
+        std::vector<float> xs;
+        for (int frame = 0; frame < 3; ++frame) {
+            gui.Frame([&]() {
+                ImGui::SetNextWindowSize(ImVec2(500.0f, 400.0f));
+                ImGui::Begin("list");
+                SelectableText::Context words;
+                MarkdownPreviewRender::Options opts;
+                opts.selectableId = "##sel";
+                opts.existingSelCtx = &words;
+                MarkdownPreviewRender::RenderPlan(*plan, opts);
+                xs.clear();
+                float lineY = -1.0f;
+                for (const auto& segment : words.segments) {
+                    if (segment.textOwned == " " && segment.pos.y != lineY) {
+                        lineY = segment.pos.y;
+                        xs.push_back(segment.pos.x);
+                    }
+                }
+                ImGui::End();
+            });
+        }
+        return xs;
+    };
+
+    const std::vector<float> five = linesAt("- a\n  - b\n    - c\n      - d\n        - e\n");
+    REQUIRE(five.size() == 5);
+    for (std::size_t i = 1; i < five.size(); ++i) {
+        CAPTURE(i);
+        CHECK(five[i] - five[i - 1] == doctest::Approx(16.0f));
+    }
+
+    std::string deep;
+    for (int i = 0; i < 300; ++i) {
+        deep += "- ";
+    }
+    // Every level but the last one is a bullet without a text.
+    const std::vector<float> limited = linesAt(deep + "x\n\n---\n\n- again\n");
+    REQUIRE(limited.size() == 2);
+    CHECK(limited[0] > five[4]);
+    CHECK(limited[0] - five[0] < 300.0f); // still in the window
+    CHECK(limited[1] == five[0]);
+}
+
+constexpr float kTooltipWrap = 400.0f;
+
+/// The tooltip of a text, as the grid shows it for one ticket after the other.
+struct PlanTooltip {
+    float width = 0.0f;
+    std::vector<ImVec2> spaces; // where the spaces of the text are, from the left edge of the tooltip
+
+    void Show(HeadlessImGui& gui, const std::string& md, int frames) {
+        MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+        MarkdownPreviewRender::BuildPlan(md, *plan);
+        for (int frame = 0; frame < frames; ++frame) {
+            gui.Frame([&]() {
+                ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+                ImGui::BeginTooltip();
+                SelectableText::Context words;
+                MarkdownPreviewRender::Options opts;
+                opts.mode = MarkdownPreviewRender::Mode::Tooltip;
+                opts.wrapWidth = kTooltipWrap;
+                opts.selectableId = "##sel";
+                opts.existingSelCtx = &words;
+                MarkdownPreviewRender::RenderPlan(*plan, opts);
+                const ImGuiWindow& window = *ImGui::GetCurrentWindow();
+                spaces.clear();
+                for (const auto& segment : words.segments) {
+                    if (segment.textOwned == " ") {
+                        spaces.emplace_back(segment.pos.x - window.DC.CursorStartPos.x, segment.pos.y);
+                    }
+                }
+                width = window.ContentSize.x;
+                ImGui::EndTooltip();
+            });
+        }
+    }
+};
+
+TEST_CASE("RenderPlan in a tooltip: a table is as wide as the text around it (#3210)") {
+    const std::string words = "enough words to need several lines of this tooltip, so that the text has to wrap here ";
+    HeadlessImGui gui;
+    PlanTooltip tooltip;
+    tooltip.Show(
+        gui, "Some words above.\n\n| a | b | c | d |\n|---|---|---|---|\n| one | two | three | " + words + "|\n", 10);
+    REQUIRE(!tooltip.spaces.empty());
+    float lastSpace = 0.0f;
+    for (const ImVec2& at : tooltip.spaces) {
+        lastSpace = (std::max)(lastSpace, at.x);
+    }
+    CHECK(lastSpace > kTooltipWrap * 0.5f);
+    CHECK(lastSpace <= kTooltipWrap);
+    CHECK(tooltip.width <= kTooltipWrap + 1.0f);
+}
+
+TEST_CASE("RenderPlan in a tooltip: the text below a table wraps where the text above it does (#3210)") {
+    std::string text;
+    for (int i = 0; i < 60; ++i) {
+        text += "word ";
+    }
+    HeadlessImGui gui;
+    PlanTooltip tooltip;
+    // The code line makes the tooltip wider than its text.
+    tooltip.Show(gui, "```\n" + std::string(150, 'w') + "\n```\n\n| a |\n|---|\n| b |\n\n" + text + "\n", 10);
+    CHECK(tooltip.width > 2.0f * kTooltipWrap);
+    REQUIRE(tooltip.spaces.size() >= 59);
+    for (const ImVec2& at : tooltip.spaces) {
+        CHECK(at.x <= kTooltipWrap);
+    }
+}
+
+TEST_CASE("RenderPlan in a tooltip: a table has room for all its columns after one with fewer (#3210)") {
+    HeadlessImGui gui;
+    PlanTooltip tooltip;
+    tooltip.Show(gui, "| a | b |\n|---|---|\n| c d | e f |\n", 5);
+    REQUIRE(tooltip.spaces.size() == 2);
+    // One space in each cell of the only row that has any. The first frame counts too: the tooltip takes its height.
+    for (const int frames : {1, 1, 5}) {
+        CAPTURE(frames);
+        tooltip.Show(gui, "| a | b | c | d |\n|---|---|---|---|\n| e f | g h | i j | k l |\n", frames);
+        REQUIRE(tooltip.spaces.size() == 4);
+        for (std::size_t i = 1; i < 4; ++i) {
+            CAPTURE(i);
+            CHECK(tooltip.spaces[i].x - tooltip.spaces[i - 1].x == doctest::Approx(100.0f).epsilon(0.05));
+        }
+    }
+}
+
+TEST_CASE("RenderPlan without preview fonts: a word wider than the window goes on in the next line (#3209)") {
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(std::string(400, 'w'), *plan);
+    PlanWindow window{*plan, nullptr};
+    HeadlessImGui gui;
+    window.Settle(gui);
+    CHECK(window.contentSize.y > 3.0f * 13.0f); // the built-in font is 13 px high
+    CHECK(window.contentSize.x <= window.width);
+}
+
 TEST_CASE("Plan Docs: opening the shown document again shows what it says now (#3263)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     HeadlessImGui gui;

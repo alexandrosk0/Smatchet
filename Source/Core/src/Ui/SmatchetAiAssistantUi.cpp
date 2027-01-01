@@ -375,12 +375,15 @@ void ClearAiRenderCaches() {
 }
 
 // True (and updates the stored basis) when the layout basis for cached message heights has
-// changed since the last call — font size or content-wrap width. Cached heights are pixel
+// changed since the last call — font, font size or content-wrap width. Cached heights are pixel
 // layouts, so a font or width change makes every cached value stale; the caller clears the
 // height cache on a true return. The >1px width threshold ignores sub-pixel jitter, so a
 // steady-state frame returns false and pays nothing.
 bool AiLayoutBasisChanged(float fontSize, float wrapWidth, float& lastFontSize, float& lastWrapWidth) {
-    if (fontSize != lastFontSize || std::fabs(wrapWidth - lastWrapWidth) > 1.0f) {
+    static ImGuiID s_lastFontId = 0;
+    const ImGuiID fontId = ImGui::GetFont()->FontId;
+    if (fontId != s_lastFontId || fontSize != lastFontSize || std::fabs(wrapWidth - lastWrapWidth) > 1.0f) {
+        s_lastFontId = fontId;
         lastFontSize = fontSize;
         lastWrapWidth = wrapWidth;
         return true;
