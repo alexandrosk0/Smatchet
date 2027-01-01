@@ -89,7 +89,8 @@ class ITicketSyncDeps {
     /// Swap the active backend (e.g. when the user changes tracker type from Jira to Plane).
     /// Takes ownership; passing `nullptr` clears the backend. `cacheKey` names the site the client was built for and
     /// is published with it as one value, so a write latched on another thread during the swap never pairs one site's
-    /// client with the other site's key (#2871).
+    /// client with the other site's key (#2871). When the site changes, the pane's field catalog and users go with the
+    /// old client.
     virtual void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) = 0;
     /// Factory for creating fresh `ITrackerBackend` instances when the tracker type changes.
     /// May be null if `Initialize` has not yet wired the default factory.

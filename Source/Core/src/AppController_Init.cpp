@@ -194,10 +194,11 @@ void AppController::WireCoreServices() {
     // `CancelAndJoinAllPaneStreamingSyncs` before any member is destroyed, so the adapter is live for
     // every `deps_.X` call). All constructions are idempotent (`if (!x)` guards).
     // FOCUS-FOLLOWING (not frozen to the default context): the five services below are owned
-    // one-per-process and act on whatever pane the user is looking at. Freezing this adapter to
-    // `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a
-    // Plane pane submitted through the default pane's Jira backend and cache key. `ctx()` now
-    // re-resolves `focusedContext()` per call.
+    // one-per-process and act on whatever pane the user is looking at. Only the replay of the two offline queues
+    // goes further: it serves the tracker of every open pane (IOfflineQueueDeps::LatchReplayTargets). Freezing this
+    // adapter to `focusedContext()` at Initialize time latched the DEFAULT pane forever, so a cell edit in a Plane pane
+    // submitted through the default pane's Jira backend and cache key. `ctx()` now re-resolves `focusedContext()` per
+    // call.
     if (!depsAdapter_) {
         depsAdapter_ = std::make_unique<GridContextDepsAdapter>(*this);
     }

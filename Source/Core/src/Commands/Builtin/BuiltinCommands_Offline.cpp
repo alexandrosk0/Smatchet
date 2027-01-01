@@ -210,7 +210,7 @@ void RegisterOfflineCommands(CommandRegistry& reg, IAppOfflineQueue& app) {
     {
         Command c = MakeCommand(
             "offline.replay_now",
-            "Send every change queued for the current tracker now (issues, field edits, comments, worklogs) and say "
+            "Send every change queued for every open tracker now (issues, field edits, comments, worklogs) and say "
             "whether a replay started.",
             [queue](const nlohmann::json&, const CommandContext& ctx) {
                 const bool dryRun = ctx.DryRun;

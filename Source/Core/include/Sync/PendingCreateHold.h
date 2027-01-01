@@ -6,12 +6,14 @@
 // Holds live in memory only, so after a restart the row is simply queued again.
 
 #include "CachedTicketTypes.h"
+#include "Sync/ReplaySchedule.h"
 
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <utility>
 
 namespace smatchet {
@@ -19,10 +21,11 @@ namespace sync {
 
 class PendingCreateHold;
 
-/// Any thread. Owned through a shared_ptr, so a hold that outlives the queue service stays valid.
+/// Any thread. A pass is named by its lane (ReplaySchedule::LaneOf), since passes of different trackers run at the same
+/// time. Owned through a shared_ptr, so a hold that outlives the queue service stays valid.
 class PendingCreateHolds : public std::enable_shared_from_this<PendingCreateHolds> {
   public:
-    /// Null while the row is being sent, or when the running pass has already settled it (a list on screen may still
+    /// Null while the row is being sent, or when the latest pass has already settled it (a list on screen may still
     /// show it).
     std::shared_ptr<const PendingCreateHold> TryHold(const PendingCreate& row);
 
@@ -30,21 +33,21 @@ class PendingCreateHolds : public std::enable_shared_from_this<PendingCreateHold
         std::lock_guard<std::mutex> lock(mutex_);
         return held_.find(id) != held_.end();
     }
-    /// A replay pass starts, before it loads the queue: the rows the previous one settled have left the published view
-    /// by now.
-    void BeginPass() {
+    /// The replay pass of `lane` starts, before it loads the queue: the rows the lane's previous one settled have left
+    /// the published view by now.
+    void BeginPass(const std::string& lane) {
         std::lock_guard<std::mutex> lock(mutex_);
-        taken_.clear();
-        released_.clear();
+        passes_[lane] = Pass();
     }
-    /// Claims row `id` for the running pass. False when a draft holds it, or held it since the pass began: the draft
-    /// may have filed the issue and deleted the row, which the pass's own copy of the queue still has.
-    bool TryTake(std::int64_t id) {
+    /// Claims row `id` for the running pass of `lane`. False when a draft holds it, or held it since the pass began:
+    /// the draft may have filed the issue and deleted the row, which the pass's own copy of the queue still has.
+    bool TryTake(const std::string& lane, std::int64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (held_.find(id) != held_.end() || released_.find(id) != released_.end()) {
+        Pass& pass = passes_[lane];
+        if (held_.count(id) != 0 || pass.Released.count(id) != 0) {
             return false;
         }
-        taken_.insert(id);
+        pass.Taken.insert(id);
         return true;
     }
     /// Holds row `id` until the app closes: its issue was filed, but the row could not be removed.
@@ -52,27 +55,37 @@ class PendingCreateHolds : public std::enable_shared_from_this<PendingCreateHold
         std::lock_guard<std::mutex> lock(mutex_);
         ++held_[id];
     }
-    /// The pass is done with row `id` and the row is still queued: a draft may hold it again.
-    void GiveBack(std::int64_t id) {
+    /// The pass of `lane` is done with row `id` and the row is still queued: a draft may hold it again.
+    void GiveBack(const std::string& lane, std::int64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
-        taken_.erase(id);
+        passes_[lane].Taken.erase(id);
     }
 
   private:
     friend class PendingCreateHold;
+    struct Pass {
+        std::set<std::int64_t> Taken;    ///< rows it has claimed
+        std::set<std::int64_t> Released; ///< rows whose last hold went since it began
+    };
+    /// Only the lane of the row's own tracker counts: in a recreated cache another tracker's row may have had the id.
+    bool IsTakenLocked(const PendingCreate& row) const {
+        const std::map<std::string, Pass>::const_iterator pass = passes_.find(ReplaySchedule::LaneOf(row.BackendKey));
+        return pass != passes_.end() && pass->second.Taken.count(row.Id) != 0;
+    }
     void Release(std::int64_t id) {
         std::lock_guard<std::mutex> lock(mutex_);
         const std::map<std::int64_t, int>::iterator it = held_.find(id);
         if (it != held_.end() && --it->second <= 0) {
             held_.erase(it);
-            released_.insert(id);
+            for (std::pair<const std::string, Pass>& pass : passes_) {
+                pass.second.Released.insert(id);
+            }
         }
     }
 
     mutable std::mutex mutex_;
-    std::map<std::int64_t, int> held_; ///< row id -> live holds
-    std::set<std::int64_t> taken_;     ///< rows the running pass has claimed
-    std::set<std::int64_t> released_;  ///< rows whose last hold went since that pass began
+    std::map<std::int64_t, int> held_;   ///< row id -> live holds
+    std::map<std::string, Pass> passes_; ///< lane -> its latest pass
 };
 
 /// One draft's hold on one queued create. Releases it when destroyed.
@@ -101,7 +114,7 @@ inline std::shared_ptr<const PendingCreateHold> PendingCreateHolds::TryHold(cons
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (taken_.find(row.Id) != taken_.end()) {
+        if (IsTakenLocked(row)) {
             return nullptr;
         }
         ++held_[row.Id];

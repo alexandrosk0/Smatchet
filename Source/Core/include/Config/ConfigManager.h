@@ -691,7 +691,7 @@ struct TrackerConfig {
     std::string MobileHomePage = "grid";
     // Touch hit-target density preset (drives ScaleAllSizes + font multiplier).
     MobileTouchDensity MobileTouchDensity = MobileTouchDensity::Comfortable;
-    // Desktop touchscreen handling (docs/plans/touchscreen-support.md). Persisted via
+    // Touchscreen handling, desktop and Android (docs/plans/shipped/touchscreen-support.md). Persisted via
     // j["touchInput"] ("auto" / "on" / "off"); unknown values load as Auto.
     TouchInputMode TouchInput = TouchInputMode::Auto;
     // Finger hold time that opens a context menu (seconds). Clamped to 0.3..1.5 where it is used

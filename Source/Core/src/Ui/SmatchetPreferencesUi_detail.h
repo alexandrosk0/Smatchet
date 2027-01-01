@@ -69,6 +69,11 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d);
 // The Save & Sync action every entry point shares (button, Ctrl+S, close guard): the tracker /
 // MCP save plus the Assistant's staged edits.
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d);
+/// Body of the mobile shell's first-run page (SmatchetMobileFirstRunUi.cpp): the tracker choice as large
+/// buttons, the chosen tracker's sign-in rows with their labels above them, one full-width Connect with its
+/// verdict, and "look around first". Reads and writes the Preferences buffers, so the caller loads them first
+/// (SmatchetUI::loadPreferencesBuffers). Connect is the Settings > Tracker one: probe, then the verified save.
+void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession& d);
 
 /// Drop any armed hotkey-capture state in the Keybindings page. Called by the
 /// dispatch in drawPreferencesWindow whenever the page is not drawn (category

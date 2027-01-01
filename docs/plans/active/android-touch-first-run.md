@@ -1,4 +1,5 @@
 # Plan — Android: no lost edits, links that open, touch and first run like Windows
+<!-- plan-date: 2026-12-30 -->
 
 > **Slug**: `android-touch-first-run`
 >
@@ -132,13 +133,37 @@ None.
 
 ## Implementation log
 
+- **PR 1** (lost edits and links): `SaveLayoutAndUnsentEditsBeforeSuspend` queues waiting grid edits and open list ticks when Android suspends the app; `ExternalUrlOpen` gained a launcher seam and Android opens links through `SmatchetAndroidLinkBridge` and `SmatchetActivity.openExternalUrl`.
+- **PR 2, touch**: `android_main.cpp` installs `TouchInputRouter` after `ImGui::CreateContext()` and gives it the first finger of every gesture (`TouchRoutePure.h` decides; mouse, stylus and further fingers stay with the ImGui backend). A system cancel, a lost focus and a pause end the gesture through the new `TouchInputRouter::CancelGesture`. The host calls `AssumeTouchFromStart`, so targets are touch-sized from the first frame. `CellEditorOpensByLongPress` makes the hold the editor gesture only where no router handles the finger; with the router a double tap edits and the hold is the context menu.
+- **PR 2, keyboard**: the layout keeps its size when the keyboard opens. `SmatchetActivity` reports the keyboard height (`pollKeyboardInset`) and the host moves the drawn frame up by just enough to keep the caret above it (`KeyboardPan` in `TouchRoutePure.h`); finger positions are shifted by the same amount. `RaiseKeyboard` raises the keyboard for a tap only while a text field holds the caret, so a tap on a button no longer brings it back. The activity sets "keyboard hidden" as its start state in `onCreate`, so the app opens without a keyboard.
+- **PR 2, saved layout**: the ticket list and detail panes are docked again when the saved mobile layout has no dock slot for the list (the app was closed on the first-run page before the list was ever shown).
+- **PR 2, first run**: until the tracker has answered once or the user chose to look around, the mobile shell draws `drawMobileFirstRunPage` in place of its bands: three numbered steps (choose a tracker with four large buttons, sign-in fields with the label above each field, one full-width Connect that names the first blank field), a sentence on what Connect does, and "Look around first (read-only)". Connect runs the same probe and save as Preferences (`ApplyVerifiedConnectSave`).
+- **PR 2, shell**: a Preferences request (`requestPreferencesFocus`, raised by the grid's welcome and error states) opens the Settings page; the menu button is drawn as three lines (the font has no U+2630); the bottom tab labels share one font size that fits the longest; the ticket list and detail split is seeded from the dockspace's own size; the grid's welcome and error blocks take the full width on a phone.
+
 ## Deviations from plan
 
+- **First-run body lives in `SmatchetPreferencesUi.cpp`**, not in the new file: the credential rows and the probe helpers are local to that translation unit. `SmatchetMobileFirstRunUi.cpp` holds the page frame only.
+- **No system symbol font is merged.** The one missing glyph was the menu icon, now drawn as lines, which costs no font atlas space.
+- **The keyboard does not shrink the work area** (the plan counted it as bottom inset). On the emulator that pushed the grid cell under edit out of the smaller layout, ImGui dropped the field and the keyboard closed 0.2 s after it opened. The frame is moved up instead. Limit: content under the keyboard (the Connect button) is reached with Enter in a sign-in field or by closing the keyboard.
+- **Code review round (code-review agent on Opus, 2 high, 2 medium, 6 low; all taken)**: positions from a mouse, a stylus or a finger with touch gestures Off are shifted by the keyboard pan too; the pan is held while any pointer is down; Android 7 to 10 report the keyboard apart from the bars as well (not run on such a device); a Chromebook keeps desktop sizes until a finger is used; only a touchscreen finger is routed; a Preferences request on the setup page is dropped; "Look around first" drops a running check; the scroll-into-view helper for phone fields was removed (the pan does its job); tests added for the cancelled gesture, the Connect latch on the page, the dropped request and the seeded split.
+- **Left open (follow-up)**: with `SingleClickToEditGridCells` off, the pan can change between the two taps of a double tap on a low cell while another field is being typed in, and the second tap then lands on another cell. Fix: hold the pan for the router's double-tap window as well.
+- **A single tap opens a text cell's editor**, not a double tap: `SingleClickToEditGridCells` is on by default and the touch build now follows the desktop rule, as Windows touch does. With the preference off, a double tap opens it.
+- **No Test connection button on the first-run page.** Connect tests and then saves, so a second button would only repeat its first half.
+- **Added while checking on the emulator** (not in the plan): touch-sized targets from the first frame (the layout used to grow under the first tap), the keyboard re-raise rule, the hidden keyboard at launch, the tab label size, the split seed and the re-dock of an older saved layout.
+- **Issue #3116 (pane rebind in the mobile layout) is not part of this change**; it stays open.
 - **Plan stress-test outcome** (architect agent on Opus, 2026-12-30; autonomous mode, `pause plan-grill` grant logged; not a human sign-off). 22 findings. Taken into the plan and code: posted completions are drained before the save; the save runs without an ImGui context; one summary toast in place of one per edit; an edit of a cell whose earlier edit is being sent stays in memory (this replaces the "hold the replay and discard the row" design, which needed a queue-id channel and a replay gate under three callers); the link launcher is thread-safe and the JNI bridge holds a mutex and detaches a thread it attached; Java also catches `SecurityException`; the touch findings (exclusive finger routing, a router cancel, install after `CreateContext`, the reversal of `docs/plans/shipped/touchscreen-support.md`) and the first-run findings (shared Connect save, buffers loaded first, filter neutralised, state reset, `requestPreferencesFocus`, gate on `FirstRunMenuLocked`) are part of PR 2. Not taken: writing a queue row for a request already in flight, because the task forbids queueing it twice; listed under Risks and Out of scope.
 
 ## Verification (actual)
 
+- **Unit** (standalone doctest build of `AndroidTouchRoutePure.test.cpp` + `TicketFieldEditorCommitPolicyPure.test.cpp`): 39 cases, all passed. The full unit run is left to CI.
+- **UI tests** (`ninja-ui-test-msvc`): `scripts/dev/test-ui-mobile-first-run.sh` (its default suites, `MobileFirstRun` among them) 27/27 (also in a window 1000 pixels wide and 700, 480 or 340 high), `TouchGestures` 12/12, `TouchCellEditor` 5/5.
+- **Builds**: `ninja-ui-test-msvc` `SmatchetStandalone`, `ninja-iter-unreal-msvc` (DX12), Android debug APK (x86_64).
+- **Emulator** (`emulator-5554`, fake Jira on the host; screenshots inspected by the agent, not checked by a human): first run opens without a keyboard and with finger-sized buttons; the field with the caret stays above the keyboard; Enter in the token field connects and the shell opens with the list and detail docked; a sideways swipe pans the grid; a tap opens a text cell with the keyboard and the typed value is saved to the tracker; a hold shows the ring and then the context menu; a tap on the search help icon shows its tooltip; Settings shows the Touchscreen section.
+- **Not checked on the emulator**: "Open Preferences" from the grid's welcome and error states (covered by `MobileFirstRun/OpenPreferences_GoesToTheSettingsPage`), French text, a physical phone, a stylus, a mouse or a Chromebook on Android.
+
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
+
+**Deferred.** The plan stays under `docs/plans/active` in the touch and first-run PR, because `docs/plans/INDEX.md` would conflict with another open PR. The session that coordinates the open PRs archives it with the shared log PR.
 
 1. flip the § Status header to `shipped`,
 2. `git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,
