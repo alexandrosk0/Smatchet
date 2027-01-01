@@ -7,6 +7,7 @@
 #include "LaunchClaim.h"
 #include "Logger.h"
 #include "LuaImagePathPolicyPure.h"
+#include "LuaScriptsRootPure.h"
 #include "TunableLimits.h"
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender_detail.h"
@@ -22,6 +23,7 @@
 #include <algorithm>
 
 #include <cpr/cpr.h>
+#include <ghc/filesystem.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -657,6 +660,17 @@ bool LoadOrFetchUrlImage(AppController& app, const std::string& url, SmatchetLoa
     return false;
 }
 
+/// Where a path that AppController::ResolveFieldIconAssetPath accepted really is once its links are followed; empty
+/// when that is outside the asset folder and the scripts folder in it. Does file I/O: worker only.
+std::string RealIconPath(const std::string& path, const std::string& assets) {
+    const std::string scripts = smatchet::lua_scripts::ResolveScriptsRoot(std::string(), assets);
+    return smatchet::icon_path::RealPathInside(path, scripts, assets, [](const std::string& existing) {
+        std::error_code ec;
+        const ghc::filesystem::path real = ghc::filesystem::weakly_canonical(ghc::filesystem::path(existing), ec);
+        return ec ? std::string() : real.string();
+    });
+}
+
 bool LoadTextureForResolvedPath(AppController& app, const std::string& resolved, SmatchetLoadedIconTexture& out,
                                 std::string& outError, bool& outDeferred) {
     out = {};
@@ -685,10 +699,10 @@ bool LoadTextureForResolvedPath(AppController& app, const std::string& resolved,
         return false;
     }
     const std::string capturedResolved = resolved;
-    const std::function<std::string(const std::string&)> realPathOf = app.FieldIconDiskCheck();
-    LaunchIconResolve(app, cacheKey, [capturedResolved, realPathOf]() {
+    const std::string assets = ConfigManager::GetRuntimeAssetDirectory();
+    LaunchIconResolve(app, cacheKey, [capturedResolved, assets]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~10ms — link check, bounded read + decode of a small icon file.
-        const std::string real = realPathOf(capturedResolved);
+        const std::string real = RealIconPath(capturedResolved, assets);
         if (real.empty()) {
             SmatchetFieldIconDiskCache::IconResolveOutcome refused;
             refused.Error = "The file is outside the scripts and asset folders, or its links could not be followed.";

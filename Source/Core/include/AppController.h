@@ -828,15 +828,10 @@ class AppController : public IAppThreading,
     /**
      * Resolve a local path for field icons / Lua `imgui.image`. The file must lie under the Lua scripts directory
      * or the runtime asset directory; anything else, an http(s) URL included, gives an empty string. Which URLs an
-     * icon may use is decided in SmatchetFieldIconRender. Looks at the text only: before the file is opened,
-     * FieldIconDiskCheck must accept it. UI thread only.
+     * icon may use is decided in SmatchetFieldIconRender, which also has a worker follow the links in the path and
+     * check it again before the file is opened: this looks at the text only. UI thread only.
      */
     std::string ResolveFieldIconAssetPath(const std::string& pathOrUrl) const;
-
-    /// UI thread: the check a worker runs on such a path before it opens the file. It follows links and returns the
-    /// real path, or empty when that lies outside both directories. The check does file I/O and holds no reference
-    /// to this object.
-    std::function<std::string(const std::string&)> FieldIconDiskCheck() const;
 
     // processAll=true runs the script across every loaded ticket (ignores selectedIds).
     // With an empty selectedIds and processAll=false the job refuses to run (Issue #824):
