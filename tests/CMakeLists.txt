@@ -1667,12 +1667,19 @@ add_executable(SmatchetTests
     # Which system fonts hold the Chinese, Japanese and Korean glyphs, in which order (header-only).
     Core/CjkFontFilesPure.test.cpp
     # docs/plans/shipped/log-a-bug-github.md Slice 2 — pure half of the bug-report
-    # service (target/PAT resolution + markdown body) + redaction + censor. The
+    # service (target/PAT resolution + title + relay request) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.
     Core/BugReportBody.test.cpp
     # RedactLogLine scans vs the regex pipeline they replaced (#2304) + long-token inputs.
     Core/TextRedactionScan.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/BugReportBody.cpp"
+    # What a problem report holds, how it is redacted, and that none of it is read as markup (work item 05, PR 1).
+    Core/ReportDocument.test.cpp
+    Core/ReportRedactor.test.cpp
+    Core/ReportTextSafety.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportDocument.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportRedactor.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportTextSafety.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Privacy/TextRedaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Imaging/ScreenshotCensor.cpp"
     # debug.log_tail selection rules (header-only; Logger.cpp + TextRedaction.cpp are
@@ -3161,6 +3168,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/SmatchetFieldIconResolve.posix.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp
+        # Sending a report over loopback: every way it can fail, and what is removed again after a refusal.
+        Core/ReportSender.posix.test.cpp
+        # The report dialog in a headless ImGui context: sent equals shown, one send, no stuck state, one crash report.
+        Core/BugReportDialog.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.

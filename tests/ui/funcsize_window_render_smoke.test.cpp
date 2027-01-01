@@ -465,11 +465,9 @@ void RegisterLuaSuggestionClick(ImGuiTestEngine* engine) {
 // Unlike the docked windows above this is a plain FLOATING Begin() (no docking
 // prep, no requestXFocus latch) — so Begin() returns true on the first frame
 // and there is no inactive-tab problem to defeat. It opens via showBugReport +
-// the one-frame bugReportOpenLatch (the latch seeds the description buffer on
-// first paint). The "Attach screenshot (text redacted)" checkbox is submitted
-// unconditionally once Begin() succeeds and needs no backend. Because the open
-// recipe differs (latch, not focus flag), this test does not reuse
-// RunWindowRenderSmoke.
+// the one-frame bugReportOpenLatch (the latch puts the caret in the description). The "Attach screenshot (text
+// redacted)" checkbox is submitted unconditionally once Begin() succeeds and needs no backend. Because the open recipe
+// differs (latch, not focus flag), this test does not reuse RunWindowRenderSmoke.
 void RegisterBugReportWindowRenderSmoke(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeWindowRender", "BugReportWindow_RendersAndShowsAttachCheckbox");
     t->TestFunc = [](ImGuiTestContext* ctx) {

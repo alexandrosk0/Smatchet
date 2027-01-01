@@ -90,15 +90,13 @@ bool OpenAnnotate(ImGuiTestContext* ctx) {
     return live;
 }
 
-std::string BugDescription() {
-    return g_ui.bugReportDescBuf.empty() ? std::string() : std::string(g_ui.bugReportDescBuf.data());
-}
+std::string BugDescription() { return g_ui.bugReportDoc.OwnText; }
 
 // Opens the bug report with the caret in the description. `clear` drops text kept from an earlier open.
 bool OpenBugReport(ImGuiTestContext* ctx, bool clear) {
     SmatchetToastManager::Instance().DismissAllLive();
     if (clear) {
-        std::fill(g_ui.bugReportDescBuf.begin(), g_ui.bugReportDescBuf.end(), '\0');
+        g_ui.bugReportDoc.OwnText.clear();
     }
     g_ui.showBugReport = true;
     g_ui.bugReportOpenLatch = true;
@@ -108,7 +106,7 @@ bool OpenBugReport(ImGuiTestContext* ctx, bool clear) {
 void CloseBugReport(ImGuiTestContext* ctx) {
     g_ui.showBugReport = false;
     ctx->Yield(2);
-    std::fill(g_ui.bugReportDescBuf.begin(), g_ui.bugReportDescBuf.end(), '\0');
+    g_ui.bugReportDoc.OwnText.clear();
 }
 
 void RegisterAnnotateEscHides(ImGuiTestEngine* engine) {

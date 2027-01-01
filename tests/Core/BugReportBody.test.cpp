@@ -7,6 +7,8 @@
 
 #include <doctest/doctest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -317,82 +319,6 @@ TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server
     CHECK_FALSE(IsTrustedUploadUrl("", ""));
 }
 
-// --------------------------------------------------------------------------
-// BuildMarkdownBody
-// --------------------------------------------------------------------------
-
-static ContextBundle MakeBundle() {
-    ContextBundle b;
-    b.Env["version"] = "1.2.3";
-    b.Env["build_tag"] = "abc123";
-    b.Env["os"] = "Windows";
-    b.Env["arch"] = "x86_64";
-    b.Env["tracker"] = "jira";
-    b.Env["utc"] = "2026-05-30T12:00:00Z";
-    b.Env["summary"] = nlohmann::json{{"read_only_mode", false}};
-    b.LogLines.push_back("[INFO] started up");
-    b.LogLines.push_back("[ERROR] token=supersecretvalue123 leaked");
-    b.AuditEvents = nlohmann::json::array({nlohmann::json{{"action", "issue_create"}}});
-    return b;
-}
-
-TEST_CASE("BuildMarkdownBody — header table + description + screenshot + redacted log") {
-    BugReportOptions opts;
-    opts.UserDescription = "Grid freezes when sorting by date";
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "![screenshot](https://x/y.png)");
-
-    CHECK(body.find("| Version | 1.2.3 |") != std::string::npos);
-    CHECK(body.find("| Active tracker | jira |") != std::string::npos);
-    CHECK(body.find("Grid freezes when sorting by date") != std::string::npos);
-    CHECK(body.find("![screenshot](https://x/y.png)") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent audit events") != std::string::npos);
-    // log redaction applied inside the body
-    CHECK(body.find("supersecretvalue123") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell annotates emulation on arm64 host") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = true;
-    bundle.Env["host_arch"] = "arm64";
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 (emulated on arm64) |") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell unannotated when native (not emulated)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = false;
-    bundle.Env["host_arch"] = "x86_64"; // host == build target
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 |") != std::string::npos);
-    CHECK(body.find("emulated") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — empty description placeholder, no screenshot block") {
-    BugReportOptions opts; // empty description
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.find("_(no description provided)_") != std::string::npos);
-    CHECK(body.find("![screenshot") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — caps body and emits truncation marker on huge log") {
-    ContextBundle big = MakeBundle();
-    big.LogLines.clear();
-    for (int i = 0; i < 5000; ++i) {
-        big.LogLines.push_back("[INFO] this is a fairly long and repetitive log line number " + std::to_string(i));
-    }
-    BugReportOptions opts;
-    opts.UserDescription = "huge";
-    const std::string body = BuildMarkdownBody(opts, big, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
-    // Newest line kept, oldest dropped.
-    CHECK(body.find("line number 4999") != std::string::npos);
-    CHECK(body.find("line number 0\n") == std::string::npos);
-}
-
 TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, keeps the rest") {
     using smatchet::privacy::RedactUserFolders;
     const char* const rows[][2] = {
@@ -460,58 +386,6 @@ TEST_CASE("RedactUserFolders — linear on long inputs" * doctest::test_suite("[
     CHECK(RedactUserFolders(nested).size() >= nested.size());
 }
 
-TEST_CASE("Bug report — no part of a report names the user's folder" * doctest::test_suite("[high-risk]")) {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["summary"]["user_data_dir"] = R"(C:\Users\annlee\AppData\Local\Smatchet\)";
-    bundle.LogLines.push_back(R"([WARN] cannot read C:\Users\annlee\AppData\Local\Smatchet\config.json)");
-    bundle.AuditEvents[0]["path"] = "/home/annlee/.config/Smatchet/audit.log";
-    BugReportOptions opts;
-    opts.UserDescription = "Crash in C:\\Users\\annlee\\game\nMinidump: C:/Users/annlee/AppData/Local/crash-1.dmp";
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("annlee") == std::string::npos);
-    CHECK(body.find("config.json") != std::string::npos);
-    CHECK(body.find("crash-1.dmp") != std::string::npos);
-    CHECK(BuildIssueTitle(opts.UserDescription) == R"([Bug] Crash in C:\Users\[user]\game)");
-}
-
-TEST_CASE("Bug report — a logged path does not name the user's folder" * doctest::test_suite("[high-risk]")) {
-    // The log holds what RedactLogLine returned; its other passes must not hide the path's shape from the folder rule.
-    for (const char* name :
-         {"annlee", "ann.lee", "Ann Lee", "Ann Marie Lee", "Ann M. Lee", "Ann O'Lee", u8"J\u00fcrgen Lee"}) {
-        for (const char* root : {"C:/Users/", "D:/Profiles/"}) {
-            CAPTURE(name);
-            CAPTURE(root);
-            ContextBundle bundle = MakeBundle();
-            bundle.LogLines.push_back(
-                smatchet::privacy::RedactLogLine("[INFO] saved " + std::string(root) + name +
-                                                 "/AppData/Roaming/Smatchet/bug_reports/_pending_123456789.png"));
-            const std::string body = BuildMarkdownBody(BugReportOptions(), bundle, "");
-            CHECK(body.find("/[user]") != std::string::npos);
-            for (const char* part : {"ann.", "Ann", "annlee", "Marie", "Lee", "M.", u8"J\u00fc", "rgen"}) {
-                CAPTURE(part);
-                CHECK(body.find(part) == std::string::npos);
-            }
-        }
-    }
-}
-
-TEST_CASE("Bug report — a folder name that is not UTF-8 does not stop the report") {
-    ContextBundle bundle = MakeBundle();
-    const std::string folder = "C:\\Users\\J\xFCrgen\\AppData\\x";
-    bundle.Env["summary"]["user_data_dir"] = folder;
-    bundle.Env["version"] = "1\xFC";
-    bundle.AuditEvents[0]["text"] = "caf\xC3... [truncated]"; // the audit trail cuts long strings at a byte
-    bundle.LogLines.push_back("[WARN] cannot read " + folder);
-    BugReportOptions opts;
-    opts.UserDescription = "Crash in " + folder;
-    std::string body;
-    REQUIRE_NOTHROW(body = BuildMarkdownBody(opts, bundle, ""));
-    CHECK(body.find("rgen") == std::string::npos);
-    // The clients write both into a JSON request.
-    CHECK_NOTHROW(nlohmann::json(body).dump());
-    CHECK_NOTHROW(nlohmann::json(BuildIssueTitle(opts.UserDescription)).dump());
-}
-
 TEST_CASE("RedactLogLine — a secret after a profile folder is still removed whole" *
           doctest::test_suite("[high-risk]")) {
     for (const char* line : {"cwd /home/ann token=abZ9/cdSECRETq", "cwd /home/ann password=abZ9/cdSECRETq",
@@ -553,7 +427,7 @@ TEST_CASE("RedactLogLine — a long run around a profile folder stays hidden" * 
     }
 }
 
-// ---- #989 regression: uncapped blocks + UTF-8-unsafe backstop → GitHub 422 ----
+// ---- #989 regression: a cut inside a UTF-8 sequence → GitHub 422 ----
 
 TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     // "é" = 0xC3 0xA9. Cap landing on the continuation byte must back off.
@@ -570,39 +444,13 @@ TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     CHECK(untouched == u8"aé");
 }
 
-TEST_CASE("BuildMarkdownBody — huge crash-mode description is capped with marker (issue #989)") {
-    BugReportOptions opts;
-    // Crash mode seeds the description with the crash context incl. a log tail —
-    // simulate a 100KB description ending in multi-byte chars.
-    opts.UserDescription = "Smatchet closed unexpectedly.\n";
-    for (int i = 0; i < 4000; ++i) {
-        opts.UserDescription += u8"log line with unicode — arrows → and dashes — number " + std::to_string(i) + "\n";
-    }
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find(u8"… _(description truncated") != std::string::npos);
-    // Env/audit tail blocks must survive (description can't starve them).
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — huge audit-event dump is capped with marker (issue #989)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.AuditEvents = nlohmann::json::array();
-    for (int i = 0; i < 2000; ++i) {
-        bundle.AuditEvents.push_back({{"event", "field-edit"},
-                                      {"ticket", "SMA-" + std::to_string(i)},
-                                      {"detail", u8"long value with unicode → → → padding padding padding"}});
-    }
-    BugReportOptions opts;
-    opts.UserDescription = "audit flood";
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
-}
-
 TEST_CASE("BuildIssueTitle — first line, 256-char GitHub cap, UTF-8-safe (issue #989)") {
     CHECK(smatchet::diagnostics::BuildIssueTitle("") == "[Bug] Report from Smatchet");
     CHECK(smatchet::diagnostics::BuildIssueTitle("short title\nrest") == "[Bug] short title");
+    // The repository may be public: the title does not name the user's folder, and is valid in a JSON request.
+    CHECK(smatchet::diagnostics::BuildIssueTitle("Crash in C:\\Users\\annlee\\game\nMore") ==
+          R"([Bug] Crash in C:\Users\[user]\game)");
+    CHECK_NOTHROW(nlohmann::json(smatchet::diagnostics::BuildIssueTitle("C:\\Users\\J\xFCrgen\\x \xC3")).dump());
 
     std::string longLine(300, 'x');
     const std::string capped = smatchet::diagnostics::BuildIssueTitle(longLine + "\nbody");
