@@ -1821,12 +1821,11 @@ def _comparable(text):
     return text.replace("\\", "/").lower()
 
 
-def names_in_log(path):
-    """How the log of a build may name `path`, as _comparable text. Since #3612 a build writes [user]
-    for the folder below `Users` or `home`, which is the user's name. The rest of the path is there in every build.
+def name_in_log(path):
+    """How the log of a build after 0.7.0 names `path`, as _comparable text: [user] stands for the folder below `Users`
+    or `home`, which is the user's name (#3612). The name itself in the log is a defect, so it is not accepted.
     A profile folder elsewhere (D:/profiles/<name>/AppData) is hidden in the log too and not known here: the row fails."""
-    whole = _comparable(path)
-    return whole, re.sub(r"(/(?:users|home)/)[^/]+(?=/)", r"\1[user]", whole)
+    return re.sub(r"(/(?:users|home)/)[^/]+(?=/)", r"\1[user]", _comparable(path))
 
 
 def older_caches_in_log(log_text):
@@ -1884,10 +1883,10 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         # No command reports the notice Preferences shows for another cache file. The log line written together
         # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
         # and count every change queued there. A line that only mentions the file says nothing to the user.
-        names = names_in_log(older)
+        name = name_in_log(older)  # no row of this kind reads the log of a build up to 0.7.0
         counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % (len(ROLLBACK_SUMMARIES) + 1))
         said = [line.strip() for line in log_text.splitlines()
-                if any(name in _comparable(line) for name in names) and counted.search(line)]
+                if name in _comparable(line) and counted.search(line)]
         edits = list(after["pending_field_edits"].values())
         found = (all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
                  and edits == list(state["pending_field_edits"].values()))

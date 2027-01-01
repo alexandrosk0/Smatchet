@@ -55,7 +55,7 @@ FAULTS = (
     "no-edit-queue", "lose-edit", "change-edit", "edit-not-sent", "edit-sent-twice", "edit-differs", "edit-requeued-at-quit", "edit-held-at-quit", "edit-not-shown",
     "older-edit-stays", "old-sends-newer-edit-twice", "old-syncs-before-it-sends", "older-edit-not-counted", "older-edit-sent-unlisted",
     "old-rollback-create-twice", "old-empties-newer-cache", "resends-after-rollback", "edits-after-rollback",
-    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable", "older-queue-other-file",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable", "older-queue-other-file", "user-folder-in-log",
     "old-forgets-setting", "old-drops-newer-setting",
     "token-lost", "token-lost-at-replay-quit", "token-not-saved", "token-of-other-site", "old-loses-token",
     "old-pane-goes-back", "pane-never-follows",
@@ -283,7 +283,7 @@ class App:
 
     def log(self, text):
         if self.log_path and not (FAULT == "no-log" and self.current):
-            if self.current:  # a build after 0.7.0 leaves the user's folder name out of its log (#3612)
+            if self.current and FAULT != "user-folder-in-log":  # a build after 0.7.0 leaves the user's folder name out of its log (#3612)
                 text = re.sub(r"(/home/)[^/]+", r"\1[user]", text)
             with open(self.log_path, "a", encoding="utf-8") as handle:
                 handle.write(text + "\n")

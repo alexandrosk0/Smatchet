@@ -255,7 +255,12 @@ PY
     [[ "$output" == *"(it says of older cache files: "*"/home/[user]/Local/Elsewhere/Smatchet/Smatchet_LocalCache.sqlite: 3)"* ]] || { echo "$output"; false; }
 }
 
-@test "the older cache file is recognised in a log with and without the profile folder's name, and no other file is" {
+@test "a candidate that writes the user's folder name into its log fails (#3612)" {
+    _fails_with queued-v0.7.0 user-folder-in-log "the changes queued during the rollback are listed, or the user is told of the older cache file -- "
+    [[ "$output" == *"(it says of older cache files: "*"/home/Ann Lee/Local/Programs/Smatchet/Smatchet_LocalCache.sqlite: 3)"* ]] || { echo "$output"; false; }
+}
+
+@test "the older cache file is recognised in a log without the user's folder name, and no other file is" {
     "$PY" - "$MATRIX" <<'PY'
 import importlib.util, sys
 sys.dont_write_bytecode = True
@@ -263,12 +268,12 @@ spec = importlib.util.spec_from_file_location("upgrade_matrix", sys.argv[1])
 matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)
 def named(path, line):
-    return any(name in matrix._comparable(line) for name in matrix.names_in_log(path))
+    return matrix.name_in_log(path) in matrix._comparable(line)
 cache = r"C:\Users\Ann Lee\AppData\Local\Programs\Smatchet\Smatchet_LocalCache.sqlite"
 hidden = cache.replace("Ann Lee", "[user]")
-for spelled in (cache, hidden, hidden.replace("\\", "/")):
+for spelled in (hidden, hidden.replace("\\", "/")):
     assert named(cache, "the older cache '%s' holds 3" % spelled), spelled
-for other in (hidden.replace("Programs\\", ""), cache.replace("Ann Lee", "Bob")):
+for other in (cache, hidden.replace("Programs\\", ""), cache.replace("Ann Lee", "Bob")):
     assert not named(cache, "the older cache '%s' holds 3" % other), other
 assert named("D:/smatchet/a.sqlite", "the older cache 'D:/smatchet/a.sqlite' holds 3")
 assert not named("D:/smatchet/a.sqlite", "the older cache 'D:/[user]/a.sqlite' holds 3")
