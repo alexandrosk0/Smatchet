@@ -156,7 +156,7 @@ There is no paste-the-Performance-Monitor fallback. When the slow path cannot be
 
 Design the **smallest** diff that removes the dominant cost — no "while I'm in there". Implement it under the touched subsystem's leaf `AGENTS.md`. Rebuild, then re-measure using the **same path (A1/A2/A3) and the same scenario and frame count as the baseline**:
 
-- **A1/A3** — rerun `cmd scenario.run` with `--outPath=perf_after.json`. Compare both files (see step 5).
+- **A1/A3** — rerun `cmd scenario.run --spawn` with `--outPath=perf_after.json`. Compare both files (see step 5).
 - **A2** — `cmd perf.reset`, user reproduces, `cmd perf.snapshot` — to steer only; validate on A1.
 
 Same view, same scroll pattern, same row count — otherwise the comparison is noise.
@@ -340,8 +340,8 @@ The CLI talks to a running Smatchet instance via MCP HTTP. Discovery order: `--m
 | `perf.frame_count` | — | `{scopeCount, totalCalls}` |
 | `perf.toggle_panel` | `open?:bool` | `{showPerformance:bool}` |
 | `scenario.list` | `limit?, offset?` | paginated array of names |
-| `scenario.run` | `name` (req), `frames?`, `outPath?` | `{running:true, outPath}` — use `--spawn` for fully-automated; CLI waits for file and prints result |
-| `scenario.cancel` | — | `{wasCancelled:bool}` |
+| `scenario.run` | `name` (req), `frames?`, `outPath?` | `{running:true, outPath}` — needs `--spawn`, with no Smatchet window with MCP on open (an open one refuses it); CLI waits for file and prints result |
+| `scenario.cancel` | — | `{wasCancelled:bool}` — an open window refuses it while such a scenario runs |
 
 **Adding a scenario:** § Path A3.
 
