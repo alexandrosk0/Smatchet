@@ -498,7 +498,6 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                                          smatchet::activity::IsBackgroundIdle(now))) {
         return;
     }
-    it->second->initialSyncKicked = true;
     noteSyncRequest_(*it->second, paneCfg, viewId);
     // The site this kick syncs: a Jira site switch re-arms a pane whose last kick named another site even while its
     // stamp still names the active one (ResyncPanesOffActiveSite).
@@ -516,7 +515,7 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     }
     TrackerConfig cfgCopy = paneCfg;
     const bool isFocusedPane = paneId == focusedPaneId_;
-    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, isFocusedPane, captured]() mutable {
+    const auto launched = TryLaunchBackgroundTask([this, paneId, cfgCopy, viewId, isFocusedPane, captured]() mutable {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms — smatchet_views.json bucket + cached-ticket seed off the UI
                                   // thread
         ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfgCopy);
@@ -577,6 +576,13 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                                                std::move(seedTickets));
             });
     });
+    if (launched == LaunchResult::Started) {
+        it->second->initialSyncKicked = true; // the worker reports back on this thread, so never before this line
+    } else if (launched == LaunchResult::Failed) {
+        // As a session that failed and may pass: tried again later, not on every frame.
+        it->second->lastSyncFailure = smatchet::PaneSyncFailure::MayPass;
+        it->second->syncRetryAfter = now + std::chrono::seconds(30);
+    }
 }
 
 void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy,
@@ -1065,7 +1071,7 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
         std::uint64_t editMark = 0;
         SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned, editMark);
         job.RefusedKeys = ctx.monitorState.RefusedKeys;
-        LaunchBackgroundTask(
+        const auto launched = TryLaunchBackgroundTask(
             [this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch, editMark]() mutable {
                 /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
                 MonitorProbeResult result;
@@ -1079,6 +1085,10 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
                                                   result.AddNewRows, result.Notes, result.ProbedCfg);
                 });
             });
+        if (launched == LaunchResult::Failed) {
+            LOG_WARN("AppController: the change check of pane '%s' did not run; the next one is due in %lld s",
+                     paneId.c_str(), static_cast<long long>(interval.count()));
+        }
     }
 }
 
@@ -1123,7 +1133,7 @@ void AppController::deleteGoneCacheRows_(const std::string& backendKey, std::vec
         return;
     }
     // SQLite stays off the UI thread (Pillar 2): the deletes run on a worker with a latched handle.
-    LaunchBackgroundTask([cache, backendKey, goneKeys = std::move(goneKeys)]() {
+    const auto launched = TryLaunchBackgroundTask([cache, backendKey, goneKeys = std::move(goneKeys)]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: one small transaction - off the UI thread
         try {
             const std::size_t kept = cache->DeleteTicketsGoneFromTracker(backendKey, goneKeys);
@@ -1136,6 +1146,9 @@ void AppController::deleteGoneCacheRows_(const std::string& backendKey, std::vec
                       ex.what());
         }
     });
+    if (launched == LaunchResult::Failed) {
+        LOG_WARN("AppController: the rows of issues deleted from %s stay in the cache", backendKey.c_str());
+    }
 }
 
 // Persists the rows a change probe updated to the durable cache.
@@ -1150,7 +1163,7 @@ void AppController::persistProbeRows_(const std::string& paneId, const std::stri
         // the stale cache rows converge on the next sync.
         const std::shared_ptr<const std::vector<CachedTicket>> rows =
             std::make_shared<const std::vector<CachedTicket>>(std::move(updatedTickets));
-        LaunchBackgroundTask([cacheSnapshot, backendKey, paneId, rows]() {
+        const auto launched = TryLaunchBackgroundTask([cacheSnapshot, backendKey, paneId, rows]() {
             /* PILLAR2_WORKER_ONLY */ // est-latency: one batched SQLite transaction - off the UI thread
             try {
                 smatchet::sync::SaveFetchedRows(*cacheSnapshot, backendKey, *rows);
@@ -1160,6 +1173,10 @@ void AppController::persistProbeRows_(const std::string& paneId, const std::stri
                           paneId.c_str(), backendKey.c_str(), rows->size(), ex.what());
             }
         });
+        if (launched == LaunchResult::Failed) {
+            LOG_WARN("AppController: %zu changed row(s) of pane '%s' are not in the cache until its next sync",
+                     rows->size(), paneId.c_str());
+        }
     }
 }
 

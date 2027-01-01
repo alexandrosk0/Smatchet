@@ -7,6 +7,7 @@
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/LocalCacheManagerTestAccess.h"
+#include "../support/NoThreadCanStart.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -190,6 +191,9 @@ struct Rig {
         }
         Cfg.TicketChangeMonitorEnabled = true;
         App.TickChangeMonitors(Cfg); // the first tick only sets the baseline
+        ProbeAgain();
+    }
+    void ProbeAgain() {
         Pane->nextChangePollAt = std::chrono::steady_clock::time_point();
         App.TickChangeMonitors(Cfg);
     }
@@ -234,6 +238,35 @@ TEST_CASE("cached rows (#3169): an issue the tracker says is deleted leaves the 
     rig.Sweep();
     CHECK(rig.Cached() == Ids({"A-1"})); // nothing is queued for it any more: gone without waiting 30 days
 }
+
+#if defined(__GLIBC__)
+TEST_CASE("cached rows: a change check is skipped, or still shown, when no worker can start") {
+    Rig rig;
+    rig.Sync("project = A", {Row("A-1"), Row("A-2")});
+    CachedTicket changed = Row("A-1");
+    changed.fieldValues["summary"] = "changed";
+    changed.fieldValues["updated"] = "2026-01-02T03:09:05.000+0000";
+    rig.Tracker->SetFetchIssuesForKeysResult(true, {changed});
+    {
+        const smatchet_tests::NoThreadCanStart none;
+        CHECK_NOTHROW(rig.ProbeWithTheRestDeleted({changed})); // called from the frame: nothing may leave it
+    }
+    CHECK(rig.Tracker->FetchRosterCallCount() == 0u);
+    CHECK(rig.Pane->nextChangePollAt > std::chrono::steady_clock::now()); // not asked for again on every frame
+
+    const std::chrono::system_clock::time_point anchor = rig.Pane->changeSinceAnchor;
+    rig.ProbeAgain();
+    {
+        // The answer is applied, but neither the deleted row nor the changed one can be written to the cache.
+        const smatchet_tests::NoThreadCanStart none;
+        REQUIRE(rig.PumpUntil([&]() { return rig.Shown() == Ids({"A-1"}); }));
+    }
+    const std::shared_ptr<const std::vector<CachedTicket>> shown = rig.Pane->ActiveTicketsSnapshot();
+    CHECK(shown->front().GetFieldValue("summary") == "changed");
+    CHECK(rig.Pane->changeSinceAnchor > anchor); // the apply ran to its end
+    CHECK(rig.Cached() == Ids({"A-1", "A-2"}));
+}
+#endif
 
 TEST_CASE("cached rows (#3169): a reload that finds an issue deleted drops its row at once") {
     Rig rig;

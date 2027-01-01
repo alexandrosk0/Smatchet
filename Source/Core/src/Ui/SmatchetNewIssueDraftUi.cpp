@@ -656,8 +656,8 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         d.newIssueSendKey = app.FocusedCacheBackendKey();
         d.newIssueCreateFuture = smatchet::newissue::LaunchCreateOrFail([&app, &toSend] {
             std::future<IssueCreateResult> create = app.CreateOrQueueIssueAsync(toSend);
-            // The create has its own lease by now; two would keep the copies of a create that then succeeds. A
-            // launch that throws has none, so the row keeps this one.
+            // The create has its own lease by now, and hands it back if it fails; two would keep the copies of a create
+            // that then succeeds. A launch that throws has none, so the row keeps this one.
             s_rowChips.Hold.reset();
             return create;
         });

@@ -552,13 +552,45 @@ std::shared_ptr<const std::vector<CachedTicket>> AppController::GetActiveTickets
 std::vector<CachedTicket> AppController::GetActiveTickets() const { return *GetActiveTicketsSnapshot(); }
 
 void AppController::LaunchBackgroundTask(std::function<void()> task) {
+    if (TryLaunchBackgroundTask(std::move(task)) == LaunchResult::Failed) {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+                                "no background worker could start");
+    }
+}
+
+LaunchResult AppController::TryLaunchBackgroundTask(std::function<void()> task) noexcept {
+    try {
+        try {
+            return launchBackgroundTask_(std::move(task));
+        } catch (const std::exception& ex) {
+            LOG_WARN("AppController: no background worker could start: %s", ex.what());
+        }
+    } catch (...) {
+        // catch-all-ok: the result says it. Reached when the log line itself fails, with memory exhausted.
+    }
+    return LaunchResult::Failed;
+}
+
+LaunchResult AppController::launchBackgroundTask_(std::function<void()> task) {
 
     if (!task || shuttingDown_.load()) {
 
-        return;
+        return LaunchResult::Refused;
     }
 
+    // Shared with the worker, so that a thread that cannot start leaves the task here: its captures are then destroyed
+    // after the lock below is released, since a capture's destructor may launch another task.
+    const std::shared_ptr<std::function<void()>> work = std::make_shared<std::function<void()>>(std::move(task));
     auto done = std::make_shared<std::atomic<bool>>(false);
+    // Joined when this goes, after the lock below is released, so that no other launch waits for it.
+    struct JoinWhenGone {
+        std::vector<BackgroundWorker> Workers;
+        ~JoinWhenGone() {
+            for (BackgroundWorker& worker : Workers) {
+                worker.thread.join();
+            }
+        }
+    } finished;
     // The shutdown re-check, the thread's creation and its registration happen under one hold of
     // backgroundWorkersMutex_. ~AppController sets shuttingDown_ before JoinBackgroundTasks takes its
     // snapshot under this mutex, so a launch racing shutdown either registers its thread before that
@@ -567,21 +599,21 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
     // joined it, and destroying the joinable std::thread called std::terminate (#2308).
     std::lock_guard<std::mutex> lock(backgroundWorkersMutex_);
     if (shuttingDown_.load()) {
-        return;
+        return LaunchResult::Refused;
     }
-    // Amortized mid-session reap: join + drop any previously-finished workers so the vector
+    // Amortized mid-session reap: drop any previously-finished workers so the vector
     // tracks only in-flight (plus just-finished) work, not every task ever spawned.
-    reapFinishedBackgroundWorkersLocked_();
+    takeFinishedBackgroundWorkersLocked_(finished.Workers);
     // Grow before the thread exists: a push_back that failed to grow after construction would
     // destroy a joinable std::thread (std::terminate). With the room in place the push cannot throw.
     if (backgroundWorkers_.size() == backgroundWorkers_.capacity()) {
         backgroundWorkers_.reserve(backgroundWorkers_.empty() ? 8 : backgroundWorkers_.size() * 2);
     }
-    // A task this worker skips (shutdown came first) is destroyed here, on the worker, before the thread exits, so
-    // JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk job's
-    // StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
+    // The task, one this worker skips (shutdown came first) included, is destroyed here, on the worker, before the
+    // thread exits, so JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk
+    // job's StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
     // The worker keeps the audit source of the thread that launched it: an MCP client's write stays that client's.
-    std::thread worker([this, task = std::move(task), done, source = FieldEditAuditSource::Current()]() mutable {
+    std::thread worker([this, work, done, source = FieldEditAuditSource::Current()]() {
         const FieldEditAuditSource::ScopedOverride attribution(source);
         if (!shuttingDown_.load()) {
             // An exception escaping a worker thread function calls std::terminate
@@ -592,7 +624,7 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
             // stays up (Pillar-3 never-crash / graceful degradation). Firewall
             // algorithm is the pure BackgroundTaskFirewall.h (unit-tested).
             std::string what;
-            const smatchet::BackgroundTaskOutcome outcome = smatchet::RunBackgroundTaskFirewalled(task, what);
+            const smatchet::BackgroundTaskOutcome outcome = smatchet::RunBackgroundTaskFirewalled(*work, what);
             if (outcome == smatchet::BackgroundTaskOutcome::StdException) {
                 LOG_ERROR("AppController: background task threw std::exception: %s — task abandoned, app continues.",
                           what.c_str());
@@ -600,29 +632,26 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
                 LOG_ERROR("AppController: background task threw a non-std exception — task abandoned, app continues.");
             }
         }
-        // Mark complete LAST so the pool's reap (which joins only done workers) sees a thread
-        // that's past task() — join() then returns essentially immediately.
+        *work = nullptr;
+        // Mark complete LAST so the pool's reap (which joins only done workers) sees a thread that's past task() and
+        // past its captures' destructors (one may close a cache file) — join() then returns essentially immediately.
         done->store(true, std::memory_order_release);
     });
     backgroundWorkers_.push_back(BackgroundWorker{std::move(worker), std::move(done)});
+    return LaunchResult::Started;
 }
 
-void AppController::reapFinishedBackgroundWorkersLocked_() {
+void AppController::takeFinishedBackgroundWorkersLocked_(std::vector<BackgroundWorker>& finished) {
     const std::thread::id selfId = std::this_thread::get_id();
+    finished.reserve(backgroundWorkers_.size()); // so that no move below can throw and lose a thread
     smatchet::ReapFinishedWorkers(
         backgroundWorkers_,
         [&](const BackgroundWorker& w) {
             // Reapable = task finished (done set) AND not the calling worker itself (never
             // self-join; leave that one for JoinBackgroundTasks at shutdown).
-            const bool finished = w.done && w.done->load(std::memory_order_acquire);
-            const bool isSelf = w.thread.joinable() && w.thread.get_id() == selfId;
-            return finished && !isSelf;
+            return w.done->load(std::memory_order_acquire) && w.thread.get_id() != selfId;
         },
-        [](BackgroundWorker& w) {
-            if (w.thread.joinable()) {
-                w.thread.join(); // done flag set → returns immediately
-            }
-        });
+        [&](BackgroundWorker& w) { finished.push_back(std::move(w)); });
 }
 
 void AppController::RetireBackend(std::shared_ptr<ITrackerBackend> old) {

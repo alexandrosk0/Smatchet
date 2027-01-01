@@ -1312,16 +1312,16 @@ bool SaveLayoutAndUnsentEditsBeforeSuspend(AppController& app, UiDrawSession& d,
     }
     // Results posted since the last frame (a commit that finished, a sync) are applied first, so the save sees which
     // edits are still unsent. Each Drain call stops at its frame budget; the passes are capped. Not without an ImGui
-    // context (a host that lost its surface and could not rebuild): posted texture uploads need one. A posted task
-    // that throws must not cost the edits their save, so the drain has its own handler.
+    // context (a host that lost its surface and could not rebuild): posted texture uploads need one. Drain
+    // logs a task that throws; what else it throws must not cost the edits their save, so it has its own handler.
     try {
         for (int pass = 0; haveImGui && pass < 16 && app.mainThreadDispatcher.QueueLen() > 0; ++pass) {
             app.mainThreadDispatcher.Drain();
         }
     } catch (const std::exception& ex) {
-        LOG_ERROR("SmatchetUI: a posted task failed before suspend: %s", ex.what());
+        LOG_ERROR("SmatchetUI: the posted tasks could not be run before suspend: %s", ex.what());
     } catch (...) {
-        LOG_ERROR("SmatchetUI: a posted task failed before suspend (unknown exception)");
+        LOG_ERROR("SmatchetUI: the posted tasks could not be run before suspend (unknown exception)");
     }
     try {
         return SaveUnsentGridFieldEditsBeforeSuspend(app, d, budget);

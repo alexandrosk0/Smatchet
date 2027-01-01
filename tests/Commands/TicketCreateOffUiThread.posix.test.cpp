@@ -32,6 +32,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -112,6 +113,7 @@ class GatedTracker : public IAppTicketMutations {
     // refusal (its future is already settled when it returns, as AppController's read-only / no-backend checks do).
     std::string OfflinePrecheckRefusal;
     std::string LiveUpfrontRefusal;
+    bool LiveNeverStarted = false; // the create's own task could not start: its future is settled as such
     // CreateIssueAsync hands out a future whose promise the test holds, so Abandon() can break it the way an app
     // shutting down destroys the create task unrun.
     bool HoldPromise = false;
@@ -234,10 +236,11 @@ class GatedTracker : public IAppTicketMutations {
     std::future<IssueCreateResult> CreateOrQueueIssueAsync(const IssueDraft& draft,
                                                            smatchet::ui::CancelToken) override {
         ++createCalls_;
-        if (!LiveUpfrontRefusal.empty()) {
+        if (!LiveUpfrontRefusal.empty() || LiveNeverStarted) {
             std::promise<IssueCreateResult> refused;
             IssueCreateResult err;
             err.Error = LiveUpfrontRefusal;
+            err.NotStarted = LiveNeverStarted;
             refused.set_value(err);
             return refused.get_future();
         }
@@ -680,6 +683,41 @@ TEST_CASE("ticket.create queues a create the quit dropped before it started, und
     ui.JoinWorkers();
     CHECK(tracker.QueueCalls() == 1);
     CHECK(tracker.QueuedNamespace() == "jira:A");
+}
+
+TEST_CASE("ticket.create from the palette says whether a create whose wait no worker can take was sent") {
+    class NoWorkers : public FakeFrameLoop {
+      public:
+        std::function<void()> Meanwhile;
+        void LaunchBackgroundTask(std::function<void()>) override {
+            if (Meanwhile) {
+                Meanwhile();
+            }
+            throw std::runtime_error("no thread");
+        }
+    };
+    GatedTracker tracker;
+    NoWorkers ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    bool sent = false;
+    SUBCASE("it runs: a second try could make a duplicate") {
+        sent = true;
+        tracker.HoldPromise = true; // pending, with no thread behind it to wait for
+    }
+    SUBCASE("it has just ended, and may have reached the tracker") {
+        sent = true;
+        tracker.HoldPromise = true;
+        ui.Meanwhile = [&tracker]() { tracker.Abandon(); };
+    }
+    SUBCASE("it never started either: nothing was sent") { tracker.LiveNeverStarted = true; }
+    const CommandResult r = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
+    REQUIRE_FALSE(r.Ok);
+    CHECK((r.Error.Message.find("could not start") != std::string::npos));
+    CHECK((r.Error.Message.find("was sent") != std::string::npos) == sent);
+    CHECK((r.Error.Details && r.Error.Details->contains("mayHaveBeenCreated")) == sent);
+    CHECK(tracker.QueueCalls() == 0);
 }
 
 TEST_CASE("ticket.create queues with the account it was submitted for, whatever the settings say later") {
