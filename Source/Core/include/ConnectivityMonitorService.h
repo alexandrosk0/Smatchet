@@ -122,9 +122,8 @@ class ConnectivityMonitorService {
     }
     std::chrono::steady_clock::time_point GetNextProbeAt() const { return nextProbeAt_; }
 
-    /// Push replay timers forward while the transport is down (also called internally by
-    /// ApplyProbeResult). Routed through the deps adapter so the null-queue guard lives there.
-    void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
+    /// How long a tracker found down gets no replay pass.
+    static constexpr std::chrono::seconds ReplayDelayWhileDown() { return std::chrono::seconds(25); }
 
     /// Block on the in-flight probe future during shutdown so no async worker outlives the service.
     /// Called from ~AppController after shuttingDown_.store(true), before JoinBackgroundTasks.
@@ -162,6 +161,7 @@ class ConnectivityMonitorService {
     /// RequestProbeNow was called; the next tick with no probe in flight turns it into probeRequested_.
     std::atomic<bool> probeAsked_{false};
     std::future<TrackerReachabilityProbeResult> probeFuture_;
+    std::string probedSiteKey_; ///< the tracker the running probe asks; empty when that is not certain
     std::atomic<TrackerConnectivityState> lastState_{TrackerConnectivityState::Unknown};
     std::string lastDiagnostic_;
     bool recoveryPending_ = false;

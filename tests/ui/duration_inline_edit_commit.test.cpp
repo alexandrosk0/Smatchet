@@ -62,8 +62,9 @@
 #include "ToastHistoryTestHelpers.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "Ui/SmatchetInlineError.h"
-#include "Ui/TextCapPure.h"   // the cap of a growing text field
-#include "Ui/SmatchetToast.h" // the toast a save result goes to when no dialog shows it
+#include "Ui/TextCapPure.h"      // the cap of a growing text field
+#include "Ui/TouchInputRouter.h" // a finger's taps go in through the router, as on a phone
+#include "Ui/SmatchetToast.h"    // the toast a save result goes to when no dialog shows it
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -2367,18 +2368,25 @@ void CloseTouchCell(ImGuiTestContext* ctx) {
     IM_CHECK_NO_RET(!AnyTouchCellOpen());
 }
 
-// Runs `body` over a fresh host with the touch rules on, and switches them off again.
-void WithTouchRules(ImGuiTestContext* ctx, const std::function<void()>& body) {
+// Runs `body` over a fresh host with the touch rules on, and switches them off again. `gestures` is the Touch input
+// preference for the run: Off is a touch build whose fingers no touch router handles (the hold opens an editor); with
+// Auto the router handles them, as on a phone, and the editors open as on desktop.
+void WithTouchRules(ImGuiTestContext* ctx, const std::function<void()>& body,
+                    TouchInputMode gestures = TouchInputMode::Off) {
     ResetTouchHost();
     smatchet::recents::BeginSharedTestScope(); // what the test picks is not a recent choice of the user's
     bool& touch = SmatchetTouchEdit::TouchRulesForTests();
     const bool before = touch;
+    const TouchInputMode gesturesBefore = g_ui.cfg.TouchInput;
     touch = true;
-    ctx->Yield(2);
+    g_ui.cfg.TouchInput = gestures;
+    ctx->Yield(2); // SmatchetUI tells the editors whether the router handles fingers
     ctx->WindowFocus("//SmatchetTest::TouchCells");
     body();
     CloseTouchCell(ctx);
     touch = before;
+    g_ui.cfg.TouchInput = gesturesBefore;
+    ctx->Yield(2);
     smatchet::recents::EndSharedTestScope();
     g_touch.reset();
 }
@@ -2403,6 +2411,49 @@ void CheckTouchOpenGesture(ImGuiTestContext* ctx) {
         }
         IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 0);
     });
+}
+
+// Where the touch router handles fingers (a phone, a desktop touchscreen), the hold belongs to the context menu and
+// two quick taps reach the cell as a double click, which opens its editor.
+// A finger's tap through the touch router: down and up one frame apart, as a quick tap is.
+void FingerTap(ImGuiTestContext* ctx, ImVec2 p) {
+    smatchet::ui::touch::TouchInputRouter* router = smatchet::ui::touch::TouchInputRouter::ForContext(ctx->UiContext);
+    IM_CHECK(router != nullptr);
+    const ImGuiTestRunFlags before = ctx->RunFlags;
+    ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
+    router->OnRawMove(p.x, p.y);
+    router->OnRawButton(0, true);
+    ctx->SleepNoSkip(1.0f / 60.0f, 1.0f / 60.0f);
+    router->OnRawButton(0, false);
+    ctx->SleepNoSkip(1.0f / 60.0f, 1.0f / 60.0f);
+    ctx->RunFlags = before;
+}
+
+void CheckRoutedOpenGesture(ImGuiTestContext* ctx) {
+    WithTouchRules(
+        ctx,
+        [ctx] {
+            IM_CHECK_NO_RET(SmatchetTouchEdit::GesturesRouted());
+            for (std::size_t i = 0; i < TouchCells().size() && !ctx->IsError(); ++i) {
+                ctx->LogInfo("cell: %s", TouchCells()[i].FieldId);
+                IM_CHECK_NO_RET(!HoldTouchCell(ctx, i)); // not open while held
+                CloseTouchCell(ctx);                     // a cell that opens on one click did so on the release
+                ctx->MouseMoveToPos(ImVec2(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f));
+                ctx->MouseDoubleClick(0);
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(AnyTouchCellOpen());
+                CloseTouchCell(ctx);
+                // The same with a finger: two quick taps, the second a few pixels off the first.
+                const ImVec2 at(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f);
+                ctx->SleepNoSkip(0.5f, 0.1f); // past the double-click time: the mouse clicks above do not count
+                FingerTap(ctx, at);
+                FingerTap(ctx, ImVec2(at.x + 4.0f, at.y + 2.0f));
+                ctx->SleepNoSkip(0.05f, 1.0f / 60.0f);
+                IM_CHECK_NO_RET(AnyTouchCellOpen());
+                CloseTouchCell(ctx);
+            }
+        },
+        TouchInputMode::Auto);
 }
 
 // Changes the value without saving it: text is typed, the date picker moves a month on. The option lists save on pick.
@@ -2505,6 +2556,7 @@ void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
         t->TestFunc = body;
     };
     add("LongPressOpens_TapAndDragDoNot", CheckTouchOpenGesture);
+    add("GesturesRouted_DoubleTapOpens_HoldDoesNot", CheckRoutedOpenGesture);
     add("SaveQueuesOneEdit_UnchangedQueuesNone", CheckTouchCommit);
     add("BackAndTapAwayQueueNothing", CheckTouchDiscard);
     add("DatePickerIsCentered", CheckTouchDatePickerIsCentered);

@@ -16,6 +16,12 @@ enum class TrackerReachabilityProbeKind {
     ServiceUnavailable,
 };
 
+/// True for the answers that mean the tracker cannot be used now. A refused sign-in is an answer.
+inline bool IsTrackerDown(TrackerReachabilityProbeKind kind) {
+    return kind == TrackerReachabilityProbeKind::TransportDown ||
+           kind == TrackerReachabilityProbeKind::ServiceUnavailable;
+}
+
 /// Whose API key a tracker answered to. Only Linear fills it in: its issue keys and team keys do not say which
 /// workspace they belong to. The ids are private: never log them, and store them only as hashes.
 struct TrackerAccountIdentity {

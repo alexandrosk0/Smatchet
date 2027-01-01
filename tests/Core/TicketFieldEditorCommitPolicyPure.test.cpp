@@ -2,6 +2,7 @@
 
 #include "TicketFieldEditorCommitPolicyPure.h"
 
+using TicketFieldEditorCommitPolicyPure::CellEditorOpensByLongPress;
 using TicketFieldEditorCommitPolicyPure::ShouldCloseTouchPopupEdit;
 using TicketFieldEditorCommitPolicyPure::ShouldCommitInlineFieldEdit;
 using TicketFieldEditorCommitPolicyPure::ShouldCommitTouchPopupEdit;
@@ -197,4 +198,12 @@ TEST_CASE("touch-popup policy: tap-away after changing -> no PUT, closes") {
     const bool save = false, cancel = false, tapAway = true, back = false, valueChanged = true;
     CHECK_FALSE(ShouldCommitTouchPopupEdit(save, valueChanged));
     CHECK(ShouldCloseTouchPopupEdit(save, cancel, tapAway, back));
+}
+
+TEST_CASE("CellEditorOpensByLongPress: only a touch build whose finger input no router handles") {
+    CHECK(CellEditorOpensByLongPress(/*touchBuild=*/true, /*gesturesRouted=*/false));
+    // Routed: the hold is the context menu, and a double tap opens the editor as a double click does.
+    CHECK_FALSE(CellEditorOpensByLongPress(/*touchBuild=*/true, /*gesturesRouted=*/true));
+    CHECK_FALSE(CellEditorOpensByLongPress(/*touchBuild=*/false, /*gesturesRouted=*/false));
+    CHECK_FALSE(CellEditorOpensByLongPress(/*touchBuild=*/false, /*gesturesRouted=*/true));
 }

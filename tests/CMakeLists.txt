@@ -585,9 +585,12 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
         Core/QueuedRowDiscards.test.cpp
+        Core/ReplayReachability.test.cpp
+        Core/ReplaySchedule.test.cpp
         Core/PendingActionPolicyPure.test.cpp
         Core/PendingActionSubmitAsync.test.cpp
         Core/AnnotateContextCommentPure.test.cpp
+        Core/OfflineQueueTwoBackendReplay.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
         Core/ConfigUnreadableFile.test.cpp
@@ -1401,6 +1404,8 @@ add_executable(SmatchetTests
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/PendingActionPolicyPure.test.cpp
     Core/PendingActionSubmitAsync.test.cpp
     Core/AnnotateContextCommentPure.test.cpp
@@ -1927,6 +1932,8 @@ add_executable(SmatchetTests
     Core/PlanDocIndex.test.cpp
     # Android: bringing the drawing surface back on a context lost in the background (#3142).
     Core/SurfaceBringUpPure.test.cpp
+    # Android: which touch events go to the touch router and which stay with ImGui's backend.
+    Core/AndroidTouchRoutePure.test.cpp
     # Unreal overlay: the characters a WM_CHAR stream types (#3286).
     Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
@@ -1992,7 +1999,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
     Plugins/Mcp/McpAuthFailureLimit.test.cpp
-    Plugins/Mcp/McpListenSocket.test.cpp
+    Core/ExclusiveListenSocket.test.cpp
     Core/SecureRandom.test.cpp
     Core/P4ArgumentPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
@@ -2898,6 +2905,8 @@ set(_smatchet_pure_sync_test_files
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
     Core/OfflineQueueBackendSwap.test.cpp
     Core/OfflineQueueBackendKey.test.cpp
@@ -3071,6 +3080,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The project picker's listing while the pane switches tracker: the old backend outlives the request.
         Core/ProjectPickerLiveSwap.posix.test.cpp
+        # The merge-watch notify server: one per port, and it gives the port back when it stops.
+        Core/MergeWatchNotifyServer.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
@@ -3109,6 +3120,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneScope.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
+        # Which queued writes are sent while panes on two trackers are open (#3303).
+        Core/AppControllerReplayTrackers.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # What becomes of a cached issue the pane's query no longer returns (#3169).

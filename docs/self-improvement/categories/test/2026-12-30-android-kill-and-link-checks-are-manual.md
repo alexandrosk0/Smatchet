@@ -17,3 +17,9 @@
   (`android-emulator-mvp-smoke-harness`).
   Status: open
   Last-reviewed: 2026-12-30
+
+  Added with the touch and first-run change (same plan): the Android host's finger routing (`RouteTouchEvent`), the
+  keyboard pan and its position shift for the ImGui backend's pointer events (`OnInputEvent`), and the keyboard raise
+  rule were also checked by hand on the emulator. Their rules are unit-tested (`tests/Core/AndroidTouchRoutePure.test.cpp`);
+  the `AInputEvent` reading and the pan applied to the drawn frame are not. The driver above should cover: a tap on a
+  low grid cell with the keyboard up lands on that cell, with touch gestures Auto and Off.

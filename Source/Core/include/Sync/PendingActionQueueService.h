@@ -14,6 +14,7 @@
 // service and joins its background tasks before destroying it (OfflineQueueService's contract).
 
 #include "PendingActionTypes.h"
+#include "Sync/ReplaySchedule.h"
 #include "Sync/SourcedSnapshot.h"
 #include "Types/ConnectivityTypes.h"
 
@@ -29,6 +30,7 @@
 
 class IOfflineQueueDeps;
 class ISyncCache;
+struct LatchedReplayBackend;
 class ITrackerCollaboration;
 class ITrackerIssueMutations;
 struct CreateLeftoverOutcome;
@@ -92,10 +94,14 @@ class PendingActionQueueService {
     /// a row this context can replay and the replay timer has passed — launches one replay pass.
     void Tick();
 
-    /// Replay timers, driven like OfflineQueueService's: pushed forward while the transport is down,
-    /// reset on reconnect and by an explicit "retry now".
-    void PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo);
+    /// Replay timers, driven like OfflineQueueService's: those of `key` pushed forward while its transport is down,
+    /// all reset on reconnect and by an explicit "retry now".
+    void PushReplayTimersForward(const std::string& key, std::chrono::steady_clock::time_point pushTo);
     void RestartReplayTimersNow(std::chrono::steady_clock::time_point now);
+    /// When the next pass over the queued rows of `key` is due.
+    std::chrono::steady_clock::time_point NextReplayAtForTest(const std::string& key) const {
+        return schedule_->NextAt(key);
+    }
 
     /// The queue as last read by a worker; never null. Any thread.
     std::shared_ptr<const PendingActionsSnapshot> Snapshot() const;
@@ -129,7 +135,10 @@ class PendingActionQueueService {
     /// `account` is the mark of the account the row belongs to (cache_keys::QueuedAccountMark).
     SubmitOutcome Enqueue(const std::string& account, PendingActionKind kind, const std::string& backendKey,
                           const std::string& issueKey, const std::string& payloadJson, const char* state);
-    /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
+    /// Starts a pass that sends the rows queued for `target`, when it has some, may be sent to and one is due.
+    void StartReplayPass(const std::shared_ptr<ISyncCache>& cache, const PendingActionsSnapshot& snap,
+                         const LatchedReplayBackend& target);
+    /// One replay pass over the rows of `backendKey` (worker). Returns the delay before the next pass.
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
     void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const PendingActionRecord& row, ReplayTally& tally);
     /// True when a queued comment must wait because a file it refers to is still being uploaded.
@@ -178,7 +187,7 @@ class PendingActionQueueService {
 
     smatchet::SourcedSnapshot<PendingActionsSnapshot, ISyncCache> snapshot_;
 
-    mutable std::mutex scheduleMutex_;
-    std::chrono::steady_clock::time_point nextReplayAt_ = std::chrono::steady_clock::now();
-    bool replayInFlight_ = false;
+    /// When each tracker's next pass is due, and which passes run. Shared with the passes.
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> schedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
 };

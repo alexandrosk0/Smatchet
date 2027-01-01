@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -60,6 +61,9 @@ public class SmatchetActivity extends NativeActivity {
     private volatile int insetTop = 0;
     private volatile int insetRight = 0;
     private volatile int insetBottom = 0;
+    // Height the soft keyboard covers at the bottom of the window (0 while it is down). Kept apart
+    // from the insets above: the layout does not shrink for the keyboard, the native loop moves the frame up.
+    private volatile int keyboardInset = 0;
 
     // Hidden focusable view that owns the IME InputConnection. NativeActivity's content is a native
     // surface view that can't be a text editor, so the soft keyboard is targeted at this instead.
@@ -68,6 +72,11 @@ public class SmatchetActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // NativeActivity sets "state unspecified" in its own onCreate (the manifest value does not survive it),
+        // and with that the system raises the keyboard by itself when the app opens with the hidden text view
+        // focused. The keyboard is the native side's to raise, when a text field takes the caret.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         installWindowInsetsListener();
         installImeCaptureView();
     }
@@ -124,11 +133,21 @@ public class SmatchetActivity extends NativeActivity {
                     top = bars.top;
                     right = bars.right;
                     bottom = bars.bottom;
+                    keyboardInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 } else {
                     left = insets.getSystemWindowInsetLeft();
                     top = insets.getSystemWindowInsetTop();
                     right = insets.getSystemWindowInsetRight();
                     bottom = insets.getSystemWindowInsetBottom();
+                    // Before Android 11 the keyboard is part of the system window inset; the stable inset is
+                    // the bars alone. Report the keyboard apart, as above, so the layout does not shrink for it.
+                    final int stableBottom = insets.getStableInsetBottom();
+                    if (bottom > stableBottom) {
+                        keyboardInset = bottom;
+                        bottom = stableBottom;
+                    } else {
+                        keyboardInset = 0;
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         DisplayCutout cutout = insets.getDisplayCutout();
                         if (cutout != null) {
@@ -160,6 +179,15 @@ public class SmatchetActivity extends NativeActivity {
                 | ((long) (insetTop & 0xFFFF) << 32)
                 | ((long) (insetRight & 0xFFFF) << 16)
                 | (long) (insetBottom & 0xFFFF);
+    }
+
+    /**
+     * Called from native code (JNI) each frame: the height in surface pixels that the soft keyboard
+     * covers at the bottom of the window, 0 while it is down. A cheap field read.
+     */
+    @SuppressWarnings("unused")
+    public int pollKeyboardInset() {
+        return keyboardInset;
     }
 
     /**

@@ -1486,7 +1486,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // Reachability
     TrackerReachabilityProbeResult reachabilityResult_{TrackerReachabilityProbeKind::AuthenticatedReachable, ""};
-    std::size_t probeReachabilityCalls_ = 0;
+    std::atomic<std::size_t> probeReachabilityCalls_{0};
 
     // FetchIssues — static fallback + sequenced queue (FIFO, drained before fallback)
     std::deque<ScriptedFetchResult> fetchQueue_;
