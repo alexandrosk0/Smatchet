@@ -53,14 +53,20 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
         // between frames.
         Command c =
             MakeCommand("scenario.run", "Run a named automation scenario (perf measurement, scroll driver, etc.).",
-                        [&app, &poster](const nlohmann::json& args, const CommandContext& ctx) {
+                        [&reg, &app, &poster](const nlohmann::json& args, const CommandContext& ctx) {
                             // Copy ctx into the closure so the UI-thread lambda has the dry-run /
                             // destructive flags (it cannot capture the const reference safely across
                             // a thread boundary — the original ctx may live on the worker stack).
                             CommandContext ctxCopy = ctx;
-                            return RunOnUiThreadAsCommandResult(poster, [&app, args, ctxCopy]() {
+                            return RunOnUiThreadAsCommandResult(poster, [&reg, &app, args, ctxCopy]() {
                                 const std::string name = args.value("name", std::string());
-                                return app.Scenarios().Start(name, args, ctxCopy);
+                                CommandResult started = app.Scenarios().Start(name, args, ctxCopy);
+                                if (started.Ok && ctxCopy.RecordRecent) {
+                                    // Dispatch records it too, but on the calling thread: the next frame could
+                                    // draw a palette the scenario opens before that, in another row order.
+                                    reg.RecordRecent("scenario.run");
+                                }
+                                return started;
                             });
                         });
         c.Destructive = true;
