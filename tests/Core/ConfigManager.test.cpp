@@ -4,6 +4,7 @@
 //
 // Migration cases that require fixture JSON live in ConfigMigration.test.cpp.
 
+#include "../support/NonAsciiFolder.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -279,6 +280,19 @@ TEST_CASE("PrepareImGuiSettingsForBoot rewrites an older layout with the configu
     CHECK(readIni() == "the user's own layout");
     std::remove(path.c_str());
     std::remove(ConfigManager::GetConfigPath().c_str());
+}
+
+TEST_CASE("the user's window layout survives a start in a folder no code page can name") {
+    smatchet_tests::TestEnvGuard env;
+    const NonAsciiFolder folder;
+    ConfigManager::SetUserDataDirectory(folder.Path().u8string());
+    const ghc::filesystem::path ini = folder.Path() / "imgui.ini";
+    REQUIRE(ConfigManager::GetImGuiSettingsPath() == ini.generic_u8string());
+    ghc::filesystem::ofstream(ini, std::ios::binary) << "the user's own layout";
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
+    ghc::filesystem::ifstream f(ini, std::ios::binary);
+    CHECK(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()) ==
+          "the user's own layout");
 }
 
 TEST_CASE("ConfigManager::NormalizeUiLanguageCode canonicalizes locale aliases") {
