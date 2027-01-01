@@ -52,8 +52,9 @@ void SmatchetUI::drawMobileViewQuickSwitcher(AppController& app, UiDrawSession& 
 
     std::string requestedId; // a tap latches the target id; activation runs after the loop
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, ImGui::GetStyle().ItemSpacing.y));
+    // Scrolls by finger or wheel; a scrollbar would cover the tabs of a band one row tall.
     if (ImGui::BeginChild("##MobileViewSwitcher", ImVec2(0.0f, bandHeight), false,
-                          ImGuiWindowFlags_HorizontalScrollbar)) {
+                          ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollbar)) {
         for (std::size_t i = 0; i < store.Views.size(); ++i) {
             const ViewDefinition& v = store.Views[i];
             if (i > 0) {

@@ -315,6 +315,16 @@ void BindRejectedCellFeedback(SpreadsheetState& gridState,
     gridState.CellRejectedMessage = &it->second.Message;
 }
 
+// The phone's key cell opens the ticket, so it is underlined as a link is. In the text's own colour: it stays readable
+// on every theme. The key's Selectable is the last item.
+void DrawKeyLinkLine(const std::string& id) {
+    const ImVec2 min(ImGui::GetCursorScreenPos().x, ImGui::GetItemRectMin().y);
+    const float width = ImGui::CalcTextSize(id.c_str(), id.c_str() + id.size()).x;
+    const float y = (min.y + ImGui::GetItemRectMax().y + ImGui::GetFontSize()) * 0.5f;
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(min.x, y), ImVec2(min.x + width, y), ImGui::GetColorU32(ImGuiCol_Text),
+                                        ImMax(1.0f, ImGui::GetFontSize() / 16.0f));
+}
+
 } // namespace
 
 void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const CachedTicket& ticket,
@@ -358,6 +368,9 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                     ticket, [&app, &d](const std::string& key) { return app.BuildIssueBrowseUrl(d.cfg, key); }));
             }
         }
+        if (ctx.embedded) {
+            DrawKeyLinkLine(ticket.id);
+        }
         DrawPendingRowCue(ctx.currentRowPending, cellOriginForSel.x, cellOriginForSel.y, hierarchyIndent, ticket.id,
                           cellWidthForSel);
         ImGui::EndGroup();
@@ -370,8 +383,11 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                                          &ctx.catalogIndex, &pane.gridState.RectSel, clippedRow};
         DrawGridCellRightClickPopups(BuildCellKey(ticket.id, "id"), ticket.id, std::string(), column.Label, ticket.id,
                                      std::string(), &app, &d, readOnlyMode, &ticket, &keyMenu);
-        handleActiveProjectCellRectSel(ctx, clippedRow, colIndex, cellOriginForSel.x, cellWidthForSel, cellGroupMin.y,
-                                       cellGroupMax.y, true, ticket.id, activeIssueWasThisRow);
+        // On a phone the key is the way into Details: the whole height of the row takes the tap, not only the text.
+        const float rowEdge = ctx.embedded ? ImGui::GetStyle().CellPadding.y : 0.0f;
+        handleActiveProjectCellRectSel(ctx, clippedRow, colIndex, cellOriginForSel.x, cellWidthForSel,
+                                       cellGroupMin.y - rowEdge, cellGroupMax.y + rowEdge, true, ticket.id,
+                                       activeIssueWasThisRow);
         return;
     }
 
@@ -744,6 +760,7 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
         const bool ctrlHeld = ImGuiEffectiveKeyCtrl();
         if (isIdCol) {
             ApplyKeyCellClick(ctx, rowIdx, colIdx, issueId, activeIssueWasThisRow, shiftHeld, ctrlHeld);
+            ctx.d.mobileDetailsRequested = ctx.embedded && !shiftHeld && !ctrlHeld;
         } else {
             ApplyValueCellClick(ctx, rowIdx, colIdx, issueId,
                                 shiftHeld && !ctrlHeld && (sel.Active || (gs.ActiveRow >= 0 && gs.ActiveCol >= 0)));

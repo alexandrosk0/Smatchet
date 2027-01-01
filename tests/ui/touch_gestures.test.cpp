@@ -540,6 +540,13 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
     };
 }
 
+// Puts the router back to the desktop's rule for text fields, also after a failed check.
+struct IdleFieldPan {
+    TouchInputRouter* router;
+    IdleFieldPan(ImGuiTestContext* ctx, bool pan) : router(Router(ctx)) { router->SetPanFromIdleTextFields(pan); }
+    ~IdleFieldPan() { router->SetPanFromIdleTextFields(false); }
+};
+
 void DragUpFromTheField(ImGuiTestContext* ctx) {
     ImVec2 p = g_touch.fieldCenter;
     FingerDown(ctx, p);
@@ -557,6 +564,35 @@ void RegisterTextFieldDrag(ImGuiTestEngine* engine) {
         DragUpFromTheField(ctx);
         IM_CHECK_EQ(g_touch.scrollY, 0.0f);
         IM_CHECK_EQ(ImGui::GetActiveID(), g_touch.fieldId); // the drag reached the field
+        ctx->KeyPress(ImGuiKey_Escape);
+        Disarm(ctx);
+    };
+    Register(engine, "SwipeFromIdleTextFieldScrolls")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        const IdleFieldPan pan(ctx, true);
+        DragUpFromTheField(ctx);
+        IM_CHECK_GT(g_touch.scrollY, 110.0f);
+        IM_CHECK_NE(ImGui::GetActiveID(), g_touch.fieldId); // no caret, so no keyboard either
+        Disarm(ctx);
+    };
+    Register(engine, "ActiveTextFieldStillSelects")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        const IdleFieldPan pan(ctx, true);
+        Tap(ctx, g_touch.fieldCenter);
+        IM_CHECK_EQ(ImGui::GetActiveID(), g_touch.fieldId);
+        WaitPastDoubleTapWindow(ctx);
+        ImVec2 p = g_touch.fieldCenter;
+        FingerDown(ctx, p);
+        FingerMoveBy(ctx, p, -8.0f, 0.0f, 10);
+        const ImGuiInputTextState* state = ImGui::GetInputTextState(g_touch.fieldId);
+        const bool selected = state != nullptr && state->HasSelection();
+        FingerUp(ctx);
+        IM_CHECK(selected);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
         ctx->KeyPress(ImGuiKey_Escape);
         Disarm(ctx);
     };

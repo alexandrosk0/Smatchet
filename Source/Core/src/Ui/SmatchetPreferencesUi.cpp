@@ -509,22 +509,10 @@ void UpdatePrefsOpenFocus(const UiDrawSession& d, bool openEdge) {
     s_prefsOpenFocus.searchBox = s_prefsOpenFocus.credentialBuf == nullptr;
 }
 
-// Phone layout (the mobile shell's Settings page and its first-run page): a label to the right of its field is cut
-// off on a narrow screen, so the label is drawn above a field that takes the row, less `trailingWidth` for what the
-// field draws after itself. Returns the label the field itself takes. Off everywhere else: the desktop rows are
-// drawn as before.
+// Labels above their fields (PhoneFieldLabel). Off outside the two phone pages.
 bool s_phoneFieldLayout = false;
 // The first-run page shows only what a connection needs; the optional rows stay in Settings.
 bool s_firstRunCompact = false;
-
-std::string PhoneFieldLabel(const char* label, float trailingWidth) {
-    if (!s_phoneFieldLayout) {
-        return label;
-    }
-    ImGui::TextUnformatted(label);
-    ImGui::SetNextItemWidth(trailingWidth > 0.0f ? -trailingWidth : -FLT_MIN);
-    return std::string("##") + label;
-}
 
 // Gives the keyboard to the widget submitted next when it edits this open's focus target.
 void FocusNextItemIfOpenTarget(const char* buf) {
@@ -541,7 +529,7 @@ void FocusNextItemIfOpenTarget(const char* buf) {
 // `hint` is an example value shown in the empty field: data, so it is not translated.
 bool CredentialInputText(const char* label, char* buf, std::size_t bufSize, ImGuiInputTextFlags flags = 0,
                          const char* hint = nullptr) {
-    const std::string fieldLabel = PhoneFieldLabel(label, 0.0f);
+    const std::string fieldLabel = SmatchetPreferencesUiDetail::PhoneFieldLabel(label, 0.0f);
     label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     SmatchetInput::TextOptions opts;
@@ -603,11 +591,8 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
 
 // The masked variant of CredentialInputText.
 bool CredentialSecretInput(const char* label, char* buf, std::size_t bufSize) {
-    // Room for what the masked field draws after itself: the Show button and the character count.
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float trailing = ImGui::CalcTextSize("Show").x + style.FramePadding.x * 2.0f +
-                           ImGui::CalcTextSize("(000 chars)").x + style.ItemSpacing.x * 2.0f;
-    const std::string fieldLabel = PhoneFieldLabel(label, trailing);
+    const std::string fieldLabel =
+        SmatchetPreferencesUiDetail::PhoneFieldLabel(label, SmatchetPreferencesUiDetail::SecretFieldTrailingWidth());
     label = fieldLabel.c_str();
     FocusNextItemIfOpenTarget(buf);
     bool enterPressed = false;
@@ -733,6 +718,8 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
         addOpts.trimOnCommit = true;
         addOpts.refocusAfterEnter = true;
         addOpts.flags = ImGuiInputTextFlags_CharsNoBlank;
+        SmatchetPreferencesUiDetail::NextFieldBesideButton(
+            SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site"), 0.0f);
         const bool enterAdds =
             SmatchetInput::TextBuf("##JiraAddDomain", d.extraJiraAddDomainBuf, sizeof(d.extraJiraAddDomainBuf), addOpts)
                 .enterCommitted;
@@ -798,7 +785,9 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     // projects for visibility / Forget.
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Jira)").c_str(),
+            d.newIssueInheritFieldsBuf);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_jira.help",
@@ -832,7 +821,9 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Plane)").c_str(),
+            d.newIssueInheritFieldsPlaneBuf);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_plane.help",
@@ -898,7 +889,9 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (GitHub)").c_str(),
+            d.newIssueInheritFieldsGitHubBuf);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_github.help",
@@ -943,7 +936,9 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
     }
     if (!s_firstRunCompact && d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
-        SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf);
+        SmatchetInput::Text(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("New issue: inherit fields from last row (Linear)").c_str(),
+            d.newIssueInheritFieldsLinearBuf);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_linear.help",
@@ -1081,7 +1076,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     // Each row below writes a session buffer; the dirty-compare at the end reads those
     // buffers, so a filtered-out row simply keeps its current value — no desync.
     if (d.prefsFilter.ShowSetting("connections.activity.git_repos")) {
-        SmatchetInput::Text("Git commit repos", d.gitCommitReposBuf);
+        SmatchetInput::Text(SmatchetPreferencesUiDetail::PhoneFieldLabel("Git commit repos").c_str(),
+                            d.gitCommitReposBuf);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.git_commit_repos.help",
                                    "Comma-separated owner/repo list the GitHub commit feed queries in the User "
@@ -1089,8 +1085,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        SmatchetInput::Text("Production group keyword", d.productionGroupKeywordBuf,
-                            SmatchetInput::ReplaceValueOptions());
+        SmatchetInput::Text(SmatchetPreferencesUiDetail::PhoneFieldLabel("Production group keyword").c_str(),
+                            d.productionGroupKeywordBuf, SmatchetInput::ReplaceValueOptions());
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1098,16 +1094,22 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     }
     if (d.prefsFilter.ShowSetting("connections.activity.day_window")) {
         // Clamped when the edit ends, not per keystroke: clearing the box to retype no longer snaps to 1 (#84).
-        SmatchetInput::BoundedInt("Activity day window", d.userActivityDayWindow, 1, 365, 1,
-                                  "How many days back the activity feed reaches.");
+        SmatchetInput::BoundedInt(SmatchetPreferencesUiDetail::PhoneFieldLabel(
+                                      "Activity day window", SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-365)"))
+                                      .c_str(),
+                                  d.userActivityDayWindow, 1, 365, 1, "How many days back the activity feed reaches.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.max_changes")) {
-        SmatchetInput::BoundedInt("Max changes per source", d.maxUserChanges, 1, 1000, 10,
-                                  "Max submitted changes fetched per VCS source.");
+        SmatchetInput::BoundedInt(
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("Max changes per source",
+                                                         SmatchetPreferencesUiDetail::RangeTrailingWidth("(1-1000)"))
+                .c_str(),
+            d.maxUserChanges, 1, 1000, 10, "Max submitted changes fetched per VCS source.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.vcs_layout")) {
         const char* kLayouts[] = {"unified", "separate"};
-        ImGui::Combo("VCS feed layout", &d.vcsFeedLayoutIndex, kLayouts, IM_ARRAYSIZE(kLayouts));
+        ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("VCS feed layout").c_str(), &d.vcsFeedLayoutIndex,
+                     kLayouts, IM_ARRAYSIZE(kLayouts));
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.vcs_layout.help",
                                    "unified: commits from all sources merged newest-first. separate: one "
@@ -1619,6 +1621,41 @@ void DrawTrackerFirstRunExplainer(UiDrawSession& d) {
 
 namespace SmatchetPreferencesUiDetail {
 
+std::string PhoneFieldLabel(const char* label, float trailingWidth) {
+    if (!s_phoneFieldLayout) {
+        return label;
+    }
+    ImGui::TextUnformatted(label);
+    if (trailingWidth < 0.0f) {
+        trailingWidth = ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x;
+    }
+    ImGui::SetNextItemWidth(trailingWidth > 0.0f ? -trailingWidth : -FLT_MIN);
+    return std::string("##") + label;
+}
+
+bool PhoneFieldLayout() { return s_phoneFieldLayout; }
+
+void NextFieldBesideButton(const char* buttonLabel, float desktopWidth) {
+    if (s_phoneFieldLayout) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::SetNextItemWidth(-(ImGui::CalcTextSize(SmatchetLocalization::TranslateSource(buttonLabel)).x +
+                                  style.FramePadding.x * 2.0f + style.ItemSpacing.x));
+    } else if (desktopWidth > 0.0f) {
+        ImGui::SetNextItemWidth(desktopWidth);
+    }
+}
+
+float SecretFieldTrailingWidth() {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    return ImGui::CalcTextSize("Show").x + style.FramePadding.x * 2.0f + ImGui::CalcTextSize("(000 chars)").x +
+           style.ItemSpacing.x * 2.0f;
+}
+
+float RangeTrailingWidth(const char* range) {
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    return gap + ImGui::CalcTextSize(range).x + gap + ImGui::CalcTextSize("(?)").x;
+}
+
 bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
     // A green Test connection pin counts as work only while it would unlock first-run setup:
     // saving unchanged credentials that were just verified is how read-only mode clears. On an
@@ -1808,7 +1845,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
         ImGui::Checkbox("Enable MCP server", &d.mcpEnabled);
     }
     if (d.prefsFilter.ShowSetting("connections.mcp.port")) {
-        ImGui::InputInt("MCP Port", &d.mcpPort);
+        ImGui::InputInt(SmatchetPreferencesUiDetail::PhoneFieldLabel("MCP Port", 0.0f).c_str(), &d.mcpPort);
         // Safe at the call site: InputInt wraps its input + step buttons in a group, and
         // EndGroup() copies a contained ActiveId onto the group so IsItemActive() sees it.
         portEditing = ImGui::IsItemActive();
@@ -1831,8 +1868,10 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("connections.mcp.auth_token")) {
         // Reported by the widget, not sampled here: it is compound, so the last submitted item
         // at this point is its Show/Hide button or char-count label, not the input.
-        SmatchetSecretInputText("MCP auth token (optional)", d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf),
-                                &tokenEditing);
+        const std::string tokenLabel = SmatchetPreferencesUiDetail::PhoneFieldLabel(
+            "MCP auth token (optional)", SmatchetPreferencesUiDetail::SecretFieldTrailingWidth() +
+                                             ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x);
+        SmatchetSecretInputText(tokenLabel.c_str(), d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf), &tokenEditing);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.integrations.mcp_token.help",
                                    "Clients must send this value in the X-Smatchet-Token header. Without a token the "
@@ -2121,7 +2160,12 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
     if (!boundKey.empty()) {
         hint += " (" + boundKey + ")";
     }
-    ImGui::SetNextItemWidth(280.0f);
+    if (d.effectiveUiMode == EffectiveUiMode::Mobile) {
+        // The phone's row holds nothing else: the box takes it, less the cross that clears a query.
+        ImGui::SetNextItemWidth(d.prefsSearch.empty() ? -FLT_MIN : -ImGui::GetFrameHeight());
+    } else {
+        ImGui::SetNextItemWidth(280.0f);
+    }
     const bool enter = SmatchetInput::GrowingTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearch,
                                                           ImGuiInputTextFlags_EnterReturnsTrue);
     s_prefsSearchInputId = ImGui::GetItemID();
@@ -2363,7 +2407,17 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
         ImGui::SameLine();
     }
     if (ImGui::BeginChild("PrefsBody", ImVec2(0.0f, paneHeight))) {
+        static PreferencesCategory s_phoneCategory = PreferencesCategory::General; // UI thread only
+        if (embedded && s_phoneCategory != d.preferencesCategory) {
+            s_phoneCategory = d.preferencesCategory;
+            ImGui::SetScrollY(0.0f); // a page opens at its top, not where the page before it was scrolled to
+        }
+        ImGui::PushTextWrapPos(embedded ? 0.0f : -1.0f); // a phone line is short: long notes wrap (-1: no wrap)
         drawPreferencesCategoryBody(app, d);
+        ImGui::PopTextWrapPos();
+        if (embedded && SmatchetHostKeyboardHeight() > 0.0f) {
+            ImGui::Dummy(ImVec2(0.0f, SmatchetHostKeyboardHeight())); // the last rows scroll clear of the keyboard
+        }
     }
     ImGui::EndChild();
     if (saveShortcut) {

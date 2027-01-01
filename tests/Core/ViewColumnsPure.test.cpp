@@ -36,6 +36,32 @@ TEST_CASE("DefaultColumnWidthPx / EffectiveColumnWidth") {
     CHECK(EffectiveColumnWidth(v, "field:status") == doctest::Approx(180.0f));
 }
 
+TEST_CASE("Column widths on a phone: scaled for the screen, stored in desktop pixels") {
+    CHECK(ColumnWidthOnScreen(180.0f, 1.0f) == 180.0f);
+    CHECK(ColumnWidthToStore(180.0f, 1.0f) == 180.0f);
+    const float scale = 2.625f * 1.6f;
+    CHECK(ColumnWidthToStore(ColumnWidthOnScreen(137.0f, scale), scale) == doctest::Approx(137.0f));
+    CHECK(ColumnWidthToStore(90.0f, 0.0f) == 90.0f);
+}
+
+TEST_CASE("PhoneColumnWidth: only a column at its default width is changed") {
+    CHECK(PhoneColumnWidth("id", 90.0f, 400.0f) == 80.0f);
+    CHECK(PhoneColumnWidth("id", 110.0f, 400.0f) == 110.0f);
+    CHECK(PhoneColumnWidth("field:summary", 180.0f, 400.0f) == 320.0f);
+    CHECK(PhoneColumnWidth("field:summary", 180.0f, 200.0f) == 120.0f);
+    CHECK(PhoneColumnWidth("field:status", 180.0f, 400.0f) == 120.0f);
+    CHECK(PhoneColumnWidth("field:summary", 260.0f, 400.0f) == 260.0f);
+    CHECK(PhoneColumnWidth("field:status", 60.0f, 400.0f) == 60.0f);
+}
+
+TEST_CASE("PhoneResizedWidth: a width the user picked on the phone is never read as the default") {
+    CHECK(PhoneResizedWidth("field:status", 180.0f) == 181.0f);
+    CHECK(PhoneResizedWidth("field:status", 179.6f) == 181.0f);
+    CHECK(PhoneResizedWidth("id", 90.0f) == 91.0f);
+    CHECK(PhoneResizedWidth("field:status", 200.0f) == 200.0f);
+    CHECK(PhoneColumnWidth("field:status", PhoneResizedWidth("field:status", 180.0f), 400.0f) == 181.0f);
+}
+
 TEST_CASE("ShouldCaptureColumnWidth") {
     CHECK_FALSE(ShouldCaptureColumnWidth(180.0f, 180.0f, 0.5f));
     CHECK_FALSE(ShouldCaptureColumnWidth(180.0f, 180.3f, 0.5f));

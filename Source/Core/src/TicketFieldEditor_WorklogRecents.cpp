@@ -2,6 +2,7 @@
 
 #include "RecentSelections.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "StringUtil.h"
 #include "Ui/WorklogRecentsPure.h"
 
@@ -47,7 +48,7 @@ bool DrawRecentRow(const char* rowId, const std::string& scope, std::string& out
         ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + style.FramePadding.x, min.y + 1.0f),
                                             ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
         if (text != values[i] && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && ImGui::BeginTooltip()) {
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+            ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 30.0f));
             ImGui::TextUnformatted(values[i].c_str());
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();

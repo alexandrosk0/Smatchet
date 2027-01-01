@@ -429,6 +429,18 @@ void DrawPasteMenuItems(UiDrawSession* ui, const std::string& issueKey, const st
     }
 }
 
+// First item of every cell's menu on a phone: the ticket's details, for whoever holds a cell and never taps the key.
+void DrawOpenDetailsMenuItem(UiDrawSession* ui, const std::string& issueKey) {
+    if (!ui || ui->effectiveUiMode != EffectiveUiMode::Mobile || issueKey.empty()) {
+        return;
+    }
+    if (ImGui::MenuItem(SmatchetLocalization::T("mobile.grid.open_details", "Open details"))) {
+        ui->pane().gridState.SetActiveIssue(issueKey);
+        ui->mobileDetailsRequested = true;
+    }
+    ImGui::Separator();
+}
+
 smatchet::grid::paste::CopyRecord& GridCopyRecord() {
     static smatchet::grid::paste::CopyRecord record;
     return record;
@@ -487,6 +499,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("cell_copy_quick")) {
+        DrawOpenDetailsMenuItem(ui, issueKey);
         if (fieldId.empty()) {
             // Key cell: Copy / Copy link act on every selected key; there is no "Copy raw" (the key is the raw value).
             DrawKeyCellCopyMenuItems(app, ui, issueKey, rowForAnnotateMenu, keyMenu);

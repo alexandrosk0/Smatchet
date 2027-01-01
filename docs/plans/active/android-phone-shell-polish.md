@@ -66,9 +66,9 @@ No tracker, command, Lua, MCP, config, view-file or SQLite change. `imgui_mobile
 | `bool SmatchetUI::HandleBack()` | `Ui/SmatchetUI.h`; body in `SmatchetMobileShellUi.cpp` | UI thread, between frames. True = consumed. False when not in the mobile shell. |
 | `SmatchetUiTestRequestBack()` / `SmatchetUiTestBackResult()` | `Commands/Scenarios/UiTestScenario.h:119-123` pattern | No test holds the live `SmatchetUI` (`SmatchetUI_Layout.cpp:622-637`), so the request is served at the top of Draw. |
 | `void SmatchetSetHostKeyboardHeight(float px)` | next to `SmatchetSetHostPrefersDesktopUi` | Default 0. Hops: `s.ime.PollKeyboardInset()` → `RenderOneFrame` (`android_main.cpp:718-725`) → setter → first-run page. |
-| `ColumnWidthOnScreen(stored, scale)`, `ColumnWidthToStore(px, scale)`, `PhoneDefaultColumnWidth(id, availLogical)` | `ViewColumnsPure.h` | Pure. Scale 1.0 returns the input bit for bit. |
+| `ColumnWidthOnScreen(stored, scale)`, `ColumnWidthToStore(px, scale)`, `PhoneColumnWidth(key, stored, availLogical)` | `ViewColumnsPure.h` | Pure. Scale 1.0 returns the input bit for bit. |
 | `void TouchInputRouter::SetPanFromIdleTextFields(bool)` | `Ui/TouchInputRouter.h` | Default false. Called at `android_main.cpp:554`. |
-| `float SmatchetTooltipWrapWidth()` | declared in `SmatchetLocalizedImGui.h` | 0 = no wrapping (desktop). |
+| `float TooltipWrapWidth(float desktopWidth)`, `SetWrappedTooltipV` | declared in `SmatchetLocalizedImGui.h` | The desktop width as given; on the phone, the smaller of it and the room on the screen. |
 | `SmatchetToastManager::SetPhoneLayout(bool, float bottomInset)` | `SmatchetToast.h` | Set each frame by `SmatchetUI::Draw`: true from the mobile shell, false otherwise. |
 
 **Width hops, all three must use the same scale or widths drift on every drag:** setup `SmatchetActiveProjectGridTable.cpp:1092-1105` → capture `:1496-1505` (`it->Width = given`) → `ApplyGridColumnRequest` `:649-651`. `ShouldCaptureColumnWidth` must compare on-screen px with on-screen px. Carry the scale in `ActiveProjectDrawCtx` (built at `SmatchetActiveProjectGridUi.cpp:422-436`).
@@ -182,20 +182,46 @@ The implementer appends `## Implementation log`, `## Deviations from plan` and `
 - **E:** extend the filter in `test-ui-mobile-first-run.sh`. Run `MobileTicketList` in the fixture run of `test-ui-grid-spreadsheet.sh`, which is already in CI (`ui-fixture-suite.sh:37`).
 - **Build:** `SmatchetStandalone SmatchetCore_DX12`, plus the Android debug APK.
 - **Docs:** `scripts/dev/test-docs.sh`. **Stress-test:** `grill-with-docs`.
-- **Residue, bucket E on device:** AKEYCODE_BACK delivery and the real keyboard inset have no automated host test. Do an `adb shell input keyevent 4` emulator pass and add a `tooling` backlog entry to automate it before or with slice 4.
+- **Residue, bucket E on device:** AKEYCODE_BACK delivery and the real keyboard inset have no automated host test. Done by an agent on the emulator with `adb shell input keyevent 4`; automating it is part of the emulator driver in `docs/self-improvement/categories/test/2026-12-30-android-kill-and-link-checks-are-manual.md`.
 
 ## Open questions (defaults apply)
-1. What opens Details? **Key cell only.** Alternative: a chevron button per row.
-2. Does Back in a cell editor keep or drop the text? **Keep** (blur commits).
+1. What opens Details? **The key cell and the hold menu of every cell.** The key is underlined as a link and takes a tap over the whole height of its row; "Open details" is the first item of the hold menu, so the pane is found without knowing about the key. A tap on another cell only selects it, because a second tap edits it. Alternative: a chevron button per row.
+2. Does Back in a cell editor keep or drop the text? **Keep**: Back saves the text as Enter does. One exception: a time that cannot be read is not saved; Enter stays in the field, Back leaves it and a toast says why. A tap elsewhere still does not save on a touch build (`ShouldCommitInlineFieldEdit`), so the editor is told which of the two it was.
 3. Leave the app from the top level how? **Return unhandled, as today.**
 4. Do Views / Log / AI pages get the same padding as Settings? **Yes**, one padded child.
 5. Does the unsaved-view strip stay on the phone? **Yes**, only when there is something unsaved.
 
 ## Implementation log
+Measured at 411x659 (one pixel per dp, 25.6 px text), the size of a 1080x1920, 420 dpi phone:
+
+| | Before | After |
+|---|---|---|
+| Full ticket rows right after the first connect | 1 | 8 |
+| Share of the screen Details takes | 40% of the dock, always, also empty | about 30% of the screen, only once a ticket is opened |
+| Full rows that stay visible with Details open | 0 | 3 |
+
+- Details takes 38% of the area below the view tabs, the list the rest. An even split showed only two full rows on the emulator: the test had counted a row that was scrolled under the fixed header. The count now starts below the header.
+- A row is 38 dp high and the key column about 130 dp wide.
+- `TouchGestures/TextFieldDragStaysADragWithoutTheAndroidFlag` passed on the router before it changed; `SwipeFromIdleTextFieldScrolls` failed on it and passes now.
 
 ## Deviations from plan
+- Back on a menu or list closes it directly, as a tap beside it does. Only a modal dialog gets the injected Esc.
+- Back closes Details before it changes the page even when the user's home page is not the ticket list.
+- Tooltips wrap inside one function, `SetWrappedTooltipV`, instead of a wrap width each caller reads.
+- The search field's mode glyph is not drawn on the phone; Clear and Sort are single glyphs there. The toolbar did not fit otherwise.
+- "Open details" in the hold menu was added after the plan was reviewed.
+- **Icons.** The APK carried no icon font, so buttons fell back to letters and boxes. It now packs `fa-solid-900.ttf` from `assets/fonts/`, and the host hands the bytes to Core (`SmatchetSetInjectedIconFontBytes`). Desktop keeps its own path.
+- **Filter row.** Chips, their crosses and "+ Filter" are one frame high on the phone, in one line that scrolls sideways.
+- **Settings.** Looking at every page showed more cuts than the plan listed. On the phone a field's label stands above it, notes and long checkbox labels wrap, list buttons no longer cover the text, and a page opens at its top. `MobileSettings/FieldsStayInsideTheScreen` walks the pages and fails on an item that ends past the edge.
+- **Tooltips** that lay out their own text take their width from one function, `TooltipWrapWidth`.
+- The Views page keeps its desktop layout (list beside editor) and is still cramped. It is a separate piece of work.
 
 ## Verification (actual)
+- **UI tests on Windows, phone-sized window:** the new groups `MobileTicketList`, `MobileBack`, `MobileSettings`, `MobileToast`, `MobileTooltip` and `MobileFont` (23), `TouchGestures` (15), the first-run suite (24), and the desktop suites `OfflineFirst` (64, and once more without issues), `TouchCellEditor` (5), `test-ui-grid-spreadsheet.sh` (81) and `test-ui-bulk-field-edit.sh` (71): no failures.
+- **Emulator, 1080x1920 at 420 dpi, against a fake Jira on the same machine:** first run and sign-in with the keyboard open (a swipe that starts on the Email field scrolls to Connect), the list right after connecting, tap on a key, hold menu, cell edit, New Issue, toasts, all Settings pages, Back one layer at a time, and Back out of the app and in again.
+- **Details opened by a tap on the key** (picture `after-02-details.png`, sent with the PR): the pane takes about 30% of the screen, and three full rows stay in view above it.
+- **Found by that look:** after Back had left the app, the next start showed the ticket list as a loose window on an empty screen. The new ImGui context had no dock layout while the session still said it was in place. The layout is now built again for each context; `MobileBack/ListIsDockedWhenTheAppIsStartedAgain` failed before the fix.
+- **Not checked:** a physical phone, stylus or mouse on Android, the keyboard's height on Android 7 to 10, French on a phone, and Windows touch side by side.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
