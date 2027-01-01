@@ -194,7 +194,7 @@ PY
         || { echo "$rule"; false; }
 }
 
-@test "the release smoke test checks the DLL search of both exes before it starts them" {
+@test "the release smoke test and the installer test check the DLL search of each exe before they start it" {
     smoke="$REPO_ROOT/scripts/publish/test-release-smoke.sh"
     _line_of() { grep -nF -- "$1" "$smoke" | head -n 1 | cut -d: -f1; }
     grep -q '^set -Eeuo pipefail' "$smoke" # a failed check stops the script
@@ -204,4 +204,10 @@ PY
     light_started="$(_line_of '"$LIGHT_EXE" cmd')"
     [ "$portable_checked" -lt "$portable_started" ]
     [ "$light_checked" -lt "$light_started" ]
+
+    smoke="$REPO_ROOT/scripts/publish/test-installer-smoke.sh"
+    grep -q '^set -Eeuo pipefail' "$smoke"
+    installed_checked="$(_line_of 'check-dll-search.py" "$INSTALLED_EXE"')"
+    installed_started="$(grep -nE '^"\$INSTALLED_EXE" ' "$smoke" | head -n 1 | cut -d: -f1)"
+    [ "$installed_checked" -lt "$installed_started" ]
 }

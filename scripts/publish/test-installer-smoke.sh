@@ -288,6 +288,9 @@ INSTALLED_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
     "$INSTALLED_EXE" --expected-version "$EXPECTED_VERSION")" \
     || die "Installed exe version-info validation failed."
 
+"$PYTHON" "$SCRIPT_DIR/check-dll-search.py" "$INSTALLED_EXE" >&2 \
+    || die "The installed exe does not load its DLLs from System32 only: $INSTALLED_EXE"
+
 EXE_SIGNATURE="null"
 UNINSTALLER_SIGNATURE="null"
 if [ "$CHECK_SIGNATURES" -eq 1 ]; then

@@ -1172,8 +1172,8 @@ int main(int argc, char** argv) {
     // LoadLibrary search path, closing the classic DLL-planting / search-order
     // hijack vector at process start. Must be the first statement in main() so it
     // precedes every subsequent runtime load. The DLLs that the exe is linked
-    // with are loaded before main(): /DEPENDENTLOADFLAG in CMakeLists.txt sets
-    // the same rule for them. SetDefaultDllDirectories lives in
+    // with are loaded before main(): in the published build, /DEPENDENTLOADFLAG
+    // in CMakeLists.txt sets the same rule for them. SetDefaultDllDirectories lives in
     // kernel32 (always linked) and is declared by <windows.h>, included above.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 #endif
