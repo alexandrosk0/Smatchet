@@ -85,6 +85,7 @@
 #include "SmatchetToast.h"
 #include "EnvUtil.h"
 #include "MergeWatchNotifyPure.h"
+#include "Platform/Win32Text.h"
 #include "SmatchetMergeWatchNotifyServer.h"
 #include "Ui/SmatchetFieldRender.h" // the free fn SetCallstackFieldIdHint declared here
 
@@ -113,17 +114,12 @@ void LogProcessCwdForScriptsDiagnostics() {
 
 #if defined(_WIN32)
 
-    char cwdBuf[MAX_PATH];
-
-    const DWORD n = GetCurrentDirectoryA(static_cast<DWORD>(sizeof(cwdBuf)), cwdBuf);
-
-    if (n > 0 && n < sizeof(cwdBuf)) {
-
-        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", cwdBuf);
-
+    const std::wstring cwd = smatchet::win32::ReadString(
+        [](wchar_t* buffer, unsigned long size) { return GetCurrentDirectoryW(size, buffer); });
+    if (!cwd.empty()) {
+        LOG_INFO("AppController: process cwd (Win32)=\"%s\"", smatchet::win32::WideToUtf8Lossy(cwd).c_str());
     } else {
-
-        LOG_WARN("AppController: GetCurrentDirectoryA failed err=%lu", static_cast<unsigned long>(GetLastError()));
+        LOG_WARN("AppController: GetCurrentDirectoryW failed err=%lu", static_cast<unsigned long>(GetLastError()));
     }
 
 #elif defined(__APPLE__) || defined(__linux__)

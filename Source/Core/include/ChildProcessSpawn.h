@@ -61,7 +61,8 @@ void CloseDescriptorsFromInChild(int lowFd, int sweepLimit);
 
 /// A detached child: stdout + stderr to a log file, stdin from the null device, nothing else inherited.
 struct DetachedSpawnRequest {
-    /// Absolute path; Windows: active code page (GetModuleFileNameA's encoding).
+    /// Absolute path. This and every other string here is UTF-8 on Windows; a path or an argument that is not valid
+    /// UTF-8 is refused there, never sent on with other characters in it.
     std::string exePath;
     std::vector<std::string> args; ///< argv[1..]
     /// Created exclusively (a pre-planted file or symlink is refused); empty or a
@@ -82,6 +83,10 @@ struct DetachedSpawnResult {
 
 /// False when no child was started (outResult untouched).
 bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResult);
+
+/// Starts the program at the absolute path `exePath` (UTF-8 on Windows) without arguments, with its windows shown,
+/// free of this process: the app restarting itself. False when it did not start; POSIX cannot tell once it forked.
+bool LaunchDetachedProgram(const std::string& exePath);
 
 } // namespace ChildProcessSpawn
 

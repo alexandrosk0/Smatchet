@@ -12,11 +12,14 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "Platform/Win32Text.h"
 #else
 #include <cerrno>
 #include <climits>
 #include <fcntl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <crt_externs.h> // _NSGetEnviron — macOS does not declare `environ` in <unistd.h>
@@ -39,7 +42,11 @@ bool IsValidEnvName(const std::string& name) {
 /// Deletes the log this call created when no child was started to write it.
 void RemoveUnusedLog(const std::string& logPath, bool logCreated) {
     if (logCreated) {
+#ifdef _WIN32
+        DeleteFileW(smatchet::win32::Utf8ToWide(logPath).c_str());
+#else
         std::remove(logPath.c_str());
+#endif
     }
 }
 
@@ -126,7 +133,7 @@ UniqueHandle AdoptHandle(HANDLE h) { return UniqueHandle(h == INVALID_HANDLE_VAL
 
 /// Opens the null device for the child, inheritable so it can go in the handle list.
 UniqueHandle OpenNullDevice(DWORD access, SECURITY_ATTRIBUTES& sa) {
-    return AdoptHandle(CreateFileA("NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+    return AdoptHandle(CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
                                    FILE_ATTRIBUTE_NORMAL, nullptr));
 }
 
@@ -136,6 +143,13 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     if (req.exePath.empty() || !AllExtraEnvNamesValid(req)) {
         return false;
     }
+    const std::wstring exe = smatchet::win32::Utf8ToWide(req.exePath);
+    std::wstring cmdLine =
+        smatchet::win32::Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(req.exePath, req.args));
+    if (exe.empty() || cmdLine.empty()) {
+        LOG_ERROR("ChildProcessSpawn: refusing a program path or an argument that is not valid UTF-8");
+        return false;
+    }
     SECURITY_ATTRIBUTES sa = {};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE; // required for a handle-list entry; the list, not this flag, bounds inheritance
@@ -143,15 +157,17 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     // CREATE_NEW fails if the path already exists, so a pre-planted file or link
     // at the (random) path cannot be hijacked (audit #19).
     UniqueHandle out;
-    if (!req.logPath.empty()) {
-        out = AdoptHandle(CreateFileA(req.logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW,
+    const std::wstring logPath = smatchet::win32::Utf8ToWide(req.logPath);
+    if (!logPath.empty()) {
+        out = AdoptHandle(CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW,
                                       FILE_ATTRIBUTE_NORMAL, nullptr));
     }
     const bool logCaptured = out != nullptr;
     if (!logCaptured) {
         if (!req.logPath.empty()) {
+            const unsigned long err = logPath.empty() ? ERROR_NO_UNICODE_TRANSLATION : GetLastError();
             LOG_WARN("ChildProcessSpawn: could not create the child log (GetLastError=%lu); child output is discarded",
-                     static_cast<unsigned long>(GetLastError()));
+                     err);
         }
         // Never fall back to the parent's own stdout: that is the handle whose
         // inheritance kept a `$(...)` capture open past the parent's exit.
@@ -168,7 +184,7 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
         return false;
     }
 
-    STARTUPINFOEXA si = {};
+    STARTUPINFOEXW si = {};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
     si.StartupInfo.wShowWindow = SW_HIDE;
@@ -180,7 +196,6 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     const DWORD flags =
         CREATE_UNICODE_ENVIRONMENT | (inherit.HasHandles() ? static_cast<DWORD>(EXTENDED_STARTUPINFO_PRESENT) : 0u);
 
-    std::string cmdLine = SubprocessCapturePure::BuildCommandLineWindows(req.exePath, req.args);
     // UTF-16, with the flag for it above: an ANSI block damages names and values outside the system code page, and one
     // over 32,767 characters is refused. Without extra entries the child simply inherits ours.
     std::wstring envBlock =
@@ -190,10 +205,10 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     PROCESS_INFORMATION pi = {};
     // lpApplicationName = the absolute exe path, so the loader never re-parses the
     // command line to find the image (audit #16 — no search-path ambiguity).
-    const BOOL ok = CreateProcessA(req.exePath.c_str(), &cmdLine[0], nullptr, nullptr, inheritHandles, flags, env,
-                                   nullptr, &si.StartupInfo, &pi);
+    const BOOL ok = CreateProcessW(exe.c_str(), &cmdLine[0], nullptr, nullptr, inheritHandles, flags, env, nullptr,
+                                   &si.StartupInfo, &pi);
     if (!ok) {
-        LOG_ERROR("ChildProcessSpawn: CreateProcessA failed (GetLastError=%lu)",
+        LOG_ERROR("ChildProcessSpawn: CreateProcessW failed (GetLastError=%lu)",
                   static_cast<unsigned long>(GetLastError()));
         out.reset(); // close our handle so the file can be deleted
         RemoveUnusedLog(req.logPath, logCaptured);
@@ -204,6 +219,26 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     outResult.pid = static_cast<long long>(pi.dwProcessId);
     outResult.logCaptured = logCaptured;
     return true; // `out` / `in` close here: the child holds its own copies
+}
+
+bool LaunchDetachedProgram(const std::string& exePath) {
+    const std::wstring exe = smatchet::win32::Utf8ToWide(exePath);
+    if (exe.empty()) {
+        return false;
+    }
+    std::wstring cmdLine = L"\"" + exe + L"\""; // a path has no quote in it
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmdLine[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si,
+                        &pi)) {
+        LOG_ERROR("ChildProcessSpawn: could not start the program again (GetLastError=%lu)",
+                  static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
 }
 
 #else // !_WIN32
@@ -396,6 +431,28 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     outResult.pid = static_cast<long long>(pid);
     outResult.logCaptured = logCaptured;
     return true; // `out` / `in` close here: the child holds its own copies
+}
+
+bool LaunchDetachedProgram(const std::string& exePath) {
+    if (exePath.empty()) {
+        return false;
+    }
+    const pid_t pid = fork();
+    if (pid < 0) {
+        return false;
+    }
+    if (pid == 0) {
+        setsid();
+        const pid_t program = fork(); // init adopts it, so it leaves no zombie here
+        if (program == 0) {
+            execl(exePath.c_str(), exePath.c_str(), static_cast<char*>(nullptr));
+        }
+        _exit(program > 0 ? 0 : 127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return true;
 }
 
 #endif // _WIN32

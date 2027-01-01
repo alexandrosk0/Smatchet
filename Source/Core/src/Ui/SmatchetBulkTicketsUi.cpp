@@ -15,6 +15,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
+#include "Ui/BulkTicketsFile.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
@@ -33,7 +34,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
-#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -61,8 +61,7 @@ IssueTableSerializer::Format BulkFormatFromIndex(int idx) {
 
 bool ReadEntireFile(const std::string& path, std::string& outText, std::string& outError) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50ms — sole caller (line 172) inside app.LaunchBackgroundTask lambda.
-    std::ifstream f(path, std::ios::binary);
-    if (!f.good()) {
+    if (!smatchet::ui::ReadBulkFile(path, outText)) {
         // File NAME only — the picker already showed the user the directory; a full path in a
         // toast leaks the local filesystem layout into screenshots/bug reports.
         outError = SmatchetLocalization::Format("bulk.file_open_failed",
@@ -70,21 +69,16 @@ bool ReadEntireFile(const std::string& path, std::string& outText, std::string& 
                                                 FileNameOfPath(path).c_str());
         return false;
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    outText = ss.str();
     return true;
 }
 
 bool WriteEntireFile(const std::string& path, const std::string& text, std::string& outError) {
-    std::ofstream f(path, std::ios::binary);
-    if (!f.good()) {
+    if (!smatchet::ui::WriteBulkFile(path, text)) {
         outError = SmatchetLocalization::Format("bulk.file_write_failed",
                                                 "Could not write \"%s\" — check permissions and free space.",
                                                 FileNameOfPath(path).c_str());
         return false;
     }
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
     return true;
 }
 

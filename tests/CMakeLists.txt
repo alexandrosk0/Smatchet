@@ -1924,6 +1924,15 @@ add_executable(SmatchetTests
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
+    # An environment value reaches Core as UTF-8 (EnvUtil.h).
+    Core/EnvUtil.test.cpp
+    # The strict and the lossy UTF-8 / UTF-16 conversion, the path of the running program, and three kinds of file that
+    # are opened by a UTF-8 path (the last two in header-only helpers of the standalone app and the Whisper plugin).
+    Core/Win32Text.test.cpp
+    Core/ExecutablePath.test.cpp
+    Core/BulkTicketsFile.test.cpp
+    Core/CliSpawnLog.test.cpp
+    Core/WavFileRead.test.cpp
     # Wide-char argv quoting for the p4v/p4vc launcher — canonical
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
@@ -1966,6 +1975,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapturePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapture.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ChildProcessSpawn.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Platform/Win32Text.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Platform/ExecutablePath.cpp"
     Plugins/Mcp/McpRequestParser.test.cpp
     Plugins/Mcp/McpEnvelope.test.cpp
     Plugins/Mcp/McpToolSchemas.test.cpp

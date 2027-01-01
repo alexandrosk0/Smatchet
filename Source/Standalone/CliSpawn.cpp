@@ -3,6 +3,7 @@
 
 #include "ChildProcessSpawn.h"
 #include "CliArgCoercion.h"
+#include "CliSpawnLog.h"
 #include "StandaloneAppBootstrap.h"
 
 #include "Commands/Command.h"
@@ -69,26 +70,11 @@ namespace {
 /// pairs it with an exclusive / no-follow create as the actual race guard.
 std::string ComputeSpawnLogPath(int port) {
 #if defined(_WIN32)
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const char* tmpEnv = std::getenv("TMP");
-    if (!tmpEnv)
-        tmpEnv = std::getenv("TEMP");
-    if (!tmpEnv)
-        tmpEnv = "C:\\Windows\\Temp";
     const DWORD parentPid = GetCurrentProcessId();
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 #else
-    const char* tmpEnv = std::getenv("TMPDIR");
-    if (!tmpEnv)
-        tmpEnv = "/tmp";
     const pid_t parentPid = getpid();
 #endif
-    return std::string(tmpEnv) + "/Smatchet-spawn-" + std::to_string(static_cast<long long>(parentPid)) + "-" +
+    return SpawnLogFolder() + "/Smatchet-spawn-" + std::to_string(static_cast<long long>(parentPid)) + "-" +
            std::to_string(port) + "-" + SpawnLogRandomToken() + ".log";
 }
 
