@@ -235,9 +235,12 @@ rewrite_line() {
 
 @test "the changes job calls the script and keeps no inline copy of the classification" {
     grep -qF 'bash scripts/ci/detect-changes.sh "$range" >> "$GITHUB_OUTPUT"' "$WF"
-    # The only inline source_core_cpp writes left are the two event-forcing ones.
+    # The only inline source_core_cpp writes left force every lane: for two events, and for a
+    # develop push whose last tested commit is unknown.
     run grep -cF 'echo "source_core_cpp=' "$WF"
-    [ "$output" -eq 2 ]
+    [ "$output" -eq 3 ]
+    run grep -cF 'echo "source_core_cpp=true"' "$WF"
+    [ "$output" -eq 3 ]
     ! grep -qE '^[[:space:]]+files=\$\(git diff --name-only' "$WF"
 }
 
