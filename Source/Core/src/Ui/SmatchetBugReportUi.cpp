@@ -535,7 +535,7 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
     SmatchetHelpMarker::Render("bugreport.screenshot_redaction.help",
                                "The screenshot is captured with all text rendered as blocks (██) — sharp, "
                                "layout-preserving, no readable text. Images and attachment previews are left out. "
-                               "The app's own icons + colour stay intact.");
+                               "The app's own icons, colour and the number of characters stay visible.");
 #endif
 
     DrawCrashDumpConsent(d);

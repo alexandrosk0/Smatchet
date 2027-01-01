@@ -716,10 +716,10 @@ const TranslationEntry kEntries[] = {
     {"bugreport.screenshot_redaction.help",
      "The screenshot is captured with all text rendered as blocks (██) — sharp, "
      "layout-preserving, no readable text. Images and attachment previews are left out. "
-     "The app's own icons + colour stay intact.",
+     "The app's own icons, colour and the number of characters stay visible.",
      u8"La capture d'écran est prise avec tout le texte rendu en blocs (██) — nette, mise en "
      u8"page préservée, aucun texte lisible. Les images et les aperçus de pièces jointes n'y figurent pas. "
-     u8"Les icônes de l'application et les couleurs restent intactes."},
+     u8"Les icônes de l'application, les couleurs et le nombre de caractères restent visibles."},
 
     // Update banner — shortened one-liner (no marker; only "standalone" dropped).
     {"update.banner.short", "A newer Smatchet release is available on GitHub.",

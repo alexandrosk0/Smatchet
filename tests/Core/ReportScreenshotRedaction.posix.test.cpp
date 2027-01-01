@@ -27,7 +27,11 @@ namespace {
 // With the app's own fonts.
 struct FontedImGui {
     FontedImGui() { SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGui::GetIO()); }
-    ~FontedImGui() { SmatchetPopRedactionFonts(); }
+    ~FontedImGui() {
+        SmatchetPopRedactionFonts();
+        // The fonts go with the context; a later test that draws without fonts of its own must not find them.
+        const_cast<SmatchetPreviewFonts&>(SmatchetGetPreviewFonts()) = SmatchetPreviewFonts();
+    }
     FontedImGui(const FontedImGui&) = delete;
     FontedImGui& operator=(const FontedImGui&) = delete;
     smatchet_tests::HeadlessImGui Context;

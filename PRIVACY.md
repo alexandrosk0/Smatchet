@@ -76,8 +76,8 @@ A submitted report may include:
 
 - the title and description you write
 - a screenshot, if you attach one. It is redacted when it is taken: all text is
-  drawn as blocks, or left out, and images are left out. Layout, colors and
-  the app's own icons stay visible
+  drawn as blocks, or left out, and images are left out. Layout, colors,
+  the app's own icons and the number of characters stay visible
 - a short summary of your environment (OS and application version)
 - a recent tail of application logs and audit events
 - a crash minidump, if the report follows a crash **and you leave the "Attach
