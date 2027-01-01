@@ -36,9 +36,7 @@
 #include <vector>
 
 using smatchet::config_detail::GetCachedConfigRef;
-using smatchet::config_detail::GetCacheMutexRef;
 using smatchet::config_detail::GetConfigRmwMutexRef;
-using smatchet::config_detail::GetHasCachedConfigRef;
 using smatchet::config_detail::SanitizeConfigStringValue;
 
 #if defined(_WIN32) || defined(__ANDROID__)
@@ -783,8 +781,8 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
         std::lock_guard<std::mutex> lock(GetCacheMutexRef());
         holdsDefaults = GetHasCachedConfigRef() && GetCachedConfigRef().FromUnreadableFile;
     }
-    // Not for every failed write: with a file that cannot be written this runs at every load, and a reader that waits
-    // for ConfigManager::ChangeCount() to hold still would wait for ever. Cached defaults go: the file was read now.
+    // A failed write is no change of the settings. While the file cannot be written, this runs at every load, and a
+    // reader that waits for a steady change count would never be done. Cached defaults go: the file was read now.
     if (ok || holdsDefaults) {
         ConfigManager::InvalidateCache();
     }

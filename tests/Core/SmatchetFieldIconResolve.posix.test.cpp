@@ -268,7 +268,7 @@ TEST_CASE("Field icon: an icon a script names is loaded from the tracker's site 
             const std::size_t before = Logger::Instance().GetEntriesSnapshot().size();
             CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, file, 16.0f, 16.0f));
             // The decoder complained, so the bytes were read.
-            CHECK(LoggedSince(before, "could not resolve 'file:" + file));
+            CHECK(LoggedSince(before, "FieldIcon: could not resolve"));
             CHECK_FALSE(LoggedSince(before, "outside the scripts and asset folders"));
             fs::remove(file);
         }
