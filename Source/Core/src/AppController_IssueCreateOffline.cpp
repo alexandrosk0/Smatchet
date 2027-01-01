@@ -682,6 +682,7 @@ void AppController::RetryOfflineQueuesNow() {
     // queues (on a worker), so the panel and the replay decide from what the database holds now, rows
     // written outside the queue services included. Replay starts once the reread view is published.
     const auto now = std::chrono::steady_clock::now();
+    impl_->replayReachability_.CheckAll(now); // a tracker that was down is asked before anything is sent
     if (offlineQueue_) {
         offlineQueue_->RequestSnapshotRefresh();
         offlineQueue_->RestartReplayTimersNow(now);

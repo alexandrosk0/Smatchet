@@ -8,8 +8,10 @@
 #include "GitHubClientHelpers.h"
 #include "StringUtil.h"
 #include "Json/BoundedJsonParse.h"
+#include "TextRedaction.h"
 #include "TrackerHttpPure.h"
 #include "UrlAuthorityPure.h"
+#include "Utf8RepairPure.h"
 
 #include <algorithm>
 
@@ -60,7 +62,8 @@ std::string BuildIssueTitle(const std::string& userDescription) {
     // ellipsis marker.
     const std::size_t kTitleCap = 200;
     const std::size_t nl = userDescription.find('\n');
-    std::string firstLine = (nl == std::string::npos) ? userDescription : userDescription.substr(0, nl);
+    std::string firstLine = utf8::ReplaceInvalid(
+        privacy::RedactUserFolders((nl == std::string::npos) ? userDescription : userDescription.substr(0, nl)));
     if (firstLine.empty()) {
         return "[Bug] Report from Smatchet";
     }

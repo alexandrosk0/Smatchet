@@ -89,4 +89,4 @@ The same job runs from the command registry as `ticket.set_field_bulk`: at most 
 - No cancel button for a running job.
 - Rows that are not sent together (see *Offline and failures*) are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
 
-Design and status: [plans/active/bulk-edit-rows.md](../plans/active/bulk-edit-rows.md).
+Design and status: [bulk-edit-rows.md](../plans/shipped/bulk-edit-rows.md).

@@ -7,6 +7,8 @@
 
 #include <doctest/doctest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -317,6 +319,114 @@ TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server
     CHECK_FALSE(IsTrustedUploadUrl("", ""));
 }
 
+TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, keeps the rest") {
+    using smatchet::privacy::RedactUserFolders;
+    const char* const rows[][2] = {
+        {R"(C:\Users\ann\AppData\Local\Smatchet\x.log)", R"(C:\Users\[user]\AppData\Local\Smatchet\x.log)"},
+        {R"(open "c:/users/Ann Lee/Documents/a.txt": denied)", R"(open "c:/users/[user]/Documents/a.txt": denied)"},
+        {R"({"dir":"C:\\Users\\ann\\AppData\\Local\\"})", R"({"dir":"C:\\Users\\[user]\\AppData\\Local\\"})"},
+        {R"(\\?\C:\Users\ann)", R"(\\?\C:\Users\[user])"},
+        {R"(D:\Profiles\ann.lee\AppData\Roaming\x)", R"(D:\Profiles\[user]\AppData\Roaming\x)"},
+        {R"(\\files\Users\ann\AppData\Local\x)", R"(\\files\Users\[user]\AppData\Local\x)"},
+        {R"(in C:\Users\ann then /tmp/x)", R"(in C:\Users\[user] then /tmp/x)"},
+        {"/home/ann/.config/Smatchet/", "/home/[user]/.config/Smatchet/"},
+        {"/home/ann: denied, file:///home/bob/x", "/home/[user]: denied, file:///home/[user]/x"},
+        {"/Users/ann/Library/Application Support/Smatchet", "/Users/[user]/Library/Application Support/Smatchet"},
+        {"/srv/people/ann/.config/Smatchet", "/srv/people/[user]/.config/Smatchet"},
+        {"C:\\Users\\\xc3\x85sa\\x", "C:\\Users\\[user]\\x"},
+        {R"(C:\Users\Sean O'Brien\AppData\x)", R"(C:\Users\[user]\AppData\x)"},
+        {"cannot open '/home/ann'", "cannot open '/home/[user]'"},
+        {R"(cannot open "C:\Users\Ann Lee")", R"(cannot open "C:\Users\[user]")"},
+        {R"(D:\Profiles\ann\AppData)", R"(D:\Profiles\[user]\AppData)"},
+        {R"(\\files\Users\ann\Documents)", R"(\\files\Users\[user]\Documents)"},
+        {R"(\\wsl$\Ubuntu\home\ann)", R"(\\wsl$\Ubuntu\home\[user])"},
+        {"/mnt/c/Users/ann/x, /var/home/ann/x", "/mnt/c/Users/[user]/x, /var/home/[user]/x"},
+        {R"({"text":"first\n/home/ann/x"})", R"({"text":"first\n/home/[user]/x"})"},
+        {R"('C:\Users\Ann Lee' missing)", R"('C:\Users\[user]' missing)"},
+        {"vscode://file/C:/Users/ann/x", "vscode://file/C:/Users/[user]/x"},
+        // A path right after a web address.
+        {R"(https://x.test/a,C:\Users\ann\x)", R"(https://x.test/a,C:\Users\[user]\x)"},
+        {R"((https://x.test/a)C:\Users\ann\x)", R"((https://x.test/a)C:\Users\[user]\x)"},
+        {"<https://x.test/a>/home/ann/x", "<https://x.test/a>/home/[user]/x"},
+        {"'https://x.test/a','/home/ann/x'", "'https://x.test/a','/home/[user]/x'"},
+        {R"(https://x.test/a\n/home/ann/x)", R"(https://x.test/a\n/home/[user]/x)"},
+        // Text with spaces that is too long for a name.
+        {"/home/ann failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme",
+         "/home/[user] failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme"},
+        // Two paths on one line, and one name after another.
+        {R"(C:\Users\a\x C:\Users\b\y)", R"(C:\Users\[user]\x C:\Users\[user]\y)"},
+        // Not a profile path.
+        {"GET https://api.example.com/users/ann/repos", "GET https://api.example.com/users/ann/repos"},
+        {"https://example.com/home/page then /home/ann", "https://example.com/home/page then /home/[user]"},
+        {R"(C:\Users\)", R"(C:\Users\)"},
+        {R"(D:\data\AppDataOld\x)", R"(D:\data\AppDataOld\x)"},
+        {"12 users/hour, home", "12 users/hour, home"},
+        {"", ""},
+    };
+    for (const auto& row : rows) {
+        CAPTURE(row[0]);
+        const std::string once = RedactUserFolders(row[0]);
+        CHECK(once == row[1]);
+        CHECK(RedactUserFolders(once) == once);
+    }
+}
+
+TEST_CASE("RedactUserFolders — linear on long inputs" * doctest::test_suite("[high-risk]")) {
+    using smatchet::privacy::RedactUserFolders;
+    const std::size_t kLen = 256 * 1024;
+    const std::string slashes(kLen, '\\');
+    CHECK(RedactUserFolders(slashes) == slashes);
+    CHECK(RedactUserFolders("/home/" + std::string(kLen, 'a')) == "/home/[user]");
+    std::string nested;
+    while (nested.size() < kLen) {
+        nested += "/home/ ";
+    }
+    CHECK(RedactUserFolders(nested).size() >= nested.size());
+}
+
+TEST_CASE("RedactLogLine — a secret after a profile folder is still removed whole" *
+          doctest::test_suite("[high-risk]")) {
+    for (const char* line : {"cwd /home/ann token=abZ9/cdSECRETq", "cwd /home/ann password=abZ9/cdSECRETq",
+                             "in C:/Users/ann client_secret=abZ9/cdSECRETq", R"(D:\a token=abSECRETq\AppData\x)"}) {
+        CAPTURE(std::string(line));
+        const std::string redacted = smatchet::privacy::RedactLogLine(line);
+        CHECK(redacted.find("SECRET") == std::string::npos);
+        CHECK(redacted.find("ann") == std::string::npos);
+    }
+}
+
+TEST_CASE("RedactLogLine — a long run around a profile folder stays hidden" * doctest::test_suite("[high-risk]")) {
+    const std::string key = "AbCdEfGhIjKlMnOpQrStUvWxYz012345"; // below the long-token minimum on its own
+    struct Row {
+        std::string Line;
+        std::string Expected;
+    };
+    const Row rows[] = {
+        {"GET /api/v2/users/ann/keys/" + key, "GET <redacted>/users/[user]<redacted>"},
+        {"GET /keys/" + key + "/users/ann/x", "GET <redacted>/users/[user]<redacted>"},
+        {"https://bob:pw@h.test/users/ann/keys/" + key, "https://bob:<redacted>@h.<redacted>"},
+        {"/home/ann/" + key + " end", "/home/[user]<redacted> end"},
+        {"D:/Profiles/Ann Lee/AppData/" + key, "D:/Profiles/[user]<redacted>"},
+        {"D:/Profiles/annlee/AppData/" + key, "D:<redacted>/[user]<redacted>"},
+        {"/srv/" + key + "/ann/.config/x", "<redacted>/[user]<redacted>.config/x"},
+        {"/home/a-user-with-a-long-name/keys/0123456789", "/home/[user]<redacted>"},
+        // A second profile folder whose name is only partly in the run.
+        {"/home/ann/backup/2026-12-30/machine-01/home/bob.smith/notes", "/home/[user]<redacted>/notes"},
+        {"/home/ann/" + key + "/machine/home/Bob Smith/x", "/home/[user]<redacted>/x"},
+        {"/home/ann/" + key + "/machine/Bob Smith/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/machine/.bob/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/home/Cid Lee/x", "/home/[user]<redacted>/home/[user]/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/" + key + "/notes", "/home/[user]<redacted>"},
+        {"/home/ann/short/x", "/home/[user]/short/x"},
+    };
+    for (const Row& row : rows) {
+        CAPTURE(row.Line);
+        CHECK(smatchet::privacy::RedactLogLine(row.Line) == row.Expected);
+    }
+}
+
 // ---- #989 regression: a cut inside a UTF-8 sequence → GitHub 422 ----
 
 TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
@@ -337,6 +447,10 @@ TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
 TEST_CASE("BuildIssueTitle — first line, 256-char GitHub cap, UTF-8-safe (issue #989)") {
     CHECK(smatchet::diagnostics::BuildIssueTitle("") == "[Bug] Report from Smatchet");
     CHECK(smatchet::diagnostics::BuildIssueTitle("short title\nrest") == "[Bug] short title");
+    // The repository may be public: the title does not name the user's folder, and is valid in a JSON request.
+    CHECK(smatchet::diagnostics::BuildIssueTitle("Crash in C:\\Users\\annlee\\game\nMore") ==
+          R"([Bug] Crash in C:\Users\[user]\game)");
+    CHECK_NOTHROW(nlohmann::json(smatchet::diagnostics::BuildIssueTitle("C:\\Users\\J\xFCrgen\\x \xC3")).dump());
 
     std::string longLine(300, 'x');
     const std::string capped = smatchet::diagnostics::BuildIssueTitle(longLine + "\nbody");

@@ -55,10 +55,13 @@ TEST_CASE("ReportRedactor: folders in each spelling, and another account's folde
     CHECK(redactor.Redact(u8"open C:\\Users\\Jürgen K\\AppData\\Smatchet\\a.db") == "open <user-data>\\a.db");
     CHECK(redactor.Redact(u8"open c:/users/Jürgen K/x.txt") == "open <home>/x.txt");
     CHECK(redactor.Redact(u8"{\"p\":\"C:\\\\Users\\\\Jürgen K\\\\x\"}") == "{\"p\":\"<home>\\\\x\"}");
-    CHECK(redactor.Redact("D:\\Users\\other one\\x") == "D:\\Users\\<name>\\x");
-    CHECK(redactor.Redact("read /home/other/x and '/Users/some'") == "read /home/<name>/x and '/Users/<name>'");
+    CHECK(redactor.Redact("D:\\Users\\other one\\x") == "D:\\Users\\[user]\\x");
+    CHECK(redactor.Redact("read /home/other/x and '/Users/some'") == "read /home/[user]/x and '/Users/[user]'");
+    // No part of a name with a space is left where nothing closes the path, also when the log redacted it before.
+    CHECK(redactor.Redact(u8"cannot open C:\\Users\\Jürgen K") == "cannot open <home>");
+    CHECK(redactor.Redact("cannot open C:\\Users\\[user] K") == "cannot open <home>");
     // A code page 1252 path, as an older part of Windows hands it over.
-    CHECK(redactor.Redact("C:\\Users\\J\xFCrgen\\x") == "C:\\Users\\<name>\\x");
+    CHECK(redactor.Redact("C:\\Users\\J\xFCrgen\\x") == "<home>\\x");
 }
 
 TEST_CASE("ReportRedactor: tokens and e-mail addresses go by their shape") {

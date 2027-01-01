@@ -47,7 +47,7 @@ Gesture classification lives in a pure, ImGui-free state machine (`TouchGestureP
 
 ### Long-press vs Android long-press-to-edit
 
-Desktop: long-press = right-click (Windows convention); edit = double-tap (already handled by `ShouldOpenCellEditorOnGesture` via `IsMouseDoubleClicked(0)`). Android is unchanged — its host never installs the router. Only the 0.5 s constant is shared.
+Desktop: long-press = right-click (Windows convention); edit = double-tap (already handled by `ShouldOpenCellEditorOnGesture` via `IsMouseDoubleClicked(0)`). When this shipped, Android was unchanged: its host did not install the router, and a long-press opened the cell editor there. Since 2026-12-30 the Android host installs the router too (see § Deviations), so a long-press is the context menu and a double-tap edits on both; the hold opens the editor only where touch gestures are set to Off.
 
 ## Files to modify
 
@@ -168,7 +168,7 @@ Branch `claude/touchscreen-support-e7d3ad` (shipped as one PR; SHAs are pre-squa
 - **`FramePadding.y` touch minimum is an absolute 9 px × scale** (not ×1.5 of the current value) so the overlay stays idempotent.
 - **Press-and-hold property follows the device (review).** `MicrosoftTabletPenServiceProperty` also governs the pen, which the router does not handle. It is set by touchscreen input, cleared by pen input (a pen hovers before contact, so a pen hold gets Windows' right click again), and removed before the window is destroyed (`UninstallStandaloneInputBridges`). The first finger hold after start-up or after pen use may still get the OS behaviour, because the property lands mid-contact; that is part of the on-device residue (a `WM_TABLET_QUERYSYSTEMGESTURESTATUS` WndProc answer would remove it).
 - **Lost-release recovery (review).** A second press while the router still thinks a finger is down, or an app focus loss, cancels the stuck gesture (releasing anything it pressed).
-- **Touch settings are desktop-only.** The Preferences block and the sizing overlay require an installed router, so Android (no router) keeps its own Mobile-mode handling.
+- **Touch settings are desktop-only.** The Preferences block and the sizing overlay require an installed router, so Android (no router) keeps its own Mobile-mode handling. **Reversed 2026-12-30** by `docs/plans/active/android-touch-first-run.md`: the Android host installs the router too and feeds it the first finger, so Android gets the same gestures and the Touch settings; long-press opens a cell editor only while touch gestures are Off.
 - **Not done from review (low):** DPI-scaling the gesture thresholds on high-DPI desktops (`HostDensityScale` is 1.0 there), and feeding `io.MouseDoubleClickTime` into the double-tap window. Both are tuning, left for on-device feedback.
 - **Prefs rows are `ConditionalDraw`**: they draw only where a router is installed (desktop); `prefs_schema_coverage` still sees both ids on desktop.
 - **Unreal pen is a mouse (review).** UE 5.7 sends `WM_POINTER` pen contacts through `OnTouchStarted`, so `IsTouchEvent()` alone treats a pen as a finger. The input processor registers an `IWindowsMessageHandler` that records the latest `WM_POINTERDOWN` / `WM_POINTERUPDATE` pointer type; a pen then drives ImGui as a mouse, matching the standalone build. A finger and a pen interleaved within one Slate pump take the later type. Not compiled here (no engine build in this tree); part of the Unreal on-device residue.

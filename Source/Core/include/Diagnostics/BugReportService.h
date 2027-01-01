@@ -62,7 +62,8 @@ bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl
 
 /// Build the "[Bug] <first description line>" issue title, capped UTF-8-safely
 /// under GitHub's 256-char title limit (a longer title 422s the create — #989).
-/// Pure; falls back to "Report from Smatchet" on an empty description.
+/// Pure; takes the user's name out of folder paths; falls back to "Report from Smatchet" on an empty
+/// description.
 std::string BuildIssueTitle(const std::string& userDescription);
 
 /// Truncate `s` to at most `cap` bytes without splitting a UTF-8 sequence

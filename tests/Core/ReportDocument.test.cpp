@@ -5,6 +5,7 @@
 #include "ConfigManager.h"
 #include "Diagnostics/BugReportService.h"
 #include "Diagnostics/ReportRedactor.h"
+#include "TextRedaction.h"
 
 #include <doctest/doctest.h>
 
@@ -206,4 +207,33 @@ TEST_CASE("MakeReportParts: an emulated build names the computer's own architect
     CHECK(Has(version(true, "arm64"), "| Windows / x86_64 (emulated on arm64) |"));
     CHECK(Has(version(false, "arm64"), "| Windows / x86_64 (native host arm64) |"));
     CHECK(Has(version(false, "x86_64"), "| Windows / x86_64 |"));
+}
+
+// The home folder is not one of these users', so only the shape of the path gives them away.
+TEST_CASE("MakeReportParts: no part names another user's folder, whatever the name looks like") {
+    for (const char* name : {"annlee", "ann.lee", "Ann Lee", "Ann Marie Lee", "Ann M. Lee", "Ann O'Lee",
+                             u8"J\u00fcrgen Lee", "J\xFCrgen"}) {
+        for (const char* root : {"C:/Users/", "D:/Profiles/"}) {
+            CAPTURE(name);
+            CAPTURE(root);
+            const std::string path = std::string(root) + name + "/AppData/x/crash-1.dmp";
+            ContextBundle context = MakeContext();
+            context.LogLines = {"[WARN] cannot read " + path,
+                                smatchet::privacy::RedactLogLine("[INFO] saved " + path)}; // as the log holds it
+            context.AuditEvents[0]["path"] = path;
+            ReportCrash crash;
+            crash.Reason = "Access violation in " + path;
+            crash.LogTail = "opening " + path;
+            const ReportDocument doc = MakeDocument("it crashed", context, crash);
+            REQUIRE(doc.Parts.size() == 4);
+            const std::string body = ComposeReport(doc).Body;
+            CHECK(Has(body, "/[user]"));
+            CHECK(Has(body, "crash-1.dmp"));
+            for (const char* part : {"ann.", "Ann", "annlee", "Marie", "Lee", "M.", u8"J\u00fc", "rgen"}) {
+                CAPTURE(part);
+                CHECK_FALSE(Has(body, part));
+            }
+            CHECK_NOTHROW(nlohmann::json(body).dump()); // the clients write it into a JSON request
+        }
+    }
 }

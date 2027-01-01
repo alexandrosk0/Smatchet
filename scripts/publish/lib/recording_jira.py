@@ -6,9 +6,11 @@ host) and talks to it over real HTTP, so what a build sends when it replays its 
 can be compared between versions. No real tracker, account or token is involved.
 
 It answers what the Jira client asks for on its own (written from the client code, routes
-under /rest/api/3): the reachability probe, the issue search, the catalog lookups with empty
-answers, and issue creation. Anything else gets 404 `{}` and is recorded like the rest, so a
-route a newer build starts to need shows in the request log instead of failing silently.
+under /rest/api/3): the reachability probe, the issue search, a field list of one field (the
+summary, which a build must know to queue an edit of it), the other catalog lookups with empty
+answers, issue creation, and an edit of the summary. Anything else gets 404 `{}` and is recorded
+like the rest, so a route a newer build starts to need shows in the request log instead of
+failing silently.
 
 `down()` closes the listening socket: a request is then refused before it is sent, which is
 what "offline" is for the builds (a 5xx answer to a create is treated as "may have been
@@ -36,6 +38,9 @@ SEED_ISSUES = (
     ("Upgrade matrix issue two", "In Progress"),
     ("Upgrade matrix issue three \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "Done"),
 )
+FIELDS_PATH = "/rest/api/3/field"
+SUMMARY_FIELD = {"id": "summary", "key": "summary", "name": "Summary", "custom": False,
+                 "schema": {"type": "string", "system": "summary"}}
 KEY_LIST = re.compile(r"\bkey\s+in\s*\(([^)]*)\)", re.IGNORECASE)
 KEY_EQUALS = re.compile(r"\bkey\s*=\s*\"?([A-Za-z][A-Za-z0-9_]*-\d+)\"?", re.IGNORECASE)
 PARENT_CLAUSE = re.compile(r"\bparent\s*(=|in\b)", re.IGNORECASE)
@@ -321,6 +326,7 @@ class RecordingJira(RecordingTracker):
         super().__init__(log_path, "Basic " + credentials, port, record_headers)
 
     def _seed(self):
+        self._edits = {}  # issue key -> how often its summary was set
         for summary, status in SEED_ISSUES:
             self._add_issue(summary, status)
 
@@ -363,15 +369,34 @@ class RecordingJira(RecordingTracker):
             return [issue for issue in issues if issue["key"] == single.group(1).upper()]
         return issues
 
+    def _edit(self, key, body):
+        """An edit of the summary, and of nothing else. The issue's `updated` moves on, so a build that syncs by
+        "what changed" reads the issue again."""
+        fields = body.get("fields") if isinstance(body, dict) else None
+        if not isinstance(fields, dict) or set(fields) != {"summary"} or not isinstance(fields["summary"], str):
+            return 400, {"errorMessages": ["The stand-in accepts an edit of the summary only."], "errors": {}}
+        with self._lock:
+            for issue in self._issues:
+                if issue["key"] == key:
+                    self._edits[key] = self._edits.get(key, 0) + 1
+                    issue["fields"]["summary"] = fields["summary"]
+                    issue["fields"]["updated"] = moved_on(issue["fields"]["created"], self._edits[key])
+                    return 204, None
+        return 404, {}
+
     def _answer(self, method, path, query, body):
         """Returns (status, JSON value)."""
+        if method == "PUT" and path.startswith(CREATE_PATH + "/"):
+            return self._edit(path[len(CREATE_PATH) + 1:].upper(), body)
         if method == "GET":
             if path == "/rest/api/3/myself":
                 return 200, {"accountId": "fixture-account", "displayName": "Fixture User", "emailAddress": self._email}
             if path == SEARCH_PATH:
                 jql = (query.get("jql") or [""])[0]
                 return 200, {"issues": self._search(jql), "isLast": True}
-            if path in ("/rest/api/3/field", "/rest/api/3/users/search"):
+            if path == FIELDS_PATH:
+                return 200, [SUMMARY_FIELD]
+            if path == "/rest/api/3/users/search":
                 return 200, []
             if path == "/rest/api/3/issue/createmeta":
                 return 200, {"projects": []}
@@ -381,10 +406,13 @@ class RecordingJira(RecordingTracker):
             if path == "/rest/api/3/project/%s/component" % PROJECT_KEY:
                 return 200, {"values": [], "isLast": True}
             if path.startswith(CREATE_PATH + "/"):
-                key = path[len(CREATE_PATH) + 1:].upper()
+                key, _, part = path[len(CREATE_PATH) + 1:].partition("/")
+                key = key.upper()
                 with self._lock:
                     found = [issue for issue in self._issues if issue["key"] == key]
-                return (200, found[0]) if found else (404, {})
+                if part == "editmeta" and found:
+                    return 200, {"fields": {"summary": dict(SUMMARY_FIELD, required=True, operations=["set"])}}
+                return (200, found[0]) if found and not part else (404, {})
         if method == "POST" and path == CREATE_PATH:
             summary = summary_of({"body": body})
             if not isinstance(summary, str) or not summary:

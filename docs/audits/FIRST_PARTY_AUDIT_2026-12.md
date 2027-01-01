@@ -731,7 +731,7 @@ Zone: `Source/Core/src/Tracker/`, `Source/Core/include/Tracker/`, `Source/Core/i
 - The duplication gate is satisfied with `SMATCHET_DEVIATION(duplication)`: 64 of the zone's 71 markers. Several name "independent clients" as the reason for helpers that hold no client state at all (`AppendOutWarning`).
 - Deliberate knowledge sits in comments next to one call site and is missing at its twin (NaN, invalid UTF-8, remaining-only estimate, 2xx-not-Ok). Put it in the helper.
 - Strict JSON writing is the mirror image of the well-gated JSON reading; it has no gate (TRK-03).
-- Leads checked and refuted: `atoi`/`stoll` sites are pre-validated or bounded; Linear key overflow (CPP_CODE_AUDIT #18) is fixed; no shared-static `localtime`/`gmtime`; grid render caches are bounded (`GridRenderCacheMax`); no `std::regex`; no raw `cpr::` verbs in backends. Connection reuse was measured and rejected in `docs/plans/active/bulk-edit-one-request.md` (S5: 20-35 ms per request), so it is not listed as a finding.
+- Leads checked and refuted: `atoi`/`stoll` sites are pre-validated or bounded; Linear key overflow (CPP_CODE_AUDIT #18) is fixed; no shared-static `localtime`/`gmtime`; grid render caches are bounded (`GridRenderCacheMax`); no `std::regex`; no raw `cpr::` verbs in backends. Connection reuse was measured and rejected in `docs/plans/bulk-edit-one-request.md` (S5: 20-35 ms per request), so it is not listed as a finding.
 
 ### Things that are good and must be preserved
 - Transport safety: TLS checks never off, redirects not followed (downloads re-judge each hop and drop credentials), 64 MiB answer cap, timeouts on every verb, URL query and token redaction.

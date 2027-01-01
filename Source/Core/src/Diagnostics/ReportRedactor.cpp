@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 
 namespace smatchet {
 namespace diagnostics {
@@ -148,60 +149,6 @@ std::string WithSlashes(std::string path, const char* slash) {
     return out;
 }
 
-// Length of "/home/", "/Users/" or "C:\Users\" at `pos` when a path starts there, else 0. A "/users/" in the middle of
-// a web address is not one.
-std::size_t UserFolderPrefix(const std::string& text, std::size_t pos) {
-    const bool drive = pos + 2 < text.size() && text[pos + 1] == ':' && IsSlash(text[pos + 2]) &&
-                       (pos == 0 || !IsWordChar(text[pos - 1]));
-    if (drive) {
-        std::size_t at = pos + 2;
-        while (at < text.size() && IsSlash(text[at])) {
-            ++at;
-        }
-        if (at + 5 < text.size() && ToLowerAsciiCopy(text.substr(at, 5)) == "users" && IsSlash(text[at + 5])) {
-            at += 6;
-            while (at < text.size() && IsSlash(text[at])) {
-                ++at;
-            }
-            return at - pos;
-        }
-        return 0;
-    }
-    if (text[pos] != '/' || (pos > 0 && (IsWordChar(text[pos - 1]) || text[pos - 1] == '.' || text[pos - 1] == '-' ||
-                                         text[pos - 1] == ':' || text[pos - 1] == ']'))) {
-        return 0;
-    }
-    if (text.compare(pos, 6, "/home/") == 0) {
-        return 6;
-    }
-    return text.compare(pos, 7, "/Users/") == 0 ? 7 : 0;
-}
-
-// The account name in a path that none of the known folders covered: another account, or the same folder spelled in
-// another way.
-std::string ReplaceUserFolders(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const std::size_t prefix = UserFolderPrefix(text, i);
-        if (prefix == 0) {
-            out += text[i++];
-            continue;
-        }
-        const bool spacesAllowed = text[i] != '/';
-        out.append(text, i, prefix);
-        i += prefix;
-        const std::size_t end = (std::min)(
-            text.find_first_of(spacesAllowed ? "/\\\r\n\"'<>|:*?" : "/\\\r\n\"'<>|:*? \t),;", i), text.size());
-        if (end > i) {
-            out += kName;
-        }
-        i = end;
-    }
-    return out;
-}
-
 } // namespace
 
 ReportRedactor::ReportRedactor(const TrackerConfig& cfg, const std::string& userDataDir, const std::string& homeDir) {
@@ -305,7 +252,14 @@ void ReportRedactor::AddFolder(const std::string& path, const char* with) {
     }
     const std::string folder = path.substr(0, end + 1);
     for (const char* slash : {"/", "\\", "\\\\"}) { // the last one as it stands in JSON
-        Add(WithSlashes(folder, slash), with, Edges::After);
+        const std::string spelled = WithSlashes(folder, slash);
+        Add(spelled, with, Edges::After);
+        // And as RedactLogText leaves it: "C:\Users\Ann Lee" can become "C:\Users\[user] Lee" at the end of a text, and
+        // "C:\Users\[user]" before more of a path.
+        for (const char* next : {"", slash}) {
+            const std::string masked = privacy::RedactUserFolders(spelled + next);
+            Add(masked.substr(0, masked.size() - std::strlen(next)), with, Edges::After);
+        }
     }
 }
 
@@ -344,7 +298,7 @@ std::string ReportRedactor::Redact(const std::string& text) const {
     // By shape first: a name replaced inside "jane@acme.com" would leave something that is no address any more. And
     // last, for what the folders and names next to it hid.
     const std::string byShape = privacy::RedactLogText(utf8::ReplaceInvalid(text));
-    return privacy::RedactLogText(ReplaceCloudSites(ReplaceServers(ReplaceUserFolders(ReplaceLiterals(byShape)))));
+    return privacy::RedactLogText(ReplaceCloudSites(ReplaceServers(ReplaceLiterals(byShape))));
 }
 
 nlohmann::json ReportRedactor::RedactJsonText(const nlohmann::json& value) const {

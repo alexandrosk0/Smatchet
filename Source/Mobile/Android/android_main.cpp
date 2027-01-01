@@ -16,6 +16,7 @@
 #include "SmatchetAndroidPlatform.h"
 #include "SmatchetAndroidSecretBridge.h"
 #include "SurfaceBringUpPure.h"
+#include "TouchRoutePure.h"
 
 #include "AppController.h"
 #include "Commands/Scenarios/IScenario.h"
@@ -31,9 +32,11 @@
 #include "Ui/ExternalUrlOpen.h"
 #include "Ui/SmatchetImGuiTextureGuardRuntime.h"
 #include "Ui/SmatchetThemeDensity.h"
+#include "Ui/TouchInputRouter.h"
 
 #include "Ui/NavWindowingKeys.h"
 #include "imgui.h"
+#include "imgui_internal.h" // the caret's line, for the keyboard pan
 #include "imgui_impl_android.h"
 #include "imgui_impl_opengl3.h"
 
@@ -305,11 +308,13 @@ struct AndroidHostState {
     bool imguiReady = false;
     bool imeReady = false; // item 8 (#1069): IME bridge init succeeded — false ⇒ degraded cue
     bool hasSurface = false;
-    bool bootPanelDrawn = false; // item 7: raw-GL boot/error panel painted once on the live surface
-    bool hasFocus = true;        // item 13: APP_CMD_GAINED_FOCUS/LOST_FOCUS — false ⇒ pause render
-    bool paused = false;         // item 13: APP_CMD_PAUSE/RESUME — true ⇒ backgrounded, pause render
-    uint32_t resumeCount = 0;    // item 14: bumped on each restore from a process-death save-state
-    BootPanelGl bootPanel;       // item 7: raw-GLES boot/error renderer (used only when Core fails)
+    bool bootPanelDrawn = false;                    // item 7: raw-GL boot/error panel painted once on the live surface
+    bool hasFocus = true;                           // item 13: APP_CMD_GAINED_FOCUS/LOST_FOCUS — false ⇒ pause render
+    bool paused = false;                            // item 13: APP_CMD_PAUSE/RESUME — true ⇒ backgrounded, pause render
+    smatchet::mobile::touchroute::State touchRoute; // which finger the touch router has, if any
+    float keyboardPan = 0.0f; // pixels the frame is drawn upwards so the caret clears the soft keyboard
+    uint32_t resumeCount = 0; // item 14: bumped on each restore from a process-death save-state
+    BootPanelGl bootPanel;    // item 7: raw-GLES boot/error renderer (used only when Core fails)
 };
 
 std::string NormalizeDir(const char* raw) {
@@ -544,6 +549,10 @@ float QueryDisplayFontScale(android_app* app) {
 void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    // Pan and fling, hold for the context menu, double tap to edit, tap for a tooltip: the same router as the
+    // desktop touchscreen hosts. Owned by the context; OnInputEvent feeds it the first finger.
+    smatchet::ui::touch::InstallTouchInputRouter(ImGui::GetCurrentContext());
+    s.touchRoute = smatchet::mobile::touchroute::State();
     ImGuiIO& io = ImGui::GetIO();
 
     s.iniPath = ConfigManager::GetImGuiSettingsPath();
@@ -575,6 +584,14 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     // first drawResolveUiMode honours it; an explicit user UiMode choice still wins. No-op elsewhere.
     const bool onChromeOS = QueryIsChromeOS(app);
     SmatchetSetHostPrefersDesktopUi(onChromeOS);
+    // A phone has no mouse to start with: touch-sized targets from the first frame, not from the first tap. A
+    // Chromebook has one, and keeps the desktop sizes until a finger is used.
+    if (!onChromeOS) {
+        if (smatchet::ui::touch::TouchInputRouter* router =
+                smatchet::ui::touch::TouchInputRouter::ForContext(ImGui::GetCurrentContext())) {
+            router->AssumeTouchFromStart();
+        }
+    }
     SLOG("Chromebook (ARC) host detected: %s", onChromeOS ? "yes (UI defaults to Desktop)" : "no");
 
     ImGui_ImplAndroid_Init(app->window);
@@ -695,6 +712,17 @@ void RenderOneFrame(android_app* app, AndroidHostState& s) {
     // (Source/Core/src/Ui/SmatchetImGuiTextureGuard.cpp).
     ImDrawData* drawData = ImGui::GetDrawData();
     smatchet::ui::GuardImGuiDynamicTextures(drawData);
+    // The soft keyboard covers the bottom of the surface. Draw the frame higher by what keeps the caret's line
+    // above it; OnInputEvent adds the same amount to every pointer position. The amount is held while a pointer
+    // is down (KeyboardPanMayChange).
+    if (smatchet::mobile::touchroute::KeyboardPanMayChange(s.touchRoute.routing, io.MouseDown[0])) {
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool typing = g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID && g.PlatformImeData.WantVisible;
+        s.keyboardPan = smatchet::mobile::touchroute::KeyboardPan(
+            typing, g.PlatformImeData.InputPos.y + g.PlatformImeData.InputLineHeight, io.DisplaySize.y,
+            static_cast<float>(s.ime.PollKeyboardInset()), g.Style.ItemSpacing.y * 2.0f);
+    }
+    drawData->DisplayPos.y += s.keyboardPan;
     ImGui_ImplOpenGL3_RenderDrawData(drawData);
     // item 12: a present failure caused by EGL_CONTEXT_LOST needs a full GL-layer rebuild; a benign
     // surface loss is recovered by the ordinary TERM_WINDOW / INIT_WINDOW cycle and is ignored here.
@@ -872,6 +900,101 @@ class SurfaceBringUpHost {
     AndroidHostState& s_;
 };
 
+// The router of the live ImGui context, or null before ImGui is up.
+smatchet::ui::touch::TouchInputRouter* TouchRouter(const AndroidHostState& s) {
+    return s.imguiReady ? smatchet::ui::touch::TouchInputRouter::ForContext(ImGui::GetCurrentContext()) : nullptr;
+}
+
+// The finger the router has is no longer the user's to finish: the window lost focus, went to the background or lost
+// its surface. Nothing is clicked, and the next touch starts clean.
+void CancelRoutedTouch(AndroidHostState& s) {
+    if (smatchet::ui::touch::TouchInputRouter* router = TouchRouter(s)) {
+        router->CancelGesture();
+    }
+    s.touchRoute = smatchet::mobile::touchroute::State();
+}
+
+// Index of the pointer with `id` in a motion event, or -1.
+int PointerIndexOf(const AInputEvent* event, int id) {
+    const size_t count = AMotionEvent_getPointerCount(event);
+    for (size_t i = 0; i < count; ++i) {
+        if (AMotionEvent_getPointerId(event, i) == id) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+// Finger input goes to the touch router (TouchRoutePure.h has the rule); a mouse, a stylus, keys, and a finger while
+// touch gestures are Off stay with ImGui's backend. True when the event was handled here.
+bool RouteTouchEvent(AndroidHostState& s, const AInputEvent* event) {
+    namespace tr = smatchet::mobile::touchroute;
+    smatchet::ui::touch::TouchInputRouter* router = TouchRouter(s);
+    if (router == nullptr || AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION) {
+        return false;
+    }
+    const int32_t raw = AMotionEvent_getAction(event);
+    const size_t changed = static_cast<size_t>((raw & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                                               AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    tr::Event e;
+    switch (raw & AMOTION_EVENT_ACTION_MASK) {
+    case AMOTION_EVENT_ACTION_DOWN:
+        e.action = tr::Action::Down;
+        break;
+    case AMOTION_EVENT_ACTION_UP:
+        e.action = tr::Action::Up;
+        break;
+    case AMOTION_EVENT_ACTION_MOVE:
+        e.action = tr::Action::Move;
+        break;
+    case AMOTION_EVENT_ACTION_CANCEL:
+        e.action = tr::Action::Cancel;
+        break;
+    case AMOTION_EVENT_ACTION_POINTER_DOWN:
+        e.action = tr::Action::PointerDown;
+        break;
+    case AMOTION_EVENT_ACTION_POINTER_UP:
+        e.action = tr::Action::PointerUp;
+        break;
+    default:
+        break;
+    }
+    const size_t count = AMotionEvent_getPointerCount(event);
+    const size_t index = changed < count ? changed : 0;
+    // A touchpad can report its pointer as a finger; only a finger on the screen is routed.
+    const bool touchscreen = (AInputEvent_getSource(event) & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN;
+    e.finger = touchscreen && AMotionEvent_getToolType(event, index) == AMOTION_EVENT_TOOL_TYPE_FINGER;
+    e.changedPointerId = AMotionEvent_getPointerId(event, index);
+    const int trackedBefore = PointerIndexOf(event, s.touchRoute.pointerId);
+    e.trackedPresent = s.touchRoute.routing && trackedBefore >= 0;
+
+    const tr::Route route = tr::Decide(s.touchRoute, e, router->GesturesEnabled());
+    // After Decide a press has made the changed pointer the routed one; a release has cleared the id.
+    const size_t at =
+        (route == tr::Route::RouterDown || trackedBefore < 0) ? index : static_cast<size_t>(trackedBefore);
+    switch (route) {
+    case tr::Route::Backend:
+        return false;
+    case tr::Route::RouterDown:
+        router->OnRawMove(AMotionEvent_getX(event, at), AMotionEvent_getY(event, at) + s.keyboardPan);
+        router->OnRawButton(0, true);
+        return true;
+    case tr::Route::RouterMove:
+        router->OnRawMove(AMotionEvent_getX(event, at), AMotionEvent_getY(event, at) + s.keyboardPan);
+        return true;
+    case tr::Route::RouterUp:
+        router->OnRawMove(AMotionEvent_getX(event, at), AMotionEvent_getY(event, at) + s.keyboardPan);
+        router->OnRawButton(0, false);
+        return true;
+    case tr::Route::RouterCancel:
+        router->CancelGesture();
+        return true;
+    case tr::Route::Drop:
+        return true;
+    }
+    return false;
+}
+
 void OnAppCmd(android_app* app, int32_t cmd) {
     AndroidHostState& s = *static_cast<AndroidHostState*>(app->userData);
     switch (cmd) {
@@ -899,6 +1022,7 @@ void OnAppCmd(android_app* app, int32_t cmd) {
         break;
     }
     case APP_CMD_TERM_WINDOW:
+        CancelRoutedTouch(s);
         s.hasSurface = false;
         s.egl.DestroySurface(); // keep context + GL objects + ImGui ctx alive
         break;
@@ -906,12 +1030,14 @@ void OnAppCmd(android_app* app, int32_t cmd) {
         s.hasFocus = true; // item 13: resume the render/swap loop
         break;
     case APP_CMD_LOST_FOCUS:
+        CancelRoutedTouch(s);
         s.hasFocus = false; // item 13: pause render — don't draw into a non-focused surface
         break;
     case APP_CMD_RESUME:
         s.paused = false; // item 13: foregrounded again
         break;
     case APP_CMD_PAUSE:
+        CancelRoutedTouch(s);
         s.paused = true; // item 13: backgrounded — stop the render/swap loop (Pillar 1: no idle GPU)
         break;
     case APP_CMD_SAVE_STATE:
@@ -930,7 +1056,23 @@ int32_t OnInputEvent(android_app* app, AInputEvent* event) {
     if (!s.imguiReady) {
         return 0;
     }
-    return ImGui_ImplAndroid_HandleInputEvent(event);
+    if (RouteTouchEvent(s, event)) {
+        return 1;
+    }
+    // The backend queues the pointer's surface position. While the frame is drawn higher for the soft keyboard,
+    // what the user points at lies that much lower in the layout: move the positions it just queued.
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const int queuedBefore = g.InputEventsQueue.Size;
+    const int32_t handled = ImGui_ImplAndroid_HandleInputEvent(event);
+    if (s.keyboardPan != 0.0f) {
+        for (int i = queuedBefore; i < g.InputEventsQueue.Size; ++i) {
+            ImGuiInputEvent& queued = g.InputEventsQueue[i];
+            if (queued.Type == ImGuiInputEventType_MousePos && queued.MousePos.PosY > -1.0e30f) {
+                queued.MousePos.PosY += s.keyboardPan;
+            }
+        }
+    }
+    return handled;
 }
 
 // item 7: paint the raw-GL boot/error panel once and present it. Called from the main loop only
