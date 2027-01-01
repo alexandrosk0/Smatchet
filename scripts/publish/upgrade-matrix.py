@@ -835,7 +835,7 @@ def queue_create(current, summary):
 
 
 def _has_token(settings):
-    """Encrypted on Windows; plain where a platform has nothing to encrypt with (WriteSecretFields)."""
+    """Encrypted on Windows; plain where a platform has nothing to encrypt with (WriteStoredSecret)."""
     return any(settings.get(key) for key in ("token_enc", "token"))
 
 

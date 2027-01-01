@@ -1,5 +1,5 @@
 // ConfigSecretPersist.test.cpp — regression coverage for GitHub Issue #1770 (secret loss on DPAPI
-// encryption failure). The Win32 WriteSecretFields arm routes every secret through
+// encryption failure). On Windows, WriteStoredSecret routes every secret through
 // config_detail::ApplySecretPersist / DecideSecretPersist; here we drive those directly with a
 // stubbed encrypt result (an empty `encrypted` argument == DPAPI failure) and assert the plaintext
 // fallback is persisted rather than dropped. Pure + json-level, so the Windows doctest rig covers
