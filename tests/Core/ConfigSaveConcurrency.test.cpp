@@ -16,6 +16,7 @@
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
+#include "ConfigManager_Internal.h"
 #include "ConfigSaveWorker.h"
 #include "Config/TrackerConfigSaveQueue.h"
 #include "Config/TrackerConfigSaveRepair.h"
@@ -977,6 +978,22 @@ TEST_CASE("a failed raw config key batch is retried, not dropped (#2641)") {
         const nlohmann::json j = ConfigManager::LoadMergedConfigJson();
         return j.contains("test_issue_2641_raw_key") && j["test_issue_2641_raw_key"] == 7;
     }));
+}
+
+TEST_CASE("a secret migration that cannot write the file does not count as a change of the settings") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    const TrackerConfig loaded = ConfigManager::Load();
+    const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
+    const std::uint64_t count = ConfigManager::ChangeCount();
+    {
+        DataSyncFaultScope fault;
+        CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+        CHECK(ConfigManager::ChangeCount() == count); // it runs at every load until the file can be written
+    }
+    CHECK(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+    CHECK(ConfigManager::ChangeCount() != count);
+    SeedDomain("after"); // ends the failure episode
 }
 
 TEST_CASE("UpdateConfigJson writes a failed queued snapshot and its keys as one image (#2641)") {

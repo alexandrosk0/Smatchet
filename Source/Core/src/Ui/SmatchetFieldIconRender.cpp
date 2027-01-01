@@ -54,7 +54,8 @@ std::string g_jiraDomainForPriorityIconsCache;
 bool g_jiraDomainForPriorityIconsLoaded = false;      ///< The cache holds an answer, which may be "no site".
 std::uint64_t g_jiraDomainForPriorityIconsConfig = 0; ///< ConfigManager::ChangeCount() just before it was read.
 std::chrono::steady_clock::time_point g_jiraDomainForPriorityIconsCacheAt{};
-std::string g_jiraDomainForPriorityIconsOverride; ///< Test seam; empty = use the saved configuration.
+long long g_jiraDomainForPriorityIconsRetryAtMs = 0; ///< NowMs() before which a failed read is not tried again.
+std::string g_jiraDomainForPriorityIconsOverride;    ///< Test seam; empty = use the saved configuration.
 
 /** Shipped under repo `Scripts/art/priority/<slug>.png` (copied next to exe with Scripts/). The path is only
  *  built here, never stat'ed: this runs on the UI thread, and a missing file fails on the worker that reads it. */
@@ -484,11 +485,20 @@ struct IconSite {
     bool Settled = false;
 };
 
+/// A read of the site failed. No priority icon is chosen without one, so the next try comes after seconds, not after
+/// the five minutes a failed icon waits.
+void DelayIconSiteRetry() {
+    constexpr long long kRetryMs = 5000;
+    const long long retryAt = NowMs() + kRetryMs;
+    std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    g_jiraDomainForPriorityIconsRetryAtMs = retryAt;
+}
+
 /// Reads the configured site on a worker: after a save the settings come from the disk again, and cells are drawn while
 /// they are read. UI thread only.
 void LaunchIconSiteLoad(AppController& app) {
     static const std::string key = "site";
-    if (IconInBackoff(key) || !MarkIconInFlight(key)) {
+    if (!MarkIconInFlight(key)) {
         return;
     }
     std::shared_ptr<smatchet::LaunchClaim> claim;
@@ -510,12 +520,12 @@ void LaunchIconSiteLoad(AppController& app) {
                 g_jiraDomainForPriorityIconsLoaded = true;
             } catch (const std::exception& ex) {
                 LOG_WARN("FieldIcon: could not read the configured site: %s", ex.what());
-                RecordIconFailure(key);
+                DelayIconSiteRetry();
             }
         });
     } catch (const std::exception& ex) {
         LOG_WARN("FieldIcon: could not start reading the configured site: %s", ex.what());
-        RecordIconFailure(key);
+        DelayIconSiteRetry();
         if (claim) {
             claim->ReleaseIfUntaken();
         } else {
@@ -524,28 +534,30 @@ void LaunchIconSiteLoad(AppController& app) {
     }
 }
 
-/// UI thread, called while cells are drawn. No file access.
-IconSite CurrentIconSite(AppController& app) {
+/// UI thread, called while cells are drawn. No file access. Fills `site` in place: a caller that keeps the object
+/// does not allocate on every frame.
+void ReadIconSite(AppController& app, IconSite& site) {
     constexpr auto kTtl = std::chrono::seconds(60);
-    IconSite site;
-    bool isFresh = false;
+    const long long now = NowMs();
+    bool mayLoad = false;
     {
         std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
         if (!g_jiraDomainForPriorityIconsOverride.empty()) {
             site.Url = g_jiraDomainForPriorityIconsOverride;
             site.Settled = true;
-            return site;
+            return;
         }
         site.Url = g_jiraDomainForPriorityIconsCache;
         site.Settled =
             g_jiraDomainForPriorityIconsLoaded && g_jiraDomainForPriorityIconsConfig == ConfigManager::ChangeCount();
-        // A file that something else edited does not count as a change, so the site is read again now and then.
-        isFresh = site.Settled && std::chrono::steady_clock::now() - g_jiraDomainForPriorityIconsCacheAt < kTtl;
+        // Read again now and then: a settings file that could not be read may have become readable since.
+        const bool isFresh =
+            site.Settled && std::chrono::steady_clock::now() - g_jiraDomainForPriorityIconsCacheAt < kTtl;
+        mayLoad = !isFresh && now >= g_jiraDomainForPriorityIconsRetryAtMs;
     }
-    if (!isFresh) {
+    if (mayLoad) {
         LaunchIconSiteLoad(app);
     }
-    return site;
 }
 
 /** Logs a refused icon URL. The caller remembers its answers, so this runs once per URL, not once per frame. */
@@ -575,7 +587,8 @@ std::string ResolveScriptIconTarget(const AppController& app, const std::string&
     static std::string site;
     static std::unordered_map<std::string, std::string> answers;
     // The const_cast is LoadTextureForResolvedPath's: launching a task needs a non-const AppController.
-    IconSite siteNow = CurrentIconSite(const_cast<AppController&>(app));
+    static IconSite siteNow;
+    ReadIconSite(const_cast<AppController&>(app), siteNow);
     if (!siteNow.Settled) {
         // The site may just have changed. An icon that is already loaded stays on screen, and nothing is requested.
         const std::string url = ResolveJiraIconUrlReference(pathOrUrl, siteNow.Url);
@@ -585,7 +598,7 @@ std::string ResolveScriptIconTarget(const AppController& app, const std::string&
     if (site != siteNow.Url ||
         answers.size() >= static_cast<std::size_t>(smatchet::limits::Get().FieldIconPathCacheMax)) {
         answers.clear();
-        site = std::move(siteNow.Url);
+        site = siteNow.Url;
     }
     const auto known = answers.find(pathOrUrl);
     if (known != answers.end()) {
@@ -847,7 +860,8 @@ bool LoadPriorityIconWithFallbacks(AppController& app, const std::string& iconUr
     outLastError.clear();
     outResolvedCacheKey.clear();
     outAnyDeferred = false;
-    const IconSite site = CurrentIconSite(app);
+    IconSite site;
+    ReadIconSite(app, site);
     if (!site.Settled) {
         outAnyDeferred = true; // an icon chosen for the wrong site would be remembered
         return false;
@@ -930,6 +944,7 @@ namespace SmatchetFieldIconRender {
 void SetPriorityIconDomainForTest(const std::string& domain) {
     std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
     g_jiraDomainForPriorityIconsOverride = TrimCopyAsciiWhitespace(domain);
+    g_jiraDomainForPriorityIconsRetryAtMs = 0;
 }
 
 Result<SmatchetFieldIconDiskCache::IconBytes> ProductionFetchForTest(const std::string& url) {

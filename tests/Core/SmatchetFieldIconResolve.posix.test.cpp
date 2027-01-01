@@ -19,6 +19,7 @@
 #include "TrackerFieldSchema.h"
 
 #include <atomic>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -27,6 +28,8 @@
 #include <vector>
 
 #include <unistd.h>
+
+#include <ghc/filesystem.hpp>
 
 namespace {
 
@@ -101,6 +104,26 @@ void DrawFrames(const AppController& app, const std::string& iconPath, int frame
     for (int i = 0; i < frames; ++i) {
         CHECK_FALSE(DrawOnce(app, iconPath)); // bad bytes never produce a texture
     }
+}
+
+// A runtime asset directory of its own; the environment guard only sets the user data directory.
+class AssetDirectoryScope {
+  public:
+    explicit AssetDirectoryScope(const std::string& directory) { ConfigManager::SetRuntimeAssetDirectory(directory); }
+    ~AssetDirectoryScope() { ConfigManager::SetRuntimeAssetDirectory(std::string()); }
+    AssetDirectoryScope(const AssetDirectoryScope&) = delete;
+    AssetDirectoryScope& operator=(const AssetDirectoryScope&) = delete;
+};
+
+// True when a log entry after the first `before` ones contains `text`.
+bool LoggedSince(std::size_t before, const std::string& text) {
+    const std::vector<LogEntry> entries = Logger::Instance().GetEntriesSnapshot();
+    for (std::size_t i = before; i < entries.size(); ++i) {
+        if (entries[i].message.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -226,12 +249,48 @@ TEST_CASE("Field icon: an icon a script names is loaded from the tracker's site 
         const std::size_t before = Logger::Instance().GetEntriesSnapshot().size();
         CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, link, 16.0f, 16.0f));
         ::unlink(link.c_str());
-        bool refused = false;
-        const std::vector<LogEntry> entries = Logger::Instance().GetEntriesSnapshot();
-        for (std::size_t i = before; i < entries.size(); ++i) {
-            refused = refused || entries[i].message.find("outside the scripts and asset folders") != std::string::npos;
+        CHECK(LoggedSince(before, "outside the scripts and asset folders"));
+    }
+    SUBCASE("a file in the asset folder, and one in a Scripts folder that is a link, is opened") {
+        namespace fs = ghc::filesystem;
+        const fs::path root = fs::path(ConfigManager::GetUserDataDirectory());
+        const fs::path target = root / "linked-scripts"; // outside the asset folder
+        fs::create_directories(target);
+        fs::create_directories(root / "assets");
+        const AssetDirectoryScope assets((root / "assets").string());
+        const std::string base = ConfigManager::GetRuntimeAssetDirectory();
+        const fs::path scripts = fs::path(base) / "Scripts";
+        REQUIRE_FALSE(fs::exists(scripts));
+        fs::create_directory_symlink(target, scripts);
+        for (const std::string& file : {base + "opened-icon.png", base + "Scripts/opened-icon.png"}) {
+            CAPTURE(file);
+            std::ofstream(file, std::ios::binary) << "these bytes are not an image";
+            const std::size_t before = Logger::Instance().GetEntriesSnapshot().size();
+            CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, file, 16.0f, 16.0f));
+            // The decoder complained, so the bytes were read.
+            CHECK(LoggedSince(before, "could not resolve 'file:" + file));
+            CHECK_FALSE(LoggedSince(before, "outside the scripts and asset folders"));
+            fs::remove(file);
         }
-        CHECK(refused);
+        fs::remove(scripts);
+        fs::remove_all(target);
+    }
+    SUBCASE("a read of the site that could not start is tried again after seconds, not on every frame") {
+        const char* const url = "https://icon-retry.example.invalid/icons/a.png";
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "https://icon-retry.example.invalid";
+        ConfigManager::Save(cfg);
+        SmatchetFieldIconRender::SetPriorityIconDomainForTest(std::string());
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&ThrowingLauncher);
+        for (int frame = 0; frame < kManyFrames; ++frame) {
+            CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, url, 16.0f, 16.0f));
+        }
+        CHECK(g_launches.load() == 1);
+        g_fakeNowMs.fetch_add(10LL * 1000LL);
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&InlineLauncher);
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, url, 16.0f, 16.0f)); // reads the site
+        CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, url, 16.0f, 16.0f));
+        CHECK(fetches->load() == 1);
     }
     SUBCASE("a file outside both folders is not") {
         CHECK_FALSE(SmatchetFieldIconRender::DrawImagePathOrUrl(app, "/etc/script-named-icon.png", 16.0f, 16.0f));

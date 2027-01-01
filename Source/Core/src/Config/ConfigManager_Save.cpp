@@ -36,7 +36,9 @@
 #include <vector>
 
 using smatchet::config_detail::GetCachedConfigRef;
+using smatchet::config_detail::GetCacheMutexRef;
 using smatchet::config_detail::GetConfigRmwMutexRef;
+using smatchet::config_detail::GetHasCachedConfigRef;
 using smatchet::config_detail::SanitizeConfigStringValue;
 
 #if defined(_WIN32) || defined(__ANDROID__)
@@ -776,7 +778,16 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
     // A failed write leaves the file as it was, so the migration is not done: it runs again next load.
     nlohmann::json j;
     const bool ok = ImageToJsonLocked(migrated, ConsentSource::Disk, j) && ConfigManager::WriteConfigJson(j);
-    ConfigManager::InvalidateCache();
+    bool holdsDefaults = false;
+    {
+        std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+        holdsDefaults = GetHasCachedConfigRef() && GetCachedConfigRef().FromUnreadableFile;
+    }
+    // Not for every failed write: with a file that cannot be written this runs at every load, and a reader that waits
+    // for ConfigManager::ChangeCount() to hold still would wait for ever. Cached defaults go: the file was read now.
+    if (ok || holdsDefaults) {
+        ConfigManager::InvalidateCache();
+    }
     return ok;
 }
 
