@@ -9,9 +9,9 @@
 
 struct ImGuiContext;
 
-// Desktop touchscreen support (docs/plans/touchscreen-support.md). One router per ImGui context,
+// Touchscreen support (docs/plans/shipped/touchscreen-support.md). One router per ImGui context,
 // installed by the host right after ImGui::CreateContext (standalone main / StandaloneAppBootstrap,
-// the Unreal SmatchetImGuiHost). Android does not install it — it has its own touch path.
+// the Unreal SmatchetImGuiHost, the Android host's android_main.cpp).
 //
 // Hosts send FINGER input here instead of to ImGui (mouse input is unchanged): the router holds a
 // press back until SmatchetTouchGesturePure::GestureMachine has classified it, then emits ImGui
@@ -28,13 +28,17 @@ namespace touch {
 
 class TouchInputRouter {
   public:
-    // The router installed on `ctx`, or null when none is (Android, CLI-only contexts).
+    // The router installed on `ctx`, or null when none is (CLI-only contexts).
     static TouchInputRouter* ForContext(ImGuiContext* ctx);
 
     // Raw first-finger input in ImGui display coordinates. Call only for touchscreen-sourced events
     // and only while GesturesEnabled(); otherwise forward to ImGui as usual.
     void OnRawMove(float x, float y);
     void OnRawButton(int button, bool down);
+    // The finger's gesture ended without a release the user meant: the system took the touch away (Android's
+    // ACTION_CANCEL), or the window lost focus or went to the background while the finger was down. Nothing is
+    // clicked; a press already sent to ImGui is released. No-op when no finger is down.
+    void CancelGesture();
 
     // True while the pointer is parked at the last tap so hover tooltips can show. The standalone
     // bridge swallows the touch cursor-leave that would otherwise move the pointer off-window.
@@ -56,6 +60,9 @@ class TouchInputRouter {
     // queued and no double-tap window is open: no layout shift under a finger, under a click still
     // being delivered, or between the two taps of a double-tap.
     bool WantsTouchSizing() const;
+    // A host whose only pointer is a finger (a phone) calls this once after installing the router: Auto is then
+    // touch-sized from the first frame, so the layout does not grow under the user's first tap.
+    void AssumeTouchFromStart() { touchFromStart_ = true; }
     // UI tests only: forget that a finger was used, so Auto is mouse-sized again from the next frame
     // (immediately if no gesture is in progress). No input or setting reaches this.
     void ResetTouchSizingForTesting();
@@ -97,6 +104,7 @@ class TouchInputRouter {
     bool rawDown_ = false;
     bool parked_ = false;
     bool sizingApplied_ = false;
+    bool touchFromStart_ = false;
 };
 
 // Install the router on `ctx` (no-op if one is already installed). The router is owned by the

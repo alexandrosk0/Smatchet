@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <vector>
 
-// Touchscreen gesture classifier for the desktop hosts (standalone GLFW, Unreal overlay). Pure and
+// Touchscreen gesture classifier for the touch hosts (standalone GLFW, Unreal overlay, Android). Pure and
 // ImGui-free so the whole tap / long-press / pan / fling contract is unit-tested
 // (tests/Core/TouchGesturePure.test.cpp); the ImGui glue lives in Ui/TouchInputRouter.cpp.
 //
@@ -32,7 +32,7 @@
 namespace SmatchetTouchGesturePure {
 
 // Hold time that turns a stationary press into a long-press. Shared with the Android cell-editor
-// long-press (TouchCellEditGesture.h) so the two touch paths agree.
+// long-press (TouchCellEditGesture.h) so both gestures agree.
 constexpr float kDefaultLongPressSeconds = 0.5f;
 constexpr float kMinLongPressSeconds = 0.3f;
 constexpr float kMaxLongPressSeconds = 1.5f;

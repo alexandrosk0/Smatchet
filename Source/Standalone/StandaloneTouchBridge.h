@@ -3,7 +3,7 @@
 
 // Standalone input bridges installed on the GLFW window after ImGui_ImplGlfw_Init*: the keypad-Enter
 // key bridge, plus the touchscreen bridge that hands finger input to the ImGui context's
-// TouchInputRouter (docs/plans/touchscreen-support.md) instead of to ImGui directly.
+// TouchInputRouter (docs/plans/shipped/touchscreen-support.md) instead of to ImGui directly.
 //
 // GLFW cannot tell a finger from a mouse; the ImGui GLFW backend's WndProc hook latches the source
 // of every Windows mouse message (GetMessageExtraInfo) into the context just before GLFW runs the

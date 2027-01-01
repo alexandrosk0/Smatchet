@@ -92,6 +92,12 @@ inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, 
     return cellHovered && primaryDown && heldSeconds >= longPressThresholdSeconds && !dragging;
 }
 
+// Which gesture opens a cell editor on a touch build. Where the host routes finger input through the touch router
+// (Ui/TouchInputRouter.h) a hold opens the context menu and two quick taps arrive as a double click, so the editor
+// opens as on desktop. The hold opens the editor only where no router handles the finger: none installed, or touch
+// gestures switched Off in Preferences.
+inline bool CellEditorOpensByLongPress(bool touchBuild, bool gesturesRouted) { return touchBuild && !gesturesRouted; }
+
 // P1.3 touch-popup commit policy (#1018 item 23 build-out (b)): the choice / labels / cascading /
 // date-time editors on the touch build present an explicit Save / Cancel in their popup instead of
 // committing on focus-loss. On-device a focus-loss is a Back press, a tap-away, or an IME dismiss —

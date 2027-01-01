@@ -13,6 +13,7 @@
 #include "GridPane.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetUiModeIds.h"
+#include "TrackerSetupPure.h"
 #include "Ui/SmatchetTheme.h"
 #include "Ui/SmatchetGridPaneWindows.h"
 #include "Ui/SmatchetFieldRender.h"
@@ -80,6 +81,20 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
     // mobile content-dock layout persists separately and the desktop imgui.ini is untouched.
     drawMobileEnsureIniAttached(d);
 
+    // "Open Preferences" (the grid's welcome and error states, the toolbar, a command) asks for the desktop
+    // window, which this shell never draws: here it means the Settings page.
+    // First run: nothing but the setup page until a connection has worked or the user chose to look around.
+    const bool firstRun = TrackerSetupPure::FirstRunMenuLocked(d.cfg, d.trackerSetupSkipped);
+    if (d.requestPreferencesFocus) {
+        d.requestPreferencesFocus = false;
+        d.showPreferences = false;
+        // On the setup page the request has nowhere to go; it must not pick the page the user lands on later.
+        if (!firstRun) {
+            d.mobilePage = MobilePage::Settings;
+            d.mobileDrawerOpen = false;
+        }
+    }
+
     const float scale = mobileTouchDensityScale(d.cfg.MobileTouchDensity);
     // The base band heights are calibrated in desktop logical px. On a HiDPI host the style
     // (FramePadding) and font atlas are already scaled by the host density via ScaleAllSizes, so
@@ -115,9 +130,11 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
     // The Grid page hosts a local DockSpace (list / detail split); other pages stay a single
     // fill child. The dockspace id is captured here and its windows submitted AFTER the shell
     // window closes (docked windows are top-level — the imgui_demo dockspace-host pattern).
-    const bool gridPage = (d.mobilePage == MobilePage::Grid);
+    const bool gridPage = !firstRun && (d.mobilePage == MobilePage::Grid);
     unsigned int gridDockId = 0;
-    if (open) {
+    if (open && firstRun) {
+        drawMobileFirstRunPage(app, d);
+    } else if (open) {
         const float totalH = ::ImGui::GetContentRegionAvail().y;
         // The Grid page carries a touch view quick-switcher band between the app bar and the
         // content dock (P1.2); other pages reserve no switcher height.
@@ -163,6 +180,9 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
     pumpGridFieldEditsOncePerFrame(app, d, app.GetTrackerConnectivityBannerForUi(nullptr));
 
     // Drawer is an overlay drawn after (above) the shell window.
+    if (firstRun) {
+        d.mobileDrawerOpen = false;
+    }
     drawMobileDrawer(app, d);
 
     // Views confirm modals at shell level — must run every frame, not inside the drawer body:
@@ -185,8 +205,21 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
 void SmatchetUI::drawMobileTopAppBar(AppController& app, UiDrawSession& d) {
     (void)app;
     ::ImGui::AlignTextToFramePadding();
-    if (::ImGui::Button("\xe2\x98\xb0", ::ImVec2(0.0f, 0.0f))) { // U+2630 trigram (hamburger)
+    // The menu button is drawn as three lines: the Android font has no U+2630, which showed as a "?" box.
+    const float side = ::ImGui::GetFrameHeight();
+    if (::ImGui::Button("##MobileMenu", ::ImVec2(side, side))) {
         d.mobileDrawerOpen = !d.mobileDrawerOpen;
+    }
+    {
+        const ::ImVec2 lo = ::ImGui::GetItemRectMin();
+        const ::ImVec2 hi = ::ImGui::GetItemRectMax();
+        const float inset = side * 0.28f;
+        const float thickness = (side * 0.07f) > 1.5f ? (side * 0.07f) : 1.5f;
+        const ::ImU32 col = ::ImGui::GetColorU32(ImGuiCol_Text);
+        for (int i = 0; i < 3; ++i) {
+            const float y = lo.y + side * (0.32f + 0.18f * static_cast<float>(i));
+            ::ImGui::GetWindowDrawList()->AddLine(::ImVec2(lo.x + inset, y), ::ImVec2(hi.x - inset, y), col, thickness);
+        }
     }
     ::ImGui::SameLine();
     ::ImGui::Text("Smatchet \xe2\x80\x94 %s", mobileNavPageLabel(mobilePageToString(d.mobilePage)).c_str());
@@ -282,6 +315,18 @@ void SmatchetUI::drawMobileBottomNav(AppController& app, UiDrawSession& d) {
     const float btnW = (avail - spacing * static_cast<float>(count - 1)) / static_cast<float>(count);
     const float btnH = ::ImGui::GetContentRegionAvail().y;
 
+    // One font size for the whole row, small enough that the longest label fits its button: five pages on a
+    // phone cut "Settings" short at the base size.
+    const float textRoom = btnW - ::ImGui::GetStyle().FramePadding.x * 2.0f;
+    float widest = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        const float w = ::ImGui::CalcTextSize(mobileNavPageLabel(pages[static_cast<std::size_t>(i)]).c_str()).x;
+        widest = w > widest ? w : widest;
+    }
+    const float fit = (widest > textRoom && widest > 0.0f && textRoom > 0.0f) ? (textRoom / widest) : 1.0f;
+    // PushFont takes the size before the global scale, so the base size is scaled here, not GetFontSize().
+    ::ImGui::PushFont(nullptr, ::ImGui::GetStyle().FontSizeBase * fit);
+
     for (int i = 0; i < count; ++i) {
         if (i > 0) {
             ::ImGui::SameLine();
@@ -301,6 +346,7 @@ void SmatchetUI::drawMobileBottomNav(AppController& app, UiDrawSession& d) {
             ::ImGui::PopStyleColor();
         }
     }
+    ::ImGui::PopFont();
 }
 
 // Overlay drawer (slide-in left panel). Slice 3 minimal: a dimmed full-screen catcher
@@ -396,13 +442,21 @@ void SmatchetUI::drawMobileGridDockWindows(AppController& app, UiDrawSession& d,
 }
 
 // One-shot DockBuilder seed: split MobileContentDock vertically, list on top (~60%), the
-// issue-detail pane on the bottom (~40%). Runs only when no imgui_mobile.ini existed on mobile
-// entry; afterwards the saved layout (incl. a user-dragged split ratio) wins.
+// issue-detail pane on the bottom (~40%). Runs only when the saved imgui_mobile.ini has no docked
+// ticket list on mobile entry; afterwards the saved layout (incl. a user-dragged split ratio) wins.
 void SmatchetUI::seedMobileGridDock(unsigned int gridDockId) {
-    const ::ImGuiViewport* vp = ::ImGui::GetMainViewport();
+    // Size the split from the dockspace the shell drew this frame, not from the whole viewport: the detail pane
+    // keeps the height it is seeded with, so 40% of the viewport left the ticket list a sliver between the app
+    // bar, the view switcher and the bottom nav.
+    ::ImVec2 seedSize = ::ImGui::GetMainViewport()->WorkSize;
+    if (const ::ImGuiDockNode* live = ::ImGui::DockBuilderGetNode(gridDockId)) {
+        if (live->Size.x > 0.0f && live->Size.y > 0.0f) {
+            seedSize = live->Size;
+        }
+    }
     ::ImGui::DockBuilderRemoveNode(gridDockId);
     ::ImGui::DockBuilderAddNode(gridDockId, ImGuiDockNodeFlags_DockSpace);
-    ::ImGui::DockBuilderSetNodeSize(gridDockId, vp->WorkSize);
+    ::ImGui::DockBuilderSetNodeSize(gridDockId, seedSize);
     ImGuiID bottomNode = 0;
     ImGuiID topNode = 0;
     ::ImGui::DockBuilderSplitNode(gridDockId, ImGuiDir_Down, 0.40f, &bottomNode, &topNode);
@@ -501,10 +555,14 @@ void SmatchetUI::drawMobileEnsureIniAttached(UiDrawSession& d) {
             loaded = true;
         }
     }
-    d.mobileDockNeedsSeed = !loaded;
+    // A layout saved before the ticket list was ever shown (the app was closed on the first-run page) holds no
+    // dock slot for it; without the seed the list and the detail pane would come up as loose windows.
+    const ::ImGuiWindowSettings* list = ::ImGui::FindWindowSettingsByID(::ImHashStr("Issues###MobileGridList"));
+    d.mobileDockNeedsSeed = !loaded || list == nullptr || list->DockId == 0;
     d.mobileDockSeeded = true;
     io.WantSaveIniSettings = false;
-    LOG_DEBUG("Mobile shell: attached imgui_mobile.ini (loaded=%d, willSeed=%d)", loaded ? 1 : 0, loaded ? 0 : 1);
+    LOG_DEBUG("Mobile shell: attached imgui_mobile.ini (loaded=%d, willSeed=%d)", loaded ? 1 : 0,
+              d.mobileDockNeedsSeed ? 1 : 0);
 }
 
 // Mobile->Desktop ini edge. Flushes mobile geometry one last time, drops the mobile layout,
