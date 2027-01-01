@@ -718,12 +718,15 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
     SelectableText::RegisterSegment(ctx.selCtx, roleLabel, roleLabel + std::strlen(roleLabel), labelPos, labelLineH,
                                     labelFont, labelWidth, nullptr);
     SelectableText::EndBlock(ctx.selCtx);
+    // Each message has code blocks of its own. The reply that comes in has the number it keeps when it is complete.
+    ImGui::PushID(messageIndex >= 0 ? messageIndex : static_cast<int>(ctx.d.assistantHistory.size()));
     if (cacheable) {
         const MarkdownPreviewRender::PreviewPlan& plan = GetOrBuildPlanForMessage(body, bodyKey, ctx.wholeText);
         MarkdownPreviewRender::RenderPlan(plan, ctx.renderOpts);
     } else {
         MarkdownPreviewRender::Render(body, ctx.renderOpts);
     }
+    ImGui::PopID();
     SelectableText::EndBlock(ctx.selCtx);
     ImGui::EndGroup();
 

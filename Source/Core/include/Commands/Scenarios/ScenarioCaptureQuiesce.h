@@ -9,8 +9,8 @@ namespace cmd {
 // Quiesce the ambient, wall-clock-driven UI chrome that would otherwise land in
 // a screenshot capture at an arbitrary animation phase.
 //
-// Covers three surfaces: live toasts, the app-update modal, and the grid's
-// unsaved-layout strip (details in the .cpp).
+// Covers live toasts, the app-update modal and the blinking caret of a focused
+// text field (details in the .cpp).
 //
 // The first is: dismiss every LIVE toast (history untouched). The startup
 // connectivity poll pushes timed "Syncing / Refreshing issues from Tracker..."
@@ -28,7 +28,7 @@ namespace cmd {
 // lives in the .cpp (the sanctioned Scenario->Ui seam).
 void QuiesceCaptureFrame();
 
-// Undo the update-check suppression QuiesceCaptureFrame() applied, restoring the
+// Undo the update-check suppression and the steady caret QuiesceCaptureFrame() applied, restoring the
 // values that were live before the first quiesce of this scenario run. Every caller
 // needs it on both ends (the runner invokes exactly one of them): called directly in
 // OnCancel, passed to QueuePostCaptureRestore in OnFinish.

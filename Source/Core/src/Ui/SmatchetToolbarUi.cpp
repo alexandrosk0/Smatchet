@@ -455,11 +455,13 @@ void SmatchetToolbarUi::RefreshTrackerAppendCache(AppController& app) {
     // LaunchBackgroundTask workers before member teardown, and PostToMainThread no-ops after
     // BeginShutdown() — so capturing `this`/`&app` is safe (same contract as the editor-Save path).
     app.LaunchBackgroundTask([this, &app, key]() {
-        const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
         std::vector<ToolbarButton> append;
-        const auto it = disk.Backends.find(key);
-        if (it != disk.Backends.end()) {
-            append = it->second.ToolbarAppend;
+        if (!smatchet::config_save::PendingToolbarAppend(key, append)) {
+            const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+            const auto it = disk.Backends.find(key);
+            if (it != disk.Backends.end()) {
+                append = it->second.ToolbarAppend;
+            }
         }
         app.PostCompletionToMainThread([this, key, append]() {
             // Apply only if this load is still the current one — a newer backend switch (or a forced
@@ -765,9 +767,10 @@ void SmatchetToolbarUi::LoadEditorTrackerButtons(AppController& app) {
         std::vector<ToolbarButton> loaded;
         bool read = false;
         try {
+            const bool isPending = smatchet::config_save::PendingToolbarAppend(key, loaded);
             const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
             const auto it = disk.Backends.find(key);
-            if (it != disk.Backends.end()) {
+            if (!isPending && it != disk.Backends.end()) {
                 loaded = it->second.ToolbarAppend;
             }
             read = smatchet::toolbar_editor::MayEditTrackerButtons(true, disk);
@@ -1074,28 +1077,23 @@ bool SmatchetToolbarUi::ScopeEdited(EditScope scope) const {
            !smatchet::toolbar_editor::SameToolbarButtons(editBuf_.Buttons, editorOpenedGlobal_.Buttons);
 }
 
-void SmatchetToolbarUi::SaveEditedScopes(AppController& app, TrackerConfig& cfg) {
+void SmatchetToolbarUi::SaveEditedScopes(TrackerConfig& cfg) {
     if (ScopeEdited(EditScope::Global)) {
         cfg.Toolbar = editBuf_;
         smatchet::config_save::EnqueueTrackerConfig(cfg);
     }
     if (editHasTracker_ && ScopeEdited(EditScope::Tracker)) {
-        // Pillar-2: offload the load-modify-save off the UI thread. The load + save stay
-        // co-located on one task so they remain ordered (no intra-pair read-after-write
-        // hazard) and only this backend's append list changes — its Views/ActiveViewId and
-        // every other backend bucket are preserved. Capture the key + a BY-VALUE copy of the
-        // edit buffer so no UI state is aliased across the worker thread. `&app`/`this` are
-        // app-lifetime: ~AppController joins all LaunchBackgroundTask threads before member
-        // destruction, and PostToMainThread no-ops after BeginShutdown(), so the
-        // cache-invalidation hop is safe to drop on exit.
-        const std::string trackerKey = editTrackerKey_;
-        const std::vector<ToolbarButton> trackerAppend = trackerEditBuf_;
-        app.LaunchBackgroundTask([&app, this, trackerKey, trackerAppend]() {
-            PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-            disk.Backends[trackerKey].ToolbarAppend = trackerAppend;
-            ConfigManager::SavePersistentViewsToDisk(disk);
-            app.PostCompletionToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
-        });
+        // The save worker changes only this backend's buttons in the file and tries again when a write fails.
+        smatchet::config_save::EnqueueToolbarAppend(editTrackerKey_, trackerEditBuf_);
+        const std::string& shownKey =
+            trackerAppendLoadInFlight_ ? trackerAppendLoadInFlightKey_ : trackerAppendCacheKey_;
+        if (shownKey == editTrackerKey_) { // show them at once; a read still under way has the old ones
+            trackerAppendCache_ = trackerEditBuf_;
+            trackerAppendCacheKey_ = editTrackerKey_;
+            trackerAppendCacheLoaded_ = true;
+            trackerAppendLoadInFlight_ = false;
+            trackerAppendLoadInFlightKey_.clear();
+        }
     }
 }
 
@@ -1257,7 +1255,7 @@ void SmatchetToolbarUi::DrawEditorFieldEditor(EditorCtx& ctx) {
     ImGui::EndChild();
 }
 
-void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, TrackerConfig& cfg) {
+void SmatchetToolbarUi::DrawEditorFooter(EditorCtx& ctx, TrackerConfig& cfg) {
     // Footer. "Show toolbar" is a global-only setting (per-tracker visibility deferred), so in
     // Tracker scope a hint anchors the line instead.
     if (ctx.trackerScope) {
@@ -1306,7 +1304,7 @@ void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, Tra
         ImGui::SetTooltip("%s", tip);
     }
     if (savePressed) {
-        SaveEditedScopes(app, cfg);
+        SaveEditedScopes(cfg);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -1367,7 +1365,7 @@ void SmatchetToolbarUi::RenderEditor(AppController& app, TrackerConfig& cfg) {
     DrawEditorButtonList(ctx);
     ImGui::SameLine();
     DrawEditorFieldEditor(ctx);
-    DrawEditorFooter(app, ctx, cfg);
+    DrawEditorFooter(ctx, cfg);
     DrawEditorDiscardQuestion();
     smatchet::ui::EndDialog(editorDialog_);
 }

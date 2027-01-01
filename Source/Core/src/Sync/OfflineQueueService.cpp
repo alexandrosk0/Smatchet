@@ -30,6 +30,7 @@
 #include "Tracker/QueuedDraftHoldPure.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
+#include "UiThreadAffinity.h"
 
 #include <algorithm>
 #include <chrono>
@@ -524,6 +525,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const P
 
 std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
                                                      std::string* outError) {
+    UiThreadAffinity::WarnIfOnUiThread("OfflineQueueService::QueueCreateOffline"); // the insert can wait for seconds
     if (outError != nullptr) {
         outError->clear();
     }
@@ -542,10 +544,9 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         }
         return 0;
     }
-    // DR6: this method runs on an off-UI thread (Lua automation / MCP worker), so take ONE
-    // atomic_load snapshot of the cache and use it for the whole enqueue — the UI thread may swap
-    // the cache in StartRecreateLocalCacheDatabase between the null-check and the EnqueuePendingCreate
-    // below. Holding the shared_ptr keeps it alive across that gap. Mirrors the ADR-0012 Backend
+    // DR6: this method runs off the UI thread, so take ONE atomic_load snapshot of the cache and use it for the whole
+    // enqueue — the UI thread may swap the cache in StartRecreateLocalCacheDatabase between the null-check and the
+    // EnqueuePendingCreate below. Holding the shared_ptr keeps it alive across that gap. Mirrors the ADR-0012 Backend
     // atomic-swap latched-handle pattern.
     std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
     if (!cache) {

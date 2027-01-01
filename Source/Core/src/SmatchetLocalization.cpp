@@ -1754,6 +1754,8 @@ const TranslationEntry kEntries[] = {
     {"draft.field_full", "This field is full. Longer text was cut.",
      u8"Ce champ est plein. Le texte plus long a été coupé."},
     {"newissue.create_failed", "The issue was not created: %s", u8"Le ticket n'a pas été créé : %s"},
+    {"newissue.queue_failed", "The issue could not be saved to the offline queue: %s",
+     u8"Le ticket n'a pas pu être enregistré dans la file hors ligne : %s"},
     {"newissue.text_kept", "+ New Issue brings your text back.", u8"+ New Issue restaure votre texte."},
     {"draft.other_site", "This issue is for %s. Go back to a grid of that tracker to create it.",
      u8"Ce ticket est destiné à %s. Revenez à une grille de ce tracker pour le créer."},

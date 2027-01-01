@@ -4,6 +4,7 @@
 //
 // Listed in SmatchetTests (all platforms' full suite) and SmatchetCommandsTests (the one that runs on Linux).
 
+#include "../support/SavedViews.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -151,7 +152,7 @@ TEST_CASE("an unreadable views file is replaced neither by a load nor by a save 
     const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
     REQUIRE(disk.FromUnreadableFile);
     fs::resize_file(path, std::string(kViews).size()); // readable again: these are still only defaults
-    CHECK_FALSE(ConfigManager::SavePersistentViewsToDisk(disk));
+    CHECK_FALSE(smatchet_tests::StoreViewsFile(disk));
     CHECK(ConfigManager::TakeConfigWriteFailureNotice());
     CHECK(ReadBytes(path, 4096) == kViews);
     CHECK_FALSE(ConfigManager::LoadPersistentViewsFromDisk().FromUnreadableFile);
@@ -217,7 +218,7 @@ TEST_CASE("layout loaded well is not saved over a file that has become unreadabl
     fs::resize_file(ConfigManager::GetPanesPath(), kOverCap);
     ClearNotices();
 
-    SUBCASE("views") { CHECK_FALSE(ConfigManager::SavePersistentViewsToDisk(views)); }
+    SUBCASE("views") { CHECK_FALSE(smatchet_tests::StoreViewsFile(views)); }
     SUBCASE("panes") { CHECK_FALSE(ConfigManager::SavePanesToDisk(panes)); }
     CHECK(ConfigManager::TakeConfigWriteFailureNotice());
     CHECK(Untouched(ConfigManager::GetViewsPath(), kViews));

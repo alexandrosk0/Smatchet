@@ -1,5 +1,6 @@
 #include "ConfigSaveWorker.h"
 
+#include "Config/ConfigFileWait.h"
 #include "Config/ConfigTempSweep.h"         // startup sweep of orphaned config temps
 #include "Config/TrackerConfigSaveQueue.h"  // pending-snapshot take-one hook (#2191)
 #include "Config/TrackerConfigSaveRepair.h" // persisted-field repair hooks (#2047)
@@ -20,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace config_save {
@@ -42,6 +44,11 @@ namespace {
 // or DPAPI call at shutdown can be attributed.
 constexpr std::chrono::milliseconds kStopSlowWarn{250};
 constexpr std::chrono::milliseconds kStopCloseIntakeAfter{2000};
+
+// How long all writes of one pass together wait for another instance that uses the files. The last pass at a stop waits
+// longer: what it cannot write is lost.
+constexpr std::chrono::milliseconds kPassFileWait{2000};
+constexpr std::chrono::milliseconds kLastPassFileWait{5000};
 
 // #2641 / #2661 retry policy for a failed write. A snapshot (tracker, annotate or views) or raw-key
 // batch whose write failed goes back into its slot (unless something newer was enqueued meanwhile: latest
@@ -74,6 +81,11 @@ template <class Snapshot> struct SnapshotSlot {
     Snapshot pending;
 };
 
+struct ToolbarEdit {
+    std::vector<ToolbarButton> Buttons;
+    std::uint64_t Revision = 0;
+};
+
 struct WorkerState {
     std::mutex mtx;
     std::condition_variable cv;
@@ -85,6 +97,9 @@ struct WorkerState {
     // remove the new worker's hook.
     bool stopping = false;
     std::atomic<bool> shouldStop{false};
+    // Set by the worker, under mtx, when a pass that began after Stop() starts: a write that fails from then on is not
+    // kept for another try. One that fails in the pass before it is.
+    bool lastPass = false;
     // Set by the worker, under mtx, as it exits; reset by Start(). exitCv is notified then and when a
     // Stop() finishes. The worker keeps `cv` to itself.
     bool workerExited = false;
@@ -99,6 +114,12 @@ struct WorkerState {
     SnapshotSlot<AnnotateAnalysisConfig> annotate;
     SnapshotSlot<PersistentViewsFile> views;
     SnapshotSlot<PersistentPanesFile> panes;
+    // The toolbar editor's buttons per backend. Unlike the slots above an entry stays until it is written, so that
+    // PendingToolbarAppend always knows what the file will hold.
+    std::map<std::string, ToolbarEdit> toolbar;
+    std::uint64_t toolbarRevision = 0;
+    int toolbarAttempts = 0;
+    bool toolbarParked = false;
     // Raw config-JSON keys, coalesced per key (latest value wins).
     std::map<std::string, nlohmann::json> rawKeysPending;
 
@@ -118,14 +139,15 @@ WorkerState& State() {
 }
 
 bool HasPendingLocked(const WorkerState& s) {
-    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.rawKeysPending.empty();
+    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.toolbar.empty() ||
+           !s.rawKeysPending.empty();
 }
 
 // Pending work the loop should wake for: a parked slot waits for the next enqueue, save or Stop().
 bool HasWorkLocked(const WorkerState& s) {
     return (s.trackerDirty && !s.trackerParked) || (s.annotate.dirty && !s.annotate.parked) ||
            (s.views.dirty && !s.views.parked) || (s.panes.dirty && !s.panes.parked) ||
-           (!s.rawKeysPending.empty() && !s.rawParked);
+           (!s.toolbar.empty() && !s.toolbarParked) || (!s.rawKeysPending.empty() && !s.rawParked);
 }
 
 void ResetRetryStateLocked(WorkerState& s) {
@@ -139,6 +161,9 @@ void ResetRetryStateLocked(WorkerState& s) {
     s.views.parked = false;
     s.panes.attempts = 0;
     s.panes.parked = false;
+    s.toolbarAttempts = 0;
+    s.toolbarParked = false;
+    s.lastPass = false;
     s.retryNotBefore = std::chrono::steady_clock::time_point();
 }
 
@@ -182,6 +207,10 @@ bool TakePendingTracker(TrackerConfig& out) {
     return true;
 }
 
+/// Whether the worker still makes a pass after this one, so that a failed write can go back into its slot. Not the same
+/// as `running`: Stop() closes the intake while a pass that began before it may still be waiting for a file.
+bool WillTryAgainLocked(const WorkerState& s) { return !s.lastPass && (s.running || (s.stopping && !s.workerExited)); }
+
 /// The `config_save_queue` requeue hook (#2641): the Config layer hands back a snapshot whose write
 /// failed, with the config write lock HELD, so this too only touches `s.mtx`. Putting it back in the
 /// slot inside that same critical section is what keeps #2191 closed: to every other writer the
@@ -190,7 +219,7 @@ void RequeueFailedTracker(const TrackerConfig& failed, bool newChange) {
     auto& s = State();
     {
         std::lock_guard<std::mutex> lk(s.mtx);
-        if (!s.running || s.shouldStop.load(std::memory_order_acquire)) {
+        if (!WillTryAgainLocked(s)) {
             LOG_ERROR("config_save: a settings change could not be written and the save worker is stopping; the "
                       "change is lost");
             return;
@@ -217,6 +246,23 @@ void RequeueFailedTracker(const TrackerConfig& failed, bool newChange) {
     s.cv.notify_one(); // a caller other than the worker: let the loop re-arm its retry deadline
 }
 
+/// The `config_save_queue` replace hook: `newer` could not be written while another instance used the file.
+bool ReplacePendingTracker(const TrackerConfig& newer) {
+    auto& s = State();
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (!WillTryAgainLocked(s)) {
+            return false;
+        }
+        s.trackerPending = newer;
+        s.trackerDirty = true;
+        s.trackerRetryAttempts = 0;
+        s.trackerParked = false;
+    }
+    s.cv.notify_one();
+    return true;
+}
+
 /// The `config_save_queue` patch hook, called with the config write lock HELD: so this too only touches `s.mtx`.
 void PatchPendingTracker(const std::function<void(TrackerConfig&)>& patch) {
     auto& s = State();
@@ -231,7 +277,7 @@ void PatchPendingTracker(const std::function<void(TrackerConfig&)>& patch) {
 /// a whole image, so there is no ordering hazard to guard here.
 void RequeueFailedRawKeys(WorkerState& s, std::map<std::string, nlohmann::json>& batch) {
     std::lock_guard<std::mutex> lk(s.mtx);
-    if (s.shouldStop.load(std::memory_order_acquire)) {
+    if (s.lastPass) {
         LOG_ERROR("config_save: %zu raw config key(s) could not be written and the save worker is stopping; "
                   "they are lost",
                   batch.size());
@@ -268,17 +314,77 @@ bool FirstRefusalOf(const std::string& path) {
 bool WritePersistentViews(PersistentViewsFile disk) {
     if (disk.FromUnreadableFile) {
         if (FirstRefusalOf(ConfigManager::GetViewsPath())) {
-            (void)ConfigManager::SavePersistentViewsToDisk(disk); // refuses it, logs that and raises the notice
+            // Refused like any image of defaults, which logs it and raises the notice.
+            (void)ConfigManager::UpdatePersistentViews([](PersistentViewsFile& stored) {
+                stored.FromUnreadableFile = true;
+                return true;
+            });
         }
         return true; // a retry would be refused as well
     }
     // DR13a: re-read and fold in any out-of-band ToolbarAppend writes before rewriting the whole
     // file from the caller's snapshot, or the toolbar editor's tracker-scope buttons are reverted.
-    const PersistentViewsFile fresh = ConfigManager::LoadPersistentViewsFromDisk();
-    smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, fresh);
-    // Without that re-read the toolbar buttons in the file are unknown: refused now, tried again later (#2898).
-    disk.FromUnreadableFile = fresh.FromUnreadableFile;
-    return ConfigManager::SavePersistentViewsToDisk(disk);
+    // Without that re-read the toolbar buttons in the file are unknown: it fails now and is tried again later (#2898).
+    return ConfigManager::UpdatePersistentViews([&disk](PersistentViewsFile& stored) {
+               smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, stored);
+               stored = std::move(disk);
+               return true;
+           }) != ConfigManager::ViewsUpdate::Failed;
+}
+
+bool WriteToolbarEdits(const std::map<std::string, ToolbarEdit>& edits) {
+    return ConfigManager::UpdatePersistentViews([&edits](PersistentViewsFile& stored) {
+               for (const auto& kv : edits) {
+                   stored.Backends[kv.first].ToolbarAppend = kv.second.Buttons;
+               }
+               return true;
+           }) != ConfigManager::ViewsUpdate::Failed;
+}
+
+/// After the views slot, so that a new backend's views are in the file before its buttons.
+void DrainToolbarEdits(WorkerState& s) {
+    std::map<std::string, ToolbarEdit> edits;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        edits = s.toolbar;
+    }
+    if (edits.empty()) {
+        return;
+    }
+    bool ok = false;
+    bool drop = false; // a throw is the content itself: a retry would fail the same way
+    try {
+        ok = WriteToolbarEdits(edits);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("config_save: writing the toolbar buttons failed and the change is dropped: %s", ex.what());
+        drop = true;
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_ERROR("config_save: writing the toolbar buttons failed and the change is dropped");
+        drop = true;
+    }
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (!ok && !drop && s.lastPass) {
+        LOG_ERROR("config_save: the toolbar buttons could not be written and the save worker is stopping; the change "
+                  "is lost");
+        drop = true;
+    }
+    if (ok || drop) {
+        for (const auto& kv : edits) {
+            const auto it = s.toolbar.find(kv.first);
+            if (it != s.toolbar.end() && it->second.Revision == kv.second.Revision) { // else edited again meanwhile
+                s.toolbar.erase(it);
+            }
+        }
+        s.toolbarAttempts = 0;
+        s.toolbarParked = false;
+    } else if (NoteFailedAttemptLocked(s, s.toolbarAttempts, s.toolbarParked)) {
+        LOG_ERROR("config_save: the toolbar buttons still not written after %d retries; kept for the next write or "
+                  "exit",
+                  kMaxWriteRetries);
+    } else {
+        LOG_WARN("config_save: writing the toolbar buttons failed; retry %d of %d", s.toolbarAttempts,
+                 kMaxWriteRetries);
+    }
 }
 
 /// Put a snapshot in its slot as a new change: tried at once, with its own retry budget. Caller holds s.mtx.
@@ -314,7 +420,7 @@ void RequeueFailedSnapshot(WorkerState& s, SnapshotSlot<Snapshot>& slot, Snapsho
         LOG_WARN("config_save: writing the %s failed; a newer queued snapshot replaces it", what);
         return;
     }
-    if (s.shouldStop.load(std::memory_order_acquire)) {
+    if (s.lastPass) {
         LOG_ERROR("config_save: the %s could not be written and the save worker is stopping; the change is lost", what);
         return;
     }
@@ -387,6 +493,7 @@ void DrainOnce(WorkerState& s) {
         return saved || cfg.FromUnreadableFile;
     });
     DrainSlot(s, s.views, "views file", [](const PersistentViewsFile& file) { return WritePersistentViews(file); });
+    DrainToolbarEdits(s);
     DrainSlot(s, s.panes, "panes file", [](const PersistentPanesFile& file) {
         // Defaults from an unreadable file are refused every time (#2898): no retry.
         return ConfigManager::SavePanesToDisk(file) || file.FromUnreadableFile;
@@ -429,7 +536,9 @@ void WorkerLoop() {
     // Once per Start, before the first write: a crash can leave an owner-only copy of the config content (which can
     // hold secrets) in a temp sibling, and nothing else removes it. The grace age keeps another instance's live temp.
     SweepOrphanedConfigTemps();
+    std::chrono::steady_clock::time_point stopDeadline{};
     for (;;) {
+        bool lastPass = false;
         {
             std::unique_lock<std::mutex> lk(s.mtx);
             for (;;) {
@@ -442,7 +551,10 @@ void WorkerLoop() {
                         s.exitCv.notify_all();
                         return;
                     }
-                    break; // the last pass writes parked content too and ignores the retry backoff
+                    // The last pass writes parked content too and ignores the retry backoff.
+                    lastPass = true;
+                    s.lastPass = true;
+                    break;
                 }
                 if (!HasWorkLocked(s)) {
                     s.cv.wait(lk);
@@ -455,6 +567,11 @@ void WorkerLoop() {
                 s.cv.wait_until(lk, s.retryNotBefore);
             }
         }
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (lastPass && stopDeadline == std::chrono::steady_clock::time_point()) {
+            stopDeadline = now + kLastPassFileWait; // one for the whole stop, however many passes it takes
+        }
+        const config_file_wait::ScopedDeadline wait(lastPass ? stopDeadline : now + kPassFileWait);
         DrainOnce(s);
     }
 }
@@ -478,6 +595,7 @@ void Start() {
     s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
     smatchet::config_save_queue::SetRequeueFailedHook(&RequeueFailedTracker);
+    smatchet::config_save_queue::SetReplacePendingHook(&ReplacePendingTracker);
     smatchet::config_save_queue::SetPatchPendingHook(&PatchPendingTracker);
     s.thread = std::thread(WorkerLoop);
     s.workerId = s.thread.get_id();
@@ -541,6 +659,7 @@ void Stop() {
     // to drain the tracker slot first, in order (#2191).
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
     smatchet::config_save_queue::SetRequeueFailedHook(nullptr);
+    smatchet::config_save_queue::SetReplacePendingHook(nullptr);
     smatchet::config_save_queue::SetPatchPendingHook(nullptr);
     {
         std::lock_guard<std::mutex> lk(s.mtx);
@@ -654,6 +773,46 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
         (void)WritePersistentViews(disk); // a failure raises the UI's write-failure notice
     } catch (...) {                       // catch-all-ok: see above.
     }
+}
+
+void EnqueueToolbarAppend(const std::string& backendKey, const std::vector<ToolbarButton>& buttons) {
+    auto& s = State();
+    bool queued = false;
+    ToolbarEdit edit;
+    edit.Buttons = buttons;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (s.running) {
+            edit.Revision = ++s.toolbarRevision;
+            s.toolbar[backendKey] = edit;
+            s.toolbarAttempts = 0;
+            s.toolbarParked = false;
+            s.retryNotBefore = std::chrono::steady_clock::time_point();
+            queued = true;
+        }
+    }
+    if (queued) {
+        s.cv.notify_one();
+        return;
+    }
+    WaitForStoppingWorkerToExit(s);
+    try {
+        std::map<std::string, ToolbarEdit> one;
+        one[backendKey] = std::move(edit);
+        (void)WriteToolbarEdits(one); // a failure raises the UI's write-failure notice
+    } catch (...) {                   // catch-all-ok: see above.
+    }
+}
+
+bool PendingToolbarAppend(const std::string& backendKey, std::vector<ToolbarButton>& out) {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    const auto it = s.toolbar.find(backendKey);
+    if (it == s.toolbar.end()) {
+        return false;
+    }
+    out = it->second.Buttons;
+    return true;
 }
 
 void EnqueuePersistentPanes(const PersistentPanesFile& disk) {

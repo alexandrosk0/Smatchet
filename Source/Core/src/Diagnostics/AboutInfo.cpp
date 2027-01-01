@@ -10,6 +10,7 @@
 #include "ConfigManager.h"
 #include "Diagnostics/HostMachineInfo.h"
 #include "Logger.h"
+#include "Privacy/TextRedaction.h"
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
 // SMATCHET_DEVIATION(rule=no-ui-include-in-domain; reason=the Unreal-embedded build reaches the ImGui host C seam from this TU (the include sits under #if defined(SMATCHET_EMBEDDED_IN_UNREAL)); owner=diagnostics; revisit=2027-05-29)
 #include "Ui/SmatchetImGuiHostC.h"
@@ -237,8 +238,8 @@ std::string BuildAboutReportText(const AboutInfo& info) {
     if (!info.RepoUrl.empty()) {
         AppendField(out, "repo", info.RepoUrl);
     }
-    AppendField(out, "data dir", info.Runtime.UserDataDir);
-    AppendField(out, "config", info.Runtime.ConfigPath);
+    AppendField(out, "data dir", privacy::RedactUserFolders(info.Runtime.UserDataDir));
+    AppendField(out, "config", privacy::RedactUserFolders(info.Runtime.ConfigPath));
 
     if (!info.Deps.empty()) {
         out << "third-party:\n";

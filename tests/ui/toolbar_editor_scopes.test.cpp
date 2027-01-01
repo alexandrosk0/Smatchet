@@ -10,6 +10,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "../support/SavedViews.h"
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
@@ -104,7 +105,7 @@ void StoreTrackerButtons(ImGuiTestContext* ctx, const std::string& key, const st
     OnWorker(ctx, [key, buttons] {
         PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
         disk.Backends[key].ToolbarAppend = buttons;
-        return ConfigManager::SavePersistentViewsToDisk(disk);
+        return smatchet_tests::StoreViewsFile(disk);
     });
 }
 

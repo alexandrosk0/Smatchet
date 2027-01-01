@@ -270,3 +270,41 @@ TEST_CASE("Localization: only SetLanguage reads the override file, and a switch 
     SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     CHECK(std::string(SmatchetLocalization::T("common.save", "Save")) == "Enregistrer");
 }
+
+// A translation is used as a printf format only through Format, which checks its conversion specifiers first.
+TEST_CASE("Localization: the text-limit message keeps its number whatever the override file says") {
+    struct RuntimeAssetDirGuard {
+        ~RuntimeAssetDirGuard() { ConfigManager::SetRuntimeAssetDirectory(""); }
+    };
+    const char* const kEnglish = "This field takes up to %d characters. The rest was left out.";
+    const auto messageWithOverride = [&](const std::string& overrideText) {
+        smatchet_tests::TestEnvGuard env;
+        smatchet_tests::ScopedTempDir assets{"smatchet_locale_"};
+        RuntimeAssetDirGuard assetGuard;
+        LanguageResetGuard restore;
+        ConfigManager::SetRuntimeAssetDirectory(assets.Path());
+        const fs::path locales = fs::path(assets.Path()) / "Locales";
+        fs::create_directories(locales);
+        {
+            std::ofstream out((locales / "fr-FR.json").string(), std::ios::binary);
+            REQUIRE(out.is_open());
+            out << "{\"locale\": \"fr-FR\", \"strings\": {\"input.text_limit_message\": \"" << overrideText << "\"}}";
+        }
+        SmatchetLocalization::SetLanguage("fr-FR");
+        return std::string(SmatchetLocalization::Format("input.text_limit_message", kEnglish, 32767));
+    };
+    // Same specifiers: the override is the sentence.
+    CHECK(messageWithOverride("Limite : %d.") == "Limite : 32767.");
+    // Different specifiers: the English sentence, with the number in it.
+    const std::string english = "This field takes up to 32767 characters. The rest was left out.";
+    CHECK(messageWithOverride("%s %s %d") == english);
+    CHECK(messageWithOverride("Limite atteinte.") == english);
+    CHECK(messageWithOverride("%d %d") == english);
+
+    // The shared text field builds the message that way, not by formatting a looked-up text itself.
+    const std::string source =
+        source_literal_scan::ReadFile(fs::path(SMATCHET_TESTS_REPO_ROOT) / "Source/Core/src/Ui/SmatchetInput.cpp");
+    CHECK(source.find("\"input.text_limit_message\"") != std::string::npos);
+    CHECK(source.find("T(\"input.text_limit_message\"") == std::string::npos);
+    CHECK(source.find("printf(") == std::string::npos);
+}
