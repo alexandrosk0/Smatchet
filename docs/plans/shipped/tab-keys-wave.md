@@ -1,8 +1,9 @@
 # Plan — tab keys wave (Ctrl+W, Ctrl+T, Ctrl+Tab, Ctrl+1..9, pane.reopen)
+<!-- plan-date: 2026-12-16 -->
 
 > **Slug**: `tab-keys-wave` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — flip to `shipped` and `git mv` to `docs/plans/shipped/` in the post-ship PR (see § Archive).
+> **Status**: `shipped`
 >
 > **Plan-link convention**: other plans are linked tier-less (`docs/plans/<slug>.md`).
 
@@ -121,7 +122,7 @@ Single slice, owner: Commands + Ui + Config (three leaf `AGENTS.md`: `Source/Cor
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target; the `PaneCommands.cpp`, `GridPane.h` and `SmatchetUiSession.h` edits are in `Source/Core/`).
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (anchors, agent-contract, plan-index, ref-integrity, portable-purity, md_lint; defer to the script).
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model and sharpen terms (pane vs view vs tab) before finalising; record the outcome here.
-- **Manual residue**: none. The Ctrl+Tab overlay check is automated (`NavWindowingTarget` stays null). Two behaviours have only indirect coverage, filed as [`2026-12-14-tab-keys-test-gaps`](../../self-improvement/categories/tooling/2026-12-14-tab-keys-test-gaps.md): Ctrl+W with Preferences focused (pure gate test only, no bucket-E step) and the registry-level `pane.focus` / `pane.reopen` argument handling.
+- **Manual residue**: none. The Ctrl+Tab overlay check is automated (`NavWindowingTarget` stays null). At the merge, two behaviours had only indirect coverage (the first has a test now), filed as [`2026-12-14-tab-keys-test-gaps`](../../self-improvement/categories/tooling/2026-12-14-tab-keys-test-gaps.md): Ctrl+W with Preferences focused (pure gate test only, no bucket-E step) and the registry-level `pane.focus` / `pane.reopen` argument handling.
 
 ## Open questions
 
@@ -138,17 +139,22 @@ Single slice, owner: Commands + Ui + Config (three leaf `AGENTS.md`: `Source/Cor
 - Restoring a closed tab's scroll position and selection — follow-up.
 
 ## Implementation log
-*(populated post-ship — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+- `ce7f52c6a` · #2767 (merged 2026-12-17): the whole wave in one pull request.
 
 ## Deviations from plan
-*(populated post-ship)*
+
+- Two of the open questions shipped as planned: `Ctrl+F4` stays an alias, and a reopened tab whose view was deleted falls back to the backend's default view.
+- Item 10, the bound key in the tooltip of the "+" button, was left out of #2767 and came with the change that archived this plan.
+- The characterization tests were written after the feature, then checked against the code without it and placed before it in the history.
+- Closing a pane with an unsaved query was corrected later (issue #2918, fixed in #3395).
 
 ## Verification (actual)
-*(populated post-ship)*
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+From the description of #2767, on Windows:
 
-*(Delete this `## Archive` block as part of step 2.)*
+- Unit tests: 5,383 passed, 1 skipped.
+- UI tests: `GridPanes` 7 of 7, grid search 15 of 15, inline edit 22 of 22, grid spreadsheet 24 of 24.
+- Both build targets, the lint rules, the documentation suite and the command contract check passed.
+- Not run: `test-all.sh` and the `grill-with-docs` pass on this plan.
+- Four behaviours had only indirect tests or none at the merge; two are still open: `docs/self-improvement/categories/tooling/2026-12-14-tab-keys-test-gaps.md`.

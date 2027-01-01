@@ -6,6 +6,7 @@
 #include "Logger.h"
 #include "Ui/PreferencesFilter.h"
 #include "SmatchetFieldRender.h"
+#include "SmatchetPreferencesUi_detail.h"
 #include "StringUtil.h"
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerInputNormalisePure.h"
@@ -55,7 +56,8 @@ SmatchetInput::TextOptions SettingFieldOptions(bool trim, const char* hint = nul
 // when an edit ends with a changed value (Enter, Tab, a click away; Esc reverts and saves nothing).
 void DrawSettingTextField(const char* label, std::string& text, std::string& cfgField, const char* reason, bool trim,
                           const char* hint = nullptr) {
-    if (SmatchetInput::Text(label, text, SettingFieldOptions(trim, hint)).committed && text != cfgField) {
+    const std::string shown = SmatchetPreferencesUiDetail::PhoneFieldLabel(label, 0.0f);
+    if (SmatchetInput::Text(shown.c_str(), text, SettingFieldOptions(trim, hint)).committed && text != cfgField) {
         cfgField = text;
         PersistAnnotateCfg(reason);
     }
@@ -67,7 +69,8 @@ void DrawSettingTextField(const char* label, std::string& text, std::string& cfg
 template <typename NormaliseFn>
 void DrawCheckedSettingField(const char* label, std::string& text, std::string& cfgField, const char* reason,
                              NormaliseFn normalise) {
-    const bool committed = SmatchetInput::Text(label, text, SettingFieldOptions(true)).committed;
+    const std::string shown = SmatchetPreferencesUiDetail::PhoneFieldLabel(label, 0.0f);
+    const bool committed = SmatchetInput::Text(shown.c_str(), text, SettingFieldOptions(true)).committed;
     const TrackerInputNormalise::PathParse parsed = normalise(text);
     if (!parsed.Ok) {
         smatchet::ui::DrawInlineParseError(parsed.Message);
@@ -197,7 +200,10 @@ void DrawExecutableRowTail(const AnnotatePrefsHost& host, const char* browseId, 
             ImGui::SameLine();
         }
         ImGui::PushStyleColor(ImGuiCol_Text, col);
+        const bool phone = SmatchetPreferencesUiDetail::PhoneFieldLayout();
+        ImGui::PushTextWrapPos(phone ? 0.0f : -1.0f); // -1: no wrapping, as on the desktop so far
         ImGui::TextUnformatted(line);
+        ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
 }
@@ -210,7 +216,7 @@ void DrawJiraFieldCombo(const std::vector<TrackerField>& availableFields, const 
         const std::shared_ptr<const TrackerField> mf = ticketMutations.FindFieldSnapshotById(cfgField);
         preview = (mf && !mf->Name.empty()) ? (mf->Name + " (" + mf->Id + ")") : cfgField;
     }
-    const std::string comboId = std::string(label) + "##" + idSuffix;
+    const std::string comboId = SmatchetPreferencesUiDetail::PhoneFieldLabel(label, 0.0f) + "##" + idSuffix;
     PushAnnotateLinkButtonColors(theme);
     const bool open = ImGui::BeginCombo(comboId.c_str(), preview.c_str());
     PopAnnotateLinkButtonColors();
@@ -252,7 +258,8 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
     auto& cfg = State().annotateCfg;
 
     if (filter.ShowSetting("annotate.analysis.max_frames")) {
-        ImGui::InputInt("Max frames", &State().maxFramesVal);
+        ImGui::InputInt(SmatchetPreferencesUiDetail::PhoneFieldLabel("Max frames", 0.0f).c_str(),
+                        &State().maxFramesVal);
         ImGui::SetItemTooltip("%s", SmatchetLocalization::T("annotate.max_frames.range", "1 to 500"));
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             State().maxFramesVal = std::max(1, std::min(500, State().maxFramesVal));
@@ -262,8 +269,12 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
     }
 
     if (filter.ShowSetting("annotate.analysis.ignore_keywords")) {
-        ImGui::InputTextMultiline("Ignore keywords (comma or newline)", State().ignoreBuf.data(),
-                                  State().ignoreBuf.size(), ImVec2(-1, 60));
+        const std::string label =
+            SmatchetPreferencesUiDetail::PhoneFieldLabel("Ignore keywords (comma or newline)", 0.0f);
+        const float height =
+            SmatchetPreferencesUiDetail::PhoneFieldLayout() ? ImGui::GetTextLineHeightWithSpacing() * 3.0f : 60.0f;
+        ImGui::InputTextMultiline(label.c_str(), State().ignoreBuf.data(), State().ignoreBuf.size(),
+                                  ImVec2(-1, height));
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             cfg.DefaultIgnoreKeywords = SplitIgnoreKeywords(std::string(State().ignoreBuf.data()));
             PersistAnnotateCfg("edit_ignore");
@@ -275,7 +286,8 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
     }
 
     if (filter.ShowSetting("annotate.analysis.cache_size")) {
-        ImGui::InputInt("Changelist cache size", &State().clCacheVal);
+        ImGui::InputInt(SmatchetPreferencesUiDetail::PhoneFieldLabel("Changelist cache size", 0.0f).c_str(),
+                        &State().clCacheVal);
         const bool clCacheDirty = ImGui::IsItemDeactivatedAfterEdit();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
             ImGui::SetTooltip("Max changelist-describe entries cached during annotate (clamped 16..8192).");
@@ -386,8 +398,9 @@ namespace {
 // The sample is not saved. An unchanged path says so, since that is how a rule that never applies shows.
 void DrawAnnotateRemapPreview(const std::vector<PathRemapRule>& remaps) {
     ImGui::SetNextItemWidth(220.f);
-    SmatchetInput::Text(SmatchetLocalization::T("annotate.remap.preview", "Preview"), State().remapPreviewSample,
-                        SettingFieldOptions(false));
+    const std::string label = SmatchetPreferencesUiDetail::PhoneFieldLabel(
+        SmatchetLocalization::T("annotate.remap.preview", "Preview"), 0.0f);
+    SmatchetInput::Text(label.c_str(), State().remapPreviewSample, SettingFieldOptions(false));
     std::string& shown = State().remapPreviewShown;
     shown.clear();
     // A path pasted from a log may carry edge whitespace that a parsed frame path does not.
@@ -400,7 +413,9 @@ void DrawAnnotateRemapPreview(const std::vector<PathRemapRule>& remaps) {
         remapped != sample
             ? std::string("-> ") + remapped
             : std::string(SmatchetLocalization::T("annotate.remap.preview_no_change", "No rule changes this path."));
-    ImGui::SameLine();
+    if (!SmatchetPreferencesUiDetail::PhoneFieldLayout()) {
+        ImGui::SameLine();
+    }
     ImGui::TextDisabled("%s", shown.c_str());
 }
 
@@ -468,7 +483,11 @@ void DrawAnnotatePathRemaps(bool filtering) {
     bool addRow = false;
     for (size_t i = 0; i < remaps.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        ImGui::SetNextItemWidth(220.f);
+        const bool phone =
+            SmatchetPreferencesUiDetail::PhoneFieldLayout(); // there the fields stand one under the other
+        const float fieldWidth =
+            phone ? -(ImGui::CalcTextSize("from").x + ImGui::GetStyle().ItemInnerSpacing.x) : 220.0f;
+        ImGui::SetNextItemWidth(fieldWidth);
         if (s_focusFromRow == static_cast<int>(i)) {
             ImGui::SetKeyboardFocusHere();
             s_focusFromRow = -1;
@@ -476,8 +495,10 @@ void DrawAnnotatePathRemaps(bool filtering) {
         // Edge whitespace is trimmed on commit (ApplyPathRemaps ignores it anyway); a trailing separator is kept.
         const bool fromDirty = DrawRemapFromField(State().remapBufs[i].from, RemapRowProblem(remaps, i) != nullptr) &&
                                State().remapBufs[i].from != remaps[i].FromPrefix;
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(220.f);
+        if (!phone) {
+            ImGui::SameLine();
+        }
+        ImGui::SetNextItemWidth(fieldWidth);
         const SmatchetInput::TextResult toEdit =
             SmatchetInput::Text("to", State().remapBufs[i].to, SettingFieldOptions(true, "D:/Work/Game"));
         const bool toDirty = toEdit.committed && State().remapBufs[i].to != remaps[i].ToPrefix;
@@ -486,7 +507,9 @@ void DrawAnnotatePathRemaps(bool filtering) {
             !State().remapBufs[i].to.empty()) {
             addRow = true;
         }
-        ImGui::SameLine();
+        if (!phone) {
+            ImGui::SameLine();
+        }
         const bool remove = ImGui::Button("Remove");
         ImGui::PopID();
         if (const char* problem = RemapRowProblem(remaps, i)) {

@@ -466,6 +466,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_FileTransaction.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
         # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
@@ -596,6 +597,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/ConfigUnreadableFile.test.cpp
         # Overrides stay out of the settings file, a key that cannot be decrypted stays in it (#3073, #2953).
         Core/ConfigStoredSecret.test.cpp
+        Core/ConfigFileLocks.test.cpp
         Core/ConfigStoredValuesKept.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
@@ -700,6 +702,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # temp names (FileIo.h), so they run on the Linux lane too.
         Core/FieldCatalogCacheIndex.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp" # upgrades a saved Plane list
         # Field-icon pipeline: SHA-256 cache names + shape predicates (the _detail TU is ImGui/cpr-free) and the
         # worker-side disk cache driven by a fake fetch and decoder.
         Core/SmatchetFieldIconRender_detail.test.cpp
@@ -757,6 +760,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         md4c
     )
     target_compile_features(SmatchetTsanTests PRIVATE cxx_std_14)
+    smatchet_apply_test_warnings(SmatchetTsanTests)
     smatchet_apply_sanitizers(SmatchetTsanTests)
     add_test(NAME smatchet_tsan_tests COMMAND SmatchetTsanTests)
     # Skip the full SmatchetTests rig below (ImGuiLib-linked).
@@ -812,6 +816,7 @@ add_executable(SmatchetTests
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
     Core/ConfigStoredSecret.test.cpp
+    Core/ConfigFileLocks.test.cpp
     Core/ConfigStoredValuesKept.test.cpp
     Core/LinearAccountSettings.test.cpp
     Core/HeldRowSend.test.cpp
@@ -934,8 +939,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
-    # (and that the unscoped key never sees them). FieldCatalogCache.cpp depends only on
-    # ConfigManager (already linked) + nlohmann — no cpr/sqlite, safe in the doctest rig.
+    # (and that the unscoped key never sees them). FieldCatalogCache.cpp needs no
+    # cpr/sqlite, and what it does need is linked here, so it is safe in the doctest rig.
     Core/FieldCatalogCacheScopedRoundTrip.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
     # The snapshot index (recently used list, Forget, LRU cap) survives a reload.
@@ -1932,6 +1937,7 @@ add_executable(SmatchetTests
     Core/SurfaceBringUpPure.test.cpp
     # Android: which touch events go to the touch router and which stay with ImGui's backend.
     Core/AndroidTouchRoutePure.test.cpp
+    Core/MobileBackPure.test.cpp
     # Unreal overlay: the characters a WM_CHAR stream types (#3286).
     Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
@@ -2083,6 +2089,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_FileTransaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
@@ -2788,6 +2795,17 @@ if(WIN32)
 endif()
 
 target_compile_features(SmatchetTests PRIVATE cxx_std_14)
+smatchet_apply_test_warnings(SmatchetTests)
+# TextEditor.cpp is third-party code that this target compiles itself, so it carries this target's warning flags.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(_smatchet_texteditor_quiet -w)
+else()
+    set(_smatchet_texteditor_quiet ${SMATCHET_S0_FLAGS})
+    list(FILTER _smatchet_texteditor_quiet INCLUDE REGEX "^/w[e1][0-9]+$")
+    list(TRANSFORM _smatchet_texteditor_quiet REPLACE "^/w[e1]" "/wd")
+endif()
+set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
+    PROPERTIES COMPILE_OPTIONS "${_smatchet_texteditor_quiet}")
 
 # B8 (/EHsc on SmatchetTests, docs/plans/b8-bucket-e-coverage.md) — force
 # C++ exception unwinding ON for the doctest rig, immune to flag clobbering. The
@@ -2846,6 +2864,9 @@ target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
+foreach(_helper subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
+    smatchet_apply_test_warnings(${_helper})
+endforeach()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
@@ -3070,6 +3091,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # The assignee and priority cells of a Plane profile upgraded from 0.7.0, before its field list is fetched (#3608).
+        Core/AppControllerPlaneUpgrade.posix.test.cpp
         # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
         Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
@@ -3201,6 +3224,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     # SMATCHET_SANITIZER is set, but if the build dir IS configured for ASan (the monkey
     # nightly does), the exe must link the runtime too or it fails at link time.
     smatchet_apply_sanitizers(SmatchetCommandsTests)
+    smatchet_apply_test_warnings(SmatchetCommandsTests)
     add_test(NAME smatchet_commands_tests COMMAND SmatchetCommandsTests)
 
     # ============================================================================
@@ -3243,6 +3267,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         httplib::httplib
     )
     smatchet_apply_sanitizers(SmatchetMonkeyCli)
+    smatchet_apply_test_warnings(SmatchetMonkeyCli)
     # Bounded, fixed-seed smoke so the driver never bit-rots and stays reproducible. The
     # nightly runs the binary directly with a large --steps/--time-budget-ms budget.
     add_test(NAME monkey_command_registry_smoke

@@ -169,7 +169,7 @@ command debug.crash => category=debug flags=[destructive,asyncSafe,dryRun,localU
 command debug.dock.dump => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.dock.reset => category=debug flags=[destructive,idempotent,asyncSafe,developerOnly]
 command debug.dump_self => category=debug flags=[asyncSafe,dryRun,developerOnly]
-command debug.grid.edit-burst => category=debug flags=[asyncSafe,developerOnly]
+command debug.grid.edit-burst => category=debug flags=[asyncSafe,localUserOnly,developerOnly]
 command debug.log => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.log_tail => category=debug flags=[idempotent,asyncSafe,developerOnly]
 command debug.lua_eval => category=debug flags=[destructive,asyncSafe,localUserOnly,developerOnly,evaluatesLua]

@@ -62,6 +62,7 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_FileTransaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
@@ -161,6 +162,7 @@ if(WIN32)
 endif()
 
 target_compile_features(SmatchetLuaTests PRIVATE cxx_std_14)
+smatchet_apply_test_warnings(SmatchetLuaTests)
 
 # B8 (/EHsc on SmatchetLuaTests) — same flag-clobbering guard as SmatchetTests
 # (tests/CMakeLists.txt). The Lua rig links sol2 (heavy templates + pcall/luaL_error

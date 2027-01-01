@@ -15,7 +15,7 @@ locks have since been released:
 
 Concrete next action:
 View-delete Undo, the conflict "Discard my edit" Undo (#116), the create drafts and Undo for discarded queue rows
-(`docs/plans/active/input-ux-leftover-30.md`) shipped. Next: the Time remaining bucket-E case, beside the existing
+(`docs/plans/input-ux-leftover-30.md`) shipped. Next: the Time remaining bucket-E case, beside the existing
 cases of its file. Delete each bullet as it lands.
 
 Status: open

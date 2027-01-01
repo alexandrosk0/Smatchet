@@ -522,6 +522,11 @@ struct UiDrawSession {
     MobilePage mobilePage = MobilePage::Grid;
     bool mobileDrawerOpen = false;
     bool mobilePageSeeded = false;
+    // The Details pane of the mobile Grid page: shown, asked for by a tap on a ticket's key cell (it opens once the
+    // finger is up), and the frames left in which the list keeps that ticket in view while it shrinks.
+    bool mobileDetailsOpen = false;
+    bool mobileDetailsRequested = false;
+    int mobileDetailsRevealFrames = 0;
     // mobileDockSeeded doubles as the "mobile ini session active" latch: set true on the
     // Desktop->Mobile edge when the shell detaches io.IniFilename (so ImGui stops auto-saving
     // the desktop imgui.ini) and routes WantSaveIniSettings to imgui_mobile.ini; cleared at
@@ -1617,6 +1622,7 @@ struct UiDrawSession {
     // fields are read/written ONLY on the UI thread; the prefill worker posts its text back
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
+    bool quickCreateHiddenWithPanel = false; // its panel was hidden, the window not closed: its issue goes on
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"

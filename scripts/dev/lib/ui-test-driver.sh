@@ -95,7 +95,9 @@
 #       with the reason and the output tail on stderr. 2 is a FAIL: reporting it as
 #       "feature off" exits 0 on a machine where the scenario can never run.
 #   ui_test_reap_lingering [grace-secs]
-#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI waits
+#       For a CI runner only: it ends every Smatchet.exe on the machine. A driver that a
+#       developer runs uses kill_started_from (scripts/publish/lib/own-processes.sh).
+#       A no-op without tasklist/taskkill. The --spawn CLI waits
 #       10 s for its child to exit, but not when it was killed at its own time limit
 #       or the command failed, so give a healthy child
 #       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
@@ -144,7 +146,7 @@ _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
     tests/support/NamedViewFakeClient.h
     tests/support/CommandContractEntries.h tests/support/ConfigContractEntries.h
     tests/support/ContractSnapshot.h tests/support/RequestedDomainLog.h
-    tests/support/ScriptedTrackerBackendFactory.h)
+    tests/support/SavedViews.h tests/support/ScriptedTrackerBackendFactory.h)
 
 # Seed for a configured profile (see ui_test_isolate_home --seed).
 UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true}'

@@ -36,6 +36,7 @@
 #include "StagedCopyLeases.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Sync/PendingCreateHold.h"
+#include "Sync/QueueCreateOfflineAsync.h"
 #include "Sync/QueuedRowDiscards.h"
 #include "Tracker/IssueDraft.h"
 #include "TrackerError.h"
@@ -649,6 +650,97 @@ TEST_CASE("a draft that updates a GitHub issue waits when its Projects field wou
     CHECK(r.HeldForSite == held);
     CHECK((r.Error.find("Not updated") == 0) == held);
     CHECK(factory->CreatesSent() == 0); // an update in either case
+}
+
+TEST_CASE("a draft saved to the queue by a click never holds up the thread that clicked (DAT-22)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("queue_create_async.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    IssueDraft draft;
+    draft.ProjectKey = "PROJ";
+    draft.FieldValues["summary"] = "New";
+    draft.QueuedAccount = "first-account";
+    const auto queued = [&db]() { return LocalCacheManager(db.Path).LoadPendingCreates(); };
+
+    SUBCASE("another program uses the database") {
+        SQLite::Database other(db.Path, SQLite::OPEN_READWRITE);
+        other.exec("BEGIN IMMEDIATE");
+        std::future<IssueCreateResult> saved = smatchet::QueueCreateOfflineAsync(*app, draft, "Jira@clicked.example");
+        CHECK(saved.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+        other.exec("ROLLBACK");
+        const IssueCreateResult r = saved.get();
+        CHECK_FALSE(r.Ok);
+        CHECK(r.QueuedAccount == "first-account");
+        const std::vector<PendingCreate> rows = queued();
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].Id == r.QueuedOfflineId);
+        CHECK(rows[0].BackendKey == "Jira@clicked.example");
+        CHECK(rows[0].Payload.find("first-account") != std::string::npos);
+    }
+    SUBCASE("its files are leased until the row names them, also when the draft is closed meanwhile") {
+        StagedAttachment file;
+        file.StagedId = std::string(32, 'a');
+        file.FileName = "a.png";
+        draft.StagedAttachments.push_back(file);
+        smatchet::staging::StagedCopyLeases& leases = GridContextDepsAdapter(*app).StagedLeases();
+        const auto leased = [&leases] {
+            std::set<std::string> out;
+            leases.AddLeased(out);
+            return out;
+        };
+        SQLite::Database other(db.Path, SQLite::OPEN_READWRITE);
+        other.exec("BEGIN IMMEDIATE");
+        std::future<IssueCreateResult> saved = smatchet::QueueCreateOfflineAsync(*app, draft, "Jira@clicked.example");
+        CHECK(leased() == std::set<std::string>{file.StagedId});
+        CHECK(saved.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+        CHECK(leased() == std::set<std::string>{file.StagedId});
+        other.exec("ROLLBACK");
+        CHECK(saved.get().QueuedOfflineId > 0);
+        CHECK(leased().empty()); // or the replay of the saved row could not delete them
+    }
+    SUBCASE("without a key it is the pane's that had the focus at the click") {
+        const std::string clicked = app->FocusedCacheBackendKey();
+        REQUIRE_FALSE(clicked.empty());
+        SQLite::Database other(db.Path, SQLite::OPEN_READWRITE);
+        other.exec("BEGIN IMMEDIATE");
+        std::future<IssueCreateResult> saved = smatchet::QueueCreateOfflineAsync(*app, draft, std::string());
+        app->EnsurePaneContextLive("p", "Jira")
+            ->InstallBackend(std::make_shared<smatchet_tests::FakeTrackerClient>(), "Jira@focused-later.example");
+        app->SetFocusedPane("p");
+        other.exec("ROLLBACK");
+        CHECK(saved.get().QueuedOfflineId > 0);
+        const std::vector<PendingCreate> rows = queued();
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].BackendKey == clicked);
+    }
+    SUBCASE("a refusal names its reason, and the draft can be saved again") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.ReadOnlyMode = true;
+        ConfigManager::Save(cfg);
+        const IssueCreateResult r = smatchet::QueueCreateOfflineAsync(*app, draft, "Jira@clicked.example").get();
+        CHECK(r.QueuedOfflineId <= 0);
+        CHECK(r.Error.find("Read-only") != std::string::npos);
+        CHECK(IsOfflineQueueableFailure(r));
+        CHECK(queued().empty());
+    }
+    SUBCASE("a text that cannot be stored is a failed save, not a create that may have happened") {
+        draft.FieldValues["summary"] = "\xff";
+        const IssueCreateResult r = smatchet::QueueCreateOfflineAsync(*app, draft, "Jira@clicked.example").get();
+        CHECK(r.QueuedOfflineId <= 0);
+        CHECK_FALSE(r.Error.empty());
+        CHECK_FALSE(IsAmbiguousCreateFailure(r));
+        CHECK(IsOfflineQueueableFailure(r));
+        CHECK(queued().empty());
+    }
+    SUBCASE("a quit still settles it") {
+        app->BeginClosing();
+        std::future<IssueCreateResult> saved = smatchet::QueueCreateOfflineAsync(*app, draft, "Jira@clicked.example");
+        app.reset();
+        const IssueCreateResult r = saved.get();
+        CHECK((r.QueuedOfflineId > 0) == (queued().size() == 1u)); // saved or said not to be, never lost silently
+        CHECK((r.QueuedOfflineId > 0 || r.NotStarted || !r.Error.empty()));
+    }
 }
 
 TEST_CASE("a Linear create that is held keeps the account it was made with, so it goes out after a switch back") {
@@ -1329,4 +1421,29 @@ TEST_CASE("a fetch with no tracker or no database says so instead of finding not
     smatchet_tests::TestEnvGuard env;
     AppController app;
     CHECK_FALSE(app.FetchIssuesForActiveView(nullptr, nullptr).FetchError.empty());
+}
+
+TEST_CASE("sync.fetch_active_view: closing the app stops the fetch at its next page") {
+    smatchet_tests::TestEnvGuard env;
+    TempDb db("fetch_view_closing.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    GridLiveContext* const pane = OpenJiraPane(*app);
+    auto pagesStarted = std::make_shared<std::atomic<int>>(0);
+    auto client = std::make_shared<smatchet_tests::FakeTrackerClient>();
+    client->SetSlowStreamedPages(200, std::chrono::milliseconds(20));
+    client->SetOnSlowPageStarted(pagesStarted);
+    pane->InstallBackend(client, "Jira");
+    std::future<TrackerIssueFetchPack> fetch =
+        std::async(std::launch::async, [&app]() { return app->FetchIssuesForActiveView(nullptr, nullptr); });
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pagesStarted->load() == 0 && std::chrono::steady_clock::now() < giveUp) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    app->BeginClosing();
+    const TrackerIssueFetchPack pack = fetch.get();
+    CHECK(pagesStarted->load() > 0);
+    CHECK(pagesStarted->load() < 200);
+    CHECK_FALSE(pack.FullSyncCompleted);
+    CHECK(pack.FetchError.find("closing") != std::string::npos);
 }

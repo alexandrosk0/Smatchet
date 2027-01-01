@@ -92,8 +92,8 @@ void DrawSelectionOverlay(Context& ctx) {
             }
             const int segLen = static_cast<int>(s.textOwned.size());
             const detail::SegmentSpan span = detail::ComputeSegmentSpan(i, aSeg, aChar, bSeg, bChar, segLen);
-            const float xFrom = s.pos.x + CharOffsetToPx(s, span.from);
-            const float xTo = s.pos.x + CharOffsetToPx(s, span.to);
+            const float xFrom = (std::max)(s.pos.x + CharOffsetToPx(s, span.from), s.clipMinX);
+            const float xTo = (std::min)(s.pos.x + CharOffsetToPx(s, span.to), s.clipMaxX);
             if (xTo > xFrom) {
                 dl->AddRectFilled(ImVec2(xFrom, s.pos.y), ImVec2(xTo, s.pos.y + s.lineH), selCol);
             }

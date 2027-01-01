@@ -121,6 +121,12 @@ extern "C" void SmatchetUiTestMarkKeybindingsDirty();
 // frame ran, then the method's result as 0 or 1. Defined in Ui/SmatchetUI_Layout.cpp. UI thread only.
 extern "C" void SmatchetUiTestRequestSaveBeforeSuspend();
 extern "C" int SmatchetUiTestSaveBeforeSuspendResult();
+
+// The same for SmatchetUI::HandleBack, the phone's Back key: the result is -1 until that frame ran, then 1 when the
+// app used the key and 0 when it leaves it to the system. Defined in Ui/SmatchetMobileShellUi.cpp. UI thread only.
+extern "C" void SmatchetUiTestRequestBack();
+extern "C" int SmatchetUiTestBackResult();
+extern "C" bool SmatchetUiTestBackSentEscape();
 #endif
 
 #endif // SMATCHET_COMMANDS_SCENARIOS_UITESTSCENARIO_H

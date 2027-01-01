@@ -14,6 +14,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "FontChangeTestHelpers.h"
 #include "MarkdownPreviewRender.h"
 #include "SelectableTextRun.h"
 
@@ -22,6 +23,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace {
@@ -112,6 +114,7 @@ struct TextWindowState {
     float fontScale = 1.0f;
     float left = 0.0f;
     float width = 0.0f;
+    float widerItem = 0.0f; // more than zero: the window scrolls sideways itself, for an item of this width
     SelectableText::Context* drawn = nullptr;
 };
 
@@ -121,7 +124,8 @@ void DrawTextWindow(ImGuiTestContext*) {
     TextWindowState& s = g_textWindow;
     ImGui::SetNextWindowSize(ImVec2(300, 500));
     if (ImGui::Begin("SmatchetTest::TextWindow", nullptr,
-                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_HorizontalScrollbar)) {
         ImGui::SetWindowFontScale(s.fontScale);
         s.left = ImGui::GetCursorScreenPos().x;
         s.width = ImGui::GetContentRegionAvail().x;
@@ -130,6 +134,9 @@ void DrawTextWindow(ImGuiTestContext*) {
         opts.existingSelCtx = s.drawn;
         MarkdownPreviewRender::RenderPlan(s.plan, opts);
         SelectableText::End(*s.drawn);
+        if (s.widerItem > 0.0f) {
+            ImGui::Dummy(ImVec2(s.widerItem, 1.0f));
+        }
         ImGui::SetWindowFontScale(1.0f);
     }
     ImGui::End();
@@ -313,6 +320,195 @@ void RegisterWholeCharactersVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// A code line keeps its form: when it is wider than the window, the block scrolls sideways, and only the block (#3557).
+void RegisterWideCodeVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WideCodeScrollsSideways");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        for (const char* language : {"", "cpp", "python"}) {
+            const std::string fence = std::string("```") + language + "\n";
+            ShowText(ctx, "");
+            *g_textWindow.drawn = SelectableText::Context(); // no selection of an earlier text
+            ShowText(ctx, fence + "short\nlast\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 3);
+            const float narrowStep = s.drawn->segments[2].pos.y - s.drawn->segments[0].pos.y;
+
+            ShowText(ctx, fence + "short\n" + std::string(150, 'x') + "_end\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 3);
+            const float right = s.left + s.width;
+            const SelectableText::Segment atStart = s.drawn->segments[1];
+            const SelectableText::Segment after = s.drawn->segments[2];
+            IM_CHECK_EQ_NO_RET(atStart.pos.x, s.left);
+            IM_CHECK_GT_NO_RET(atStart.pos.x + atStart.totalWidth, right);
+            const float barH = ImGui::GetStyle().ScrollbarSize;
+            IM_CHECK_NO_RET(after.pos.y - s.drawn->segments[0].pos.y >= narrowStep + barH);
+
+            // The bar is right above the text below the block.
+            const float barY = after.pos.y - ImGui::GetStyle().ItemSpacing.y - barH * 0.5f;
+            ctx->MouseMoveToPos(ImVec2(s.left + 8.0f, barY));
+            ctx->MouseDown(0);
+            ctx->MouseMoveToPos(ImVec2(right + 40.0f, barY));
+            ctx->MouseUp(0);
+            ctx->Yield(2);
+            const SelectableText::Segment atEnd = s.drawn->segments[1];
+            IM_CHECK_LE_NO_RET(atEnd.pos.x + atEnd.totalWidth, right + 1.0f);
+            IM_CHECK_GT_NO_RET(atEnd.pos.x + atEnd.totalWidth, right - 40.0f);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.x, after.pos.x);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.y, after.pos.y);
+            IM_CHECK_NO_RET(!SelectableText::HasSelection(*s.drawn)); // the drag was the bar's
+
+            // What is under the mouse is what is selected.
+            const float lineY = atEnd.pos.y + atEnd.lineH * 0.5f;
+            const float endX = atEnd.pos.x + atEnd.totalWidth;
+            const float charW = atEnd.font->CalcTextSizeA(atEnd.fontSize, FLT_MAX, 0.0f, "_end").x;
+            ctx->MouseMoveToPos(ImVec2(endX - charW + 1.0f, lineY));
+            ctx->MouseDown(0);
+            ctx->MouseMoveToPos(ImVec2(endX - 1.0f, lineY));
+            ctx->MouseUp(0);
+            IM_CHECK_STR_EQ_NO_RET(SelectableText::GetSelectedText(*s.drawn).c_str(), "_end");
+
+            // The wheel scrolls it too, and a shorter text is not left scrolled away.
+            ctx->MouseWheelX(100.0f);
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
+            ctx->MouseWheelX(-100.0f);
+            ctx->Yield(2);
+            IM_CHECK_LE_NO_RET(s.drawn->segments[1].pos.x + atEnd.totalWidth, right + 1.0f);
+            // An ordinary wheel with Shift too.
+            ctx->KeyDown(ImGuiMod_Shift);
+            ctx->MouseWheelY(100.0f);
+            ctx->Yield(2);
+            ctx->KeyUp(ImGuiMod_Shift);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
+            ShowText(ctx, fence + "short\nlast\n```\n\nafter");
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, s.left);
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[2].pos.y - s.drawn->segments[0].pos.y, narrowStep);
+        }
+    };
+}
+
+// The wheel over a wide block is the block's own, and another text starts at its left edge.
+void RegisterCodeWheelVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WheelOverWideCodeStaysThere");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        TextWindowState& s = g_textWindow;
+        s.widerItem = 900.0f;
+        ShowText(ctx, "```\n" + std::string(150, 'x') + "\n```");
+        const ImGuiWindow* const window = ImGui::FindWindowByName("SmatchetTest::TextWindow");
+        IM_CHECK_GT_NO_RET(window->ScrollMax.x, 100.0f);
+        const SelectableText::Segment atStart = s.drawn->segments[0];
+        ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, atStart.pos.y + atStart.lineH * 0.5f));
+        ctx->MouseWheelX(-3.0f);
+        ctx->Yield(3);
+        const float once = s.drawn->segments[0].pos.x;
+        IM_CHECK_LT_NO_RET(once, atStart.pos.x);
+        IM_CHECK_EQ_NO_RET(window->Scroll.x, 0.0f);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->MouseWheelY(-3.0f);
+        ctx->Yield(2);
+        ctx->KeyUp(ImGuiMod_Shift);
+        IM_CHECK_LT_NO_RET(s.drawn->segments[0].pos.x, once);
+        IM_CHECK_EQ_NO_RET(window->Scroll.x, 0.0f);
+        s.widerItem = 0.0f;
+        ShowText(ctx, "```\n" + std::string(150, 'y') + "\n```");
+        IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, atStart.pos.x);
+    };
+}
+
+// ImGui rounds the width of each piece up, so a line of many pieces is wider than its text measured at once. Its end
+// can be reached too.
+void RegisterManyPiecesVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_WideCodeOfManyPiecesIsReachable");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        ShowText(ctx, "```cpp\na\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        // Its characters are not a whole number of pixels wide.
+        const font_change_test::ScopedOtherFont font(s.drawn->segments[0].font);
+        std::string code;
+        for (int i = 0; i < 40; ++i) {
+            code += "a+";
+        }
+        ShowText(ctx, "```cpp\n" + code + "\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        const float measured = s.drawn->segments[0].totalWidth;
+        const float drawn = 80.0f * std::ceil(measured / 80.0f);
+        IM_CHECK_GT(drawn, measured + 10.0f);
+        const float y = s.drawn->segments[0].pos.y + s.drawn->segments[0].lineH * 0.5f;
+        ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, y));
+        ctx->MouseWheelX(-100.0f);
+        ctx->Yield(3);
+        IM_CHECK_LE_NO_RET(s.drawn->segments[0].pos.x + drawn, s.left + s.width + 1.0f);
+
+        // A line that is too wide only by that widens nothing around it, in its first frame either.
+        const int fitting = static_cast<int>(s.width / (measured / 80.0f));
+        IM_CHECK_GT(static_cast<float>(fitting) * std::ceil(measured / 80.0f), s.width);
+        code = std::string(static_cast<std::size_t>(fitting), '+'); // another text: nothing is known of its width yet
+        g_textWindow.plan = MarkdownPreviewRender::PreviewPlan();
+        MarkdownPreviewRender::BuildPlan("```cpp\n" + code + "\n```", g_textWindow.plan);
+        const ImGuiWindow* const window = ImGui::FindWindowByName("SmatchetTest::TextWindow");
+        for (int frame = 0; frame < 4; ++frame) {
+            ctx->Yield();
+            IM_CHECK_LE_NO_RET(window->ScrollMax.x, 0.0f);
+        }
+    };
+}
+
+// A scrolled block that fits again, because the font has changed, leaves the text below it in its place.
+void RegisterCodeFitsAgainVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_TextBelowCodeThatFitsAgainStays");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        ShowText(ctx, "```cpp\n-\n```");
+        IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 1);
+        ImFont* const codeFont = s.drawn->segments[0].font;
+        const int fitting = static_cast<int>(s.width / s.drawn->segments[0].totalWidth);
+        {
+            const font_change_test::ScopedOtherFont wider(codeFont);
+            ShowText(ctx, "```cpp\n" + std::string(static_cast<std::size_t>(fitting), '-') + "\n```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 2);
+            const SelectableText::Segment& line = s.drawn->segments[0];
+            ctx->MouseMoveToPos(ImVec2(s.left + 20.0f, line.pos.y + line.lineH * 0.5f));
+            ctx->MouseWheelX(-100.0f);
+            ctx->Yield(3);
+            IM_CHECK_LT(s.drawn->segments[0].pos.x, s.left);
+        }
+        for (int frame = 0; frame < 4; ++frame) {
+            ctx->Yield();
+            IM_CHECK_EQ_NO_RET(s.drawn->segments[1].pos.x, s.left);
+        }
+        IM_CHECK_EQ_NO_RET(s.drawn->segments[0].pos.x, s.left);
+    };
+}
+
+// The rows that a selection takes are the rows that are drawn, in a block without a language too.
+void RegisterCodeRowsVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionTooltip", "MarkdownRender_SelectionFitsTheCodeRows");
+    t->GuiFunc = DrawTextWindow;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TextWindowState& s = g_textWindow;
+        for (const char* language : {"", "cpp"}) {
+            std::string code;
+            for (int i = 0; i < 12; ++i) {
+                code += "line\n";
+            }
+            ShowText(ctx, std::string("```") + language + "\n" + code + "```\n\nafter");
+            IM_CHECK_EQ(static_cast<int>(s.drawn->segments.size()), 13);
+            const SelectableText::Segment& first = s.drawn->segments.front();
+            const SelectableText::Segment& after = s.drawn->segments.back();
+            // Then the usual gap. A block of C++ also shows the empty row behind the last line break.
+            const float rows = language[0] == '\0' ? 12.0f : 13.0f;
+            const float gap = after.pos.y - (first.pos.y + rows * first.lineH);
+            IM_CHECK_NO_RET(gap >= -1.0f);
+            IM_CHECK_LE_NO_RET(gap, ImGui::GetStyle().ItemSpacing.y + 1.0f);
+        }
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestEngine* engine) {
@@ -321,6 +517,11 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
     RegisterCopiedTextVariant(engine);
     RegisterZoomVariant(engine);
     RegisterWholeCharactersVariant(engine);
+    RegisterWideCodeVariant(engine);
+    RegisterCodeWheelVariant(engine);
+    RegisterManyPiecesVariant(engine);
+    RegisterCodeFitsAgainVariant(engine);
+    RegisterCodeRowsVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

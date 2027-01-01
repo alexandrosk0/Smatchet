@@ -556,8 +556,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     // table keeps a local filter box. While the global Preferences query is active it
     // takes the row filter over and the local box is hidden — two live filters over
     // one table is a trap.
+    const bool phone = SmatchetPreferencesUiDetail::PhoneFieldLayout(); // fixed desktop sizes are too small there
     if (!globalActive) {
-        ImGui::SetNextItemWidth(280.0f);
+        ImGui::SetNextItemWidth(phone ? -FLT_MIN : 280.0f);
         if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
             ImGui::SetKeyboardFocusHere();
         }
@@ -581,7 +582,8 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     }
     const ImGuiTableFlags tflags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                    ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
-    if (ImGui::BeginTable("###kbTable", 3, tflags, ImVec2(0.0f, 320.0f))) {
+    if (ImGui::BeginTable("###kbTable", 3, tflags,
+                          ImVec2(0.0f, phone ? ImGui::GetFrameHeightWithSpacing() * 6.0f : 320.0f))) {
         ImGui::TableSetupColumn(SmatchetLocalization::T("keybindings.editor.colCommand", "Action"),
                                 ImGuiTableColumnFlags_WidthStretch, 0.45f);
         ImGui::TableSetupColumn(SmatchetLocalization::T("keybindings.editor.colShortcut", "Shortcut"),
@@ -651,7 +653,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     if (DrawResetDefaultsConfirm(d, capturingKey)) {
         mutated = true;
     }
-    ImGui::SameLine();
+    if (!phone) {
+        ImGui::SameLine();
+    }
     if (ImGui::Button(SmatchetLocalization::T("keybindings.editor.addCommand", "Add shortcut for a command..."))) {
         ImGui::OpenPopup("###kbAddCommandPopup");
     }

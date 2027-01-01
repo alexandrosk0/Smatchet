@@ -2248,7 +2248,7 @@ VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack. No plan owns the re
 
 Concrete next action:
 Pick the next PR from the groups above. Delete each bullet as its PR lands, and update the Open rows in
-`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/active/tab-keys-wave.md`.
+`docs/audits/INPUT_UX_AUDIT.md` § 9. The tab keys (#143 to #146) shipped from `docs/plans/tab-keys-wave.md`.
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
