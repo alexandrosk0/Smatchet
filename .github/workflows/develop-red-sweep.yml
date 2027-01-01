@@ -51,4 +51,8 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          # Most "Build and test" runs on develop are overtaken by a newer push and say nothing
+          # about a lane. Of 68 pushes at the end of 2026, 13 to 28 would have run, so the
+          # default of 15 runs back could hold fewer than the 3 verdicts an Issue needs.
+          SMATCHET_DEVTIP_WALK_RUNS: "60"
         run: bash "$AGENT_LAYER_ROOT/agents/scripts/core/develop-tip-required-green.sh" --sweep
