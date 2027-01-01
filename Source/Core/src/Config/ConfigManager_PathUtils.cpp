@@ -1198,8 +1198,9 @@ bool WriteDefaultImGuiLayout(const TrackerConfig& cfg, bool onlyIfMissing) {
                                   std::chrono::duration_cast<std::chrono::milliseconds>(
                                       smatchet::config_file_wait::WriteDeadline() - std::chrono::steady_clock::now()));
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    if (onlyIfMissing && std::ifstream(path, std::ios::binary).good()) {
-        return true;
+    std::string reason;
+    if (onlyIfMissing && ProbeFile(path, reason) != RawRead::Missing) {
+        return true; // also when it is busy or denied: it holds the user's layout
     }
     if (fileLock.TimedOut() ||
         !ConfigManager::AtomicWriteTextFile(path, ConfigManager::DefaultImGuiDockLayoutIniFor(cfg))) {
