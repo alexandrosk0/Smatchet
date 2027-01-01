@@ -87,7 +87,7 @@ bool EnterMobileGridShell(ImGuiTestContext* ctx) {
 // (3) The band renders on the Grid page and is absent on a non-Grid page.
 // ============================================================================
 void RegisterBandGatedToGridPage(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileViewQuickSwitcher", "Band_GatedToGridPage");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileViewQuickSwitcher", "Band_GatedToGridAndViewsPages");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -103,8 +103,13 @@ void RegisterBandGatedToGridPage(ImGuiTestEngine* engine) {
         const bool bandOnGrid = YieldUntil(ctx, [&] { return ctx->ItemExists("**/+##MobileNewView"); });
         IM_CHECK_NO_RET(bandOnGrid);
 
-        // Switch to a non-Grid page: the band (and its "+" button) must disappear.
+        // The Views page edits the view picked in the band, so it is there too.
         g_ui.mobilePage = MobilePage::Views;
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(ctx->ItemExists("**/+##MobileNewView"));
+
+        // On a page that is not about a view the band (and its "+" button) must disappear.
+        g_ui.mobilePage = MobilePage::Log;
         const bool bandGoneOffGrid = YieldUntil(ctx, [&] { return !ctx->ItemExists("**/+##MobileNewView"); });
         IM_CHECK_NO_RET(bandGoneOffGrid);
     };

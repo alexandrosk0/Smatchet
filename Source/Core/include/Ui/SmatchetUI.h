@@ -489,6 +489,8 @@ class SmatchetUI {
     // carries the active view, store, and the action closures captured once at frame top.
     void drawViewsSidebar(ViewsDashboardDrawCtx& ctx);
     void drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx);
+    void drawViewsEditorBody(ViewsDashboardDrawCtx& ctx);
+    void drawViewsEditorPage(ViewsDashboardDrawCtx& ctx);
     void drawViewsFilterTab(ViewsDashboardDrawCtx& ctx);
     void drawViewsFieldsTab(ViewsDashboardDrawCtx& ctx);
     void drawViewsColumnsTab(ViewsDashboardDrawCtx& ctx);

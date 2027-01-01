@@ -88,13 +88,21 @@ Plan commit, then characterization tests, then the failing phone tests with the 
 2. Does a desktop window in the phone layout lose the key names? **No**, it has a keyboard.
 
 ## Implementation log
-*(pending)*
+- Keyboard flag `SmatchetHostHasKeyboard()` (default true) in `SmatchetUiModeIds.h`; `KeyNamedText` / `ShownKeys` in `SmatchetSubmitKeys`, over the pure `WithoutKeyNames` in `Ui/KeyNamesPure.h`; the menu wrapper leaves its shortcut column out.
+- Android asks `SmatchetActivity.hasHardwareKeyboard()` at start and on every configuration change; `keyboard` joined `configChanges`, so plugging one in no longer restarts the activity.
+- `MarkLastItemAsSidewaysDragSurface()` for the phone's slider; `MakePopupsOpaque()` in the phone branch of the appearance gate; the phone's filter row shows the tracker chip only for trouble; equal ends on the bottom bar.
+- Views page: `drawViewsEditorPage` draws only the editor, over the whole width, under the view tabs; buttons wrap and have full height; the page scrolls above the on-screen keyboard.
 
 ## Deviations from plan
-*(pending)*
+- The keyboard is read from the Activity, not from `AConfiguration`: on the emulator the NDK object still said "keyboard" when the change was reported.
+- The covered part of the Views page is computed from the unscrolled page bottom. The first version used the cursor position, which moves with the scroll, so the page jumped back to its top; `ViewsPageFitsTheScreen` caught it.
+- Left as they are: the AI pages (not built on Android), the "Shift+click" tip of the column header, and the key tips of the templates page.
+- The review added: the filter popup's key row, the sidebar search tip and the refresh tip's "Shift+click" are left out without a keyboard; the undo entry loses only its last brackets, so a field name keeps its own; a drag is judged from the point that the gesture uses.
 
 ## Verification (actual)
-*(pending)*
+- UI tests: `MobileTicketList` 15, `MobileBack` 8, `MobileSettings` 2, `MobileViewQuickSwitcher` 2, `TouchGestures` 17, `TouchCellEditor` 5, first run 28; `BulkFieldEdit` 71, `OfflineFirst` 66, `GridSpreadsheet` 59, `AiComposer` 43, `DescriptionComposer` 36, `FilterDropdown` 36, `Worklog` 30, `GridFacetChips` 14, all green. The phone groups also pass in a 700 px high window.
+- Unit suite 7 of 7 ctest entries; the DX12 library and the APK build.
+- Emulator: hold menu without key names after the keyboard is detached and with them after it is attached again, in one process; all four Views tabs; columns reordered by finger; a swipe from the slider scrolls and a sideways drag moves it; Details.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

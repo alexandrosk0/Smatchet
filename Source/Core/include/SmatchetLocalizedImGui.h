@@ -3,6 +3,7 @@
 #include "CompilerAttributes.h"
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetUiModeIds.h"
 #include "imgui.h"
 
 #include <cstdarg>
@@ -51,12 +52,15 @@ inline bool BeginMenu(const char* label, bool enabled = true) {
     return ::ImGui::BeginMenu(SmatchetLocalization::LabelFromSource(label), enabled);
 }
 
+// A menu prints no shortcut on a device without a keyboard.
 inline bool MenuItem(const char* label, const char* shortcut = nullptr, bool selected = false, bool enabled = true) {
-    return ::ImGui::MenuItem(SmatchetLocalization::LabelFromSource(label), shortcut, selected, enabled);
+    return ::ImGui::MenuItem(SmatchetLocalization::LabelFromSource(label),
+                             SmatchetHostHasKeyboard() ? shortcut : nullptr, selected, enabled);
 }
 
 inline bool MenuItem(const char* label, const char* shortcut, bool* p_selected, bool enabled = true) {
-    return ::ImGui::MenuItem(SmatchetLocalization::LabelFromSource(label), shortcut, p_selected, enabled);
+    return ::ImGui::MenuItem(SmatchetLocalization::LabelFromSource(label),
+                             SmatchetHostHasKeyboard() ? shortcut : nullptr, p_selected, enabled);
 }
 
 inline bool BeginTabItem(const char* label, bool* p_open = nullptr, ImGuiTabItemFlags flags = 0) {

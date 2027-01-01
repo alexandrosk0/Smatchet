@@ -15,6 +15,7 @@
 #include "PreferencesSchema.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Tracker/JiraLinkGesturePure.h"
 #include "Ui/SmatchetIconButtonLabel.h"
 #include "Ui/SmatchetIconButtons.h"
@@ -121,7 +122,9 @@ const char* const kSaveAndSyncTooltip = "Save settings and sync issues (Ctrl+S).
 bool DrawSaveAndSyncButton(const UiDrawSession& d, const ImVec2& size) {
     const bool hasWork = PrefsSaveAndSyncHasWork(d);
     ::ImGui::BeginDisabled(!hasWork);
-    const bool clicked = SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Save & Sync", kSaveAndSyncTooltip, size);
+    const bool clicked = SmatchetIconLeadingButton(
+        ICON_FA_ARROWS_ROTATE, "Save & Sync",
+        smatchet::ui::KeyNamedText(SmatchetLocalization::TranslateSource(kSaveAndSyncTooltip)).c_str(), size);
     ::ImGui::EndDisabled();
     if (!hasWork && ::ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) {
         // Say the edit already landed: "Nothing to save" alone read as "your change was not saved"

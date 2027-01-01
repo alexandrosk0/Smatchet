@@ -41,7 +41,8 @@ struct TouchState {
     ImVec2 fieldCenter; // a one-line text field inside the list
     ImGuiID fieldId;
     char fieldText[64];
-    bool showSlider; // only the slider's own tests draw it, so the rows of the others stay where they are
+    bool showSlider;     // only the slider's own tests draw it, so the rows of the others stay where they are
+    bool sliderSideways; // marked for sideways drags only, as on the phone
     float sliderValue;
     ImVec2 sliderCenter;
     ImVec2 emptyPoint; // a spot in the test window outside the list (for mouse clicks)
@@ -67,6 +68,7 @@ void ResetTouchState() {
     g_touch.fieldCenter = ImVec2(0.0f, 0.0f);
     g_touch.fieldId = 0;
     g_touch.showSlider = false;
+    g_touch.sliderSideways = false;
     g_touch.sliderValue = 0.5f;
     g_touch.sliderCenter = ImVec2(0.0f, 0.0f);
     ImFormatString(g_touch.fieldText, IM_ARRAYSIZE(g_touch.fieldText), "abcdefghijklmnopqrstuvwxyz");
@@ -134,7 +136,11 @@ void TouchGuiFunc(ImGuiTestContext* ctx) {
                 if (i == 4 && s.showSlider) {
                     ImGui::SetNextItemWidth(260.0f);
                     ImGui::SliderFloat("##slider", &s.sliderValue, 0.0f, 1.0f);
-                    smatchet::ui::touch::MarkLastItemAsTouchDragSurface();
+                    if (s.sliderSideways) {
+                        smatchet::ui::touch::MarkLastItemAsSidewaysDragSurface();
+                    } else {
+                        smatchet::ui::touch::MarkLastItemAsTouchDragSurface();
+                    }
                     s.sliderCenter = ItemCenter();
                 }
             }
@@ -633,6 +639,20 @@ void RegisterSliderDrag(ImGuiTestEngine* engine) {
         DragFromTheSlider(ctx, -4.0f, -12.0f);
         IM_CHECK_LT(g_touch.sliderValue, 0.45f);
         IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        Disarm(ctx);
+    };
+    Register(engine, "SwipeFromASidewaysSurfaceScrolls")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        g_touch.sliderSideways = true;
+        DragFromTheSlider(ctx, 8.0f, 2.0f);
+        IM_CHECK_GT(g_touch.sliderValue, 0.7f);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        const float set = g_touch.sliderValue;
+        DragFromTheSlider(ctx, -4.0f, -12.0f);
+        IM_CHECK_EQ(g_touch.sliderValue, set);
+        IM_CHECK_GT(g_touch.scrollY, 60.0f);
         Disarm(ctx);
     };
 }

@@ -464,12 +464,10 @@ ImVec4 PollWorkAreaInsets(ImGuiViewport*) {
                   static_cast<float>(bottom));
 }
 
-// Detect a ChromeOS / ARC host via SmatchetActivity.isChromeOS() (which checks the "org.chromium.arc"
-// system feature). On a Chromebook Smatchet runs keyboard + trackpad + resizable windows, so the
-// shared UI defaults to the desktop dockspace instead of the touch shell (A6). Safe on any device:
-// returns false if the method is missing or the JVM is unreachable. Mirrors SmatchetAndroidImeBridge's
-// env-acquire and likewise leaves the render thread attached (the bridge never detaches it either).
-bool QueryIsChromeOS(android_app* app) {
+// Ask one of SmatchetActivity's parameterless boolean methods. Returns false if the method is missing or the JVM is
+// unreachable. Mirrors SmatchetAndroidImeBridge's env-acquire and likewise leaves the render thread attached (the
+// bridge never detaches it either).
+bool QueryActivityFlag(android_app* app, const char* methodName) {
     if (app == nullptr || app->activity == nullptr || app->activity->vm == nullptr) {
         return false;
     }
@@ -490,17 +488,25 @@ bool QueryIsChromeOS(android_app* app) {
         }
         return false;
     }
-    bool isChromeOs = false;
-    const jmethodID method = env->GetMethodID(clazz, "isChromeOS", "()Z");
+    bool answer = false;
+    const jmethodID method = env->GetMethodID(clazz, methodName, "()Z");
     if (method != nullptr) {
-        isChromeOs = (env->CallBooleanMethod(app->activity->clazz, method) == JNI_TRUE);
+        answer = (env->CallBooleanMethod(app->activity->clazz, method) == JNI_TRUE);
     } else if (env->ExceptionCheck()) {
-        // Older Activity without the method: clear the pending NoSuchMethodError, treat as non-ARC.
+        // Older Activity without the method: clear the pending NoSuchMethodError, treat as no.
         env->ExceptionClear();
     }
     env->DeleteLocalRef(clazz);
-    return isChromeOs;
+    return answer;
 }
+
+// A ChromeOS / ARC host (the "org.chromium.arc" system feature). On a Chromebook Smatchet runs keyboard + trackpad +
+// resizable windows, so the shared UI defaults to the desktop dockspace instead of the touch shell (A6).
+bool QueryIsChromeOS(android_app* app) { return QueryActivityFlag(app, "isChromeOS"); }
+
+// Tells the UI whether a keyboard with letters is attached. Asked from the Activity: the NDK's AConfiguration still
+// holds the old answer when the change is reported.
+void UpdateHasKeyboard(android_app* app) { SmatchetSetHostHasKeyboard(QueryActivityFlag(app, "hasHardwareKeyboard")); }
 
 // Read the user's system "Font size" accessibility preference (Configuration.fontScale: 1.0 default,
 // 0.85 Small, up to ~2.0 with the accessibility ramps) via SmatchetActivity.getDisplayFontScale().
@@ -509,7 +515,7 @@ bool QueryIsChromeOS(android_app* app) {
 // (SmatchetTheme::ComposeFontDensityScale) — it deliberately does NOT enter ApplyUiDensityScale /
 // HostDensityScale, so the Auto UI-mode logical-width breakpoint stays DPI-pure. Returns 1.0 (no bump)
 // if the method is missing or the JVM is unreachable, so a failure degrades to default text size rather
-// than a collapsed UI. Mirrors QueryIsChromeOS's env-acquire and likewise leaves the thread attached.
+// than a collapsed UI. Mirrors QueryActivityFlag's env-acquire and likewise leaves the thread attached.
 float QueryDisplayFontScale(android_app* app) {
     if (app == nullptr || app->activity == nullptr || app->activity->vm == nullptr) {
         return 1.0f;
@@ -588,6 +594,7 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     // first drawResolveUiMode honours it; an explicit user UiMode choice still wins. No-op elsewhere.
     const bool onChromeOS = QueryIsChromeOS(app);
     SmatchetSetHostPrefersDesktopUi(onChromeOS);
+    UpdateHasKeyboard(app);
     // A phone has no mouse to start with: touch-sized targets from the first frame, not from the first tap. A
     // Chromebook has one, and keeps the desktop sizes until a finger is used.
     if (!onChromeOS) {
@@ -847,6 +854,7 @@ void OnConfigChanged(android_app* app, AndroidHostState& s) {
     if (!s.imguiReady) {
         return;
     }
+    UpdateHasKeyboard(app);
     const float newScale = smatchet::mobile::ResolveDensityScale(app->config);
     const float newFontScale = QueryDisplayFontScale(app);
     // Rebuild the atlas when EITHER the DPI bucket OR the accessibility font scale moved — a runtime

@@ -5,6 +5,8 @@
 
 #include "SmatchetLocalization.h"
 #include "SmatchetLocalizedImGui.h"
+#include "SmatchetUiModeIds.h"
+#include "Ui/KeyNamesPure.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SubmitKeysPure.h"
 
@@ -102,7 +104,7 @@ bool SubmitMultilineInput(const char* label, std::string& value, const ImVec2& s
 
 bool KeyHintButton(const char* label, const char* keyHint, const ImVec2& size) {
     const char* shown = SmatchetLocalization::LabelFromSource(label);
-    if (keyHint == nullptr || keyHint[0] == '\0') {
+    if (keyHint == nullptr || keyHint[0] == '\0' || !SmatchetHostHasKeyboard()) {
         return ::ImGui::Button(shown, size);
     }
     const ImGuiStyle& style = ::ImGui::GetStyle();
@@ -132,6 +134,27 @@ const char* CtrlEnterKeyName() { return SmatchetLocalization::T("keys.ctrl_enter
 const char* EnterKeyName() { return SmatchetLocalization::T("keys.enter", "Enter"); }
 
 const char* EscKeyName() { return SmatchetLocalization::T("keys.esc", "Esc"); }
+
+std::string KeyNamedText(const char* text) {
+    const std::string full(text != nullptr ? text : "");
+    return SmatchetHostHasKeyboard() ? full : WithoutKeyNames(full);
+}
+
+std::string ShownKeys(const std::string& keys) { return SmatchetHostHasKeyboard() ? keys : std::string(); }
+
+std::string KeyNamedTail(const std::string& text) {
+    return SmatchetHostHasKeyboard() ? text : WithoutLastKeyName(text);
+}
+
+const char* ForKeyboard(const char* with, const char* without) { return SmatchetHostHasKeyboard() ? with : without; }
+
+void KeyHelpText(const char* text) {
+    if (SmatchetHostHasKeyboard()) {
+        ::ImGui::TextDisabled("%s", text);
+    }
+}
+
+bool KeyHelpHovered() { return SmatchetHostHasKeyboard() && ::ImGui::IsItemHovered(); }
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 std::string KeyHintDrawnForTest(const char* buttonLabel) {

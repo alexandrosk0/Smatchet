@@ -162,7 +162,13 @@ void DrawAppearanceTouchSection(UiDrawSession& d) {
             d.cfg.TouchLongPressSeconds = hold;
             MarkPrefsDirty(d);
         }
-        smatchet::ui::touch::MarkLastItemAsTouchDragSurface(); // finger drag moves the slider, not the page
+        // A finger drag moves the slider. On the phone it fills the page's width, so only a sideways one does and a
+        // swipe up or down scrolls.
+        if (d.effectiveUiMode == EffectiveUiMode::Mobile) {
+            smatchet::ui::touch::MarkLastItemAsSidewaysDragSurface();
+        } else {
+            smatchet::ui::touch::MarkLastItemAsTouchDragSurface();
+        }
         ImGui::SetItemTooltip("How long to hold a finger still before the context menu opens.");
         ImGui::EndDisabled();
     }

@@ -774,7 +774,7 @@ void DrawWorklogButtons(IAppThreading& threading, IAppTicketMutations& mutations
     const bool saveClicked = smatchet::ui::KeyHintButton("Save", smatchet::ui::CtrlEnterKeyName(), ImVec2(80, 0));
     if (wasInFlight) {
         ImGui::EndDisabled();
-    } else if (ImGui::IsItemHovered()) {
+    } else if (smatchet::ui::KeyHelpHovered()) {
         ImGui::SetTooltip("%s", SmatchetLocalization::T("worklog.save_shortcut_tooltip",
                                                         "Ctrl+Enter saves from any field. Enter saves from Time "
                                                         "spent."));
@@ -799,9 +799,14 @@ void DrawWorklogButtons(IAppThreading& threading, IAppTicketMutations& mutations
                                                         "The worklog request was already sent — closing this dialog "
                                                         "won't cancel it. The result will appear as a notification."));
     }
-    const char* cue = st.SubmitInFlight
-                          ? SmatchetLocalization::T("worklog.saving", "Saving worklog...")
-                          : SmatchetLocalization::T("worklog.keys_hint", "Ctrl+Enter to save \xC2\xB7 Esc to cancel");
+    const char* cue =
+        st.SubmitInFlight
+            ? SmatchetLocalization::T("worklog.saving", "Saving worklog...")
+            : smatchet::ui::ForKeyboard(
+                  SmatchetLocalization::T("worklog.keys_hint", "Ctrl+Enter to save \xC2\xB7 Esc to cancel"), "");
+    if (cue[0] == '\0') {
+        return;
+    }
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(cue).x) {
         ImGui::NewLine(); // a large font: the hint goes under the buttons instead of being cut off

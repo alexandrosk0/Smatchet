@@ -417,8 +417,10 @@ bool DrawBar(ComposerAssistState& state, const ComposerOptions& opts, const std:
     }
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled(
-        "%s", SmatchetLocalization::T("composer.markdown_hint",
-                                      "Markdown: **bold** (Ctrl+B), *em* (Ctrl+I), # heading, - list, ```code```"));
+        "%s", KeyNamedText(
+                  SmatchetLocalization::T("composer.markdown_hint",
+                                          "Markdown: **bold** (Ctrl+B), *em* (Ctrl+I), # heading, - list, ```code```"))
+                  .c_str());
     return changed;
 }
 

@@ -332,6 +332,7 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
         if (mobileNow) {
             // Compose touch enlargement on top of the host base ApplyStyle just re-asserted.
             SmatchetTheme::ApplyTouchScale(mobileTouchDensityScale(d.cfg.MobileTouchDensity));
+            SmatchetTheme::MakePopupsOpaque();
         } else {
             // Desktop restores the user's density spacing onto the (host-base) rebuilt style.
             smatchet::ui_density::ApplyDensityToImGuiStyle(d.cfg.Density);

@@ -320,6 +320,16 @@ public class SmatchetActivity extends NativeActivity {
     }
 
     /**
+     * Called from native code (JNI) at ImGui init and on every config change: the UI names keys in menus and tooltips
+     * only while a keyboard with letters is attached. False for the on-screen keyboard.
+     */
+    @SuppressWarnings("unused")
+    public boolean hasHardwareKeyboard() {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        return config != null && config.keyboard == android.content.res.Configuration.KEYBOARD_QWERTY;
+    }
+
+    /**
      * Called from native code (JNI) at ImGui init and on every config change to read the user's
      * system "Font size" accessibility preference ({@link android.content.res.Configuration#fontScale}:
      * 1.0 default, 0.85 Small, up to ~2.0 with the accessibility ramps). The NDK {@code AConfiguration}

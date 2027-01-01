@@ -29,6 +29,7 @@
 
 #include "Ui/SmatchetModalPopupOpen.h"
 #include "Ui/SmatchetRequiredMark.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -906,11 +907,12 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
     const bool ctrlEnter = !discardWasOpen && ctx.CtrlDown && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     const bool escPressed = !discardWasOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
 
-    const char* footerHint = s_ActiveLongTextState.RawMode
-                                 ? "Ctrl+Enter to save · Esc to cancel · raw HTML mode (Markdown disabled)"
-                                 : "Ctrl+Enter to save · Esc to cancel · Ctrl+P preview mode · Markdown — "
-                                   "**bold**, *em*, # heading, - list, ```code```";
-    ImGui::TextDisabled("%s", footerHint);
+    const char* footerHint = s_ActiveLongTextState.RawMode ? "raw HTML mode (Markdown disabled)"
+                                                           : "Markdown — **bold**, *em*, # heading, - list, ```code```";
+    const char* footerKeys = s_ActiveLongTextState.RawMode
+                                 ? "Ctrl+Enter to save · Esc to cancel · "
+                                 : "Ctrl+Enter to save · Esc to cancel · Ctrl+P preview mode · ";
+    ImGui::TextDisabled("%s%s", smatchet::ui::ForKeyboard(footerKeys, ""), footerHint);
 
     // Formatting-loss acknowledgement gate. When the save would drop constructs (truncation,
     // dropped ADF nodes, a lossy round-trip, or a converter failure) require an explicit "I
@@ -964,7 +966,7 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
     segBtn("Split", ActiveLongTextEditorState::PreviewModeT::Split);
     ImGui::SameLine(0.0f, 2.0f);
     segBtn("Preview", ActiveLongTextEditorState::PreviewModeT::PreviewOnly);
-    if (ImGui::IsItemHovered()) {
+    if (smatchet::ui::KeyHelpHovered()) {
         ImGui::SetTooltip("Ctrl+P to cycle Edit / Split / Preview");
     }
     if (s_ActiveLongTextState.RawMode)

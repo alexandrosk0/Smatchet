@@ -33,6 +33,7 @@
 #include "Logger.h"
 #include "SecureRandom.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "SmatchetWindowExpand.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "TrackerFieldValueUtils.h"
@@ -2156,7 +2157,8 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
     SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearch);
     // The placeholder names the bound key, read live so a rebind shows on the next frame.
     std::string hint = SmatchetLocalization::T("prefs.search.hint", "Search settings...");
-    const std::string boundKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "preferences.search.focus");
+    const std::string boundKey =
+        smatchet::ui::ShownKeys(BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "preferences.search.focus"));
     if (!boundKey.empty()) {
         hint += " (" + boundKey + ")";
     }

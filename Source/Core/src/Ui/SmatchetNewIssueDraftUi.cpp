@@ -25,6 +25,7 @@
 #include "SmatchetFieldRender.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
@@ -914,7 +915,9 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
         }
     } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(
-            "%s", SmatchetLocalization::T("draft.create_tooltip", "Create the issue (Ctrl+Enter in any field)"));
+            "%s", smatchet::ui::KeyNamedText(
+                      SmatchetLocalization::T("draft.create_tooltip", "Create the issue (Ctrl+Enter in any field)"))
+                      .c_str());
     }
     DrawCreateAnotherCheckbox(d);
     const bool canOfferFallbackQueue = !disabled && d.newIssueQueueFallbackVisible;
@@ -941,7 +944,9 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s",
-                          SmatchetLocalization::T("draft.cancel_tooltip", "Discard the draft (Esc in any field)"));
+                          smatchet::ui::KeyNamedText(
+                              SmatchetLocalization::T("draft.cancel_tooltip", "Discard the draft (Esc in any field)"))
+                              .c_str());
     }
     DrawDraftDiscardConfirm(app, d);
     if (attachmentsOn) {

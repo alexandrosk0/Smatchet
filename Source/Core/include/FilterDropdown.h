@@ -57,7 +57,7 @@ struct Options {
     const char* EmptyText = nullptr;    // shown when there are no options (also under a lone clear row); null =
                                         // "No options", "" = nothing
     const char* EmptyHint = nullptr;    // extra wrapped line under EmptyText
-    bool ShowFooter = true;             // the keyboard-hint row
+    bool ShowFooter = true;             // the keyboard-hint row; never without a keyboard
     int MaxVisibleRows = 10;            // list height in rows before it scrolls
 };
 
