@@ -595,6 +595,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # Overrides stay out of the settings file, a key that cannot be decrypted stays in it (#3073, #2953).
         Core/ConfigStoredSecret.test.cpp
         Core/ConfigFileLocks.test.cpp
+        Core/ConfigOtherInstance.test.cpp
         Core/ConfigStoredValuesKept.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
@@ -812,6 +813,7 @@ add_executable(SmatchetTests
     Core/ConfigUnreadableFile.test.cpp
     Core/ConfigStoredSecret.test.cpp
     Core/ConfigFileLocks.test.cpp
+    Core/ConfigOtherInstance.test.cpp
     Core/ConfigStoredValuesKept.test.cpp
     Core/LinearAccountSettings.test.cpp
     Core/HeldRowSend.test.cpp
