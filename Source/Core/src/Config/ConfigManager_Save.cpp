@@ -631,11 +631,14 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     // After the pending keys: a value another instance wrote over a command's is the newer one.
     smatchet::config_detail::KeepOtherInstanceChanges(file, others, j);
     if (others.HasJiraSites) {
-        // A mark alone may be older than the load.
+        // A mark alone may be older than the load, and a command of this process may have written the address since.
+        const nlohmann::json fileDomain = JsonStringFieldOr(file, "domain");
+        const auto command = PendingKeysLocked().find("domain");
+        const bool isDomainOurs = command != PendingKeysLocked().end() &&
+                                  smatchet::config_detail::SameSetting("domain", command->second.target, fileDomain);
         const bool isDomainTheirs =
-            others.UnchangedKeys.count("domain") != 0 &&
-            !smatchet::config_detail::SameSetting("domain", nlohmann::json(config.Baseline->FileDomain),
-                                                  nlohmann::json(JsonStringFieldOr(file, "domain")));
+            others.UnchangedKeys.count("domain") != 0 && !isDomainOurs &&
+            !smatchet::config_detail::SameSetting("domain", nlohmann::json(config.Baseline->FileDomain), fileDomain);
         const smatchet::config_detail::JiraSiteMerge merge{
             file,
             ownSites,

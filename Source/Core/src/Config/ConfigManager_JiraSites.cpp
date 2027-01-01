@@ -231,10 +231,30 @@ class SiteMerge {
         return instead != nullptr && Fits(*instead, other, firstAddress) ? instead : nullptr;
     }
 
+    // `config.set domain` can name an extra site as the first one. Its token then is only in its row, which `SitesOf`
+    // leaves out. Null when there is none, or when this config changed the site.
+    const nlohmann::json* RowOfFirst(const Site& first) const {
+        const auto rows = file_.find("jira_backends");
+        if (HasOwnToken(first) || rows == file_.end() || !rows->is_array() || IsChanged(then_, now_, first.Domain)) {
+            return nullptr;
+        }
+        for (const nlohmann::json& row : *rows) {
+            if (row.is_object() && jira::HostsMatch(JsonStringFieldOr(row, "domain"), first.Domain) &&
+                HasOwnToken({first.Domain, row})) {
+                return &row;
+            }
+        }
+        return nullptr;
+    }
+
     nlohmann::json ExtraRows(const Site& first) const {
         const std::string firstAddress = detail::SecretSiteOf(first.Domain);
         Sites kept{first};
         nlohmann::json rows = nlohmann::json::array();
+        const nlohmann::json* const rowOfFirst = RowOfFirst(first);
+        if (rowOfFirst != nullptr) {
+            rows.push_back(*rowOfFirst);
+        }
         for (const Sites* const side : {&theirs_, &ours_}) {
             for (const Site& candidate : *side) {
                 const Site* const site =
