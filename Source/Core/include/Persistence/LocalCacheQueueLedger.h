@@ -17,6 +17,8 @@
 //
 // No SQLite here. Worker thread only (file I/O).
 
+#include "FileIo.h" // FileLease
+
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -104,37 +106,7 @@ bool DecodeQueueCopy(const std::string& text, const std::string& beside, QueueCo
 /// receipt says so, and the copy repeats this when it is opened.
 bool MarkQueueCopyDone(const std::string& sourcePath, const std::string& token);
 
-/// An exclusive lock on a small file, held for the object's lifetime and dropped by the OS when the process dies. Two
-/// leases on one path exclude each other within a process too. The file is removed on release.
-class FileLease {
-    struct Key {
-        explicit Key() {}
-    };
-
-  public:
-    enum class Result {
-        Held,
-        InUse,      ///< someone else holds it
-        Unavailable ///< the lock file cannot be made or this filesystem has no locks
-    };
-    static Result TryAcquire(const std::string& path, std::unique_ptr<FileLease>& out);
-#if defined(_WIN32)
-    FileLease(Key, void* handle) : handle_(handle) {}
-#else
-    FileLease(Key, int fd, const std::string& path) : fd_(fd), path_(path) {}
-#endif
-    ~FileLease();
-    FileLease(const FileLease&) = delete;
-    FileLease& operator=(const FileLease&) = delete;
-
-  private:
-#if defined(_WIN32)
-    void* handle_;
-#else
-    int fd_;
-    std::string path_;
-#endif
-};
+using fileio::FileLease;
 
 } // namespace persistence
 } // namespace smatchet

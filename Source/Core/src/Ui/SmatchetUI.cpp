@@ -135,6 +135,7 @@ void SmatchetUI::Draw(AppController& app) {
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
 #if defined(SMATCHET_BUILD_UI_TESTS)
     serviceUiTestSuspendRequest(app);
+    serviceUiTestBackRequest();
 #endif
     drawInitConfigOnce(app, d);
     drawResolveUiMode(d);
@@ -180,6 +181,7 @@ void SmatchetUI::Draw(AppController& app) {
         return;
     }
 
+    SmatchetToastManager::Instance().SetPhoneLayout(false, 0.0f);
     drawChromeAndModeToggles(app, d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.

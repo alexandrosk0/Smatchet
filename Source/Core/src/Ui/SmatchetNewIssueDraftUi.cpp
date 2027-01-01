@@ -19,6 +19,7 @@
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetNewIssueDraftFields.h"
 #include "ProjectResolver.h"
+#include "Sync/QueueCreateOfflineAsync.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerHttpUtils.h"
 #include "SmatchetFieldRender.h"
@@ -188,6 +189,8 @@ std::string s_rowClosedText;
 // The entry was marked "may have been created" before the running create started, so a definite refusal of this one
 // leaves the mark.
 bool s_rowMarkedBeforeSend = false;
+// The running future saves the row to the offline queue ("Queue offline"), and creates nothing.
+bool s_rowSavingToQueue = false;
 // The issue type was picked for another project: its name waits here for the new project's catalog, which gives the id
 // (ResolveCarriedType).
 bool s_rowTypeCarried = false;
@@ -579,32 +582,45 @@ const char* RowOtherSiteText() {
                                         smatchet::cache_keys::DescribeCacheBackendKey(s_rowSiteKey).c_str());
 }
 
-// The "Queue offline" button: the user chose to queue after a failed create.
-bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::string& okMessage) {
+// The "Queue offline" button: the user chose to queue after a failed create. A worker saves the draft, and the row
+// waits for it as for a create (PollNewIssueCreateResult).
+void QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d) {
     if (RowFilesPreparing()) {
         d.gridEditSuccess.clear();
         d.gridEditError = WaitPreparingText();
-        return false;
+        return;
     }
     if (!RowSiteHasFocus(app, d)) {
         d.gridEditSuccess.clear();
         d.gridEditError = RowOtherSiteText();
-        return true; // nothing queued, and the reason is told
+        return;
     }
     PrepareNewIssueDraftForSubmit(d);
-    std::string queueRefusal;
     IssueDraft failed = NewIssueDraftForSend(app, d);
     failed.QueuedAccount = d.newIssueQueueFallbackAccount; // not the account the settings name by now
-    const std::int64_t qid = app.QueueCreateOffline(failed, d.newIssueSendKey, queueRefusal);
-    if (qid <= 0) {
-        d.gridEditSuccess.clear();
-        d.gridEditError = queueRefusal.empty() ? std::string("Failed to queue offline.") : queueRefusal;
-        d.newIssueQueueFallbackVisible = false;
-        d.newIssueQueueFallbackError.clear();
-        return false;
+    d.gridEditError.clear();
+    MarkRowDraftSending(d);
+    d.newIssueCreateFuture = smatchet::newissue::LaunchCreateOrFail(
+        [&app, &d, &failed] { return smatchet::QueueCreateOfflineAsync(app, failed, d.newIssueSendKey); });
+    d.newIssueCreateInFlight = true;
+    s_rowSavingToQueue = true;
+}
+
+// Shown over another pane's grid than the row's: the error says whose issue this is.
+void NameRowSiteInError(UiDrawSession& d) {
+    if (d.focusedPaneId != s_rowPaneId && !s_rowSiteKey.empty()) {
+        d.gridEditError.insert(0, smatchet::cache_keys::DescribeCacheBackendKey(s_rowSiteKey) + ": ");
     }
-    FinishSentNewIssueDraft(d, okMessage.empty() ? "Queued offline." : okMessage);
-    return true;
+}
+
+// Nothing was queued: says why and offers the button again. The row keeps its text and the hold on its files.
+void TellRowNotQueued(UiDrawSession& d, const std::string& why) {
+    d.gridEditSuccess.clear();
+    d.gridEditError = SmatchetLocalization::Format(
+        "newissue.queue_failed", "The issue could not be saved to the offline queue: %s", why.c_str());
+    NameRowSiteInError(d);
+    d.newIssueQueueFallbackVisible = true;
+    d.newIssueQueueFallbackError = why;
 }
 
 /** Shared submit path used by both the Create button and the Enter-on-Summary shortcut.
@@ -646,6 +662,7 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
             return create;
         });
         d.newIssueCreateInFlight = true;
+        s_rowSavingToQueue = false;
     }
 }
 
@@ -821,7 +838,10 @@ void RunDraftAttachmentPicker(AppController& app, UiDrawSession& d) {
 // "Add attachment..." and "Clear all": only on a tracker that takes attachments. Drawn inside the cell's in-flight
 // disabled block.
 void DrawDraftAttachmentButtons(AppController& app, UiDrawSession& d, const ImVec2& buttonSize) {
-    if (ImGui::Button("Add attachment...", buttonSize)) {
+    // The phone's key column is too narrow for the full label.
+    const bool phone = d.effectiveUiMode == EffectiveUiMode::Mobile;
+    if (ImGui::Button(phone ? SmatchetLocalization::T("mobile.new_issue.attach", "Attach...") : "Add attachment...",
+                      buttonSize)) {
         RunDraftAttachmentPicker(app, d);
     }
     if (!d.newIssueDraft.StagedAttachments.empty() || RowFilesPreparing()) {
@@ -903,10 +923,8 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
         ImGui::TextUnformatted("Create failed. Queue instead?");
         ImGui::PopStyleColor();
         ImGui::BeginDisabled(preparing);
-        if (ImGui::Button("Queue offline", draftActionBtn) &&
-            !QueueNewIssueDraftOffline(app, d, "Queued offline after create failure.")) {
-            d.gridEditSuccess.clear();
-            d.gridEditError = "Create failed (" + d.newIssueQueueFallbackError + ") and queue offline failed.";
+        if (ImGui::Button("Queue offline", draftActionBtn)) {
+            QueueNewIssueDraftOffline(app, d);
         }
         ImGui::EndDisabled();
     }
@@ -1340,7 +1358,9 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         d.newIssueCreateInFlight = false; // before the result is taken, so nothing can leave the row waiting
-        IssueCreateResult r =             // not const: the lease is moved out below
+        const bool savingToQueue = s_rowSavingToQueue;
+        s_rowSavingToQueue = false;
+        IssueCreateResult r = // not const: the lease is moved out below
             smatchet::ui::GetFutureOr(d.newIssueCreateFuture, smatchet::ui::CreateResultForFailedTask);
         // Created or queued, also when a view change closed the row meanwhile: the kept entry must not come
         // back on the next "+ New Issue", or the issue would be filed twice.
@@ -1354,11 +1374,15 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             ReportCreatedWithFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
             const char* const waits = smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite);
-            FinishSentNewIssueDraft(d, waits != nullptr ? std::string() : "Offline detected; queued offline.");
+            FinishSentNewIssueDraft(d, waits != nullptr ? std::string()
+                                       : savingToQueue  ? "Queued offline after create failure."
+                                                        : "Offline detected; queued offline.");
             if (waits != nullptr) {
                 SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
                                                       waits, ToastType::Warning);
             }
+        } else if (savingToQueue && !IsAmbiguousCreateFailure(r)) {
+            TellRowNotQueued(d, r.Error);
         } else {
             if (r.StagedLease) {                            // none after a launch that threw: the row still has its own
                 s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
@@ -1385,10 +1409,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
                 }
                 d.gridEditError = std::move(banner);
             }
-            if (d.focusedPaneId != s_rowPaneId && !s_rowSiteKey.empty()) {
-                // Shown over another pane's grid than the row's: says whose issue this is.
-                d.gridEditError.insert(0, smatchet::cache_keys::DescribeCacheBackendKey(s_rowSiteKey) + ": ");
-            }
+            NameRowSiteInError(d);
         }
     }
 }
@@ -1461,6 +1482,22 @@ RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
     }
     SyncNewIssueRowDraft(d);
     return s_rowDraftSynced.empty() || !s_rowDraftStored ? RowCloseOutcome::Lost : RowCloseOutcome::Kept;
+}
+
+void SettleNewIssueCreateAtShutdown(UiDrawSession& d) {
+    if (!d.newIssueCreateInFlight || !d.newIssueCreateFuture.valid()) {
+        return;
+    }
+    const IssueCreateResult r =
+        smatchet::ui::GetFutureOr(d.newIssueCreateFuture, smatchet::ui::CreateResultForFailedTask);
+    if (d.newIssueDraftActive) {
+        // As when a view change closes the row: that decides which text stays, also one typed for the next issue.
+        (void)KeepNewIssueRowDraftOnClose(d);
+        d.newIssueDiscardAsyncCreateResult = true;
+    }
+    d.newIssueCreateInFlight = false; // after the call above, which asks for it
+    (void)SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
+    d.newIssueDiscardAsyncCreateResult = false;
 }
 
 bool NewIssueRowDropZoneForTests(float& minY, float& maxY) {

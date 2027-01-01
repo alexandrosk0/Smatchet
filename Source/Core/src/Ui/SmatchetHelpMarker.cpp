@@ -3,6 +3,8 @@
 #include "IconsFontAwesome6.h"
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
+#include "SmatchetUiSession.h"
 #include "imgui.h"
 
 namespace SmatchetHelpMarker {
@@ -14,7 +16,7 @@ namespace {
 // exactly what hover surfaces).
 void DrawTooltipBody(const char* fullText) {
     if (ImGui::BeginTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+        ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 35.0f));
         ImGui::TextUnformatted(fullText);
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
@@ -40,6 +42,10 @@ void RenderText(const char* fullText) {
     // users can Tab to it (the "nav-only focusable" decision). The id derives
     // from the body text so repeated markers on one panel stay distinct.
     const ImVec2 glyphSize = ImGui::CalcTextSize(glyph);
+    // On the phone the text before the marker may fill its row; the marker then starts the next one.
+    if (g_ui.effectiveUiMode == EffectiveUiMode::Mobile && ImGui::GetContentRegionAvail().x < glyphSize.x) {
+        ImGui::NewLine();
+    }
     const ImVec2 origin = ImGui::GetCursorScreenPos();
 
     ImGui::PushID(fullText);

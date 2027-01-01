@@ -352,7 +352,7 @@ bool BoundedInt(const char* label, int& value, int lo, int hi, int step, const c
     const bool editing = ImGui::IsItemActive();
     const bool ended = ImGui::IsItemDeactivatedAfterEdit() || (stepped && !editing);
     if (tooltip != nullptr) {
-        ImGui::SetItemTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
+        SmatchetLocalizedImGui::SetItemTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
     }
     ImGui::SameLine();
     ImGui::TextDisabled("(%d-%d)", lo, hi);

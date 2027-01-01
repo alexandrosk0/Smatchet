@@ -431,7 +431,7 @@ RunPlanePageLoop(const std::string& planeApi, const std::string& workspaceSlug, 
     // safety limits in JiraIssueSearch.cpp.
     const size_t kMaxTotalFetchBytes = caps.maxTotalFetchBytes;
     const size_t kMaxResultCount = caps.maxResultCount;
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline(caps.maxTotalSeconds);
     std::string listCursor;
     bool rowsSkipped = false;
     smatchet::plane::PlaneListProof proof;
@@ -663,12 +663,12 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
             IdentifierLookup(cfg, target, shouldCancel, projectsFailed);
 
         // Phases 4-6: drive the cursor-paginated work-items fetch/map/stream loop.
-        PlanePageLoopResult loop = RunPlanePageLoop(
-            planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, target.Identifier, headers, userLookup, identifierOf,
-            filteredOnBatch, shouldCancel, query, localKeyToId, summary,
-            // The background checks get the looser probe ceiling, so a large project is not rejected as a partial walk.
-            query.ChangedSinceSec > 0 || query.KeysOnly ? smatchet::search_guards::ProbeCaps()
-                                                        : smatchet::search_guards::PlaneCaps());
+        PlanePageLoopResult loop =
+            RunPlanePageLoop(planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, target.Identifier, headers, userLookup,
+                             identifierOf, filteredOnBatch, shouldCancel, query, localKeyToId, summary,
+                             // The background checks have caps of their own (see ProbeCaps).
+                             query.ChangedSinceSec > 0 || query.KeysOnly ? smatchet::search_guards::ProbeCaps()
+                                                                         : smatchet::search_guards::PlaneCaps());
         if (loop.HardFailed) {
             return summary;
         }
@@ -749,7 +749,7 @@ Result<std::vector<CachedTicket>, TrackerError> PlaneClient::ReadIssuesByKey(con
     std::vector<CachedTicket> outTickets;
     const auto cancelled = [&shouldCancel]() { return shouldCancel && shouldCancel(); };
     // The keys can name many projects, each with a list to walk.
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartProbeDeadline();
     const CancelCallback mustStop = [&cancelled, &deadline]() { return cancelled() || deadline.Expired(); };
 
     // One key is asked for directly: Plane CE ignores the list filter below, so the list would be walked page by

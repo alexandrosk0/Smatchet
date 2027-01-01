@@ -63,6 +63,9 @@ class TouchInputRouter {
     // A host whose only pointer is a finger (a phone) calls this once after installing the router: Auto is then
     // touch-sized from the first frame, so the layout does not grow under the user's first tap.
     void AssumeTouchFromStart() { touchFromStart_ = true; }
+    // For the same kind of host: a drag that starts on a text field nobody is typing in scrolls, as every app on the
+    // phone does. Off (the default) such a drag selects text, as with a mouse. The field with the caret always selects.
+    void SetPanFromIdleTextFields(bool pan) { panFromIdleTextFields_ = pan; }
     // UI tests only: forget that a finger was used, so Auto is mouse-sized again from the next frame
     // (immediately if no gesture is in progress). No input or setting reaches this.
     void ResetTouchSizingForTesting();
@@ -105,6 +108,7 @@ class TouchInputRouter {
     bool parked_ = false;
     bool sizingApplied_ = false;
     bool touchFromStart_ = false;
+    bool panFromIdleTextFields_ = false;
 };
 
 // Install the router on `ctx` (no-op if one is already installed). The router is owned by the

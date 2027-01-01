@@ -9,6 +9,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
 #include "Tracker/GitHubNativeFieldFamilyPure.h"
+#include "Tracker/PlaneFieldCatalogPure.h"
 #include "Tracker/StatusOptionMergePure.h"
 
 #include <algorithm>
@@ -902,14 +903,10 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
         }
     }
 
-    // v0.7.0 saved a Plane assignee as one person. The cell holds all of them, so a pick from a single-choice list
-    // would replace them until the next catalog fetch.
-    if (resolvedKey.rfind("Plane", 0) == 0) {
-        for (TrackerField& field : outFields) {
-            if (field.Id == "assignee" && field.Family == TrackerFieldFamily::UserSingle) {
-                field.Family = TrackerFieldFamily::UserMulti;
-            }
-        }
+    // Until the next catalog fetch a snapshot saved by 0.7.0 would offer one Plane assignee where the cell now holds
+    // several, and the pick would remove the others (#3608).
+    if (resolvedKey.rfind("Plane|", 0) == 0) {
+        std::for_each(outFields.begin(), outFields.end(), smatchet::plane::UpgradeSavedPlaneField);
     }
 
     // Record the read for the LRU order and report the save time, both from this one parse. The touch stays in

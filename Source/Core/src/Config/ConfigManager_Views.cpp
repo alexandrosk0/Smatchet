@@ -19,13 +19,12 @@
 #include <cstddef>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
 #include <vector>
-
-using smatchet::fileio::ScopedFileLock;
 
 namespace {
 
@@ -399,7 +398,6 @@ void NoteLayoutFileGood(const std::string& path) {
 bool WriteLayoutFile(const std::string& path, const nlohmann::json& content) {
     const std::string text = content.dump(4);
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(path);
     if (!ConfigManager::AtomicWriteTextFile(path, text)) {
         LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
         // The UI's write-failure cue (#2641). Failure only: the episode is the settings file's, so a
@@ -495,13 +493,15 @@ PersistentViewsFile ConfigManager::LoadPersistentViewsFromDisk() {
     // Pillar-2 gate (close-gate-gaps Slice 1a): blocking (lock + ScopedFileLock + sync ifstream
     // + JSON parse) — must not run on the UI render thread (#611). Warn-only for now.
     UiThreadAffinity::WarnIfOnUiThread("ConfigManager::LoadPersistentViewsFromDisk");
-    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() / ScopedFileLock here, the
+    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() here, the
     // mutex is non-recursive.
     return smatchet::config_detail::LoadLayoutFile<PersistentViewsFile>(GetViewsPath(), ParsePersistentViews);
 }
 
-bool ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
-    const std::string viewsPath = GetViewsPath();
+namespace {
+
+// Whole-file write inside a change of the views file.
+bool StorePersistentViews(const std::string& viewsPath, const PersistentViewsFile& disk) {
     if (!smatchet::config_detail::MayReplaceLayoutFile(viewsPath, disk, ParsePersistentViews)) {
         smatchet::config_detail::NoteConfigWriteOutcome(false); // as a failed write does
         return false;
@@ -522,6 +522,25 @@ bool ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
         j["backends"][bk] = SerializeWorkspace(it->second);
     }
     return smatchet::config_detail::WriteLayoutFile(viewsPath, j);
+}
+
+} // namespace
+
+ConfigManager::ViewsUpdate
+ConfigManager::UpdatePersistentViews(const std::function<bool(PersistentViewsFile&)>& change) {
+    UiThreadAffinity::WarnIfOnUiThread("ConfigManager::UpdatePersistentViews");
+    static std::mutex viewsMutex;
+    const std::string path = GetViewsPath();
+    const smatchet::config_detail::ConfigFileTransaction held(viewsMutex, path);
+    if (!held.Owns()) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
+        return ViewsUpdate::Failed;
+    }
+    PersistentViewsFile disk = smatchet::config_detail::LoadLayoutFile<PersistentViewsFile>(path, ParsePersistentViews);
+    if (!disk.FromUnreadableFile && !change(disk)) {
+        return ViewsUpdate::Unchanged;
+    }
+    return StorePersistentViews(path, disk) ? ViewsUpdate::Stored : ViewsUpdate::Failed;
 }
 
 void ConfigManager::EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
@@ -563,7 +582,12 @@ ViewsStore ConfigManager::LoadViewsOrBootstrap(const TrackerConfig& cfg) {
         bool dirty = false;
         EnsureViewBucketBootstrapped(disk, key, cfg, dirty);
         if (dirty && !disk.FromUnreadableFile) {
-            SavePersistentViewsToDisk(disk);
+            (void)UpdatePersistentViews([&](PersistentViewsFile& stored) { // a failure is logged; the default is used
+                bool changed = false;
+                EnsureViewBucketBootstrapped(stored, key, cfg, changed);
+                disk = stored; // another thread or instance may have made the views since the read
+                return changed;
+            });
         }
         return ViewWorkspaceToViewsStoreImpl(disk.Backends[key]);
     } catch (const std::exception& ex) {

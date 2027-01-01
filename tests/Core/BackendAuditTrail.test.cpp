@@ -8,6 +8,8 @@
 
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "AuditEventWindow.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
@@ -259,4 +261,47 @@ TEST_CASE("TestEnvGuard: destruction drains queued audit lines and removes the w
     std::error_code ec;
     CHECK_FALSE(ghc::filesystem::exists(dir, ec));
     CHECK(ConfigManager::GetUserDataDirectory().empty());
+}
+
+TEST_CASE("BackendAuditTrail: every row names its caller next to its source") {
+    AuditDirGuard guard;
+    const smatchet_tests::AuditEventWindow audit;
+    AppendBegin("caller_probe", "jira_client", "ABC-1", "op", nlohmann::json::object());
+    {
+        const FieldEditAuditSource::ScopedOverride byScript(FieldEditAuditSource::kLua);
+        AppendResult("caller_probe", "jira_client", "ABC-1", "op", true, std::string());
+    }
+    CHECK(audit.Attributions("caller_probe") ==
+          std::vector<std::string>{"begin jira_client ui", "result jira_client lua"});
+}
+
+TEST_CASE("BackendAuditTrail: a server's error text keeps its row, without the secrets in it") {
+    AuditDirGuard guard;
+    const smatchet_tests::AuditEventWindow audit;
+    std::string error = "rejected: Authorization: Bearer abc.def-123 ghp_0123456789abcdefghijABCDEFGHIJ012345 ";
+    bool cut = false;
+    SUBCASE("cut in the middle of a character") {
+        cut = true;
+        for (int i = 0; i < 700; ++i) {
+            error += "\xC3\xA9"; // two bytes; the text before it has an even or odd length, so try both
+        }
+        SUBCASE("even") {}
+        SUBCASE("odd") { error.insert(0, "x"); }
+    }
+    SUBCASE("invalid UTF-8") { error += "\xFF\xC3"; }
+    // A replayed create keeps the error of each failed field, and of its files, in the data.
+    AppendResult("error_probe", "github_client", "ABC-1", "op", false, error,
+                 nlohmann::json{{"failed_fields", nlohmann::json::array({{{"field", "Labels"}, {"error", error}}})},
+                                {"attachment_failure_summary", error}});
+    CHECK(audit.Attributions("error_probe") == std::vector<std::string>{"result github_client ui failed"});
+    CHECK(audit.Holds("error_probe", "rejected: "));
+    CHECK(audit.Holds("error_probe", "Labels"));
+    CHECK(audit.Holds("error_probe", "\xEF\xBF\xBD") == !cut); // a cut leaves no half character to replace
+    CHECK_FALSE(audit.Holds("error_probe", "abc.def-123"));
+    CHECK_FALSE(audit.Holds("error_probe", "ghp_"));
+}
+
+TEST_CASE("BackendAuditTrail: a secret that the length cap would split is scrubbed first") {
+    const std::string error = std::string(980, '.') + " " + std::string(50, 'k');
+    CHECK(RedactText("error", error).find("kk") == std::string::npos);
 }

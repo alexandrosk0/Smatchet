@@ -41,12 +41,14 @@ void DrainAuditReloadFuture(UiDrawSession& d) {
 namespace {
 using SmatchetAudit::detail::ActionMatchesFilter;
 using SmatchetAudit::detail::AppendAuditGridRowTsv;
+using SmatchetAudit::detail::AuditGridCellText;
+using SmatchetAudit::detail::AuditGridColumn;
+using SmatchetAudit::detail::AuditGridColumns;
 using SmatchetAudit::detail::AuditGridTsvHeader;
 using SmatchetAudit::detail::ClampRowsPerPage;
 using SmatchetAudit::detail::CollectFilteredAuditIndices;
 using SmatchetAudit::detail::ComputeAuditPageCount;
 using SmatchetAudit::detail::ContainsNoCasePreLower;
-using SmatchetAudit::detail::JsonStringValue;
 using SmatchetAudit::detail::ResultMatchesFilter;
 constexpr auto kAuditFilePollInterval = std::chrono::milliseconds(750);
 
@@ -132,7 +134,7 @@ bool TryCompleteAuditReload(UiDrawSession& d) {
     return true;
 }
 
-// Render the 8-column audit grid for the current page. Keeps the Begin/EndTable and
+// Render the audit grid for the current page. Keeps the Begin/EndTable and
 // BeginPopup/EndPopup pairs together inside this helper so the orchestrator body stays
 // layout-only. Behaviour-identical to the original inline table block.
 void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
@@ -141,17 +143,17 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX;
-    if (!ImGui::BeginTable("BackendAuditTable", 8, flags, ImVec2(0.0f, 360.0f))) {
+    // ImGui keeps the widths a user set by column number under the table's name: a column that is added or moved needs
+    // a new name, or it opens with the width of its predecessor.
+    if (!ImGui::BeginTable("BackendAuditTable2", static_cast<int>(AuditGridColumns().size()), flags,
+                           ImVec2(0.0f, 360.0f))) {
         return;
     }
-    ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-    ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-    ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 70.0f);
-    ImGui::TableSetupColumn("Issue", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-    ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 100.0f);
-    ImGui::TableSetupColumn("Error", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    for (const AuditGridColumn& column : AuditGridColumns()) {
+        ImGui::TableSetupColumn(column.Name,
+                                column.Stretch ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed,
+                                column.Width);
+    }
     ImGui::TableHeadersRow();
     // Empty / zero-results state (P2-L1): bare headers over nothing left "no events" and
     // "filters matched nothing" indistinguishable.
@@ -166,27 +168,17 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
     for (std::size_t rowIndex = begin; rowIndex < end; ++rowIndex) {
         const std::size_t eventIndex = filteredIndices[rowIndex];
         const nlohmann::json& e = events[eventIndex];
-        const std::string action = JsonStringValue(e, "action");
-        const bool success = e.value("success", false);
         const std::string& serialized = eventFullJson[eventIndex];
         ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted(JsonStringValue(e, "timestamp_local").c_str());
-        ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(JsonStringValue(e, "phase").c_str());
-        ImGui::TableSetColumnIndex(2);
-        ImGui::TextUnformatted(action.c_str());
-        ImGui::TableSetColumnIndex(3);
-        ImGui::TextUnformatted(success ? "OK" : "FAIL");
-        ImGui::TableSetColumnIndex(4);
-        ImGui::TextUnformatted(JsonStringValue(e, "issue_key").c_str());
-        ImGui::TableSetColumnIndex(5);
-        ImGui::TextUnformatted(JsonStringValue(e, "source").c_str());
-        ImGui::TableSetColumnIndex(6);
-        ImGui::TextUnformatted(JsonStringValue(e, "error").c_str());
-        ImGui::TableSetColumnIndex(7);
         const std::string& detail = eventDataJson[eventIndex];
-        ImGui::TextUnformatted(detail.empty() ? "-" : detail.c_str());
+        for (const AuditGridColumn& column : AuditGridColumns()) {
+            ImGui::TableNextColumn();
+            if (column.Kind == AuditGridColumn::Cell::Details) {
+                ImGui::TextUnformatted(detail.empty() ? "-" : detail.c_str()); // can be long: not copied per frame
+            } else {
+                ImGui::TextUnformatted(AuditGridCellText(column, e).c_str());
+            }
+        }
         const std::string popupId = "##audit_row_context_" + std::to_string(eventIndex);
         if (ImGui::BeginPopupContextItem(popupId.c_str())) {
             if (ImGui::MenuItem("Copy audit row JSON")) {
@@ -196,7 +188,7 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
         }
     }
     ImGui::EndTable();
-    smatchet::ui::ResizeTableColumnFromKeys("BackendAuditTable");
+    smatchet::ui::ResizeTableColumnFromKeys("BackendAuditTable2");
 }
 
 // Filter toolbar: search box, Action/Result combos, newest-first toggle, rows-per-page input,

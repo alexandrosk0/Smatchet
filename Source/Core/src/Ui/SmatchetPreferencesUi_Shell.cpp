@@ -128,7 +128,7 @@ bool DrawSaveAndSyncButton(const UiDrawSession& d, const ImVec2& size) {
         // to a user who had just ticked an autosaved setting (vsync) and expected this button.
         // Wrapped like SmatchetHelpMarker's tooltip: the sentence is too long for one line.
         if (::ImGui::BeginTooltip()) {
-            ::ImGui::PushTextWrapPos(::ImGui::GetFontSize() * 35.0f);
+            ::ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(::ImGui::GetFontSize() * 35.0f));
             ::ImGui::TextUnformatted(SmatchetLocalization::T("prefs.save_sync.nothing_to_save",
                                                              "All changes are saved. Most settings save as soon as you "
                                                              "change them; Save & Sync is only for Tracker connection, "

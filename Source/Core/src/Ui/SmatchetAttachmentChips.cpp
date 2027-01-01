@@ -4,6 +4,7 @@
 #include "ClipboardImagePure.h"
 #include "Interfaces/IAppAttachmentStaging.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 
@@ -87,7 +88,7 @@ bool HasSameFile(const std::vector<StagedAttachment>& files, const StagedAttachm
 bool RemoveButton(const char* label, const char* tooltipKey, const char* tooltipFallback) {
     const bool pressed = ImGui::SmallButton(label);
     if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T(tooltipKey, tooltipFallback));
+        SmatchetLocalizedImGui::SetTooltip("%s", SmatchetLocalization::T(tooltipKey, tooltipFallback));
     }
     return pressed;
 }

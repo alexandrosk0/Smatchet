@@ -241,6 +241,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Config/ConfigManager_Load.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Secrets.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_LinearAccounts.cpp"
+    "${_fuzz_core}/src/Config/ConfigManager_FileTransaction.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Overrides.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_PathUtils.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Views.cpp"

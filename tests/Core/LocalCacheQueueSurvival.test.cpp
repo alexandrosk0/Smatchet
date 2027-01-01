@@ -1311,8 +1311,8 @@ TEST_CASE("queue survival I12: a list beside an older cache makes nobody write, 
     CHECK(std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
         return entry.message.find("still owed the queued changes of 1 older cache(s)") != std::string::npos;
     }));
-    CHECK(std::none_of(log.begin(), log.end(), [&other](const LogEntry& entry) {
-        return entry.message.find(other) != std::string::npos; // the list came with the file
+    CHECK(std::none_of(log.begin(), log.end(), [](const LogEntry& entry) {
+        return entry.message.find("other.sqlite") != std::string::npos; // the list came with the file
     }));
     CHECK(result.OwedCandidates.empty());
     CHECK(result.OtherCandidates.empty());

@@ -6,6 +6,7 @@
 #include "TimeNowPure.h"
 #include "TrackerFieldSchema.h"
 
+#include "../support/PlaneCatalogV070.h"
 #include "../support/TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
@@ -372,22 +373,6 @@ TEST_CASE("FieldCatalogCache: a lastUsedUnix ahead of the clock counts as used n
     }
 }
 
-// The families of `saved` after it was stored under `key` and read again.
-static std::vector<TrackerFieldFamily> FamiliesAfterLoad(const std::string& key,
-                                                         const std::vector<TrackerField>& saved) {
-    std::string err;
-    REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(key, "x", "y", "p", 16, saved, {}, {}, err));
-    std::vector<TrackerField> fields;
-    std::vector<TrackerComponent> components;
-    std::vector<TrackerIssueTypeCreateMeta> meta;
-    REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, fields, components, meta, err));
-    std::vector<TrackerFieldFamily> out;
-    for (const TrackerField& field : fields) {
-        out.push_back(field.Family);
-    }
-    return out;
-}
-
 TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families gets them on load (#3299)") {
     // Without one the offline queue refuses the edit, and an offline start cannot fetch the catalog again.
     smatchet_tests::TestEnvGuard env;
@@ -398,24 +383,99 @@ TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families get
     for (TrackerField& field : saved) {
         field.Family = TrackerFieldFamily::Unknown;
     }
+    std::string err;
+    const auto familiesAfterLoad = [&](const std::string& key) {
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(key, "x", "y", "p", 16, saved, {}, {}, err));
+        std::vector<TrackerField> fields;
+        std::vector<TrackerComponent> components;
+        std::vector<TrackerIssueTypeCreateMeta> meta;
+        REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, fields, components, meta, err));
+        std::vector<TrackerFieldFamily> out;
+        for (const TrackerField& field : fields) {
+            out.push_back(field.Family);
+        }
+        return out;
+    };
     using F = TrackerFieldFamily;
-    CHECK(FamiliesAfterLoad("GitHub|https://api.github.com|o/r|", saved) ==
-          std::vector<F>{F::Text, F::Status, F::Unknown});
-    CHECK(FamiliesAfterLoad("Plane|https://p|w|", saved) == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
+    CHECK(familiesAfterLoad("GitHub|https://api.github.com|o/r|") == std::vector<F>{F::Text, F::Status, F::Unknown});
+    CHECK(familiesAfterLoad("Plane|https://p|w|") == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
 }
 
-TEST_CASE("FieldCatalogCache: a Plane snapshot of v0.7.0 offers several assignees on load (#3608)") {
-    // It says one person, so a pick would replace everybody the cell shows.
+namespace {
+
+/// One line per field of the catalog loaded from `key` after version 0.7.0 saved `fields` there:
+/// "id family type [options]".
+std::vector<std::string> LoadedFromV070(const CacheFileCleanup& file, const std::string& key,
+                                        const nlohmann::json& fields) {
+    WriteCacheFile(file, smatchet_tests::v070::CacheFile(key, "x", "y", fields));
+    std::vector<TrackerField> loaded;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::string err;
+    REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, loaded, components, meta, err));
+    std::vector<std::string> lines;
+    for (const TrackerField& field : loaded) {
+        std::string line = field.Id + " " + std::to_string(static_cast<int>(field.Family)) + " " + field.Type + " [";
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            line += option.Id + "=" + option.Value + ";";
+        }
+        lines.push_back(line + "]");
+    }
+    return lines;
+}
+
+const std::vector<std::string>& AsV070SavedIt() {
+    static const std::vector<std::string> kLines = {
+        "summary 1 string []",
+        "description 1 string []",
+        "priority 1 string []",
+        "status 14 string [s1=Backlog;]",
+        "assignee 6 user [u1=Ann Lee;u2=Bo Ito;u3=Doe, Jane;]",
+        "sprint 13 string [c1=Week 1;]",
+        "labels 5 array [l1=bug;]",
+        "created 4 datetime []",
+        "updated 4 datetime []",
+        "comments 2 number []",
+    };
+    return kLines;
+}
+
+} // namespace
+
+TEST_CASE("FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assignee and priority on load (#3608)") {
     smatchet_tests::TestEnvGuard env;
     CacheFileCleanup file(env);
-    std::vector<TrackerField> saved = OneField("assignee");
-    saved.push_back(OneField("reviewer").front());
-    for (TrackerField& field : saved) {
-        field.Family = TrackerFieldFamily::UserSingle;
+    const std::string key = "Plane|https://api.plane.so|ws|";
+    nlohmann::json fields = smatchet_tests::v070::PlaneFields();
+    std::vector<std::string> expected = AsV070SavedIt();
+    SUBCASE("several assignees with names as rows spell them, and a list of priorities") {
+        expected[2] = "priority 8 option [none=none;low=low;medium=medium;high=high;urgent=urgent;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe Jane;]";
     }
-    using F = TrackerFieldFamily;
-    CHECK(FamiliesAfterLoad("Plane|https://p|w|", saved) == std::vector<F>{F::UserMulti, F::UserSingle});
-    CHECK(FamiliesAfterLoad("Jira|https://j|p", saved) == std::vector<F>{F::UserSingle, F::UserSingle}); // one person
+    SUBCASE("a custom field is not the built-in one") {
+        fields[2]["is_custom"] = true;
+        fields[4]["is_custom"] = true;
+    }
+    SUBCASE("a field that is current already stays as saved") {
+        fields[2] = smatchet_tests::v070::Field("priority", "Priority", "option", 8, false,
+                                                nlohmann::json::array({smatchet_tests::v070::Option("high", "high")}));
+        fields[4]["family"] = 7;
+        expected[2] = "priority 8 option [high=high;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe, Jane;]";
+    }
+    CHECK(nlohmann::json(LoadedFromV070(file, key, fields)) == nlohmann::json(expected)); // JSON: a failure prints it
+}
+
+TEST_CASE("FieldCatalogCache: fields of that shape under another tracker's key load as saved (#3608)") {
+    // Jira and Linear have one assignee, and a GitHub list of people is not Plane's.
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    for (const std::string& key : std::vector<std::string>{
+             "Jira|https://acme.atlassian.net|PROJ", "GitHub|https://api.github.com|o/r|", "Linear|https://l|team|"}) {
+        CAPTURE(key);
+        CHECK(nlohmann::json(LoadedFromV070(file, key, smatchet_tests::v070::PlaneFields())) ==
+              nlohmann::json(AsV070SavedIt()));
+    }
 }
 
 TEST_CASE("FieldCatalogCache: an empty GitHub or Linear base URL keys and lists like its default") {

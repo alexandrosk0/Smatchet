@@ -114,6 +114,7 @@ SOFTWARE.
 Source: <https://github.com/FortAwesome/Font-Awesome>
 Distribution: committed at `assets/fonts/fa-solid-900.ttf` and shipped next to
 the Smatchet executable via CMake POST_BUILD copy (see `assets/fonts/README.md`).
+The Android app packs the same file into the APK as `assets/fonts/fa-solid-900.ttf`.
 
 License: **SIL Open Font License 1.1**
 

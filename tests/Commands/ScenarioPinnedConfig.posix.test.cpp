@@ -11,6 +11,7 @@
 #include "Config/TrackerConfigSaveRepair.h"
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiSession.h"
+#include "../support/HeadlessImGui.h"
 #include "../support/TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
@@ -198,6 +199,72 @@ TEST_CASE("screenshot scenarios: the update-check suppression is lifted after th
             g_ui.cfg.UpdateCheckEnabled = false; // the user turns the check off: no hook may be left to undo that
             CHECK_FALSE(SavedImage().UpdateCheckEnabled);
         }
+    }
+}
+
+TEST_CASE("screenshot scenarios: the text caret is steady until the captured frame is drawn") {
+    using Factory = std::unique_ptr<smatchet::cmd::IScenario> (*)();
+    const Factory factories[] = {&MakeCodeSyntaxColoringScenario, &MakeCommandPaletteFuzzyScenario,
+                                 &MakeDockGapSentinelScenario};
+    smatchet_tests::TestEnvGuard env;
+    const SessionFields fields;
+    smatchet_tests::HeadlessImGui imgui;
+    AppController app;
+    const bool& blinks = ImGui::GetIO().ConfigInputTextCursorBlink;
+
+    for (const Factory make : factories) {
+        for (const bool cancel : {false, true}) {
+            std::unique_ptr<smatchet::cmd::IScenario> scenario = make();
+            const std::string name = scenario->Name(); // a copy: CAPTURE reads it on a failure, after the reset below
+            CAPTURE(name);
+            CAPTURE(cancel);
+            REQUIRE(blinks);
+            Start(*scenario, app);
+            smatchet::cmd::QuiesceCaptureFrame();
+            smatchet::cmd::QuiesceCaptureFrame();
+            CHECK_FALSE(blinks);
+
+            if (cancel) {
+                scenario->OnCancel(app);
+            } else {
+                scenario->OnFinish(app);
+                scenario.reset();
+                CHECK_FALSE(blinks); // still held for the captured frame
+                smatchet::cmd::RunPendingPostCaptureRestore();
+            }
+            CHECK(blinks);
+        }
+    }
+}
+
+TEST_CASE("RestoreCaptureQuiesce: the caret setting comes back to the context it was taken from") {
+    const SessionFields fields;
+    auto first = std::make_unique<smatchet_tests::HeadlessImGui>();
+    ImGui::GetIO().ConfigInputTextCursorBlink = false; // not the default, so a restore cannot pass by writing that
+    SUBCASE("a caret that was steady before stays steady") {
+        smatchet::cmd::QuiesceCaptureFrame();
+        smatchet::cmd::QuiesceCaptureFrame();
+        smatchet::cmd::RestoreCaptureQuiesce();
+        CHECK_FALSE(ImGui::GetIO().ConfigInputTextCursorBlink);
+    }
+    SUBCASE("the context is gone: nothing is touched") {
+        smatchet::cmd::QuiesceCaptureFrame();
+        first.reset();
+        REQUIRE(ImGui::GetCurrentContext() == nullptr);
+        smatchet::cmd::QuiesceCaptureFrame();
+        smatchet::cmd::RestoreCaptureQuiesce();
+    }
+    SUBCASE("another context took its place: that one keeps its own setting") {
+        smatchet::cmd::QuiesceCaptureFrame();
+        smatchet_tests::HeadlessImGui second; // made before the first is destroyed, so the addresses differ
+        ImGui::SetCurrentContext(second.ctx);
+        first.reset();
+        REQUIRE(ImGui::GetCurrentContext() == second.ctx);
+        REQUIRE(ImGui::GetIO().ConfigInputTextCursorBlink);
+        smatchet::cmd::QuiesceCaptureFrame();
+        CHECK(ImGui::GetIO().ConfigInputTextCursorBlink);
+        smatchet::cmd::RestoreCaptureQuiesce();
+        CHECK(ImGui::GetIO().ConfigInputTextCursorBlink);
     }
 }
 

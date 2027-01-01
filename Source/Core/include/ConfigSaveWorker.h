@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 /// Single-thread coalescing config-save worker.
 /// Replaces the per-save detached-thread shims (`ScheduleConfigSaveDetached` /
@@ -21,9 +22,10 @@
 /// batch whose write fails goes back into its slot (unless something newer was enqueued meanwhile: latest wins)
 /// and is retried up to 3 times with a growing backoff (1 s, 4 s, 16 s). After that it stays queued, PARKED, until
 /// the next enqueue of any kind or `Stop()` writes it; a synchronous settings save also writes a parked tracker
-/// snapshot. A write that fails once `Stop()` has begun is logged and lost (never retried), so a failing disk
-/// cannot hold the shutdown open. A snapshot or raw-key batch whose write THREW (a bad value, not the disk) is
-/// dropped and logged, and so is an image that holds defaults because the config, views or panes file could not be read
+/// snapshot. A write that fails in a pass that began after `Stop()` is logged and lost (never retried), so a
+/// failing disk cannot hold the shutdown open; for another instance that uses the files that last pass waits 5 s in
+/// all. A snapshot or raw-key batch whose write THREW (a bad value, not the disk) is dropped and logged, and so is an
+/// image that holds defaults because the config, views or panes file could not be read
 /// (#2646, #2898). Any failed write of the settings, views or panes file also raises
 /// `ConfigManager::TakeConfigWriteFailureNotice`, which the UI shows as a toast. The tracker hand-back runs inside
 /// the config write lock (Config/TrackerConfigSaveQueue.h), so the retry can never land after a newer write
@@ -69,6 +71,14 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg);
 /// COMPLETE intended file image, so latest-wins loses nothing. Same not-running fallback as the
 /// other kinds.
 void EnqueuePersistentViews(const PersistentViewsFile& disk);
+
+/// Enqueue one backend's toolbar buttons (`ToolbarAppend` in `smatchet_views.json`), latest per backend. Only they
+/// change in the file; the backend's views stay as they are. Same retry and not-running fallback as the other kinds.
+void EnqueueToolbarAppend(const std::string& backendKey, const std::vector<ToolbarButton>& buttons);
+
+/// The buttons still waiting to be written for `backendKey`. Ask before you read them from the file, which has the old
+/// ones until then. False when none wait.
+bool PendingToolbarAppend(const std::string& backendKey, std::vector<ToolbarButton>& out);
 
 /// Enqueue the latest whole-file `PersistentPanesFile` snapshot (`smatchet_panes.json`): a save reads the file on
 /// disk before it replaces it (#2898), which must not run on the frame thread. Same coalescing, retry and not-running

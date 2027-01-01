@@ -110,6 +110,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 
 #include "TicketSyncService.h"
+#include "Tracker/StreamedFetchCollect.h"
 
 #include "TrackerHttpUtils.h"
 
@@ -203,16 +204,14 @@ ILuaBindingHost* AppController::GetLuaBindingHost() {
 
 // The user's own work that is still pending when the app closes. Undoable actions still inside their undo
 // window (a cleared chat) become final now, while the workers they write through are
-// still running; then the typed-text drafts are written and their worker is joined
-// (docs/plans/input-ux-w2-drafts-undo.md). A discarded edit's kept text goes with the edit, so the discards run before
-// the drafts are written; what does not finish in time is flushed again with the ticket saves. All are no-ops when
-// nothing is pending.
+// still running. A discarded edit's kept text goes with the edit; what does not finish in time is flushed again with
+// the ticket saves. The typed-text drafts are written as always meanwhile, and a last time once the creates still
+// running have settled theirs (#3581, ~AppController). All are no-ops when nothing is pending.
 static void SettleUserWorkBeforeShutdown(smatchet::sync::QueuedRowDiscards* discards) {
     SmatchetToastManager::Instance().CommitPendingUndos();
     if (discards != nullptr && !discards->Flush(std::chrono::seconds(1))) {
         LOG_WARN("AppController shutdown: a discard is still running; the text kept for it can come back.");
     }
-    smatchet::drafts::Stop();
 }
 
 // Runs `queue`, the shutdown's queueing of the unsent field edits or other writes, on a worker (never the UI thread: it
@@ -432,7 +431,7 @@ AppController::~AppController() {
         mergeWatchNotifyServer_->Stop();
         mergeWatchNotifyServer_.reset();
     }
-    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close, typed-text drafts reach the disk
+    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close
 #if defined(SMATCHET_WITH_AI)
     // Drop the AI assistant first — its worker may still be inside SendStreaming. The
     // dtor flips the cancel atom + joins; only after the join can the main-thread
@@ -513,6 +512,7 @@ AppController::~AppController() {
     // Join UiDrawSession std::async futures that captured this controller (via static `g_ui`) before
     // tearing down members other threads may still touch.
     DrainUiDrawSessionFuturesBeforeAppTeardown(*this);
+    smatchet::drafts::Stop(); // only now: a create that ended in the drain has settled its kept draft (#3581)
 
     FlushQueuesBeforeShutdownFlag_(); // queued snapshot / ticket / left-view writes reach their files
     shuttingDown_.store(true);
@@ -802,13 +802,19 @@ TrackerIssueFetchPack AppController::FetchIssuesForActiveView(const TrackerConfi
     std::lock_guard<std::mutex> lock(g_TrackerIssueFetchMutex);
 
     TrackerError fetchErrorStructured;
-    pack.Tickets = backend->Reader().FetchIssues(&pack.FullSyncCompleted, configOverride, viewsOverride,
-                                                 &pack.FetchError, &pack.Warning, &fetchErrorStructured);
+    // Quitting joins the thread that runs this, so the walk stops at its next page once the app is closing.
+    pack.Tickets = smatchet::tracker::FetchThroughStream(backend->Reader(), &pack.FullSyncCompleted, configOverride,
+                                                         viewsOverride, &pack.FetchError, &pack.Warning,
+                                                         &fetchErrorStructured, [this]() { return IsShuttingDown(); });
     // Classify at the composition seam (N12): the kind the backend classified at its own error
     // site (item 12). Every backend fills it whenever FetchError is set (Plane's
     // resolve/exception paths closed in slice 3); an unclassified error is a bug shape and lands
     // on the safe non-transient branch.
     pack.FetchErrorTransient = !pack.FetchError.empty() && fetchErrorStructured.IsRetryable();
+    if (pack.FetchError.empty() && !pack.FullSyncCompleted && IsShuttingDown()) {
+        pack.FetchError = "Smatchet is closing, so the fetch was stopped.";
+        pack.FetchErrorTransient = true;
+    }
 
     return pack;
 }

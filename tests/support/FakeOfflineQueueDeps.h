@@ -91,7 +91,11 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     }
     /// Built from the role accessors above, so a subclass that overrides one of them is honoured here too.
     std::vector<LatchedReplayBackend> LatchReplayTargets() const override {
-        std::vector<LatchedReplayBackend> targets{LatchOwnBackend()};
+        std::vector<LatchedReplayBackend> targets;
+        LatchedReplayBackend own = LatchOwnBackend();
+        if (own.Reader && !own.CacheKey.empty()) { // as the interface promises
+            targets.push_back(std::move(own));
+        }
         targets.insert(targets.end(), OtherTargets.begin(), OtherTargets.end());
         return targets;
     }

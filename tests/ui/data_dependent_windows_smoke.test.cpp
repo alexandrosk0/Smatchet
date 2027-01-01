@@ -119,6 +119,7 @@
 #include "Tracker/IssueCreatePipeline.h" // IssueCreateResult — a finished create handed to the draft row
 #include "Ui/PendingActionSubmitAsync.h" // WaitsForSettingsText
 #include "Ui/SmatchetGridUiSupport.h"    // RenderNewIssueDraftRow
+#include "Ui/SmatchetUI.h"               // the shutdown wait for running creates
 #include "Ui/SmatchetSubmitKeys.h"       // KeyHintDrawnForTest
 #include "UiTestWriteScope.h"            // the fresh profile is read-only, which refuses a create
 #include "two_tracker_panes.h"           // a second pane on another tracker
@@ -964,6 +965,76 @@ std::future<IssueCreateResult> ReadyCreateResult(const IssueCreateResult& r) {
     std::promise<IssueCreateResult> done;
     done.set_value(r);
     return done.get_future();
+}
+
+// #3581: the app closes while a create runs. No frame reads the result any more, so the shutdown settles the kept
+// entry: gone once the issue is created or queued, kept with its mark when it may have been created. All checks are
+// _NO_RET, so the tick comes back.
+void RegisterNewIssueDraftRowQuitWhileCreating(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_QuitWhileCreating");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* const app = SmatchetActiveUiTestAppController();
+        if (!FixtureEnvSet() || app == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        ClearNewIssueDraftForTest();
+        const DraftRowHostScope host;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        const std::string scope = RowDraftScope();
+        const auto kept = [&scope](const char* surface) { return KeptDraftText(surface, scope.c_str()); };
+        const bool tickBefore = g_ui.cfg.CreateAnotherIssue;
+        // No frame between the start of the create and the shutdown, nor between that and the checks.
+        const auto quitWith = [&](std::future<IssueCreateResult> result) {
+            smatchet::drafts::Put("newissue.row.maybe_created", scope, "1"); // as Create does
+            g_ui.newIssueCreateFuture = std::move(result);
+            g_ui.newIssueCreateInFlight = true;
+            DrainUiDrawSessionFuturesBeforeAppTeardown(*app);
+            g_ui.bulkImportCancel.Reset(); // this app goes on
+            IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+        };
+        IssueCreateResult created;
+        created.Ok = true;
+        created.IssueKey = "TEST-1";
+        IssueCreateResult queued;
+        queued.QueuedOfflineId = 7;
+
+        g_ui.cfg.CreateAnotherIssue = false;
+        IM_CHECK_NO_RET(OpenDraftWithNewIssueButton(ctx));
+        ctx->KeyChars("Sent at quit");
+        for (const IssueCreateResult& result : {created, queued}) {
+            ctx->Yield(2); // the open row keeps its text again
+            IM_CHECK_NO_RET(kept("newissue.row").find("Sent at quit") != std::string::npos);
+            quitWith(ReadyCreateResult(result));
+            IM_CHECK_STR_EQ_NO_RET(kept("newissue.row").c_str(), "");
+            IM_CHECK_STR_EQ_NO_RET(kept("newissue.row.maybe_created").c_str(), "");
+        }
+
+        // No result: it may have been created.
+        ctx->Yield(2);
+        std::future<IssueCreateResult> noResult;
+        {
+            std::promise<IssueCreateResult> dropped;
+            noResult = dropped.get_future();
+        }
+        quitWith(std::move(noResult));
+        IM_CHECK_NO_RET(kept("newissue.row").find("Sent at quit") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(kept("newissue.row.maybe_created").c_str(), "1");
+
+        // Text typed for the next issue while the create ran is the user's, and was not sent.
+        g_ui.cfg.CreateAnotherIssue = true;
+        ctx->Yield(2);
+        quitWith(ReadyCreateResult(created));
+        IM_CHECK_NO_RET(kept("newissue.row").find("Sent at quit") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(kept("newissue.row.maybe_created").c_str(), "");
+
+        g_ui.cfg.CreateAnotherIssue = tickBefore;
+        ClearNewIssueDraftForTest();
+        smatchet::drafts::Erase("newissue.row", scope);
+        ctx->Yield(2);
+    };
 }
 
 // Audit #51: a create settles the kept entry. Created drops it; a failure that may have created the issue
@@ -2998,6 +3069,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterNewIssueDraftRowMissingMarksClear(engine);
     RegisterNewIssueDraftRowDraftKept(engine);
     RegisterNewIssueDraftRowKeptDraftSettled(engine);
+    RegisterNewIssueDraftRowQuitWhileCreating(engine);
     RegisterNewIssueDraftRowSendsHiddenKeptText(engine);
     RegisterNewIssueDraftRowKeepsParent(engine);
     RegisterNewIssueDraftRowWaitsForRunningCreate(engine);
