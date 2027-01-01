@@ -2,7 +2,7 @@
 
 > **Slug**: `bug-report-font-redaction-censor` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — v1 shipped (#618); the 3 hardening slices below are not started.
+> **Status**: `active` — v1 shipped (#618); slice 3 (images) is done, slice 2 (text widths) is partly done, slice 1 (the flash) is not started.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -14,11 +14,11 @@ That v1 commit explicitly deferred three residual leaks to *this* follow-up plan
 
 1. **1-frame `█` flash** — the Redaction font is pushed for the single capture frame and popped after, so the live, on-screen UI flashes all-blocks for one frame. Accepted in v1; visible to the user.
 2. **Fixed-advance char-count leak** — U+2588 is a fixed-advance glyph, so block-run lengths still reveal text length, word boundaries, and structure even though the characters are unreadable.
-3. **Text-in-textures not covered** — text baked into textures/images (not rendered as glyphs) bypasses the font swap and remains readable in the capture.
+3. **Text-in-textures not covered** (v1; covered since slice 3) — text baked into textures/images (not rendered as glyphs) bypasses the font swap and remains readable in the capture.
 
 **Intended outcome**: after this lands, the redacted screenshot leaks neither a visible on-screen flash, nor recoverable text length/structure, nor texture-baked text — while keeping the layout/icon/colour fidelity that motivated the font-redaction approach over mosaic.
 
-> Status (2026-06-03): v1 is shipped (#618); **hardening NOT started** — all three slices below are open. (An earlier draft of this line claimed an in-flight `feat/bug-report-font-redaction-impl` branch; no such branch exists local or remote, and `SmatchetImGuiFonts.cpp` is untouched since v1, so no hardening work has begun.) This doc back-fills the plan the v1 commit referenced and frames the remaining work.
+> Status (2027-01-01): v1 is shipped (#618). Images are left out of the captured frame (slice 3). The blocks no longer have the widths of the words, but their number is still that of the characters (slice 2). The redacted frames are still shown (slice 1). (An earlier draft of this line claimed an in-flight `feat/bug-report-font-redaction-impl` branch; no such branch existed.) This doc back-fills the plan the v1 commit referenced and frames the remaining work.
 
 ## Approach
 
@@ -51,7 +51,7 @@ Per `AGENTS.md` § UX Pillars.
 
 - **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state impact — the swap is a one-shot pointer repoint on a single user-triggered capture frame. The extra Redaction `ImFont` adds one-time atlas-bake cost + atlas memory, not per-frame work. Offscreen capture (slice 1) is one extra render pass on the capture frame only.
 - **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: no new sync I/O on the UI thread; capture/encode already runs off the hot path. The offscreen pass is GPU-bound and one-frame.
-- **Pillar 3 (never crash)**: Redaction font falls back to `Regular` when the body font lacks U+2588 (capture degrades to un-redacted only if the fallback also lacks it — guard + WARN). `Push`/`Pop` is **not re-entrant** (one capture at a time) — pairing must survive an exception/early-return between push and capture, else `io.FontDefault` is left dangling at the Redaction font; bracket with RAII-style guaranteed pop.
+- **Pillar 3 (never crash)**: the Redaction font never falls back to readable text: without a U+2588 glyph the characters are empty spaces, and a frame whose fonts could not be swapped is not captured. `Push`/`Pop` is **not re-entrant** (one capture at a time) — pairing must survive an exception/early-return between push and capture, else `io.FontDefault` is left dangling at the Redaction font; bracket with RAII-style guaranteed pop.
 - **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: largely N/A (diagnostic capture path, not interactive UI). Minor: killing the 1-frame `█` flash (slice 1) also removes a brief full-screen flash — a small photosensitivity win.
 
 ## Perf-review-system gates (diff touches `Source/Core/`)
@@ -96,9 +96,14 @@ Per `AGENTS.md` § Verification automation.
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit)*
 
 - v1 baseline shipped under the parent feature: `71059e93` · font-redaction screenshot censor replaces mosaic (`SmatchetImGuiFonts` Redaction font + `Push`/`Pop`; modal drops Full/Censored radios; mosaic + `bugreport_censor_block` removed; downscale kept).
+- Slice 3 and part of slice 2 · images are left out of the captured frame, every font draws blocks, words are measured under the block font, the second redacted frame is captured, and a report carries only a picture that was drawn redacted for it.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan)*
 
+- Slice 3 leaves images out instead of blurring them: a blur can keep large text readable.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result)*
+
+- Slice 3: `tests/Core/ReportScreenshotRedaction.posix.test.cpp` (drawn glyphs, draw commands, widths, capture steps) and `tests/bats/dx12_bounded_waits.bats` (where the app uses them).

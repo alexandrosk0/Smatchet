@@ -224,6 +224,26 @@ TEST_CASE("Report screenshot: a report whose screenshot failed is not sent, and 
     }
 }
 
+TEST_CASE("Report screenshot: a capture that never arrives ends the submit without a report") {
+    HeadlessImGui gui;
+    UiDrawSession d;
+    d.bugReportInFlight = true;
+    d.bugReportShotPending = true;
+    d.bugReportShotDeadline = ImGui::GetTime() - 1.0;
+    d.requestScreenshot = true;
+    d.requestScreenshotBugReport = true;
+    CountedTasks tasks;
+    NoMeta meta;
+    SmatchetBugReportUi_Draw(tasks, meta, d); // the dialog is closed: only the capture steps run
+    CHECK(tasks.Launched == 0);
+    CHECK_FALSE(d.bugReportInFlight);
+    CHECK_FALSE(d.bugReportShotPending);
+    CHECK_FALSE(d.requestScreenshot); // withdrawn, so a later frame does not take it
+    CHECK_FALSE(d.requestScreenshotBugReport);
+    REQUIRE(d.bugReportResult != nullptr);
+    CHECK_FALSE(d.bugReportResult->Error.empty());
+}
+
 TEST_CASE("Report screenshot: Submit captures the second redacted frame, not the first") {
     HeadlessImGui gui;
     UiDrawSession d;
