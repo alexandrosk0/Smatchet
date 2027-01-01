@@ -1,11 +1,16 @@
 // Two running instances share the saved views file (DAT-07). The second one is played by a direct change of the file.
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
+#include "FileIo.h"
 #include "TestEnvGuard.h"
 #include "Views.h"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -124,6 +129,141 @@ TEST_CASE("two views added under one name by two instances stay two views (DAT-0
         CHECK(StoredQuery("mine_2_2") == "project = third");
     }
     CHECK(StoredQuery("a") == "project = a");
+}
+
+TEST_CASE("no two views of one instance get the same id in the file (DAT-07)") {
+    Instance here;
+    OtherInstanceChanges([](ViewWorkspaceState& jira) { jira.Views.push_back(MakeView("mine", "project = theirs")); });
+    std::string left = "project = first";
+    std::string theirs = "project = theirs";
+    SUBCASE("the save that named the first one apart failed") {
+        smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::IoError);
+        here.views.Create(MakeView("mine", "project = first"));
+        smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::None);
+    }
+    SUBCASE("the other instance deleted the first one") {
+        here.views.Create(MakeView("mine", "project = first"));
+        REQUIRE(StoredQuery("mine_2") == "project = first");
+        OtherInstanceChanges([](ViewWorkspaceState& jira) { jira.Views.pop_back(); });
+        left = "(no such view)";
+    }
+    SUBCASE("the file is lost") {
+        here.views.Create(MakeView("mine", "project = first"));
+        REQUIRE(std::remove(ConfigManager::GetViewsPath().c_str()) == 0);
+        theirs = "(no such view)";
+    }
+    REQUIRE(here.views.Create(MakeView("mine", "project = second")));
+    REQUIRE(here.views.GetStore().ActiveViewId == "mine_2");
+    REQUIRE(here.views.Update("mine_2", MakeView("mine", "project = second, edited")));
+    CHECK(StoredQuery("mine") == theirs);
+    CHECK(StoredQuery("mine_2") == left);
+    CHECK(StoredQuery("mine_2_2") == "project = second, edited");
+}
+
+TEST_CASE("a file without this instance's own views keeps the default view another one edited (DAT-07)") {
+    Instance here;
+    REQUIRE(here.views.Create(MakeView("default_view", "project = default")));
+    OtherInstanceChanges([](ViewWorkspaceState& jira) {
+        jira.Views = {MakeView("default_view", "project = theirs")};
+        jira.ActiveViewId = "default_view";
+    });
+    REQUIRE(here.views.Activate("a"));
+    CHECK(StoredQuery("default_view") == "project = theirs");
+    CHECK(StoredQuery("a") == "project = a");
+}
+
+TEST_CASE("a views file that is lost and begun again does not take this instance's views along (DAT-07)") {
+    Instance here;
+    SUBCASE("a worker of this process asks for the views") {
+        SUBCASE("lost") { REQUIRE(std::remove(ConfigManager::GetViewsPath().c_str()) == 0); }
+        SUBCASE("damaged") { std::ofstream(ConfigManager::GetViewsPath()) << "{\"bro"; }
+        CHECK(ConfigManager::LoadViewsOrBootstrap(here.cfg).Views.size() == 3); // those of the running UI
+    }
+    SUBCASE("another instance begins it with a default view") {
+        OtherInstanceChanges([](ViewWorkspaceState& jira) {
+            jira.Views = {MakeView("default_view", "project = default"), MakeView("new", "project = new")};
+            jira.ActiveViewId = "default_view";
+        });
+        REQUIRE(here.views.Activate("b"));
+        CHECK(StoredQuery("new") == "project = new");
+        CHECK(Stored().Views.size() == 5);
+    }
+    REQUIRE(here.views.Activate("b"));
+    CHECK(StoredQuery("a") == "project = a");
+    CHECK(StoredQuery("c") == "project = c");
+    CHECK(Stored().ActiveViewId == "b");
+}
+
+TEST_CASE("a default view made here does not replace the one another instance customised (DAT-07)") {
+    Instance here;
+    REQUIRE(ConfigManager::UpdatePersistentViews([](PersistentViewsFile& file) {
+                file.Backends["Linear"].Views = {MakeView("linear_default_view", "project = theirs")};
+                file.Backends["Linear"].ActiveViewId = "linear_default_view";
+                return true;
+            }) == ConfigManager::ViewsUpdate::Stored);
+    here.cfg.TrackerType = "Linear";
+    here.views.EnsureLoaded(here.cfg);
+    here.views.Save();
+    const ViewWorkspaceState linear = ConfigManager::LoadPersistentViewsFromDisk().Backends["Linear"];
+    REQUIRE(linear.Views.size() == 1);
+    CHECK(linear.Views[0].Jql == "project = theirs");
+}
+
+TEST_CASE("the running UI's views, not another instance's, are what this process works with (DAT-07)") {
+    Instance here;
+    OtherInstanceChanges([](ViewWorkspaceState& jira) {
+        jira.Views[1].Jql = "project = theirs";
+        jira.ActiveViewId = "c";
+    });
+    REQUIRE(here.views.Activate("a"));
+    const ViewsStore used = ConfigManager::LoadViewsOrBootstrap(here.cfg);
+    CHECK(used.ActiveViewId == "a");
+    CHECK(used.Views[1].Jql == "project = b");
+}
+
+TEST_CASE("a views save that failed is not taken for done (DAT-07)") {
+    Instance here;
+    smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::IoError);
+    CHECK(here.views.Update("a", MakeView("a", "project = ours")));
+    smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::None);
+    REQUIRE(StoredQuery("a") == "project = a");
+    OtherInstanceChanges([](ViewWorkspaceState& jira) { jira.Views[1].Jql = "project = theirs"; });
+    REQUIRE(here.views.Activate("b"));
+    CHECK(StoredQuery("a") == "project = ours");
+    CHECK(StoredQuery("b") == "project = theirs");
+}
+
+TEST_CASE("the save worker merges queued views too (DAT-07)") {
+    Instance here;
+    smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(20));
+    smatchet::config_save::Start();
+    OtherInstanceChanges([](ViewWorkspaceState& jira) { jira.Views.push_back(MakeView("new", "project = new")); });
+    for (int i = 0; i < 20; ++i) {
+        here.views.Update("a", MakeView("a", "project = " + std::to_string(i)));
+    }
+    smatchet::config_save::Stop();
+    smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(0));
+    CHECK(StoredQuery("a") == "project = 19");
+    CHECK(StoredQuery("new") == "project = new");
+}
+
+TEST_CASE("a hand-edited file with two views under one id keeps both (DAT-07)") {
+    const smatchet_tests::TestEnvGuard env;
+    OtherInstanceChanges([](ViewWorkspaceState& jira) {
+        jira.Views = {MakeView("x", "project = 1"), MakeView("x", "project = 2"), MakeView("y", "project = y")};
+        jira.ActiveViewId = "x";
+    });
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    Views views;
+    views.EnsureLoaded(cfg);
+    OtherInstanceChanges([](ViewWorkspaceState& jira) { jira.Views[2].Jql = "project = theirs"; });
+    REQUIRE(views.Update("x", MakeView("x", "project = ours")));
+    const ViewWorkspaceState jira = Stored();
+    REQUIRE(jira.Views.size() == 3);
+    CHECK(jira.Views[0].Jql == "project = ours");
+    CHECK(jira.Views[1].Jql == "project = 2");
+    CHECK(jira.Views[2].Jql == "project = theirs");
 }
 
 TEST_CASE("the views this instance changed are stored as it has them (DAT-07)") {

@@ -476,6 +476,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/SavedViewsSession.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
         # ConfigManager's deeper closure: Load() round-trips the keybindings block
@@ -2095,6 +2096,7 @@ add_executable(SmatchetTests
     # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/SavedViewsSession.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"

@@ -1,6 +1,7 @@
 #include "ConfigSaveWorker.h"
 
 #include "Config/ConfigFileWait.h"
+#include "Config/SavedViewsSession.h"
 #include "Config/ConfigTempSweep.h"         // startup sweep of orphaned config temps
 #include "Config/TrackerConfigSaveQueue.h"  // pending-snapshot take-one hook (#2191)
 #include "Config/TrackerConfigSaveRepair.h" // persisted-field repair hooks (#2047)
@@ -309,10 +310,10 @@ bool FirstRefusalOf(const std::string& path) {
 
 /// The read-modify-write `Views::Save` used to run inline on the UI thread (#2026). Kept in one
 /// place so the worker path and the worker-not-running fallback below cannot drift.
-/// Takes a copy so a failed write leaves the caller's snapshot as it was enqueued: each retry re-reads
+/// The caller's snapshot stays as it was enqueued: each retry after a failed write re-reads
 /// the file and folds in the ToolbarAppend it holds then. False when the write failed and a retry may succeed.
-bool WritePersistentViews(PersistentViewsFile disk) {
-    if (disk.FromUnreadableFile) {
+bool WritePersistentViews(const PersistentViewsFile& queued) {
+    if (queued.FromUnreadableFile) {
         if (FirstRefusalOf(ConfigManager::GetViewsPath())) {
             // Refused like any image of defaults, which logs it and raises the notice.
             (void)ConfigManager::UpdatePersistentViews([](PersistentViewsFile& stored) {
@@ -325,11 +326,22 @@ bool WritePersistentViews(PersistentViewsFile disk) {
     // DR13a: re-read and fold in any out-of-band ToolbarAppend writes before rewriting the whole
     // file from the caller's snapshot, or the toolbar editor's tracker-scope buttons are reverted.
     // Without that re-read the toolbar buttons in the file are unknown: it fails now and is tried again later (#2898).
-    return ConfigManager::UpdatePersistentViews([&disk](PersistentViewsFile& stored) {
-               smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, stored);
-               stored = std::move(disk);
-               return true;
-           }) != ConfigManager::ViewsUpdate::Failed;
+    static std::mutex writerMutex; // after Stop() the callers save on their own threads
+    std::lock_guard<std::mutex> lock(writerMutex);
+    const ConfigManager::ViewsUpdate outcome =
+        ConfigManager::UpdatePersistentViews([&queued](PersistentViewsFile& stored) {
+            PersistentViewsFile next = queued.Session != nullptr ? queued.Session->Merge(queued, stored) : queued;
+            smatchet::views_merge::MergePersistentViewsToolbarAppend(next, stored);
+            stored = std::move(next);
+            return true;
+        });
+    if (outcome == ConfigManager::ViewsUpdate::Failed) {
+        return false;
+    }
+    if (queued.Session != nullptr) {
+        queued.Session->NoteStored(queued);
+    }
+    return true;
 }
 
 bool WriteToolbarEdits(const std::map<std::string, ToolbarEdit>& edits) {

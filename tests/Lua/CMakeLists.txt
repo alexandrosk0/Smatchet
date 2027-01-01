@@ -69,6 +69,7 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/SavedViewsSession.cpp"
     # C5 — ScopedFileLock now lives in the layer-0 FileIo module; ConfigManager_PathUtils.cpp
     # and ConfigManager_Views.cpp resolve it from there, so this rig needs the TU.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"

@@ -7,6 +7,7 @@
 #include "ConfigManager.h"
 #include "UiThreadAffinity.h"
 #include "ConfigManager_Internal.h"
+#include "Config/SavedViewsSession.h"
 #include "FileIo.h"
 #include "ViewColumnsPure.h"
 
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -577,8 +579,16 @@ const ViewDefinition* ConfigManager::FindActiveViewOrFirst(const std::vector<Vie
 
 ViewsStore ConfigManager::LoadViewsOrBootstrap(const TrackerConfig& cfg) {
     try {
-        PersistentViewsFile disk = LoadPersistentViewsFromDisk();
         const std::string key = NormalizeViewsBackendKey(cfg.TrackerType);
+        // A running UI has its own views in memory. The file can hold another instance's, or be lost: this must then
+        // not begin it again with a default view.
+        const std::shared_ptr<smatchet::SavedViewsSession> session =
+            smatchet::SavedViewsSession::Current(GetViewsPath());
+        ViewWorkspaceState own;
+        if (session != nullptr && session->Find(key, own)) {
+            return ViewWorkspaceToViewsStoreImpl(own);
+        }
+        PersistentViewsFile disk = LoadPersistentViewsFromDisk();
         bool dirty = false;
         EnsureViewBucketBootstrapped(disk, key, cfg, dirty);
         if (dirty && !disk.FromUnreadableFile) {

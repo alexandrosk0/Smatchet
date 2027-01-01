@@ -1,11 +1,13 @@
 #include "Views.h"
 
+#include "Config/SavedViewsSession.h"
 #include "ConfigSaveWorker.h"
 #include "UiThreadAffinity.h"
 #include "ViewColumnsPure.h"
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 
 void Views::EnsureLoaded(const TrackerConfig& cfg) {
     if (!Loaded) {
@@ -26,6 +28,9 @@ void Views::EnsureLoaded(const TrackerConfig& cfg) {
         if (Disk.FromUnreadableFile) {
             ConfigManager::NoteUnreadableLayoutFile(ConfigManager::GetViewsPath());
         }
+        Disk.Session = std::make_shared<smatchet::SavedViewsSession>(Disk.Backends);
+        Disk.Session->Publish(Disk.Backends);
+        smatchet::SavedViewsSession::SetCurrent(ConfigManager::GetViewsPath(), Disk.Session);
         Loaded = true;
     }
     ApplyTrackerFromConfig(cfg);
@@ -120,8 +125,7 @@ std::string Views::AddOrFindInOtherBucket(const std::string& key, const ViewDefi
     // The bootstrap reads the bucket's own tracker type, as a first load of that backend would.
     TrackerConfig bucketCfg = cfg;
     bucketCfg.TrackerType = key;
-    bool dirty = false;
-    ConfigManager::EnsureViewBucketBootstrapped(Disk, key, bucketCfg, dirty);
+    const bool dirty = Bootstrap(key, bucketCfg);
     ViewWorkspaceState& bucket = Disk.Backends[key];
     if (const ViewDefinition* existing = FindReusableView(bucket.Views, prototype)) {
         if (dirty) {
@@ -212,10 +216,21 @@ void Views::Save() {
     // now runs on the coalescing `smatchet::config_save` worker (started in AppController::
     // Initialize, flushed + joined in ~AppController before the ConfigManager statics tear down —
     // no capture of `this` or any UI state, only this by-value whole-file snapshot).
+    Disk.Session->Publish(Disk.Backends);
     smatchet::config_save::EnqueuePersistentViews(Disk);
 }
 
+bool Views::Bootstrap(const std::string& backendKey, const TrackerConfig& cfg) {
+    bool isMade = false;
+    ConfigManager::EnsureViewBucketBootstrapped(Disk, backendKey, cfg, isMade);
+    if (isMade) {
+        Disk.Defaults[backendKey] = Disk.Backends[backendKey];
+    }
+    return isMade;
+}
+
 void Views::SaveBootstrap() {
+    Disk.Session->Publish(Disk.Backends);
     // Defaults standing in for an unreadable file would be refused, with a failure notice for a change the user did
     // not make (#2898).
     if (!Disk.FromUnreadableFile) {
@@ -227,9 +242,7 @@ void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
     const std::string newKey = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
     if (HasActiveBackend && newKey == ActiveBackendKey) {
         if (Slice_.Views.empty()) {
-            bool dirty = false;
-            ConfigManager::EnsureViewBucketBootstrapped(Disk, ActiveBackendKey, cfg, dirty);
-            if (dirty) {
+            if (Bootstrap(ActiveBackendKey, cfg)) {
                 Slice_ = ConfigManager::ViewWorkspaceToViewsStore(Disk.Backends[ActiveBackendKey]);
                 Revision_.fetch_add(1);
                 SaveBootstrap();
@@ -242,9 +255,7 @@ void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
     }
     ActiveBackendKey = newKey;
     HasActiveBackend = true;
-    bool dirty = false;
-    ConfigManager::EnsureViewBucketBootstrapped(Disk, ActiveBackendKey, cfg, dirty);
-    if (dirty) {
+    if (Bootstrap(ActiveBackendKey, cfg)) {
         SaveBootstrap();
     }
     Slice_ = ConfigManager::ViewWorkspaceToViewsStore(Disk.Backends[ActiveBackendKey]);

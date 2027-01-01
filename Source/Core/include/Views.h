@@ -104,6 +104,8 @@ class Views {
 
   private:
     void SaveBootstrap();
+    /// Gives `backendKey` its default view when it has none. True when it did.
+    bool Bootstrap(const std::string& backendKey, const TrackerConfig& cfg);
     void ApplyTrackerFromConfig(const TrackerConfig& cfg);
     static std::string BuildIdFromName(const std::string& name);
     static bool Exists(const std::vector<ViewDefinition>& views, const std::string& id);

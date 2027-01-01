@@ -802,6 +802,10 @@ struct ViewWorkspaceState {
     std::vector<ToolbarButton> ToolbarAppend;
 };
 
+namespace smatchet {
+class SavedViewsSession;
+}
+
 /** Full smatchet_views.json on disk (version 2 with per-backend buckets). */
 struct PersistentViewsFile {
     // As TrackerConfig::FromUnreadableFile: the file exists but could not be read, so this is empty or holds defaults,
@@ -809,6 +813,11 @@ struct PersistentViewsFile {
     bool FromUnreadableFile = false;
     int Version = 2;
     std::unordered_map<std::string, ViewWorkspaceState> Backends;
+    /// Set in the views a session owns: its save then keeps what another instance stored meanwhile. Without it the
+    /// views are written as they are. Neither this nor Defaults is persisted.
+    std::shared_ptr<smatchet::SavedViewsSession> Session;
+    /// The default views the session made for a backend that had none, as they were made.
+    std::unordered_map<std::string, ViewWorkspaceState> Defaults;
 };
 
 /** One grid pane's persisted identity (multi-grid-tabs Slice 2, ADR-0018). The UI
@@ -1225,7 +1234,7 @@ class ConfigManager {
     static ViewsStore ViewWorkspaceToViewsStore(const ViewWorkspaceState& ws);
     static void ViewsStoreToViewWorkspace(const ViewsStore& slice, ViewWorkspaceState& ws);
 
-    /** Load+bootstrap active backend slice (used when no in-memory Views wrapper is available). */
+    /** The active backend's views: those of the running UI, else from the file, with a default view if it has none. */
     static ViewsStore LoadViewsOrBootstrap(const TrackerConfig& cfg);
 
     /** The view whose Id equals `activeViewId`, else the first view, else nullptr (empty bucket).
