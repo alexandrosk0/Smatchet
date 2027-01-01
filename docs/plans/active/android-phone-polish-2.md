@@ -76,7 +76,7 @@ No tracker, command, Lua, MCP, config, view-file or SQLite change.
 Plan commit, then characterization tests, then the failing phone tests with the change.
 
 ## Verification
-- **Test-first, green before any product commit:** `TouchGestures/SliderDragsOnADragSurface` (sideways and vertical drags both move a slider marked the old way) and `MobileDesktopLook/PopupsKeysAndTrackerChipStayOnTheDesktop` (popup alpha, "Paste (Ctrl+V)" and the chip in the desktop layout).
+- **Test-first, green before any product commit:** `TouchGestures/SliderTakesEveryDragOnADragSurface` (sideways and vertical drags both move a slider marked the old way) and `MobileTicketList/DesktopKeepsTheThemesPopupBackground`. The desktop's "Paste (Ctrl+V)" is pinned by `BulkFieldEdit`, its Views window by `ViewsEditorHeader`, the row-drag helper by `Views/ColumnsReorder_*`. The desktop's chip row is not touched.
 - **A:** `KeyNamesPure` in both languages, and texts with other brackets left alone.
 - **E:** one phone test per point.
 - **Build:** `SmatchetStandalone`, `SmatchetCore_DX12`, the Android debug APK.

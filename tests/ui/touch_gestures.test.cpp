@@ -41,6 +41,9 @@ struct TouchState {
     ImVec2 fieldCenter; // a one-line text field inside the list
     ImGuiID fieldId;
     char fieldText[64];
+    bool showSlider; // only the slider's own tests draw it, so the rows of the others stay where they are
+    float sliderValue;
+    ImVec2 sliderCenter;
     ImVec2 emptyPoint; // a spot in the test window outside the list (for mouse clicks)
     ImVec2 framedMin;  // a framed button below the list: its size follows FramePadding
     ImVec2 framedMax;
@@ -63,6 +66,9 @@ void ResetTouchState() {
     g_touch.splitCenter = ImVec2(0.0f, 0.0f);
     g_touch.fieldCenter = ImVec2(0.0f, 0.0f);
     g_touch.fieldId = 0;
+    g_touch.showSlider = false;
+    g_touch.sliderValue = 0.5f;
+    g_touch.sliderCenter = ImVec2(0.0f, 0.0f);
     ImFormatString(g_touch.fieldText, IM_ARRAYSIZE(g_touch.fieldText), "abcdefghijklmnopqrstuvwxyz");
     g_touch.emptyPoint = ImVec2(0.0f, 0.0f);
     g_touch.framedMin = ImVec2(0.0f, 0.0f);
@@ -124,6 +130,12 @@ void TouchGuiFunc(ImGuiTestContext* ctx) {
                     ImGui::InputText("##field", s.fieldText, IM_ARRAYSIZE(s.fieldText));
                     s.fieldCenter = ItemCenter();
                     s.fieldId = ImGui::GetItemID();
+                }
+                if (i == 4 && s.showSlider) {
+                    ImGui::SetNextItemWidth(260.0f);
+                    ImGui::SliderFloat("##slider", &s.sliderValue, 0.0f, 1.0f);
+                    smatchet::ui::touch::MarkLastItemAsTouchDragSurface();
+                    s.sliderCenter = ItemCenter();
                 }
             }
             s.scrollY = ImGui::GetScrollY();
@@ -598,6 +610,33 @@ void RegisterTextFieldDrag(ImGuiTestEngine* engine) {
     };
 }
 
+// One finger drag that starts in the middle of the slider.
+void DragFromTheSlider(ImGuiTestContext* ctx, float dx, float dy) {
+    g_touch.showSlider = true;
+    Step(ctx, 3);
+    ImVec2 p = g_touch.sliderCenter;
+    FingerDown(ctx, p);
+    Step(ctx);
+    FingerMoveBy(ctx, p, dx, dy, 12);
+    FingerUp(ctx);
+    Step(ctx, 2);
+}
+
+void RegisterSliderDrag(ImGuiTestEngine* engine) {
+    Register(engine, "SliderTakesEveryDragOnADragSurface")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        DragFromTheSlider(ctx, 8.0f, 0.0f);
+        IM_CHECK_GT(g_touch.sliderValue, 0.7f);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        DragFromTheSlider(ctx, -4.0f, -12.0f);
+        IM_CHECK_LT(g_touch.sliderValue, 0.45f);
+        IM_CHECK_EQ(g_touch.scrollY, 0.0f);
+        Disarm(ctx);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
@@ -608,6 +647,7 @@ extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
     RegisterSplitterDragThrough(engine);
     RegisterTapShowsTooltip(engine);
     RegisterTextFieldDrag(engine);
+    RegisterSliderDrag(engine);
     RegisterDoubleTap(engine);
     RegisterCancelGesture(engine);
     RegisterMouseDragDoesNotPan(engine);

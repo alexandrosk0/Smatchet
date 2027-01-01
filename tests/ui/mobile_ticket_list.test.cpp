@@ -1040,6 +1040,26 @@ void RegisterTooltipWraps(ImGuiTestEngine* engine) {
     };
 }
 
+// A popup's background comes from the theme on the desktop, also after the phone layout was shown.
+void RegisterDesktopPopupBackground(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileTicketList", "DesktopKeepsTheThemesPopupBackground");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureActive(ctx)) {
+            return;
+        }
+        PhoneStateGuard guard;
+        g_ui.cfg.UiMode = UiMode::Desktop;
+        ctx->Yield(4);
+        const float themed = ImGui::GetStyle().Colors[ImGuiCol_PopupBg].w;
+        IM_CHECK_LT(themed, 1.0f);
+        PHONE_REQUIRE(ShowTicketListAtPhoneSize(ctx));
+        g_ui.cfg.UiMode = UiMode::Desktop;
+        PHONE_REQUIRE(YieldUntil(ctx, [] { return g_ui.effectiveUiMode == EffectiveUiMode::Desktop; }));
+        ctx->Yield(2);
+        IM_CHECK_EQ(ImGui::GetStyle().Colors[ImGuiCol_PopupBg].w, themed);
+    };
+}
+
 // Back at the top level ends the activity but not the process. The next start has a new ImGui context (its settings
 // file is attached and it holds no dock layout) while the UI session still says the phone layout is in place.
 void RegisterListDockedInNewContext(ImGuiTestEngine* engine) {
@@ -1084,6 +1104,7 @@ extern "C" void SmatchetRegisterMobileTicketListTests(ImGuiTestEngine* engine) {
     RegisterSharedSlotKeepsTabs(engine);
     RegisterToastFits(engine);
     RegisterTooltipWraps(engine);
+    RegisterDesktopPopupBackground(engine);
     RegisterListDockedInNewContext(engine);
 }
 
