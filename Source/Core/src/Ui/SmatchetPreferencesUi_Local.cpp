@@ -119,12 +119,12 @@ void DrawAppearanceUiModeSection(UiDrawSession& d) {
                           "Auto switches by window width.");
 }
 
-// Desktop touchscreen block of Layout & density: Auto / On / Off plus the long-press hold time.
+// Touchscreen block of Layout & density: Auto / On / Off plus the long-press hold time.
 // The combo index maps 1:1 onto the TouchInputMode enum order (Auto=0/On=1/Off=2).
 void DrawAppearanceTouchSection(UiDrawSession& d) {
     const bool showMode = d.prefsFilter.ShowSetting("appearance.layout_density.touch_input");
     const bool showHold = d.prefsFilter.ShowSetting("appearance.layout_density.touch_long_press");
-    // Desktop hosts only: Android (no router) handles touch through the Mobile UI mode instead.
+    // Only where the host installed a touch router (desktop hosts and Android; a CLI context has none).
     if ((!showMode && !showHold) ||
         smatchet::ui::touch::TouchInputRouter::ForContext(ImGui::GetCurrentContext()) == nullptr) {
         return;

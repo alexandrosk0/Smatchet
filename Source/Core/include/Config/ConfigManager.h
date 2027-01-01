@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -79,10 +80,25 @@ inline std::vector<CommentTemplate> GetDefaultDescriptionTemplates() {
             {"task", "Task", "## Goal\n\n## Acceptance criteria\n- [ ] ", ""}};
 }
 
+namespace smatchet {
+namespace config_detail {
+struct ConfigOverrides; // ConfigManager_Internal.h
+}
+} // namespace smatchet
+
 struct JiraBackendInstance {
     std::string Domain;
     std::string Email;
     std::string ApiToken;
+    // In-memory only: the stored token when this machine could not decrypt it. A save writes it back while ApiToken is
+    // empty.
+    std::string UnreadableToken;
+};
+
+/// A stored key that this machine could not decrypt: its name in the settings file and its encrypted value there.
+struct UnreadableSecret {
+    std::string Key;
+    std::string Ciphertext;
 };
 
 struct TrackerConfig {
@@ -108,6 +124,14 @@ struct TrackerConfig {
     // Whoever accepts a new token from the user clears the flag, so that removing that one later removes it.
     bool ApiTokenWithheld = false;
     bool PlaneApiKeyWithheld = false;
+
+    // In-memory only. The stored keys `Load` could not decrypt; their fields above are empty. A save leaves such a key
+    // in the file while its field is still empty and the file still holds the same encrypted value.
+    std::vector<UnreadableSecret> UnreadableSecrets;
+
+    // In-memory only. What `Load` took from the environment or the command line instead of the file; null when nothing.
+    // A save keeps the file's value of each such setting that still has the overriding value. Travels with a copy.
+    std::shared_ptr<const smatchet::config_detail::ConfigOverrides> Overrides;
 
     // Tracker Type: "Jira" or "Plane"
     std::string TrackerType = SmatchetDefaults::kDefaultBackendType;
@@ -667,7 +691,7 @@ struct TrackerConfig {
     std::string MobileHomePage = "grid";
     // Touch hit-target density preset (drives ScaleAllSizes + font multiplier).
     MobileTouchDensity MobileTouchDensity = MobileTouchDensity::Comfortable;
-    // Desktop touchscreen handling (docs/plans/touchscreen-support.md). Persisted via
+    // Touchscreen handling, desktop and Android (docs/plans/shipped/touchscreen-support.md). Persisted via
     // j["touchInput"] ("auto" / "on" / "off"); unknown values load as Auto.
     TouchInputMode TouchInput = TouchInputMode::Auto;
     // Finger hold time that opens a context menu (seconds). Clamped to 0.3..1.5 where it is used
@@ -1091,15 +1115,19 @@ class ConfigManager {
     /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
     /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
     /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
+    /// A setting that still has the value the environment or the command line gave it keeps the file's value, and a
+    /// stored key that could not be decrypted stays (TrackerConfig::Overrides, UnreadableSecrets).
     /// Writes nothing, and raises the write-failure notice, when the config file exists but cannot be read, or when
     /// `config` was loaded while it could not (TrackerConfig::FromUnreadableFile).
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
-    /// queued worker snapshot, re-read from disk, apply `mutate`, write the result back. Returns
-    /// the image that was written. This is the seam for every writer that does NOT own the live
-    /// config object — it reads inside the critical section, so it cannot revert an edit made
-    /// between its read and its write, which the `Load()`-modify-`Save()` shape it replaces could
+    /// queued worker snapshot, re-read from disk, apply `mutate`, write the result back. `mutate` gets, and
+    /// this returns, the file's values: no environment or command-line override is in them (one exception: the
+    /// returned image, when a queued snapshot could not be written first). Returns the image that was written. This is
+    /// the seam for every writer that does NOT own the live config object — it reads inside the critical section, so it
+    /// cannot revert an edit made between its read and its write, which the `Load()`-modify-`Save()` shape it replaces
+    /// could
     /// (#2191). `mutate` runs with the write lock held: keep it to plain field assignment, and
     /// never call back into `ConfigManager` from it or it will deadlock. An empty `mutate` writes
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a

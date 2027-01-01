@@ -517,6 +517,8 @@ struct AdfWalkState {
     /// Per-ordered-list counter so we emit "1.", "2.", ...
     std::vector<int> orderedCounters;
     bool insideBlockquote = false;
+    /// Bytes of list indent that the lines of all quotes may still take.
+    std::size_t quoteIndentBudget = 1024 * 1024;
     /// ADF block-nesting depth — bounded in EmitAdfBlock so server-supplied,
     /// deeply-nested ADF can't stack-overflow the mutually-recursive walk.
     int depth = 0;

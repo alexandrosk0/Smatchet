@@ -60,8 +60,7 @@ class ActivityLogViewerContent final : public IFieldViewerContent {
 
   private:
     /// One plan per activity entry, split on the converter's entry separator so off-screen entries can
-    /// be culled. A plan caches word widths measured at the font size of its first render, so plans are
-    /// rebuilt only when the font size changes; heights are re-measured when the width changes.
+    /// be culled. Heights are measured again when the font, its size or the width changes.
     void EnsureEntryPlans(float fontSize, float width) {
         if (m_EntryPlans.empty() || m_PlansFontSize != fontSize) {
             m_EntryPlans.clear();
@@ -85,7 +84,9 @@ class ActivityLogViewerContent final : public IFieldViewerContent {
             m_PlansFontSize = fontSize;
             m_HeightsWidth = -1.0f;
         }
-        if (m_HeightsWidth != width || m_EntryHeights.size() != m_EntryPlans.size()) {
+        const ImGuiID fontId = ImGui::GetFont()->FontId; // another font of the same size wraps the text differently
+        if (m_HeightsWidth != width || m_HeightsFontId != fontId || m_EntryHeights.size() != m_EntryPlans.size()) {
+            m_HeightsFontId = fontId;
             m_EntryHeights.assign(m_EntryPlans.size(), 0.0f);
             m_HeightsWidth = width;
         }
@@ -98,6 +99,7 @@ class ActivityLogViewerContent final : public IFieldViewerContent {
     std::vector<float> m_EntryHeights;
     float m_PlansFontSize = 0.0f;
     float m_HeightsWidth = 0.0f;
+    ImGuiID m_HeightsFontId = 0;
 };
 
 } // namespace

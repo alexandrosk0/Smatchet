@@ -69,6 +69,11 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d);
 // The Save & Sync action every entry point shares (button, Ctrl+S, close guard): the tracker /
 // MCP save plus the Assistant's staged edits.
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d);
+/// Body of the mobile shell's first-run page (SmatchetMobileFirstRunUi.cpp): the tracker choice as large
+/// buttons, the chosen tracker's sign-in rows with their labels above them, one full-width Connect with its
+/// verdict, and "look around first". Reads and writes the Preferences buffers, so the caller loads them first
+/// (SmatchetUI::loadPreferencesBuffers). Connect is the Settings > Tracker one: probe, then the verified save.
+void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession& d);
 
 /// Drop any armed hotkey-capture state in the Keybindings page. Called by the
 /// dispatch in drawPreferencesWindow whenever the page is not drawn (category
@@ -226,6 +231,45 @@ inline void NormaliseTrackerSiteFields(TrackerConfig& cfg) {
         cfg.GitHubOwner = owner.Value;
         if (cfg.GitHubRepo.empty()) {
             cfg.GitHubRepo = owner.Repo;
+        }
+    }
+}
+
+/// The four tracker addresses, each of which SMATCHET_TRACKER_BASE_URL can replace for one run.
+struct TrackerAddresses {
+    std::string Domain;
+    std::string PlaneUrl;
+    std::string GitHubBaseUrl;
+    std::string LinearBaseUrl;
+};
+// Of Jira, the first site's: the one the Domain field shows.
+inline TrackerAddresses LoadedAddresses(const TrackerConfig& cfg) {
+    return {cfg.JiraBackends.empty() ? cfg.Domain : cfg.JiraBackends[0].Domain, cfg.PlaneUrl, cfg.GitHubBaseUrl,
+            cfg.LinearBaseUrl};
+}
+
+/// NormaliseTrackerSiteFields, except for an address the user did not touch: `typed` still equals `loaded`. For a run
+/// with an address from the environment. Rewritten, or split into workspace, owner and repo, it would read as the
+/// user's own and be saved (#3073). Pure.
+inline void NormaliseTouchedSiteFields(const TrackerAddresses& loaded, const TrackerAddresses& typed,
+                                       TrackerConfig& cfg) {
+    struct Field {
+        std::string TrackerAddresses::*Text;
+        std::string TrackerConfig::*Value;
+    };
+    static const Field kFields[] = {{&TrackerAddresses::Domain, &TrackerConfig::Domain},
+                                    {&TrackerAddresses::PlaneUrl, &TrackerConfig::PlaneUrl},
+                                    {&TrackerAddresses::GitHubBaseUrl, &TrackerConfig::GitHubBaseUrl},
+                                    {&TrackerAddresses::LinearBaseUrl, &TrackerConfig::LinearBaseUrl}};
+    for (const Field& f : kFields) {
+        if (typed.*f.Text == loaded.*f.Text) {
+            (cfg.*f.Value).clear();
+        }
+    }
+    NormaliseTrackerSiteFields(cfg);
+    for (const Field& f : kFields) {
+        if (typed.*f.Text == loaded.*f.Text) {
+            cfg.*f.Value = loaded.*f.Text;
         }
     }
 }

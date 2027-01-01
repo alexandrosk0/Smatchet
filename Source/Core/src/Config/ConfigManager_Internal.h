@@ -13,8 +13,12 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "ConfigManager.h" // for TrackerConfig (used by GetCachedConfigRef)
 #include "Logger.h"
@@ -187,9 +191,49 @@ SecretPersistAction DecideSecretPersist(const std::string& value, const std::str
 
 // Applies DecideSecretPersist to a config json object for one secret: StoreCiphertext writes encKey +
 // erases plainKey; StorePlaintext writes plainKey (the fallback) + erases encKey; ClearBoth erases
-// both. The single source of truth the Win32 WriteSecretFields arm routes every secret through.
+// both. WriteStoredSecret routes every secret through it on Windows.
 void ApplySecretPersist(nlohmann::json& j, const char* plainKey, const char* encKey, const std::string& value,
                         const std::string& encrypted);
+
+// How this platform stores a secret in the settings file. A parameter of the two functions below, so that a test on one
+// platform covers all three.
+enum class SecretStorage {
+    Dpapi,    // encrypted under the encrypted key; the plain key is the fallback when encrypting fails
+    Keystore, // Android: encrypted only; plain text never goes to disk
+    Plain,    // Linux and macOS: plain text in a file only its owner can read
+};
+SecretStorage PlatformSecretStorage();
+
+struct SecretCodec {
+    std::function<std::string(const std::string& value)> Protect; // empty result: it failed
+    // As above; `encKey` names the secret in the log.
+    std::function<std::string(const char* encKey, const std::string& ciphertext)> Unprotect;
+};
+
+struct LoadedSecret {
+    enum class State {
+        Absent,        // nothing is stored
+        Ok,            // Value is the stored secret
+        Undecryptable, // Ciphertext is stored, but this machine cannot read it now; a save must leave it there
+    };
+    State Status = State::Absent;
+    std::string Value;
+    std::string Ciphertext;      // Undecryptable only
+    bool PlainTextFound = false; // the plain key holds text that a platform which encrypts should replace
+};
+
+// Reads one secret of `holder` (the settings, or an extra Jira site). A value of another JSON type counts as absent.
+LoadedSecret ReadStoredSecret(const nlohmann::json& holder, const char* plainKey, const char* encKey,
+                              SecretStorage storage, const SecretCodec& codec);
+// Writes `value` in place of what `holder` has; an empty one removes it. A stored ciphertext of the same value stays as
+// it is: encrypting again gives another one each time, and a config that could not decrypt the first one would no
+// longer know it as the key to keep.
+void WriteStoredSecret(nlohmann::json& holder, const char* plainKey, const char* encKey, const std::string& value,
+                       SecretStorage storage, const SecretCodec& codec);
+
+// Leaves a secret that a save keeps as it is, except that plain text is encrypted where the platform does that.
+void EncryptKeptSecret(nlohmann::json& holder, const char* plainKey, const char* encKey, SecretStorage storage,
+                       const SecretCodec& codec);
 
 // Pure seam for Android Keystore-backed secret-at-rest (audit H2). Routes a config secret through an
 // optionally-installed host provider (the Keystore JNI bridge the mobile host wires at boot). All
@@ -334,17 +378,68 @@ struct SecretMigrationFlags {
     }
 };
 
-// The disk read behind ConfigManager::Update (#2191): ConfigManager::Load() minus the two things
+// The disk read behind ConfigManager::Update (#2191): the file's values, without the environment and command-line
+// overrides (they must not reach the file, #3073), and ConfigManager::Load() minus the two other things
 // that are wrong for a read INSIDE the config write lock — the in-process Load cache (which would
 // hand back an image older than the file we are about to rewrite) and the legacy-secret migration
 // re-Save (which would re-enter the non-recursive RMW mutex and deadlock). Nothing is lost by
 // skipping that re-save: Update writes the whole image immediately afterwards, re-sealing exactly
 // the secrets the migration would have. Defined in ConfigManager_Load.cpp beside Load itself.
 TrackerConfig LoadTrackerConfigForUpdate();
+// What the next start loads: the file as it is now with the environment overrides. No cache, no migration.
+TrackerConfig LoadTrackerConfigOfNextStart();
+
+// -------- environment and command-line overrides (ConfigManager_Overrides.cpp) ----------
+
+// What one load took from the environment or the command line (TrackerConfig::Overrides).
+// Every copy of the config shares it, on any thread; only the set of changed settings moves after the load.
+struct ConfigOverrides {
+    std::map<std::string, nlohmann::json>
+        Settings;                               // by settings key: the value a save of the loaded config would write
+    std::map<std::string, std::string> Secrets; // by encrypted key: the plain value
+
+    // What the user has changed since, seen by a save (a settings key or an encrypted key). From then on the value is
+    // the user's, also when it is set back to the overriding one.
+    void NoteChanged(const std::string& jsonKey) const {
+        const std::lock_guard<std::mutex> lock(changedMutex_);
+        changed_.insert(jsonKey);
+    }
+    // `config.set` stored the key: the live config takes the overriding value again.
+    void ForgetChanged(const std::string& jsonKey) const {
+        const std::lock_guard<std::mutex> lock(changedMutex_);
+        changed_.erase(jsonKey);
+    }
+    bool IsChanged(const std::string& jsonKey) const {
+        const std::lock_guard<std::mutex> lock(changedMutex_);
+        return changed_.count(jsonKey) != 0;
+    }
+
+  private:
+    mutable std::mutex changedMutex_; // leaf
+    mutable std::set<std::string> changed_;
+};
+// Lays them over `cfg`. Settings has the keys only until RecordOverrides, which follows the clamps.
+std::shared_ptr<ConfigOverrides> ApplyOverrides(const ConfigManager::CliOverrides& cli, TrackerConfig& cfg);
+void RecordOverrides(std::shared_ptr<ConfigOverrides> taken, TrackerConfig& cfg);
+// Every environment variable ApplyOverrides reads.
+std::vector<std::string> EnvOverrideNames();
+// Whether the value a save would write is still the one the override gave.
+bool IsSettingOverridden(const TrackerConfig& config, const std::string& jsonKey, const nlohmann::json& now);
+bool IsSecretOverridden(const TrackerConfig& config, const std::string& encKey, const std::string& now);
+// SaveScalarFields over the file content `j`, except that a setting still overridden keeps what `j` has.
+void SaveScalarFieldsKeepingOverridden(nlohmann::json& j, const TrackerConfig& config);
 
 void SaveScalarFields(nlohmann::json& j, const TrackerConfig& config);
 void LoadScalarFields(const nlohmann::json& j, TrackerConfig& cfg);
+// Writes the image's secrets, each as this platform stores it, and drops retired keys. A stored secret stays as it is
+// when the load withheld it or could not decrypt it and no new one was entered, or when the image has the
+// environment's value in its place.
 void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config);
+// Call before the image's fields go into `j`, for the stored secrets that the save will leave alone. A token of a
+// tracker with a recorded site gets the site `j` still names, when it has none. A GitHub or Linear key has no such
+// record, so it is dropped when the save changes its address: kept, it would later go to the new one unseen. A new one
+// entered while the environment gives the address is stored together with that address, for the same reason.
+void SettleSitesOfKeptSecrets(nlohmann::json& j, const TrackerConfig& config);
 void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
 
 // A stored tracker token belongs to the site it was saved for, recorded beside it (`token_site`,

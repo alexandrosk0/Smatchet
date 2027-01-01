@@ -68,11 +68,12 @@ namespace {
 
 using namespace TrackerFieldValueUtils;
 
-// P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on the
-// touch build, click / double-click on desktop) lives in TouchCellEditGesture.h so all five cell
-// editors share one rule — the inline text cell here plus the SingleSelect / MultiSelect / Cascading
+// P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on a
+// touch build with no touch router, click / double-click everywhere else) lives in TouchCellEditGesture.h so all
+// five cell editors share one rule — the inline text cell here plus the SingleSelect / MultiSelect / Cascading
 // combos, and the Labels / DateTime editors in their own TUs. Pulled in unqualified for the call
-// sites below; desktop codegen stays byte-identical (TouchBuild() is constexpr-false there, outside UI-test builds).
+// sites below; desktop never takes the long-press branch (TouchBuild() is constexpr-false there, outside UI-test
+// builds).
 using SmatchetTouchEdit::ArmThenPopupCellGate;
 using SmatchetTouchEdit::ShouldOpenCellEditorOnGesture;
 

@@ -8,7 +8,7 @@
 
 ## What happened
 
-The input UX work ([plan](../../../plans/active/input-ux-leftover-30.md)) adds a setting that keeps recording after a tap on the dictation key, and glyphs for CJK text. The tap is covered by `tests/Core/WhisperHotkeyTapLatch.test.cpp`, by the bucket-E cases `AiComposer/DictationTap_*` with a canned transcription, and by `WhisperCapture/*`, which run it with a stand-in for the Win32 hook and for the capture device. No test records from a real device, and none types through an input method editor.
+The input UX work ([plan](../../../plans/shipped/input-ux-leftover-30.md)) adds a setting that keeps recording after a tap on the dictation key, and glyphs for CJK text. The tap is covered by `tests/Core/WhisperHotkeyTapLatch.test.cpp`, by the bucket-E cases `AiComposer/DictationTap_*` with a canned transcription, and by `WhisperCapture/*`, which run it with a stand-in for the Win32 hook and for the capture device. No test records from a real device, and none types through an input method editor.
 
 ## Concrete next action
 

@@ -15,7 +15,8 @@ matrix depends on:
              imported once, and the rows are re-keyed to "Jira@site". The queue it took is
              moved to the failed list of the old cache, and a queue an old build adds there
              later is named in the log. Only a current build has the draft commands and reads
-             or writes the drafts file.
+             or writes the drafts file. A field edit is queued by ticket.set_field in a current
+             build, and by debug.grid.edit-burst in an old one, as in the real ones.
   uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
              script, listed or not, and refuses to start while another process holds one.
 
@@ -47,10 +48,16 @@ FAULTS = (
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "no-edit-queue", "lose-edit", "change-edit", "edit-not-sent", "edit-sent-twice", "edit-differs", "edit-requeued-at-quit", "edit-held-at-quit", "edit-not-shown",
+    "older-edit-stays", "old-sends-newer-edit-twice", "old-syncs-before-it-sends", "older-edit-not-counted", "older-edit-sent-unlisted",
+    "old-rollback-create-twice", "old-empties-newer-cache", "resends-after-rollback", "edits-after-rollback",
     "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
     "old-forgets-setting", "old-drops-newer-setting",
     "token-lost", "token-lost-at-replay-quit", "token-not-saved", "token-of-other-site", "old-loses-token",
     "old-pane-goes-back", "pane-never-follows",
+    "linear-create-sent", "linear-create-sent-when-asked", "linear-not-said", "linear-create-lost-at-quit",
+    "linear-create-lost-at-offline-quit", "linear-create-doubled-at-quit", "linear-create-unlisted-online", "linear-account-not-asked",
+    "linear-known-create-held", "linear-known-create-refused", "linear-known-create-dead", "linear-known-create-also-edits", "linear-known-create-sent-twice",
     "token-garbled", "token-site-lost-at-replay-quit", "token-lost-at-last-quit",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
@@ -224,7 +231,9 @@ class App:
         self.config = read_json(self.config_path, {})
         # The environment wins over the saved token, and is saved in its place, as in a real build.
         given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
-        self.tracker_token = given or unsealed(self.config.get("token_enc", ""))
+        self.kind = self.config.get("tracker_type", "Jira")
+        self.secret = "linear_api_key_enc" if self.kind == "Linear" else "token_enc"
+        self.tracker_token = given or unsealed(self.config.get(self.secret, ""))
         self.token_site = None if given else self.config.get("token_site")  # None: the site in use
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
@@ -241,6 +250,8 @@ class App:
         self.key = "Jira"
         if self.current and self.config.get("domain"):
             self.key = "Jira@" + urllib.parse.urlsplit(self.config["domain"]).hostname
+        if self.kind == "Linear":
+            self.key = "Linear@127.0.0.1/" + self.config["linear_team_id"] if self.current else "Linear"
         self.db_path = os.path.join(USER_DATA if self.current else os.getcwd(), DB)
         self.open_cache()
         self.log("Logger file sink: %s" % self.log_path)
@@ -256,6 +267,8 @@ class App:
         self.session_jql = next((v["jql"] for v in self.views if v["id"] == focused_view), "")
         if FAULT == "stale-query" and self.current and len(self.panes["panes"]) > 1:
             self.session_jql = "assignee=currentUser()"
+        self.fields_read = False
+        self.edited = None  # (issue, payload) of the last field edit this session sent
         self.started_offline = None  # whether the tracker was out of reach when the build first tried it
 
     def log(self, text):
@@ -275,8 +288,12 @@ class App:
                 older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
                               "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
                 older.execute("DELETE FROM pending_creates")
+                if FAULT != "older-edit-stays":
+                    older.execute("DELETE FROM pending_field_edits")
                 older.commit()
             waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            if FAULT != "older-edit-not-counted":
+                waiting += older.execute("SELECT COUNT(*) FROM pending_field_edits").fetchone()[0]
             older.close()
             if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
                 self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
@@ -292,14 +309,25 @@ class App:
             "CREATE TABLE IF NOT EXISTS pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, "
             "backend_key TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT);"
             "CREATE TABLE IF NOT EXISTS pending_creates_dead (dead_id INTEGER PRIMARY KEY AUTOINCREMENT, original_id "
-            "INTEGER, payload TEXT, backend_key TEXT, terminal_reason TEXT);")
+            "INTEGER, payload TEXT, backend_key TEXT, terminal_reason TEXT);"
+            "CREATE TABLE IF NOT EXISTS pending_field_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, issue_key TEXT NOT NULL, "
+            "field_id TEXT NOT NULL, fields_payload_json TEXT NOT NULL, backend_key TEXT NOT NULL, attempts INTEGER NOT "
+            "NULL DEFAULT 0, last_error TEXT, created_at TEXT);")
+        columns = [row[1] for row in self.db.execute("PRAGMA table_info(pending_field_edits)")]
+        if self.current and "queued_account" not in columns:  # as #3409: no older build has the column
+            self.db.execute("ALTER TABLE pending_field_edits ADD COLUMN queued_account TEXT NOT NULL DEFAULT ''")
         if self.current and self.key != "Jira":
-            self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
-            self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
+            self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
+            self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
             only_first = " AND id = (SELECT MIN(id) FROM pending_creates)" if FAULT == "split-keys" else ""
-            self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = 'Jira'" + only_first,
-                            (self.key,))
+            self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = ?" + only_first,
+                            (self.key, self.kind))
+            self.db.execute("UPDATE pending_field_edits SET backend_key = ? WHERE backend_key = ?", (self.key, self.kind))
         if imported:
+            if FAULT == "lose-edit":
+                self.db.execute("DELETE FROM pending_field_edits")
+            if FAULT == "change-edit":
+                self.db.execute("UPDATE pending_field_edits SET fields_payload_json = replace(fields_payload_json, 'queued', 'lost')")
             first = self.db.execute("SELECT id FROM pending_creates ORDER BY id LIMIT 1").fetchone()
             if FAULT == "lose-ticket":
                 self.db.execute("DELETE FROM tickets_v2 WHERE id = (SELECT MIN(id) FROM tickets_v2)")
@@ -341,6 +369,22 @@ class App:
                     other.commit()
                     other.close()
             newer = os.path.join(USER_DATA, DB)
+            if FAULT == "old-empties-newer-cache" and os.path.exists(newer):
+                other = sqlite3.connect(newer)
+                other.execute("DELETE FROM tickets_v2")
+                other.commit()
+                other.close()
+            if FAULT == "old-sends-newer-edit-twice" and os.path.exists(newer):
+                other = sqlite3.connect(newer)
+                for issue, payload in other.execute("SELECT issue_key, fields_payload_json FROM pending_field_edits").fetchall():
+                    try:
+                        for _ in range(2):
+                            self.http("PUT", "/rest/api/3/issue/" + issue, {"fields": json.loads(payload)})
+                    except (OSError, ValueError):
+                        continue
+                    other.execute("DELETE FROM pending_field_edits")
+                other.commit()
+                other.close()
             if FAULT == "old-drops-view" and os.path.exists(newer):
                 self.views = self.views[:1]
             if FAULT == "old-deletes-cache" and os.path.exists(newer):
@@ -391,12 +435,12 @@ class App:
 
     def with_token(self, config):
         """`config` as it is written: with the token, encrypted anew."""
-        written = dict(config, token_enc=sealed(self.tracker_token))
-        if self.current:  # no build up to 0.7.0 notes the site
+        written = dict(config, **{self.secret: sealed(self.tracker_token)})
+        if self.current and self.kind == "Jira":  # no build up to 0.7.0 notes the site
             written["token_site"] = ("http://other.invalid" if FAULT == "token-of-other-site"
                                      else self.token_site or config.get("domain", ""))
         if FAULT == "token-not-saved":
-            del written["token_enc"]
+            del written[self.secret]
         return written
 
     def save(self):
@@ -423,14 +467,67 @@ class App:
                      "Content-Type": "application/json", "Accept": "application/json"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=5) as response:
-            return json.loads(response.read().decode("utf-8"))
+            answer = response.read()  # an accepted edit is answered with nothing (204)
+            return json.loads(answer.decode("utf-8")) if answer else None
+
+    def linear(self, document, **variables):
+        """One GraphQL request to the Linear stand-in, with the documents a real build sends cut to what it reads."""
+        if not self.tracker_token:
+            raise OSError("no API key")
+        request = urllib.request.Request(
+            self.config["linear_base_url"], method="POST",
+            data=json.dumps({"query": document, "variables": variables}).encode("utf-8"),
+            headers={"Authorization": self.tracker_token, "Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))["data"]
+
+    def find_linear_issues(self):
+        if self.current and not self.fields_read and FAULT != "linear-account-not-asked":  # once in each session: whose key
+            self.linear("query { viewer { id } organization { id } }")
+            self.fields_read = True
+        nodes = self.linear("query($filter: IssueFilter) { issues(filter: $filter) { nodes { id } } }", filter={})["issues"]["nodes"]
+        return {"issues": [{"key": node["identifier"], "fields": {"summary": node["title"], "status": node["state"]}}
+                           for node in nodes]}
+
+    def send_linear_creates(self, asked=False):
+        """A create that names its account goes out. One that names none (an older build queued it) is held."""
+        if not self.current:
+            return
+        rows = self.db.execute("SELECT id, payload FROM pending_creates ORDER BY id").fetchall()
+        for row_id, payload in rows:
+            draft = json.loads(payload)
+            known = "queuedAccount" in draft
+            if FAULT == "linear-known-create-held" if known else not (
+                    FAULT == "linear-create-sent" or asked and FAULT == "linear-create-sent-when-asked"):
+                continue
+            try:
+                for _ in range(2 if FAULT == "linear-known-create-sent-twice" else 1):
+                    team = {} if FAULT == "linear-known-create-refused" else {"teamId": self.config["linear_team_id"]}
+                    self.linear("mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success } }",
+                                input=dict(team, title=draft["fields"]["summary"]))
+                if FAULT == "linear-known-create-also-edits":
+                    self.linear("mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) "
+                                "{ success } }", id="DIF-1", input={"priority": 1})
+            except (OSError, ValueError):
+                continue
+            if FAULT in ("linear-known-create-refused", "linear-known-create-dead"):
+                self.db.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                                "SELECT id, payload, backend_key, 'failed' FROM pending_creates WHERE id = ?", (row_id,))
+            self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
+        self.db.commit()
 
     def sync(self):
         try:
-            found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
+            if self.kind == "Linear":
+                found = self.find_linear_issues()
+            else:
+                found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
+            if self.kind == "Jira" and not self.fields_read:  # once in each session, as a real build
+                self.http("GET", "/rest/api/3/field")
+                self.fields_read = True
         except (OSError, ValueError):
             if self.started_offline is None:
-                self.started_offline = bool(self.config.get("domain"))
+                self.started_offline = bool(self.config.get("domain") or self.kind == "Linear")
             return False
         if self.started_offline is None:
             self.started_offline = False
@@ -439,12 +536,17 @@ class App:
         for issue in found["issues"]:
             self.db.execute("INSERT INTO tickets_v2 VALUES (?, ?)", (self.key, issue["key"]))
             for field, value in (("summary", issue["fields"]["summary"]), ("status", issue["fields"]["status"]["name"])):
+                if self.current and FAULT == "edit-not-shown" and value.startswith("Upgrade matrix queued edit"):
+                    value = "the summary before the edit"
                 self.db.execute("INSERT INTO ticket_field_values_v2 VALUES (?, ?, ?, ?)",
                                 (self.key, issue["key"], field, value))
         self.db.commit()
         return True
 
     def replay(self):
+        if self.kind == "Linear":
+            self.send_linear_creates()
+            return
         rows = self.db.execute("SELECT id, payload FROM pending_creates WHERE backend_key = ? ORDER BY id",
                                (self.key,)).fetchall()
         if self.current and FAULT == "replay-reversed":
@@ -456,7 +558,9 @@ class App:
             if self.current and FAULT == "replay-differs":
                 body["fields"]["labels"] = ["added-by-the-new-build"]
             try:
-                for _ in range(2 if self.current and FAULT == "replay-twice" else 1):
+                rolled_back = not self.current and os.path.exists(os.path.join(USER_DATA, DB))
+                for _ in range(2 if self.current and FAULT == "replay-twice"
+                               or rolled_back and FAULT == "old-rollback-create-twice" else 1):
                     self.http("POST", "/rest/api/3/issue", body)
                 self.last_sent = body
             except (OSError, ValueError) as error:
@@ -466,6 +570,7 @@ class App:
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
             self.delivered = getattr(self, "delivered", []) + [payload]
         self.db.commit()
+        self.replay_edits()
         downgraded = not self.current and os.path.exists(os.path.join(USER_DATA, DB))  # a newer build's cache is there
         if FAULT == "old-edits-online" and downgraded or \
                 self.current and (FAULT == "replay-also-edits" and rows or FAULT == "edit-at-second-start" and not rows):
@@ -474,17 +579,68 @@ class App:
             except (OSError, ValueError):
                 pass
 
+    def replay_edits(self):
+        rows = self.db.execute("SELECT id, issue_key, fields_payload_json FROM pending_field_edits WHERE backend_key = ? "
+                               "AND last_error IS NOT 'held' ORDER BY id", (self.key,)).fetchall()
+        if self.current and FAULT == "older-edit-sent-unlisted" and not rows and os.path.exists(os.path.join(INSTALL_DIR, DB)):
+            older = sqlite3.connect(os.path.join(INSTALL_DIR, DB))  # sends what it only said it had seen there
+            rows = [(-1, issue, payload) for issue, payload in
+                    older.execute("SELECT issue_key, fields_payload_json FROM pending_field_edits").fetchall()]
+            older.close()
+        for row_id, issue, payload in rows:
+            fields = json.loads(payload)
+            if self.current and FAULT == "edit-differs":
+                fields["labels"] = ["added-by-the-new-build"]
+            try:
+                if not (self.current and FAULT == "edit-not-sent"):
+                    for _ in range(2 if self.current and FAULT == "edit-sent-twice" else 1):
+                        self.http("PUT", "/rest/api/3/issue/" + issue, {"fields": fields})
+            except urllib.error.HTTPError:
+                pass  # refused by the tracker: a real build gives such a row up
+            except (OSError, ValueError) as error:
+                self.db.execute("UPDATE pending_field_edits SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+                                (str(error), row_id))
+                continue
+            self.db.execute("DELETE FROM pending_field_edits WHERE id = ?", (row_id,))
+            self.edited = (issue, payload)
+        self.db.commit()
+        # The candidate installed once more after a way back: both kinds of delivered changes, sent again.
+        after_rollback = self.current and self.db.execute(
+            "SELECT COUNT(*) FROM ticket_field_values_v2 WHERE field_value = 'Upgrade matrix queued create one'").fetchone()[0] \
+            and os.path.exists(os.path.join(INSTALL_DIR, DB)) and self.old_build_ran_after()
+        try:
+            if after_rollback and FAULT == "resends-after-rollback":
+                self.http("POST", "/rest/api/3/issue", {"fields": {"issuetype": {"name": "Task"}, "project": {"key": "UPG"},
+                                                                   "summary": "Upgrade matrix queued create one"}})
+            if after_rollback and FAULT == "edits-after-rollback":
+                self.http("PUT", "/rest/api/3/issue/UPG-1", {"fields": {"summary": "Upgrade matrix queued edit"}})
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def old_build_ran_after():
+        """Whether an old build ran on this machine after a current one: its cache lists the candidate's creates."""
+        older = sqlite3.connect(os.path.join(INSTALL_DIR, DB))
+        found = older.execute("SELECT COUNT(*) FROM ticket_field_values_v2 WHERE field_value = "
+                              "'Upgrade matrix queued create one'").fetchone()[0]
+        older.close()
+        return bool(found)
+
     def opened(self, looks=2):
         """Ends the opening window (see __init__) once it has been looked at often enough; True when it is over."""
         if self.opening:
             self.opening = max(0, self.opening - looks)
             if not self.opening:
+                if FAULT == "old-syncs-before-it-sends" and self.version == "0.6.9" and self.db.execute(
+                        "SELECT COUNT(*) FROM pending_field_edits").fetchone()[0]:
+                    self.synced_early = self.sync()  # no defect: both start at once, and the search was answered first
                 self.replay()
         return not self.opening
 
     def tickets(self):
         self.opened()
-        self.sync()
+        if not getattr(self, "synced_early", False):
+            self.sync()
         field = ("(SELECT field_value FROM ticket_field_values_v2 f WHERE f.backend_key = t.backend_key "
                  "AND f.ticket_id = t.id AND f.field_key = '%s')")
         rows = self.db.execute("SELECT id, %s, %s FROM tickets_v2 t WHERE backend_key = ? ORDER BY id"
@@ -492,12 +648,31 @@ class App:
         return {"items": [{"id": r[0], "summary": r[1], "status": r[2]} for r in rows]}
 
     def pending(self):
-        rows = []
+        rows, edits = [], []
         if self.opened(looks=1):
+            edits = self.db.execute("SELECT id, attempts, issue_key, field_id FROM pending_field_edits WHERE backend_key = ? "
+                                    "ORDER BY id", (self.key,)).fetchall()
             rows = self.db.execute("SELECT id, attempts, payload FROM pending_creates WHERE backend_key = ? "
                                    "ORDER BY id", (self.key,)).fetchall()
+        if FAULT == "linear-create-unlisted-online" and self.current and self.started_offline is False:
+            rows = []  # they stay in the cache database, and the user cannot see them
+        rows = [(r[0], r[1], json.dumps({key: value for key, value in json.loads(r[2]).items() if key != "queuedAccount"},
+                                        ensure_ascii=False)) for r in rows]  # no listing shows the account
         return {"creates": {"items": [{"id": r[0], "attempts": r[1], "payload": r[2]} for r in rows], "total": len(rows)},
-                "fieldEdits": {"items": [], "total": 0}}
+                "fieldEdits": {"items": [{"id": r[0], "attempts": r[1], "ticketId": r[2], "fieldId": r[3]} for r in edits],
+                               "total": len(edits)}}
+
+    def queue_edit(self, issue, field, value):
+        if FAULT == "no-edit-queue":
+            return 0
+        cursor = self.db.execute(
+            "INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, backend_key, created_at) "
+            "VALUES (?, ?, ?, ?, '2026-01-01 00:00:00')",
+            (issue, field, json.dumps({field: value}, ensure_ascii=False), self.key))
+        self.db.execute("UPDATE ticket_field_values_v2 SET field_value = ? WHERE backend_key = ? AND ticket_id = ? AND "
+                        "field_key = ?", (value, self.key, issue, field))  # shown at once, as in the grid
+        self.db.commit()
+        return cursor.lastrowid
 
     def activate(self, view):
         """Makes `view` the active one; the pane with the focus follows it."""
@@ -576,13 +751,34 @@ class App:
                 raise ValueError("Failed to queue offline create.")
             payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
                        "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
+            if self.current and self.kind == "Linear":
+                payload["queuedAccount"] = "a:fixture"
             cursor = self.db.execute(
                 "INSERT INTO pending_creates (payload, backend_key, created_at) VALUES (?, ?, '2026-01-01 00:00:00')",
                 (json.dumps(payload, ensure_ascii=False), self.key))
             self.db.commit()
             return {"queued": True, "offlineId": cursor.lastrowid}
+        if name == "fields.list_available":
+            return {"items": [{"id": "summary", "name": "Summary", "type": "string"}]}
+        if name == "ticket.set_field":
+            if args.get("__confirm") is not True:
+                raise ValueError("confirm-required")
+            if not self.current:  # it only sends, and the matrix calls it with nobody listening
+                self.http("PUT", "/rest/api/3/issue/" + args["id"], {"fields": {args["field"]: args["value"]}})
+                return {"ok": True}
+            row_id = self.queue_edit(args["id"], args["field"], args["value"])
+            return {"ok": True, "queued": True, "offlineId": row_id} if row_id else {"ok": True}
+        if name == "debug.grid.edit-burst":
+            if not self.current:  # a current build measures only, and queues nothing
+                self.queue_edit(args["issue"], args["field"], args["value"])
+            return {"iterations": args["count"]}
         if name == "offline.list_pending":
             return self.pending()
+        if name == "offline.replay_now" and self.current:
+            self.send_linear_creates(asked=True)
+            if FAULT == "linear-not-said":
+                return {"triggered": False, "reason": "nothing-queued", "message": "Nothing is queued."}
+            return {"triggered": False, "reason": "held-rows", "message": "The queued changes belong to another account."}
         if name == "draft.save" and self.current:
             if self.drafts():
                 raise ValueError("handler-error")
@@ -598,6 +794,13 @@ class App:
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
         if name == "app.quit":
+            if self.kind == "Linear" and self.current:
+                if FAULT == ("linear-create-lost-at-offline-quit" if self.started_offline else "linear-create-lost-at-quit"):
+                    self.db.execute("DELETE FROM pending_creates")
+                if FAULT == "linear-create-doubled-at-quit" and not self.started_offline:
+                    self.db.execute("INSERT INTO pending_creates (payload, backend_key, created_at) "
+                                    "SELECT payload, backend_key, created_at FROM pending_creates")
+                self.db.commit()
             # The session after the replay: the queued creates are tickets by now and this session sent nothing.
             settled = self.current and not getattr(self, "delivered", None) and self.db.execute(
                 "SELECT COUNT(*) FROM ticket_field_values_v2 WHERE field_key = 'summary' AND field_value LIKE "
@@ -656,6 +859,12 @@ class App:
                 for payload in getattr(self, "delivered", []):
                     self.db.execute("INSERT INTO pending_creates (payload, backend_key) VALUES (?, ?)", (payload, self.key))
                 self.db.commit()
+            if self.current and FAULT in ("edit-requeued-at-quit", "edit-held-at-quit") and self.edited:
+                issue, payload = self.edited
+                self.db.execute("INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, backend_key, "
+                                "last_error) VALUES (?, 'summary', ?, ?, ?)",
+                                (issue, payload, self.key, "held" if FAULT == "edit-held-at-quit" else None))
+                self.db.commit()
             if self.current and FAULT == "replay-again-at-quit" and getattr(self, "last_sent", None):
                 try:  # a second send of a delivered create, as late as a build can make one
                     self.http("POST", "/rest/api/3/issue", self.last_sent)
@@ -701,7 +910,7 @@ def serve(app):
                 return
             try:
                 envelope = {"ok": True, "command": body["name"], "data": app.run(body["name"], body.get("arguments") or {})}
-            except ValueError as error:
+            except (ValueError, OSError) as error:  # OSError: a command that sends, with the tracker out of reach
                 envelope = {"ok": False, "command": body["name"], "error": {"code": "handler-error", "message": str(error)}}
             self.reply(200, {"content": [{"type": "text", "text": json.dumps(envelope)}]})
             if getattr(app, "dies_after_reply", False):

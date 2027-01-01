@@ -16,7 +16,7 @@ namespace smatchet {
 namespace mobile {
 
 class SmatchetAndroidImeBridge {
-public:
+  public:
     // Attach the render thread to the JVM, cache a global ref to the activity, and resolve the
     // showSoftInput / hideSoftInput / pollUnicodeChar method ids. `vm` = activity->vm,
     // `activity` = activity->clazz (the NativeActivity instance). Returns false + logs if any
@@ -44,7 +44,12 @@ public:
     // failed) so the UI simply falls back to full-screen. One JNI call returning a packed long.
     void PollContentInsets(int& left, int& top, int& right, int& bottom);
 
-private:
+    // Height in surface pixels of the part of the window the soft keyboard covers, 0 while it is down or when the
+    // host Activity has no getter. The keyboard does not resize the surface, so the render loop moves the frame up
+    // by what is needed to keep the caret above it (touchroute::KeyboardPan).
+    int PollKeyboardInset();
+
+  private:
     JNIEnv* AcquireEnv();
 
     JavaVM* vm_ = nullptr;
@@ -53,6 +58,7 @@ private:
     jmethodID hideSoftInput_ = nullptr;
     jmethodID pollUnicodeChar_ = nullptr;
     jmethodID pollContentInsets_ = nullptr;
+    jmethodID pollKeyboardInset_ = nullptr;
     bool lastWantTextInput_ = false;
     // Previous frame's io.MouseDown[0], for rising-edge (tap) detection. ShowKeyboardIfNeeded runs
     // before ImGui::NewFrame, so io.MouseDown reflects the prior frame — a one-frame lag that is

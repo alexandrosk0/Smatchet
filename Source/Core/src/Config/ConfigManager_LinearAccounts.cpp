@@ -145,17 +145,13 @@ bool SameEntry(const LinearAccount& a, const LinearAccount& b) {
 }
 
 // The accounts a file gives, or the first list for a file without one. A stored key that cannot be read gives an empty
-// first list: a whole save drops the unreadable key, so waiting for it would only make a later key, or one from the
-// environment, pass for the older version's.
+// first list: waiting for the key to become readable would only make a later key, or one from the environment, pass for
+// the older version's.
 std::vector<LinearAccount> ReadAccounts(const nlohmann::json& j) {
     TrackerConfig file;
     if (!j.contains(kAccountsKey)) {
-        try {
-            smatchet::config_detail::SecretMigrationFlags ignored;
-            smatchet::config_detail::LoadSecretFields(j, file, ignored);
-        } catch (const nlohmann::json::exception& ex) { // a secret of the wrong type; the load ignores it too
-            LOG_WARN("ConfigManager: the stored keys could not be read for the Linear account list: %s", ex.what());
-        }
+        smatchet::config_detail::SecretMigrationFlags ignored;
+        smatchet::config_detail::LoadSecretFields(j, file, ignored);
         const std::string baseUrl = JsonStringFieldOr(j, "linear_base_url");
         if (!baseUrl.empty()) {
             file.LinearBaseUrl = baseUrl;

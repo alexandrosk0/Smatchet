@@ -340,6 +340,51 @@ void RegisterDoubleTap(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(g_touch.doubleClicks[4], 1);
         Disarm(ctx);
     };
+    // A quick tap can go down and up within one frame (a slow frame, or a light touch). The finger was on another
+    // row before, so the item under the first tap is known only a frame after its press was sent.
+    Register(engine, "DoubleTapOfTapsShorterThanAFrame")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        Tap(ctx, g_touch.centers[1]);
+        ctx->SleepNoSkip(0.6f, kIdleStep); // past the double-tap time
+        const int before = g_touch.doubleClicks[4];
+        const ImVec2 p = g_touch.centers[4];
+        for (int tap = 0; tap < 2; ++tap) {
+            Router(ctx)->OnRawMove(p.x + 3.0f * static_cast<float>(tap), p.y);
+            Router(ctx)->OnRawButton(0, true);
+            Router(ctx)->OnRawButton(0, false);
+            Step(ctx, 5);
+        }
+        Step(ctx, 3);
+        IM_CHECK_EQ(g_touch.doubleClicks[4], before + 1);
+        Disarm(ctx);
+    };
+}
+
+// The system took the gesture away (Android: ACTION_CANCEL, a lost focus, a pause): the finger's release never
+// comes, and nothing may be clicked for it.
+void RegisterCancelGesture(ImGuiTestEngine* engine) {
+    Register(engine, "CancelledTouchClicksNothing")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        FingerDown(ctx, g_touch.centers[2]);
+        Step(ctx, 2);
+        Router(ctx)->CancelGesture();
+        Step(ctx, 5);
+        IM_CHECK_EQ(g_touch.clicks[2], 0);
+        IM_CHECK(!ImGui::IsMouseDown(0));
+
+        // A second cancel with no finger down does nothing, and the next tap is an ordinary tap.
+        Router(ctx)->CancelGesture();
+        Step(ctx, 2);
+        Tap(ctx, g_touch.centers[2]);
+        Step(ctx, 3);
+        IM_CHECK_EQ(g_touch.clicks[2], 1);
+        IM_CHECK(!ImGui::IsMouseDown(0));
+        Disarm(ctx);
+    };
 }
 
 void RegisterMouseDragDoesNotPan(ImGuiTestEngine* engine) {
@@ -423,6 +468,26 @@ void CheckSameLayout(const LayoutSnapshot& a, const LayoutSnapshot& b) {
 // Every touch test starts from the mouse layout (Arm) and leaves it behind (TeardownFunc), so the order
 // of the tests does not matter.
 void RegisterTouchSizing(ImGuiTestEngine* engine) {
+    Register(engine, "TouchHostIsTouchSizedBeforeAnyFinger")->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!Arm(ctx)) {
+            return;
+        }
+        if (Router(ctx)->Mode() != TouchInputMode::Auto) {
+            ctx->LogInfo("SKIP: touch input is not Auto in this config");
+            Disarm(ctx);
+            return;
+        }
+        IM_CHECK(!Router(ctx)->WantsTouchSizing());
+        // What the Android host does at start: no finger has touched anything yet.
+        Router(ctx)->AssumeTouchFromStart();
+        ctx->Yield(2);
+        IM_CHECK(Router(ctx)->WantsTouchSizing());
+        IM_CHECK_GT(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
+        Router(ctx)->ResetTouchSizingForTesting();
+        ctx->Yield(2);
+        IM_CHECK(!Router(ctx)->WantsTouchSizing());
+        Disarm(ctx);
+    };
     Register(engine, "HitTargetsGrowOnceAndStayPut")->TestFunc = [](ImGuiTestContext* ctx) {
         if (!Arm(ctx)) {
             return;
@@ -473,6 +538,7 @@ extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine) {
     RegisterSplitterDragThrough(engine);
     RegisterTapShowsTooltip(engine);
     RegisterDoubleTap(engine);
+    RegisterCancelGesture(engine);
     RegisterMouseDragDoesNotPan(engine);
     RegisterTouchSizing(engine);
 }

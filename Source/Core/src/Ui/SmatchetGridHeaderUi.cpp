@@ -313,9 +313,11 @@ void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
         ArmPaneAdd(d, pane.id);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T("pane.add.tooltip",
-                                                        "New grid pane (duplicates this pane; dock it as a tab or "
-                                                        "drag its tab to an edge for a side-by-side split)"));
+        const std::string tip = smatchet::ui::WithKeyLine(
+            SmatchetLocalization::T("pane.add.tooltip", "New grid pane (duplicates this pane; dock it as a tab or "
+                                                        "drag its tab to an edge for a side-by-side split)"),
+            "Keys: ", BoundHotkeyDisplayAll(d.cfg.Keybindings.Bindings, "pane.new", "{}"));
+        ImGui::SetTooltip("%s", tip.c_str());
     }
 
     // One row per credentialed tracker kind, one per site for Jira with 2+ sites (#2444).

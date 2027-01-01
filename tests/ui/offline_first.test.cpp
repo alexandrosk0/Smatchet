@@ -41,6 +41,7 @@
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
 #include "Ui/SmatchetUserInfoUi.h"
+#include "two_tracker_panes.h"
 #include "UiTestWriteScope.h" // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
 
 #include "imgui.h"
@@ -560,6 +561,53 @@ static void RegisterOfflineFirstCommentsPostedOfflineReplays(ImGuiTestEngine* en
             IM_CHECK_NO_RET(fake->AddCommentCalls().back().Body == "offline hello");
         }
         CloseCommentsModalWithEscape(ctx);
+    };
+}
+
+// OfflineFirst/Comments_OfUnfocusedPaneReplay (#3303): a comment queued in one pane is posted while a pane on another
+// tracker has the focus.
+static void RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_OfUnfocusedPaneReplay");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope; // the queue write must land: a rejected write would pass vacuously
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+        auto* const jira = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK_NO_RET(jira != nullptr);
+        IM_CHECK_NO_RET(app->GetPendingActionsSnapshot()->Pending.empty());
+        if (!jira) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        PendingActionTarget jiraPane = app->LatchPendingActionTarget();
+        two_tracker::GitHubPane gitHub;
+        const bool opened = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            const std::size_t postsBefore = jira->AddCommentCalls().size();
+            jiraPane.Connectivity = TrackerConnectivityState::TransportDown; // so the comment is queued, not sent
+            const PendingActionSubmitResult queued =
+                app->SubmitOrQueueComment(jiraPane, "OFF-1", "from the other pane");
+            IM_CHECK_NO_RET(queued.K == PendingActionSubmitResult::Kind::Queued);
+            app->RetryOfflineQueuesNow();
+            const bool drained =
+                YieldUntil(ctx, 600, [app]() { return app->GetPendingActionsSnapshot()->Pending.empty(); });
+            IM_CHECK_NO_RET(drained);
+            IM_CHECK_NO_RET(g_ui.focusedPaneId == gitHub.Id());
+            IM_CHECK_NO_RET(jira->AddCommentCalls().size() == postsBefore + 1);
+            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCalls().empty());
+            if (!drained && queued.QueueId > 0) {
+                app->DiscardPendingActions({queued.QueueId}); // never leak the row into a retry or a later test
+            }
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
     };
 }
 
@@ -1956,6 +2004,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstRawHtmlEditIsSentAsHtml(engine);
     RegisterOfflineFirstCommentsOfflineShowsCachedThread(engine);
     RegisterOfflineFirstCommentsPostedOfflineReplays(engine);
+    RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(engine);
     RegisterOfflineFirstWorklogOfflineQueues(engine);
     RegisterOfflineFirstComponentsOfflineShowsSavedOptions(engine);
     RegisterOfflineFirstUsersRestoredFromSavedRoster(engine);

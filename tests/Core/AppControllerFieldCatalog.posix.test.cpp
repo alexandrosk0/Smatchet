@@ -959,7 +959,7 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     // move-assigned a new vector over it, so a caller iterating the reference could read freed or half-written
     // memory. It now returns an immutable snapshot the caller keeps alive. Here the test thread plays the UI
     // thread, iterating snapshots with no lock while a worker refreshes the catalog between two generations; the
-    // same holds for the offline queue's read (GridContextDepsAdapter::AvailableFields). This TU builds only in the
+    // same holds for the offline queue's read (GridContextDepsAdapter::LatchReplayTargets). This TU builds only in the
     // Linux posix-core-check lane (SmatchetCommandsTests); TSan covers the same contract at the GridContextFieldCatalog
     // seam in AppControllerFieldCatalogLock.test.cpp.
     smatchet_tests::OfflineQueueTestEnvGuard env;
@@ -983,8 +983,8 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
         backendRaw->SetFieldCatalogResult(generation(nextMarker));
         nextMarker = nextMarker == 'a' ? 'b' : 'a';
     };
-    adapter.SetBackend(std::move(backend));
     const TrackerConfig cfg = ConfigManager::Load();
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 
     // One generation's own fields: every gen-prefixed id shares one marker and the count matches it. The synthetic
     // columns the Jira fixups add (history, comments) are not part of a generation.
@@ -1023,7 +1023,9 @@ TEST_CASE("AppController::GetAvailableFields snapshots stay whole while a worker
     while (!writerDone.load() || reads < 200) {
         ++reads;
         const std::shared_ptr<const std::vector<TrackerField>> fields = app.GetAvailableFields();
-        const std::shared_ptr<const std::vector<TrackerField>> depsFields = adapter.AvailableFields();
+        const std::vector<LatchedReplayBackend> targets = adapter.LatchReplayTargets();
+        const std::shared_ptr<const std::vector<TrackerField>> depsFields =
+            targets.empty() ? nullptr : targets.front().Fields;
         if (!fields || !depsFields) {
             sawNull = true;
             continue;
