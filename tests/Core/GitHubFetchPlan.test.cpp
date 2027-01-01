@@ -50,7 +50,7 @@ TEST_CASE("ComputeGitHubFetchPlan — both owner+repo empty + empty query → cr
     CHECK(plan.effectiveQuery == "is:issue is:open");
     CHECK_FALSE(plan.warning.empty());
     CHECK(Contains(plan.warning, "No GitHub Owner/Repo"));
-    CHECK(Contains(plan.warning, "500")); // effective cap: min(10 pages × 100, 500 results) mentioned
+    CHECK(Contains(plan.warning, "roughly 1000")); // effective cap: min(10 pages × 100, 1000 results)
 }
 
 TEST_CASE("ComputeGitHubFetchPlan — partial config: owner set, repo empty → cross-repo + partial-config warning") {

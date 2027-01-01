@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/SavedViews.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
@@ -219,7 +220,7 @@ struct GitHubPaneRig {
         store.ActiveViewId = "v1";
         PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
         ConfigManager::ViewsStoreToViewWorkspace(store, disk.Backends["GitHub"]);
-        REQUIRE(ConfigManager::SavePersistentViewsToDisk(disk));
+        REQUIRE(smatchet_tests::StoreViewsFile(disk));
         App.SetBackendFactory(std::make_unique<QueryRecordingFactory>(Queries));
         Pane = App.EnsurePaneContextLive(kGitHubPane, "GitHub");
         REQUIRE(Pane != nullptr);

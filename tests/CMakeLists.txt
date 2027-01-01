@@ -466,6 +466,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_FileTransaction.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
         # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
@@ -596,6 +597,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/ConfigUnreadableFile.test.cpp
         # Overrides stay out of the settings file, a key that cannot be decrypted stays in it (#3073, #2953).
         Core/ConfigStoredSecret.test.cpp
+        Core/ConfigFileLocks.test.cpp
         Core/ConfigStoredValuesKept.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
@@ -700,6 +702,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # temp names (FileIo.h), so they run on the Linux lane too.
         Core/FieldCatalogCacheIndex.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp" # upgrades a saved Plane list
         # Field-icon pipeline: SHA-256 cache names + shape predicates (the _detail TU is ImGui/cpr-free) and the
         # worker-side disk cache driven by a fake fetch and decoder.
         Core/SmatchetFieldIconRender_detail.test.cpp
@@ -813,6 +816,7 @@ add_executable(SmatchetTests
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
     Core/ConfigStoredSecret.test.cpp
+    Core/ConfigFileLocks.test.cpp
     Core/ConfigStoredValuesKept.test.cpp
     Core/LinearAccountSettings.test.cpp
     Core/HeldRowSend.test.cpp
@@ -935,8 +939,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
-    # (and that the unscoped key never sees them). FieldCatalogCache.cpp depends only on
-    # ConfigManager (already linked) + nlohmann — no cpr/sqlite, safe in the doctest rig.
+    # (and that the unscoped key never sees them). FieldCatalogCache.cpp needs no
+    # cpr/sqlite, and what it does need is linked here, so it is safe in the doctest rig.
     Core/FieldCatalogCacheScopedRoundTrip.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
     # The snapshot index (recently used list, Forget, LRU cap) survives a reload.
@@ -1663,12 +1667,19 @@ add_executable(SmatchetTests
     # Which system fonts hold the Chinese, Japanese and Korean glyphs, in which order (header-only).
     Core/CjkFontFilesPure.test.cpp
     # docs/plans/shipped/log-a-bug-github.md Slice 2 — pure half of the bug-report
-    # service (target/PAT resolution + markdown body) + redaction + censor. The
+    # service (target/PAT resolution + title + relay request) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.
     Core/BugReportBody.test.cpp
     # RedactLogLine scans vs the regex pipeline they replaced (#2304) + long-token inputs.
     Core/TextRedactionScan.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/BugReportBody.cpp"
+    # What a problem report holds, how it is redacted, and that none of it is read as markup (work item 05, PR 1).
+    Core/ReportDocument.test.cpp
+    Core/ReportRedactor.test.cpp
+    Core/ReportTextSafety.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportDocument.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportRedactor.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportTextSafety.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Privacy/TextRedaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Imaging/ScreenshotCensor.cpp"
     # debug.log_tail selection rules (header-only; Logger.cpp + TextRedaction.cpp are
@@ -1933,6 +1944,7 @@ add_executable(SmatchetTests
     Core/SurfaceBringUpPure.test.cpp
     # Android: which touch events go to the touch router and which stay with ImGui's backend.
     Core/AndroidTouchRoutePure.test.cpp
+    Core/MobileBackPure.test.cpp
     # Unreal overlay: the characters a WM_CHAR stream types (#3286).
     Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
@@ -2084,6 +2096,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_FileTransaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
@@ -3085,6 +3098,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # The assignee and priority cells of a Plane profile upgraded from 0.7.0, before its field list is fetched (#3608).
+        Core/AppControllerPlaneUpgrade.posix.test.cpp
         # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
         Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
@@ -3155,6 +3170,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/ReportScreenshotRedaction.posix.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp
+        # Sending a report over loopback: every way it can fail, and what is removed again after a refusal.
+        Core/ReportSender.posix.test.cpp
+        # The report dialog in a headless ImGui context: sent equals shown, one send, no stuck state, one crash report.
+        Core/BugReportDialog.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.

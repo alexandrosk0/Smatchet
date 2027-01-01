@@ -3,7 +3,7 @@
 
 // Layer-0 filesystem primitives shared across subsystems (BACKLOG_CODE_REVIEW.md § C5).
 //
-// Holds ONLY primitives with a real cross-subsystem consumer. Today that is
+// Holds ONLY primitives with a real cross-subsystem consumer. The first was
 // `ScopedFileLock`, hoisted out of `Source/Core/src/Config/ConfigManager_Internal.h`
 // (a src-private header no non-Config TU may include) so `Persistence/` can guard the
 // audit-trail append with the same cross-process lock the config writers already use.
@@ -17,7 +17,9 @@
 // Persistence/ (2) and anything above may depend on it while it depends on nothing
 // first-party in return.
 
+#include <chrono>
 #include <cstddef>
+#include <memory>
 #include <string>
 
 namespace smatchet {
@@ -59,6 +61,9 @@ bool IsDataSyncUnsupportedErrno(int err);
 // Windows twin for FlushFileBuffers / a write-through MoveFileExW: ERROR_INVALID_FUNCTION (1) or
 // ERROR_NOT_SUPPORTED (50). Takes the raw code so it is testable on every platform.
 bool IsDataSyncUnsupportedWin32Error(unsigned long err);
+// True for a Win32 error that a file another process has open, or is replacing, gives for a moment. "Access denied" is
+// also the lasting answer for a file that may not be touched, so try again a few times only.
+bool IsFileBusyWin32Error(unsigned long err);
 
 // Windows MoveFileExW flags that publish a temp file: MOVEFILE_REPLACE_EXISTING (1), plus MOVEFILE_WRITE_THROUGH
 // (8) for a Durable write whose flush did not report "unsupported". Raw values so it is testable on every platform.
@@ -103,22 +108,26 @@ bool FileContentEquals(const std::string& path, const void* data, std::size_t si
 // the inode out from under any lock held on the original file, whereas the sidecar's
 // identity is stable.
 //
-// Best-effort by contract: every acquisition failure (permissions, a read-only mount,
-// an AV handle) is logged and the object proceeds UNLOCKED rather than throwing or
-// blocking forever. Callers must therefore treat it as a contention optimisation layered
-// on top of an operation that is already safe in the single-process case, never as the
-// sole guarantee of correctness.
+// Best-effort by contract: it waits at most `timeout`, never throws for a lock it does not get, and has three outcomes:
+//   Held()      the lock is ours.
+//   TimedOut()  someone else held it to the end of the wait. A writer that replaces a file must skip the write and say
+//               so, or it can undo what the other one is writing.
+// When both are false, no lock can be had here: missing permissions, a read-only mount or a filesystem without locks.
+// That is logged, and the caller goes on without one, as nobody else can have it either.
 //
 // NOT reentrant and NOT a substitute for an in-process mutex. On POSIX the lock is
 // `flock(2)`, which is per-open-file-description: two ScopedFileLock objects alive in the
-// same process on the same path hold two descriptions and the second one BLOCKS. Take the
-// subsystem's own mutex first, then this.
+// same process on the same path hold two descriptions and exclude each other. Do not sleep in here while holding a
+// mutex the UI thread can want: pass a zero timeout and wait outside the mutex, as ConfigFileTransaction does.
+//
+// The sidecar stays on disk. FileLease below removes its file, which needs a check that a version of Smatchet that is
+// already installed does not make, so the two must not be used on one path.
 //
 // `handle_` / `fd_` are typed as `void*` / `int` so consumers need no <windows.h>. On
 // Windows, `void*` is layout-compatible with `HANDLE` (itself a `void*` typedef).
 class ScopedFileLock {
   public:
-    explicit ScopedFileLock(const std::string& path);
+    explicit ScopedFileLock(const std::string& path, std::chrono::milliseconds timeout = std::chrono::seconds(2));
     ~ScopedFileLock();
     ScopedFileLock(const ScopedFileLock&) = delete;
     ScopedFileLock& operator=(const ScopedFileLock&) = delete;
@@ -127,19 +136,55 @@ class ScopedFileLock {
     // up and so tests can assert the lock was taken against the intended file.
     const std::string& LockPath() const { return lockPath_; }
 
-    // True when the advisory lock is genuinely held. False means the acquisition degraded
-    // to the unlocked best-effort path described above.
+    // True when the advisory lock is genuinely held.
     bool Held() const;
+    // True when another holder did not release it in time.
+    bool TimedOut() const { return timedOut_; }
 
   private:
-    void Acquire();
-    void Release();
+    enum class Try { Held, InUse, Unavailable };
+    // One attempt that never waits; `error` gets the errno / Win32 error of an Unavailable one.
+    Try TryAcquire(unsigned long& error) noexcept;
+    void Release() noexcept;
 
     std::string lockPath_;
 #if defined(_WIN32)
     void* handle_;
 #else
     int fd_;
+#endif
+    bool timedOut_ = false;
+};
+
+/// An exclusive lock on a small file, held for the object's lifetime and dropped by the OS when the process dies. Two
+/// leases on one path exclude each other within a process too. The file is removed on release.
+class FileLease {
+    struct Key {
+        explicit Key() {}
+    };
+
+  public:
+    enum class Result {
+        Held,
+        InUse,      ///< someone else holds it
+        Unavailable ///< the lock file cannot be made or this filesystem has no locks
+    };
+    static Result TryAcquire(const std::string& path, std::unique_ptr<FileLease>& out);
+#if defined(_WIN32)
+    FileLease(Key, void* handle) : handle_(handle) {}
+#else
+    FileLease(Key, int fd, const std::string& path) : fd_(fd), path_(path) {}
+#endif
+    ~FileLease();
+    FileLease(const FileLease&) = delete;
+    FileLease& operator=(const FileLease&) = delete;
+
+  private:
+#if defined(_WIN32)
+    void* handle_;
+#else
+    int fd_;
+    std::string path_;
 #endif
 };
 

@@ -777,20 +777,11 @@ static void MaybePrimeCrashReport() {
         return;
     }
     const smatchet::diagnostics::CrashInfo ci = smatchet::diagnostics::CrashSinkConsume();
-    std::string ctx = "Crash: " + ci.Reason;
-    if (!ci.Breadcrumb.empty()) {
-        ctx += "\nLast activity: " + ci.Breadcrumb;
-    }
-    if (!ci.DumpPath.empty()) {
-        ctx += "\nMinidump: " + ci.DumpPath + " (uploaded on submit)";
-    }
-    if (!ci.LogTail.empty()) {
-        ctx +=
-            "\n\n<details><summary>Log tail (crashed session)</summary>\n\n```\n" + ci.LogTail + "\n```\n\n</details>";
-    }
-    g_ui.bugReportCrashContext = ctx;
+    // No path: the folder usually holds the account name, and the report can go public.
+    g_ui.bugReportDoc.Crash.Reason = ci.Reason;
+    g_ui.bugReportDoc.Crash.LastActivity = ci.Breadcrumb;
+    g_ui.bugReportDoc.Crash.LogTail = ci.LogTail;
     g_ui.bugReportCrashDumpPath = ci.DumpPath; // uploaded as a Release asset on submit
-    g_ui.bugReportCrashMode = true;
     g_ui.showBugReport = true;
     g_ui.bugReportOpenLatch = true;
     LOG_WARN("Crash reporter: previous run crashed (%s) — opening pre-filled bug report.", ci.Reason.c_str());

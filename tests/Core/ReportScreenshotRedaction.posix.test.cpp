@@ -3,9 +3,11 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/HeadlessImGui.h"
+#include "../support/NullAppMeta.h"
+
 #include "Commands/IAppThreading.h"
-#include "Diagnostics/BugReportService.h"
-#include "Interfaces/IAppMeta.h"
+#include "Diagnostics/ReportSender.h"
 #include "Ui/MarkdownPreviewRender.h"
 #include "Ui/ScreenshotRequest.h"
 #include "Ui/SmatchetBugReportUi.h"
@@ -22,22 +24,13 @@
 
 namespace {
 
-struct HeadlessImGui {
-    HeadlessImGui() : Context(ImGui::CreateContext()) {
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.DisplaySize = ImVec2(800.0f, 600.0f);
-        io.DeltaTime = 1.0f / 60.0f;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(io);
-    }
-    ~HeadlessImGui() {
-        SmatchetPopRedactionFonts();
-        ImGui::DestroyContext(Context);
-    }
-    HeadlessImGui(const HeadlessImGui&) = delete;
-    HeadlessImGui& operator=(const HeadlessImGui&) = delete;
-    ImGuiContext* Context;
+// With the app's own fonts.
+struct FontedImGui {
+    FontedImGui() { SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGui::GetIO()); }
+    ~FontedImGui() { SmatchetPopRedactionFonts(); }
+    FontedImGui(const FontedImGui&) = delete;
+    FontedImGui& operator=(const FontedImGui&) = delete;
+    smatchet_tests::HeadlessImGui Context;
 };
 
 // A font from the host, for as long as this lives: the app's own icon font, which has Latin letters too.
@@ -67,21 +60,13 @@ struct CountedTasks final : IAppThreading {
     void LaunchBackgroundTask(std::function<void()>) override { ++Launched; }
 };
 
-struct NoMeta final : IAppMeta {
-    std::string GetAppVersion() const override { return std::string(); }
-    std::string GetGitHubReleaseRepo() const override { return std::string(); }
-    void RequestAppQuit() const override {}
-    AppUpdateInfo CheckForAppUpdate(bool) const override { return AppUpdateInfo(); }
-    void OpenUrl(const std::string&) const override {}
-};
-
 // Whether text drawn now shows the shape of `c`, rather than a block or nothing.
 bool ShowsLetter(ImWchar c) { return ImGui::GetFontBaked()->FindGlyph(c)->Codepoint == static_cast<unsigned int>(c); }
 
 } // namespace
 
 TEST_CASE("Report screenshot: text on the captured frame") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     REQUIRE(SmatchetPushRedactionFonts());
     ImGui::NewFrame();
     // Characters inside and outside the ranges that the app asks for: Latin, Cyrillic, Han, an emoji.
@@ -99,7 +84,7 @@ TEST_CASE("Report screenshot: text on the captured frame") {
 }
 
 TEST_CASE("Report screenshot: a document's text keeps its size on the captured frame") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     const auto sizes = [] {
         std::vector<float> all;
         ImGui::NewFrame();
@@ -117,7 +102,7 @@ TEST_CASE("Report screenshot: a document's text keeps its size on the captured f
 }
 
 TEST_CASE("Report screenshot: text on the captured frame, with a font from the host") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     HostFont font;
     REQUIRE(SmatchetPushRedactionFonts());
     ImGui::NewFrame();
@@ -126,7 +111,7 @@ TEST_CASE("Report screenshot: text on the captured frame, with a font from the h
 }
 
 TEST_CASE("Report screenshot: the blocks of a document do not have the widths of its words") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     HostFont font;
     MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
     MarkdownPreviewRender::BuildPlan("iiii WWWW", *plan);
@@ -177,7 +162,7 @@ TEST_CASE("Report screenshot: only a redacted picture that was written for this 
 }
 
 TEST_CASE("Report screenshot: with font files, icons stay and text does not") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     // The icon font has Latin letters too, so it also shows that a body font's own glyphs are not used.
     const std::string path = SMATCHET_TESTS_REPO_ROOT "/assets/fonts/fa-solid-900.ttf";
     ImFont* const font = SmatchetAddRedactionFont(*ImGui::GetIO().Fonts, path, path, 16.0f);
@@ -192,7 +177,7 @@ TEST_CASE("Report screenshot: with font files, icons stay and text does not") {
 }
 
 TEST_CASE("Report screenshot: images are left out, text and shapes are drawn") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     ImTextureData image;
     image.Create(ImTextureFormat_RGBA32, 8, 8);
     REQUIRE(SmatchetPushRedactionFonts());
@@ -222,7 +207,7 @@ TEST_CASE("Report screenshot: images are left out, text and shapes are drawn") {
 }
 
 TEST_CASE("Report screenshot: a report whose screenshot failed is not sent, and the dialog says so") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     for (const bool isRedacted : {true, false}) {
         CAPTURE(isRedacted);
         UiDrawSession d;
@@ -233,7 +218,7 @@ TEST_CASE("Report screenshot: a report whose screenshot failed is not sent, and 
         d.bugReportStagedShotPath = isRedacted ? "/r/shot.png" : "";
         d.requestScreenshot = true; // a command's own capture, asked for in the same frame
         CountedTasks tasks;
-        NoMeta meta;
+        smatchet_tests::NullAppMeta meta;
         SmatchetBugReportUi_Draw(tasks, meta, d); // the dialog is closed: only the capture steps run
         CHECK(tasks.Launched == (isRedacted ? 1 : 0));
         CHECK(d.bugReportInFlight == isRedacted);
@@ -243,7 +228,7 @@ TEST_CASE("Report screenshot: a report whose screenshot failed is not sent, and 
 }
 
 TEST_CASE("Report screenshot: a capture that never arrives ends the submit without a report") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     UiDrawSession d;
     d.bugReportInFlight = true;
     d.bugReportShotPending = true;
@@ -251,7 +236,7 @@ TEST_CASE("Report screenshot: a capture that never arrives ends the submit witho
     d.requestScreenshot = true;
     d.requestScreenshotBugReport = true;
     CountedTasks tasks;
-    NoMeta meta;
+    smatchet_tests::NullAppMeta meta;
     SmatchetBugReportUi_Draw(tasks, meta, d); // the dialog is closed: only the capture steps run
     CHECK(tasks.Launched == 0);
     CHECK_FALSE(d.bugReportInFlight);
@@ -263,22 +248,19 @@ TEST_CASE("Report screenshot: a capture that never arrives ends the submit witho
 }
 
 TEST_CASE("Report screenshot: Submit captures the second redacted frame, not the first") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     UiDrawSession d;
     d.cfg.BugReportRelayUrl = "https://127.0.0.1:9"; // Submit needs a destination; the task is never run
-    d.showBugReport = true;
-    d.bugReportOpenLatch = true;
-    d.bugReportInclScreenshot = true;
+    SmatchetBugReportUi_Open(d, true);
     CountedTasks tasks;
-    NoMeta meta;
+    smatchet_tests::NullAppMeta meta;
     const auto draw = [&]() {
         ImGui::NewFrame();
         SmatchetBugReportUi_Draw(tasks, meta, d);
         ImGui::EndFrame();
     };
     draw();
-    REQUIRE_FALSE(d.bugReportDescBuf.empty());
-    d.bugReportDescBuf[0] = 'x';
+    d.bugReportDoc.OwnText = "x";
     draw();
     ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
     ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
@@ -300,7 +282,7 @@ TEST_CASE("Report screenshot: Submit captures the second redacted frame, not the
 }
 
 TEST_CASE("Report screenshot: a window that fits its text does not keep the text's width") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     HostFont font;
     const auto widthDifference = []() {
         float widths[2] = {};
@@ -327,7 +309,7 @@ TEST_CASE("Report screenshot: a window that fits its text does not keep the text
 }
 
 TEST_CASE("Report screenshot: text is normal again on the next frame") {
-    HeadlessImGui gui;
+    FontedImGui gui;
     SmatchetPushRedactionFonts();
     SmatchetPopRedactionFonts();
     ImGui::NewFrame();

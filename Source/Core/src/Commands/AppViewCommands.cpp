@@ -10,6 +10,7 @@
 #include "Commands/MainThreadDispatch.h"
 #include "Config/ConfigManager.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetBugReportUi.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/SmatchetBottomPanelDrag.h"
 #include "Ui/SmatchetViewVisibility.h" // ViewSlot
@@ -342,9 +343,7 @@ void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
         c.AsyncSafe = true;
         c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
             return RunOnUiThreadAsCommandResult(app, []() {
-                g_ui.showBugReport = true;
-                g_ui.bugReportOpenLatch = true;
-                g_ui.bugReportInclScreenshot = g_ui.cfg.BugReportScreenshotDefault;
+                SmatchetBugReportUi_Open(g_ui, g_ui.cfg.BugReportScreenshotDefault);
                 return CommandResult::Success(nlohmann::json::object());
             });
         };

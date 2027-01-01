@@ -4,6 +4,7 @@
 //
 // Migration cases that require fixture JSON live in ConfigMigration.test.cpp.
 
+#include "../support/NonAsciiFolder.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -279,6 +280,19 @@ TEST_CASE("PrepareImGuiSettingsForBoot rewrites an older layout with the configu
     CHECK(readIni() == "the user's own layout");
     std::remove(path.c_str());
     std::remove(ConfigManager::GetConfigPath().c_str());
+}
+
+TEST_CASE("the user's window layout survives a start in a folder no code page can name") {
+    smatchet_tests::TestEnvGuard env;
+    const NonAsciiFolder folder;
+    ConfigManager::SetUserDataDirectory(folder.Path().u8string());
+    const ghc::filesystem::path ini = folder.Path() / "imgui.ini";
+    REQUIRE(ConfigManager::GetImGuiSettingsPath() == ini.generic_u8string());
+    ghc::filesystem::ofstream(ini, std::ios::binary) << "the user's own layout";
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
+    ghc::filesystem::ifstream f(ini, std::ios::binary);
+    CHECK(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()) ==
+          "the user's own layout");
 }
 
 TEST_CASE("ConfigManager::NormalizeUiLanguageCode canonicalizes locale aliases") {
@@ -1069,13 +1083,6 @@ TEST_CASE("Limits table: every default sits inside its own clamp range and match
     }
 }
 
-TEST_CASE("Limits: search result-count defaults are 500 per backend") {
-    const smatchet::limits::LimitsConfig def;
-    CHECK(def.JiraSearchMaxResults == 500);
-    CHECK(def.PlaneSearchMaxResults == 500);
-    CHECK(def.GitHubSearchMaxResults == 500);
-}
-
 TEST_CASE("ConfigManager Save/Load round-trips limits and publishes them to limits::Get()") {
     smatchet_tests::TestEnvGuard env;
 
@@ -1149,19 +1156,23 @@ TEST_CASE("Limits: defaults equal the constants they replaced (pinned to literal
     // updates this test on purpose.
     const smatchet::limits::LimitsConfig d;
     // Search / pagination.
-    // Deliberately tightened with the 500-row result cap (were 50 pages / 100 MiB, GitHub 50 MiB): the
-    // old page and byte ceilings no longer bound anything once the row cap is 500.
-    CHECK(d.JiraSearchMaxPages == 10);
-    CHECK(d.JiraSearchMaxFetchMiB == 32);
-    CHECK(d.PlaneSearchMaxPages == 10);
-    CHECK(d.PlaneSearchMaxFetchMiB == 32);
+    // Page caps as in v0.7.0. It had no row, byte or time cap: these are the most its pages could hold or take
+    // (JqlSearchGuards.test.cpp).
+    CHECK(d.JiraSearchMaxPages == 50);
+    CHECK(d.JiraSearchMaxFetchMiB == 200);
+    CHECK(d.JiraSearchMaxResults == 5000);
+    CHECK(d.PlaneSearchMaxPages == 50);
+    CHECK(d.PlaneSearchMaxFetchMiB == 200);
+    CHECK(d.PlaneSearchMaxResults == 5000);
     CHECK(d.GitHubSearchMaxPages == 10);
-    CHECK(d.GitHubSearchMaxFetchMiB == 32);
+    CHECK(d.GitHubSearchMaxFetchMiB == 40);
+    CHECK(d.GitHubSearchMaxResults == 1000);
+    CHECK(d.SearchMaxTotalSeconds == 1500);
     // New guards (no pre-refactor equivalent).
-    CHECK(d.SearchMaxTotalSeconds == 120);
+    CHECK(d.MembershipProbeMaxTotalSeconds == 120);
     CHECK(d.MembershipProbeMaxPages == 50);
     CHECK(d.MembershipProbeMaxResults == 5000);
-    CHECK(d.MembershipProbeMaxFetchMiB == 100);
+    CHECK(d.MembershipProbeMaxFetchMiB == 200);
     CHECK(d.GitHubCommentsMaxPages == 50);
     CHECK(d.GitHubProjectsV2MaxPages == 5);
     CHECK(d.JiraActivityMaxPages == 20);

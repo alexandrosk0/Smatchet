@@ -61,10 +61,9 @@ code() { sed 's://.*::' "$1" | tr -s ' \n' ' '; }
 
 @test "the frame of a report's screenshot is drawn redacted, and only such a picture leaves the app" {
     # The helpers are tested in tests/Core/ReportScreenshotRedaction.posix.test.cpp; this is where the app uses them.
-    local host boot service dialog
+    local host boot dialog
     host="$(code "${REPO_ROOT}/Source/Standalone/main.cpp")"
     boot="$(code "${REPO_ROOT}/Source/Standalone/StandaloneAppBootstrap.cpp")"
-    service="$(code "${REPO_ROOT}/Source/Core/src/Diagnostics/BugReportService.cpp")"
     dialog="$(code "${REPO_ROOT}/Source/Core/src/Ui/SmatchetBugReportUi.cpp")"
     # A frame counts as redacted only when the fonts were swapped, and its images go before it is drawn.
     grep -qF 'redactThisFrame = g_ui.requestRedactFontThisFrame && SmatchetPushRedactionFonts();' <<<"$host"
@@ -75,12 +74,9 @@ code() { sed 's://.*::' "$1" | tr -s ' \n' ' '; }
     grep -qF 'FinishBugReportShot(g_ui, screenshotPath, isRedacted, error);' <<<"$host"
     # The start-up loop redacts nothing, so it takes no picture for a report.
     grep -qE 'if \(g_ui\.requestScreenshotBugReport\) \{ [^}]*FinishBugReportShot\(g_ui, screenshotPath, false, error\); return; \}' <<<"${boot//\/\*isRedacted=\*\/}"
-    # The report says what the capture said, and both ways to send it ask before they read the file.
-    grep -qF 'opts.Censored = d.bugReportShotRedacted;' <<<"$dialog"
-    grep -qE 'if \(HasScreenshotToSend\(opts\)\) \{ [^}]*ReadFileBytes\(opts\.ScreenshotAbsPath' <<<"$service"
-    grep -qE 'HasScreenshotToSend\(opts\) \? UploadScreenshotAsset\(' <<<"$service"
-    [ "$(grep -o 'ReadFileBytes(opts.ScreenshotAbsPath' <<<"$service" | wc -l)" -eq 1 ]
-    [ "$(grep -o '= [^;]*UploadScreenshotAsset(' <<<"$service" | wc -l)" -eq 1 ]
+    # The report says what the capture said. The sender refuses any other picture (tests/Core/ReportSender.posix.test.cpp).
+    grep -qF 'files.ScreenshotRedacted = d.bugReportShotRedacted;' <<<"$dialog"
+    [ "$(grep -o 'ScreenshotRedacted = ' <<<"$dialog" | wc -l)" -eq 1 ]
 }
 
 @test "a resize that has to wait keeps the frames from being drawn" {

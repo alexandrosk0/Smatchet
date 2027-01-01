@@ -1,6 +1,5 @@
 // The issue of a direct bug report (no relay), sent to loopback servers: its own server and token create it, whatever
-// the tracker settings hold (#3451). Not covered: SubmitBugReport, which accepts only https addresses and by default
-// sends to the project's real relay, so no test may call it.
+// the tracker settings hold (#3451). The whole send is in ReportSender.posix.test.cpp.
 
 #include "BugReportService.h"
 #include "ConfigManager.h"

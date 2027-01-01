@@ -14,6 +14,7 @@
 // Every case runs under TestEnvGuard so smatchet_views.json lives in a private
 // temp dir; ViewsFileCleanup removes the views file the guard itself doesn't own.
 
+#include "../support/SavedViews.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -263,7 +264,7 @@ TEST_CASE("ConfigManager v2 backends map survives a save -> load round-trip") {
     jv1.Name = "Jira One";
     jv1.Jql = "project = A";
     // Fields is left unset here on purpose — it is derived from Columns on load (Normalize),
-    // never itself the persisted source of truth, so SavePersistentViewsToDisk doesn't read it.
+    // never itself the persisted source of truth, so UpdatePersistentViews doesn't read it.
     jv1.Columns = {{"id", 75.0f}, {"field:summary", 320.5f}, {"field:status", 0.0f}};
     ViewSortSpec ascending;
     ascending.ColumnKey = "field:status";
@@ -292,7 +293,7 @@ TEST_CASE("ConfigManager v2 backends map survives a save -> load round-trip") {
     planeWs.Views.push_back(pv1);
     disk.Backends["Plane"] = planeWs;
 
-    ConfigManager::SavePersistentViewsToDisk(disk);
+    smatchet_tests::StoreViewsFile(disk);
     PersistentViewsFile loaded = ConfigManager::LoadPersistentViewsFromDisk();
 
     CHECK(loaded.Version == 2);
@@ -345,7 +346,7 @@ TEST_CASE("MULTI-BUCKET COEXISTENCE: bootstrapping the Plane bucket must NOT clo
     REQUIRE(disk.Backends.count("Jira") == 1);
     disk.Backends["Jira"].Views[0].Name = "My Custom Jira View";
     SetColumnWidth(disk.Backends["Jira"].Views[0], "field:summary", 250.0f);
-    ConfigManager::SavePersistentViewsToDisk(disk);
+    smatchet_tests::StoreViewsFile(disk);
 
     // 2. Bootstrap the Plane bucket (dirty -> rewrites the whole file).
     TrackerConfig planeCfg;
@@ -466,7 +467,7 @@ TEST_CASE("ConfigManager v3 'columns' shape round-trips exactly and takes preced
     // Save -> reload is exact (ViewDefinition::operator== covers every field).
     PersistentViewsFile disk2;
     disk2.Backends["Jira"] = disk.Backends["Jira"];
-    ConfigManager::SavePersistentViewsToDisk(disk2);
+    smatchet_tests::StoreViewsFile(disk2);
     PersistentViewsFile reloaded = ConfigManager::LoadPersistentViewsFromDisk();
     REQUIRE(reloaded.Backends.count("Jira") == 1);
     REQUIRE(reloaded.Backends["Jira"].Views.size() == 1);
@@ -615,7 +616,7 @@ TEST_CASE("ConfigManager persists HideParents + StoryGroupSort per view across a
     jiraWs.Views.push_back(plain);
     disk.Backends["Jira"] = jiraWs;
 
-    ConfigManager::SavePersistentViewsToDisk(disk);
+    smatchet_tests::StoreViewsFile(disk);
     PersistentViewsFile loaded = ConfigManager::LoadPersistentViewsFromDisk();
 
     REQUIRE(loaded.Backends.count("Jira") == 1);

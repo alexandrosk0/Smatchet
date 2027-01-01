@@ -1,5 +1,6 @@
 #include "LinearClient.h"
 
+#include "AuditedCommentPost.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "IssueCreatePipelineHelpers.h"
@@ -180,41 +181,43 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
 
 TrackerError LinearClient::AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                                 const std::string& plainText) {
-    // cfg-carrying mutation — resolve credentials from the live cfg (the cfg-less
-    // writes resolve from the on-disk config). Resolve the issue UUID from the identifier, then
-    // commentCreate with the body. The caller queues a retryable failure and writes the audit trail
-    // (PendingActionQueueService).
-    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg);
-    if (!site) {
-        return site.error();
-    }
-    const smatchet::linear::LinearRequestAuth& auth = site.value();
+    return smatchet::tracker::PostCommentAudited("linear_client", issueKey, plainText, [&]() -> TrackerError {
+        // cfg-carrying mutation — resolve credentials from the live cfg (the cfg-less
+        // writes resolve from the on-disk config). Resolve the issue UUID from the identifier, then
+        // commentCreate with the body. The caller queues a retryable failure (PendingActionQueueService).
+        const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg);
+        if (!site) {
+            return site.error();
+        }
+        const smatchet::linear::LinearRequestAuth& auth = site.value();
 
-    const Result<std::string, TrackerError> uuid = smatchet::linear::ResolveIssueUuid(auth, issueKey);
-    if (!uuid) {
-        LOG_ERROR("LinearClient::AddIssueCommentPlain: resolve %s failed — %s", issueKey.c_str(),
-                  uuid.error().Detail.c_str());
-        return uuid.error();
-    }
+        const Result<std::string, TrackerError> uuid = smatchet::linear::ResolveIssueUuid(auth, issueKey);
+        if (!uuid) {
+            LOG_ERROR("LinearClient::AddIssueCommentPlain: resolve %s failed — %s", issueKey.c_str(),
+                      uuid.error().Detail.c_str());
+            return uuid.error();
+        }
 
-    const Result<std::string, TrackerError> body = MentionsForSending(auth, plainText);
-    if (!body) {
-        return body.error();
-    }
+        const Result<std::string, TrackerError> body = MentionsForSending(auth, plainText);
+        if (!body) {
+            return body.error();
+        }
 
-    // After a lost reply the comment may be there: the error then lacks RequestNotSent, so the offline queue looks for
-    // it (FetchIssueComments) before it sends the comment again.
-    nlohmann::json variables = nlohmann::json::object();
-    variables["input"] = smatchet::linear::BuildCommentCreateInput(uuid.value(), body.value());
-    const Result<nlohmann::json, TrackerError> posted = smatchet::linear::PostLinearMutation(
-        auth, smatchet::linear::CommentCreateMutationDocument(), variables, "commentCreate");
-    if (!posted) {
-        LOG_ERROR("LinearClient::AddIssueCommentPlain: commentCreate %s failed — %s", issueKey.c_str(),
-                  posted.error().Detail.c_str());
-        return posted.error();
-    }
-    LOG_INFO("LinearClient::AddIssueCommentPlain: commented on %s (uuid=%s)", issueKey.c_str(), uuid.value().c_str());
-    return TrackerError::Ok();
+        // After a lost reply the comment may be there: the error then lacks RequestNotSent, so the offline queue looks
+        // for it (FetchIssueComments) before it sends the comment again.
+        nlohmann::json variables = nlohmann::json::object();
+        variables["input"] = smatchet::linear::BuildCommentCreateInput(uuid.value(), body.value());
+        const Result<nlohmann::json, TrackerError> posted = smatchet::linear::PostLinearMutation(
+            auth, smatchet::linear::CommentCreateMutationDocument(), variables, "commentCreate");
+        if (!posted) {
+            LOG_ERROR("LinearClient::AddIssueCommentPlain: commentCreate %s failed — %s", issueKey.c_str(),
+                      posted.error().Detail.c_str());
+            return posted.error();
+        }
+        LOG_INFO("LinearClient::AddIssueCommentPlain: commented on %s (uuid=%s)", issueKey.c_str(),
+                 uuid.value().c_str());
+        return TrackerError::Ok();
+    });
 }
 
 Result<std::vector<TrackerIssueComment>, TrackerError> LinearClient::FetchIssueComments(const std::string& issueKey) {

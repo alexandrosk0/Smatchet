@@ -125,8 +125,8 @@ class SmatchetToolbarUi {
     // Whether the scope differs from what the editor opened with.
     bool ScopeEdited(EditScope scope) const;
     // Writes every edited scope, not only the one on screen.
-    void SaveEditedScopes(AppController& app, TrackerConfig& cfg);
-    void DrawEditorFooter(AppController& app, EditorCtx& ctx, TrackerConfig& cfg);
+    void SaveEditedScopes(TrackerConfig& cfg);
+    void DrawEditorFooter(EditorCtx& ctx, TrackerConfig& cfg);
     void DrawEditorDiscardQuestion();
     void DispatchButton(AppController& app, const ToolbarButton& b);
     // Reload the active backend's appended buttons from disk into trackerAppendCache_, but only

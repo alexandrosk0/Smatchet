@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "ConfigManager.h" // for TrackerConfig (used by GetCachedConfigRef)
+#include "FileIo.h"
 #include "Logger.h"
 
 #include <nlohmann/json.hpp>
@@ -80,8 +81,40 @@ struct ConfigFileRead {
     std::string Raw; // Damaged only
 };
 
-// Blocking. Takes GetIoMutexRef() and the file lock. Every state but Missing and Loaded is logged and, for the user
-// config file, a Damaged one latches the startup warning (ConfigManager::TakeStartupConfigWarning).
+// A change of one file of the settings folder: holds `mutex` and the file's lock from the read to the write, so neither
+// another thread nor another instance can write in between and lose its change (DAT-07, #3076). Reads and writes of
+// `path` on this thread use the lock held here; a second one would exclude the first.
+// Lock order: `mutex`, then the file lock, then GetIoMutexRef().
+class ConfigFileTransaction {
+  public:
+    // Waits for other threads as long as they work, and for another instance until config_file_wait::WriteDeadline().
+    // Throws std::logic_error inside a change with the same mutex on this thread, e.g. a Save from Update's callback.
+    ConfigFileTransaction(std::mutex& mutex, const std::string& path);
+    ConfigFileTransaction(std::mutex& mutex, const std::string& path, std::chrono::steady_clock::time_point deadline);
+    ~ConfigFileTransaction();
+    ConfigFileTransaction(const ConfigFileTransaction&) = delete;
+    ConfigFileTransaction& operator=(const ConfigFileTransaction&) = delete;
+
+    // False when another instance did not release the file in time (logged): then nothing may be written, and the
+    // caller reports that or hands its change on. True where there are no file locks at all.
+    bool Owns() const { return file_ != nullptr; }
+
+    static bool HeldByThisThread(const std::string& path);
+
+  private:
+    std::string path_; // of the whole change, even if the settings folder moves meanwhile
+    std::mutex* mutex_;
+    const ConfigFileTransaction* outer_;
+    std::unique_lock<std::mutex> lock_;
+    std::unique_ptr<fileio::ScopedFileLock> file_; // after lock_, so it is released first
+};
+
+// The lock for one read of `path` outside a change, or null when the read needs none. It may not be held: the read then
+// goes ahead without it. Take it before GetIoMutexRef().
+std::unique_ptr<fileio::ScopedFileLock> LockForRead(const std::string& path);
+
+// Blocking. Takes the file lock (LockForRead), then GetIoMutexRef(). Every state but Missing and Loaded is logged.
+// A Damaged user config file also latches the startup warning (ConfigManager::TakeStartupConfigWarning).
 ConfigFileRead ReadConfigFile(const std::string& path);
 
 // Keeps the bytes of a damaged file as `<path>.corrupt-<unix time>` (owner only) before a write replaces it; false when
@@ -92,9 +125,10 @@ bool KeepDamagedConfigCopy(const std::string& path, const std::string& raw);
 // The default-settings layer with `user` laid over it.
 nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user);
 
-// The merged config as the base of a read-modify-write; the caller holds GetConfigRmwMutexRef(). Returns false, with
-// the failure logged and noted for the UI (NoteConfigWriteOutcome), when the write must not happen: the user config
-// is Unreadable, or it is Damaged and no copy of it could be kept. A Damaged file is copied beside itself
+// The merged config as the base of a read-modify-write; the caller holds a ConfigFileTransaction of the settings file.
+// Returns false, with the failure logged and noted for the UI (NoteConfigWriteOutcome), when the write must not happen:
+// the user config is Unreadable, or it is Damaged and no copy of it could be kept. A Damaged file is copied beside
+// itself
 // (`<file>.corrupt-<unix time>`, owner only) before this returns true, so the write that replaces it loses nothing.
 bool LoadConfigWriteBase(nlohmann::json& out);
 
@@ -139,7 +173,7 @@ template <class File, class Parse> File LoadLayoutFile(const std::string& path, 
 
 // Whether `next` may replace the whole layout file. False (logged) in three cases: `next` holds defaults from a load
 // that could not read the file; the file cannot be read now; it is damaged and no copy of it could be kept.
-// Blocking. It takes the locks of ReadConfigFile, so call it before taking them for the write.
+// Blocking. The caller holds a ConfigFileTransaction of `path` over this and the write.
 template <class File, class Parse> bool MayReplaceLayoutFile(const std::string& path, const File& next, Parse parse) {
     ConfigFileRead onDisk;
     if (next.FromUnreadableFile) {
@@ -163,7 +197,8 @@ template <class File, class Parse> bool MayReplaceLayoutFile(const std::string& 
     return onDisk.State != ConfigFileState::Damaged || KeepDamagedConfigCopy(path, onDisk.Raw);
 }
 
-// Atomic whole-file write; a failure is logged and noted for the UI. Blocking; takes the locks itself.
+// Atomic whole-file write; a failure is logged and noted for the UI. Blocking. The caller holds a ConfigFileTransaction
+// of `path`.
 bool WriteLayoutFile(const std::string& path, const nlohmann::json& content);
 
 // -------- identified Linear accounts (ConfigManager_LinearAccounts.cpp) -----------------
@@ -280,7 +315,7 @@ std::mutex& GetIoMutexRef();
 // WriteConfigJson) across the smatchet_config.json writers (Save, SaveAnnotateAnalysis), closing the
 // lost-update window when those run on different threads (e.g. the coalescing config-save worker).
 // DISTINCT from GetIoMutexRef (which WriteConfigJson holds for the atomic file write) so the inner
-// WriteConfigJson never re-locks this — fixed lock order is RMW (outer) then IO (inner), never reversed.
+// WriteConfigJson never re-locks this. Take it through ConfigFileTransaction, which also has the lock order.
 std::mutex& GetConfigRmwMutexRef();
 std::mutex& GetCacheMutexRef();
 
