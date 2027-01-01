@@ -30,7 +30,7 @@ class IAppOfflineQueue {
   public:
     virtual ~IAppOfflineQueue() = default;
 
-    /// Send every change queued for the focused pane's tracker now, comments and worklogs included, without waiting
+    /// Send every change queued for a tracker that an open pane shows, comments and worklogs included, without waiting
     /// for the replay timers, and say whether a pass starts. `dryRun` only reports. Reads the database: call it off
     /// the UI thread.
     virtual OfflineReplayStart ReplayOfflineQueuesNow(bool dryRun) = 0;

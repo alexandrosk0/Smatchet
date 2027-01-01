@@ -51,7 +51,8 @@ struct DeadFieldEditRestoreSummary {
     int Failed = 0;
 };
 
-/** Answer to "send the queued changes now": whether a replay starts, and what waits for the focused tracker. */
+/** Answer to "send the queued changes now": whether a replay starts, and what it sends. The counts are the
+ *  rows that go now; when none does, those that wait for `Reason`. */
 struct OfflineReplayStart {
     bool Started = false;
     /// Why nothing starts: `cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`,

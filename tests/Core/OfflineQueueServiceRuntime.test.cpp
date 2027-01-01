@@ -339,10 +339,19 @@ TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and rec
         actions.RequestSnapshotRefresh();
         actions.Tick();
     };
-    deps.TrackerKnownDownImpl = true;
+    SUBCASE("it is not asked again yet") { deps.ReplayGateImpl = smatchet::sync::ReplayGate::Wait; }
+    SUBCASE("it is asked first, and does not answer") {
+        deps.ReplayGateImpl = smatchet::sync::ReplayGate::CheckFirst;
+        deps.TargetAnswersImpl = false;
+    }
     for (int pass = 0; pass < 8; ++pass) { // more passes than a row has attempts
         tickAll();
     }
+    // The gate alone says when to ask again: a queue whose pass was refused adds no wait of its own.
+    const auto due = std::chrono::steady_clock::now();
+    CHECK(svc.NextCreateReplayAtForTest(deps.CacheBackendKey()) <= due);
+    CHECK(svc.NextFieldEditReplayAtForTest(deps.CacheBackendKey()) <= due);
+    CHECK(actions.NextReplayAtForTest(deps.CacheBackendKey()) <= due);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
     CHECK(deps.BackendImpl->AddCommentCalls().empty());
@@ -354,7 +363,13 @@ TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and rec
 
     deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
     deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
-    deps.TrackerKnownDownImpl = false;
+    deps.TargetAnswersImpl = true;
+    if (deps.ReplayGateImpl == smatchet::sync::ReplayGate::Wait) {
+        CHECK(deps.Checks == 0);
+        deps.ReplayGateImpl = smatchet::sync::ReplayGate::Send;
+    } else {
+        CHECK(deps.Checks == 24); // each queue's every pass
+    }
     tickAll();
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
@@ -402,7 +417,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a replay that cannot reach the tracker as
         actions.RequestSnapshotRefresh();
         actions.Tick();
     }
-    CHECK(deps.ProbeRequests == 1);
+    CHECK(deps.ProbeRequests == std::vector<std::string>{"Jira"});
 }
 
 // ---------------------------------------------------------------------------
@@ -2874,6 +2889,24 @@ TEST_CASE("OfflineQueueServiceRuntime: a site switch stops the create even when 
     CHECK(rows[0].Attempts == 0);
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a quit ends a pass of field edits after the one being sent (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"y"})", err, std::string()) > 0);
+    deps.BackendImpl->SetOnUpdateIssueFields([&deps]() { deps.ShuttingDownImpl = true; });
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].IssueKey == "ENG-2");
+    CHECK(rows[0].Attempts == 0);
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a quit while the files are copied keeps every queued create") {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
@@ -3260,9 +3293,12 @@ TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as 
     svc.TickOfflineFieldEdits();
     svc.TickOfflineCreates();
     CHECK(passes == 0); // nothing changed: no pass in every frame
+    const auto later = std::chrono::steady_clock::now() + std::chrono::minutes(4);
+    CHECK(svc.NextFieldEditReplayAtForTest(deps.CacheBackendKey()) > later);
+    CHECK(svc.NextCreateReplayAtForTest(deps.CacheBackendKey()) > later);
 
     SUBCASE("the wait of an outage replaces the long one of a pass that only held rows") {
-        svc.PushReplayTimersForward(std::chrono::steady_clock::now());
+        svc.PushReplayTimersForward(deps.CacheBackendKey(), std::chrono::steady_clock::now());
         svc.TickOfflineFieldEdits();
         svc.TickOfflineCreates();
         CHECK(passes == 2);
@@ -3288,6 +3324,94 @@ TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as 
     svc.TickOfflineCreates();
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the pass after a sent row is due within seconds (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    ReplayQueuedNow(svc);
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    REQUIRE(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    const auto soon = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    CHECK(svc.NextFieldEditReplayAtForTest(deps.CacheBackendKey()) <= soon);
+    CHECK(svc.NextCreateReplayAtForTest(deps.CacheBackendKey()) <= soon);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create that failed can be deleted (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueFailure("refused");
+    OfflineQueueService svc(deps);
+    const std::int64_t id = svc.QueueCreateOffline(MakeBasicCreateDraft());
+    REQUIRE(id > 0);
+    ReplayQueuedNow(svc);
+    REQUIRE(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(svc.DeletePendingCreates({id}).Deleted == 1);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE(
+    "OfflineQueueServiceRuntime: an edit that changes key during a pass waits for the pass of its new key (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    std::string to;
+    bool linear = false;
+    SUBCASE("to another tracker") {
+        deps.CacheBackendKeyImpl = "Jira@a.example";
+        to = "Jira@b.example";
+    }
+    SUBCASE("to its own Linear account") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamKey = "ENG";
+        cfg.LinearApiKey = "key";
+        ConfigManager::Save(cfg);
+        deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+        linear = true;
+    }
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    const std::int64_t second = svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"y"})", err, std::string());
+    REQUIRE(second > 0);
+    bool moved = false;
+    deps.BackendImpl->SetOnUpdateIssueFields([&]() {
+        if (moved) {
+            return;
+        }
+        if (linear) {
+            (void)ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1"));
+            to = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+        }
+        for (const PendingFieldEditRecord& row : deps.CacheImpl->LoadPendingFieldEdits()) {
+            if (row.Id == second) {
+                PendingRowAccount was;
+                was.BackendKey = row.BackendKey;
+                was.Account = row.QueuedAccount;
+                was.Payload = row.FieldsPayloadJson;
+                PendingRowAccount now = was;
+                now.BackendKey = to;
+                moved = now.BackendKey != was.BackendKey &&
+                        deps.CacheImpl->ReassignPendingRow(SyncQueue::FieldEdits, second, was, now);
+            }
+        }
+    });
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(moved);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+
+    deps.CacheBackendKeyImpl = to;
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no attempts of other rows" *
@@ -3318,7 +3442,7 @@ TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no 
         ReplayQueuedNow(svc); // only holds
         deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
         REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
-        svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+        svc.PushReplayTimersForward(deps.CacheBackendKey(), std::chrono::steady_clock::now() + std::chrono::hours(1));
     }
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
     for (int save = 0; save < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++save) {
@@ -4170,7 +4294,14 @@ TEST_CASE("OfflineQueueServiceRuntime: a create left to its open draft is looked
     REQUIRE(draft);
     pass();
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
-    CHECK(svc.NextCreateReplayAtForTest() <= std::chrono::steady_clock::now() + std::chrono::seconds(30));
+    CHECK(svc.NextCreateReplayAtForTest(deps.CacheBackendKey()) <=
+          std::chrono::steady_clock::now() + std::chrono::seconds(30));
+
+    draft.reset(); // the next pass takes the row
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    deps.BackgroundTaskRunner = [](std::function<void()> task) { task(); };
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
 }
 
 // The draft would file an issue that exists already, or that another Smatchet is creating (#3256, #2892).
@@ -4362,23 +4493,53 @@ TEST_CASE("OfflineQueueServiceRuntime: queueing the draft of a queued create del
 
 TEST_CASE("PendingCreateHolds (#3256): a pass never takes a row whose draft went after the pass began") {
     const auto holds = std::make_shared<smatchet::sync::PendingCreateHolds>();
+    const std::string lane = "Jira@one.example";
     PendingCreate row;
     row.Id = 7;
+    row.BackendKey = lane;
     row.CreatedAtEpochSec = 1000;
     std::shared_ptr<const smatchet::sync::PendingCreateHold> draft = holds->TryHold(row);
     REQUIRE(draft);
     CHECK(draft->IsRow(row));
     row.CreatedAtEpochSec = 2000; // a recreated cache gave the id to a new row
     CHECK_FALSE(draft->IsRow(row));
-    holds->BeginPass(); // the pass loads the queue now, with row 7 still in it
-    draft.reset();      // the draft was filed, its row deleted, and the draft closed
-    CHECK_FALSE(holds->TryTake(7));
-    holds->BeginPass(); // the next load tells whether the row is still there
-    CHECK(holds->TryTake(7));
+    holds->BeginPass(lane); // the pass loads the queue now, with row 7 still in it
+    draft.reset();          // the draft was filed, its row deleted, and the draft closed
+    CHECK_FALSE(holds->TryTake(lane, 7));
+    holds->BeginPass(lane); // the next load tells whether the row is still there
+    CHECK(holds->TryTake(lane, 7));
 
     holds->HoldForGood(8); // filed, but the row could not be deleted
-    holds->BeginPass();
-    CHECK_FALSE(holds->TryTake(8));
+    holds->BeginPass(lane);
+    CHECK_FALSE(holds->TryTake(lane, 8));
+}
+
+// Passes of different trackers run at the same time: one that starts must not free the rows another is sending.
+TEST_CASE("PendingCreateHolds: a pass of one tracker leaves the rows of another's alone (#3303)") {
+    const auto holds = std::make_shared<smatchet::sync::PendingCreateHolds>();
+    const std::string jira = "Jira@one.example";
+    const std::string gitHub = "GitHub@api.github.com/owner/repo";
+    PendingCreate row;
+    row.Id = 7;
+    row.BackendKey = jira;
+    holds->BeginPass(jira);
+    REQUIRE(holds->TryTake(jira, 7));
+    holds->BeginPass(gitHub);
+    CHECK_FALSE(holds->TryHold(row)); // it is being sent: a draft of it would file the issue again
+    holds->GiveBack(gitHub, 7);
+    CHECK_FALSE(holds->TryHold(row));
+    holds->GiveBack(jira, 7);
+
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> draft = holds->TryHold(row);
+    REQUIRE(draft);
+    draft.reset(); // the draft may have filed the issue
+    holds->BeginPass(gitHub);
+    CHECK_FALSE(holds->TryTake(jira, 7)); // the pass still has its old copy of the queue
+
+    holds->BeginPass(jira);
+    REQUIRE(holds->TryTake(jira, 7));
+    row.BackendKey = gitHub; // a recreated cache gave the id to a row of the other tracker
+    CHECK(holds->TryHold(row));
 }
 
 // #2979 — an option id belongs to one site: a queued edit is resolved with the options of the tracker in its own
