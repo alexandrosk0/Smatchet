@@ -1820,7 +1820,7 @@ post_gh() {
                 [ "${GH_STATUS_RC:-0}" = 0 ] || return "$GH_STATUS_RC"
                 local a filter=""
                 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" != --jq ] || filter="$1"; done
-                jq -r "$filter" "$STATUSES"
+                jq -r "$filter" "$STATUSES" | tr -d '\r'
                 echo >> "$READS"
                 ;;
             */labels*) cat "$LABELS_FILE" ;;
