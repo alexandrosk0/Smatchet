@@ -29,8 +29,12 @@ void AdoptLoadedExtras(TrackerConfig& cfg);
 /// overlay does not leak into the first-instance keys.
 void PrepareForPersist(TrackerConfig& cfg);
 
-/// Overlay Domain/Email/ApiToken with the active instance; empty extra email/token
-/// inherit from JiraBackends[0].
+/// The token requests to `site` use: its own, or JiraBackends[0]'s when it has none. Empty when its own one is stored
+/// but could not be decrypted.
+const std::string& TokenFor(const TrackerConfig& cfg, const JiraBackendInstance& site);
+
+/// Overlay Domain/Email/ApiToken with the active instance; an empty extra email
+/// inherits from JiraBackends[0], and so does a token (TokenFor).
 void ApplyActiveLiveFields(TrackerConfig& cfg);
 
 /// Select an existing instance by host. Returns false when the host is unknown.

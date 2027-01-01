@@ -85,6 +85,36 @@ std::string FencedCodeMarkdown(const std::string& language, const std::string& c
     return out;
 }
 
+/// The most quotes in quotes that are written. Deeper ones join the last: each level is written on every line.
+const int kMaxQuoteDepth = 8;
+
+/// `body` as a Markdown quote, each line at `indent` so it stays inside its list item. Every line gets the `>`: without
+/// it, Markdown ends the quote at the first blank line. The indents of all quotes of a document share `indentBudget`
+/// bytes. A quote that needs more is written without indent, its first line too, and leaves its list item.
+std::string QuotedMarkdown(const std::string& body, int indent, std::size_t& indentBudget) {
+    const std::size_t begin = (std::min)(body.find_first_not_of(" \t\r\n"), body.size());
+    const std::size_t end = begin == body.size() ? begin : body.find_last_not_of(" \t\r\n") + 1;
+    const std::size_t lines = 1 + static_cast<std::size_t>(std::count_if(body.begin(), body.end(), [](char ch) {
+                                  return ch == '\n' || ch == '\r'; // md4c ends a line at either
+                              }));
+    std::string margin(static_cast<std::size_t>((std::max)(0, indent)), ' ');
+    if (!margin.empty() && lines > indentBudget / margin.size())
+        margin.clear();
+    indentBudget -= lines * margin.size();
+    std::string out;
+    out.reserve(end - begin + lines * (margin.size() + 3));
+    for (std::size_t pos = begin;;) {
+        const std::size_t lineEnd = (std::min)(body.find_first_of("\r\n", pos), end);
+        out += margin;
+        out += lineEnd == pos ? ">" : "> ";
+        out.append(body, pos, lineEnd - pos);
+        if (lineEnd == end)
+            return out;
+        out += '\n';
+        pos = lineEnd + (body.compare(lineEnd, 2, "\r\n") == 0 ? 2 : 1);
+    }
+}
+
 /// Writes `rows` as a pipe table: a header separator after the first row, then a blank line. Short
 /// rows are padded to the widest one while the table stays within kMaxPaddedTableCells.
 void AppendPipeTableRows(std::ostringstream& out, const std::vector<std::vector<std::string>>& rows) {
@@ -484,6 +514,73 @@ void AppendEscapingDefinitions(std::string& sink, const std::string& escaped) {
     lines += escaped;
     sink.resize(from + start);
     sink += EscapedDefinitions(lines, true);
+}
+
+// Whether the last paragraph of `md` could be a table, which goes on until a blank line: a code block written right
+// after it would be rows of it, and its text no code.
+bool MayEndInTable(const std::string& md) {
+    const std::size_t blank = md.rfind("\n\n");
+    return md.find('|', blank == std::string::npos ? 0 : blank) != std::string::npos;
+}
+
+// The position after a code block that begins and ends in `md`: `fence`, a run of backticks or tildes, starts a line at
+// `at`, and a line of at least as many ends the block. npos when there is none.
+std::size_t EndOfFencedText(const std::string& md, std::size_t at, const std::string& fence) {
+    for (std::size_t line = md.find_first_of("\r\n", at); line != std::string::npos;
+         line = md.find_first_of("\r\n", line)) {
+        line = md.find_first_not_of("\r\n", line);
+        if (line == std::string::npos)
+            break;
+        // md4c takes any blanks before the closing fence, but only spaces after it.
+        const std::size_t start = md.find_first_not_of(" \t", line);
+        if (start == std::string::npos || md.compare(start, fence.size(), fence) != 0)
+            continue;
+        const std::size_t after = (std::min)(md.find_first_not_of(fence[0], start), md.size());
+        const std::size_t end = (std::min)(md.find_first_not_of(' ', after), md.size());
+        if (end == md.size() || md[end] == '\r' || md[end] == '\n')
+            return end;
+    }
+    return std::string::npos;
+}
+
+// `md`, one paragraph, with each run of backticks or tildes escaped that would start a code block at a line start and
+// take the blocks after the paragraph with it. With `keepWhole`, code that also ends in the paragraph stays: it is
+// typed Markdown.
+std::string EscapedFences(const std::string& md, bool keepWhole) {
+    if (md.find("```") == std::string::npos && md.find("~~~") == std::string::npos)
+        return md;
+    std::string out;
+    std::size_t copied = 0;
+    bool searchEnd = keepWhole; // one search that finds no end is enough
+    for (std::size_t line = 0; line != std::string::npos; line = md.find_first_of("\r\n", line)) {
+        const std::size_t start = md.find_first_not_of(kLineStartChars, line);
+        if (start == std::string::npos)
+            break;
+        line = start;
+        const char ch = md[start];
+        if (ch != '`' && ch != '~')
+            continue;
+        const std::size_t runEnd = (std::min)(md.find_first_not_of(ch, start), md.size());
+        // A line with another backtick has inline code.
+        const std::size_t next = md.find_first_of("`\r\n", runEnd);
+        if (runEnd - start < 3 || (ch == '`' && next != std::string::npos && md[next] == '`'))
+            continue;
+        // After blanks or markers, code can belong to a list item or a quote, and ends with it.
+        const bool plain = start == 0 || md[start - 1] == '\n' || md[start - 1] == '\r';
+        if (searchEnd && plain) {
+            const std::size_t end = EndOfFencedText(md, runEnd, md.substr(start, runEnd - start));
+            if (end != std::string::npos) {
+                line = end;
+                continue;
+            }
+            searchEnd = false;
+        }
+        out.append(md, copied, start - copied);
+        for (std::size_t i = start; i < runEnd; ++i)
+            (out += '\\') += ch;
+        copied = line = runEnd;
+    }
+    return copied == 0 ? md : out.append(md, copied, std::string::npos);
 }
 
 // Inline Markdown output for one run of ADF inline nodes. Plain text is held until the next markup (or
@@ -1059,10 +1156,10 @@ void EmitAdfChildren(const json& node, AdfWalkState& s) {
 
 void EmitAdfParagraph(const json& node, AdfWalkState& s) {
     AppendIndent(s.out, s.listIndent);
-    if (s.insideBlockquote)
-        s.out << "> ";
-    EmitInlineRun(ContentOf(node), s.out);
-    s.out << "\n\n";
+    std::ostringstream text;
+    EmitInlineRun(ContentOf(node), text);
+    // In a list item the lines after the first are not indented, so code that starts in it does not end there.
+    s.out << EscapedFences(text.str(), /*keepWhole=*/s.listIndent == 0) << "\n\n";
 }
 
 void EmitAdfHeading(const json& node, AdfWalkState& s) {
@@ -1070,9 +1167,9 @@ void EmitAdfHeading(const json& node, AdfWalkState& s) {
     const int clamped = (std::max)(1, (std::min)(6, level));
     for (int i = 0; i < clamped; ++i)
         s.out << '#';
-    s.out << ' ';
-    EmitInlineRun(ContentOf(node), s.out);
-    s.out << "\n\n";
+    std::ostringstream text;
+    EmitInlineRun(ContentOf(node), text);
+    s.out << ' ' << EscapedFences(text.str(), /*keepWhole=*/false) << "\n\n";
 }
 
 void EmitAdfBulletList(const json& node, AdfWalkState& s) {
@@ -1119,6 +1216,17 @@ int EmitListItemMarker(AdfWalkState& s, bool taskItem, bool taskDone) {
     return 2;
 }
 
+// Whether nothing stands after the marker of the first item of `list`. Right under text, such a `-` would make the text
+// a heading.
+bool StartsWithBareMarker(const json& list) {
+    const json& items = ContentOf(list);
+    if (StringField(list, "type") != "bulletList" || !items.is_array() || items.empty())
+        return false;
+    const json& blocks = ContentOf(items[0]);
+    return !blocks.is_array() || blocks.empty() || StringField(blocks[0], "type") != "paragraph" ||
+           ContentOf(blocks[0]).empty();
+}
+
 // Render listItem children inline-style: the first paragraph stays on the marker
 // line, subsequent blocks indent by `contentOffset`.
 void EmitListItemChildren(const json& node, AdfWalkState& s, bool taskItem, int contentOffset) {
@@ -1128,6 +1236,7 @@ void EmitListItemChildren(const json& node, AdfWalkState& s, bool taskItem, int 
     }
     const auto& children = node["content"];
     bool first = true;
+    bool afterTable = false;
     bool textOpen = false; // the last line would go on into a paragraph written right after it
     const int prevIndent = s.listIndent;
     for (const auto& c : children) {
@@ -1139,14 +1248,16 @@ void EmitListItemChildren(const json& node, AdfWalkState& s, bool taskItem, int 
             } else {
                 EmitInlineRun(ContentOf(c), text);
             }
-            const std::string line = text.str();
+            const std::string line = EscapedFences(text.str(), /*keepWhole=*/false);
             textOpen = line.find_first_not_of(" \t\r\n") != std::string::npos; // blank: the next block starts the item
+            afterTable = MayEndInTable(line);
             s.out << line << "\n";
             first = false;
         } else {
             // A block that comes first starts on its own line: after the marker its indent would count twice. A list
             // that does not start at 1 needs a blank line after text, or Markdown reads it as more of the text.
-            const bool needsBlankLine = ct == "paragraph" || (ct == "orderedList" && IntAttr(c, "order", 1) != 1);
+            const bool needsBlankLine = ct == "paragraph" || (ct == "orderedList" && IntAttr(c, "order", 1) != 1) ||
+                                        (ct == "codeBlock" && afterTable) || StartsWithBareMarker(c);
             if (first || (textOpen && needsBlankLine))
                 s.out << "\n";
             s.listIndent = (std::min)(prevIndent + contentOffset, kMaxListIndentSpaces);
@@ -1205,10 +1316,20 @@ void EmitAdfCodeBlock(const json& node, AdfWalkState& s) {
 }
 
 void EmitAdfBlockquote(const json& node, AdfWalkState& s) {
-    const bool prev = s.insideBlockquote;
+    if (s.insideBlockquote) { // Jira has no quotes in quotes
+        EmitAdfChildren(node, s);
+        return;
+    }
+    const int indent = s.listIndent;
+    std::ostringstream around;
+    around.swap(s.out);
     s.insideBlockquote = true;
+    s.listIndent = 0;
     EmitAdfChildren(node, s);
-    s.insideBlockquote = prev;
+    s.listIndent = indent;
+    s.insideBlockquote = false;
+    around.swap(s.out);
+    s.out << QuotedMarkdown(around.str(), indent, s.quoteIndentBudget) << "\n\n";
 }
 
 void EmitAdfRule(const json&, AdfWalkState& s) { s.out << "---\n\n"; }
@@ -1488,9 +1609,15 @@ bool ParseHtmlTag(const std::string& html, size_t& pos, HtmlTagToken& outTok, st
 // One open element on the parse stack.
 struct HtmlMdFrame {
     std::string tag;
-    int olCounter = 0;  // <ol> running index; reused on <a> frames as a 1-based linkHrefs index.
-    int listIndent = 0; // ul / ol: where its markers start; li: where the text after its marker starts
+    int olCounter = 0;        // <ol> running index; reused on <a> frames as a 1-based linkHrefs index.
+    int listIndent = 0;       // ul / ol: where its markers start; li: where the text after its marker starts
+    bool markedQuote = false; // a <blockquote> whose text stands between kQuoteOpen and kQuoteClose
 };
+
+// Where a quote starts and ends in the output, until HtmlFinishQuotes writes its lines. No UTF-8 text has these bytes.
+// In HTML that has them, quotes are not marked.
+const char kQuoteOpen = '\xFE';
+const char kQuoteClose = '\xFF';
 
 // All mutable state the tag handlers share. The former in-function lambdas
 // (`tail`, `flushBuffer`, `appendPipeTable`) are now methods so their branches
@@ -1521,7 +1648,9 @@ struct HtmlMdCtx {
     // since md4c reads no entity reference or escape there.
     std::string pendingText;
     bool pendingVerbatim = false;
-    bool linkCloses = false; ///< the pending text ends the text of its link
+    bool linkCloses = false;       ///< the pending text ends the text of its link
+    bool markQuotes = true;        ///< the HTML has neither kQuoteOpen nor kQuoteClose
+    std::vector<int> quoteIndents; ///< the list indent of each marked quote, in order
 
     HtmlMdCtx() { outPtrStack.push_back(&buffer); }
 
@@ -1540,6 +1669,12 @@ struct HtmlMdCtx {
             pendingText = KeepBackslashes(pendingText, !linkHrefs.empty(), EndsWithScheme(sink));
         if (!pendingVerbatim && !linkHrefs.empty())
             pendingText = LinkText(pendingText, !linkCloses);
+        if (!pendingVerbatim && !inCell()) {
+            // The start of the text counts as a line start: tags that are written before it can hide that it is one.
+            pendingText = EscapedFences(pendingText, /*keepWhole=*/false);
+            if (pendingText[0] == '~' && !sink.empty() && sink.back() == '~')
+                pendingText.insert(0, 1, '\\'); // it would make a fence with the mark of struck text
+        }
         if (pendingVerbatim) {
             sink += pendingText;
         } else if (inCell()) {
@@ -1562,19 +1697,20 @@ struct HtmlMdCtx {
     bool inCell() const { return outPtrStack.back() == &cellAcc; }
     bool inPre() const { return outPtrStack.back() == &preAcc; }
 
-    // Where the text of the innermost open list item starts, 0 outside a list.
+    // Where the text of the innermost open list item starts, 0 outside a list. The lines of a quote start at 0 again.
     int itemIndent() const {
-        const auto it = std::find_if(stack.rbegin(), stack.rend(), [](const HtmlMdFrame& f) { return f.tag == "li"; });
-        return it != stack.rend() ? it->listIndent : 0;
+        const auto it = std::find_if(stack.rbegin(), stack.rend(),
+                                     [](const HtmlMdFrame& f) { return f.tag == "li" || f.markedQuote; });
+        return it != stack.rend() && !it->markedQuote ? it->listIndent : 0;
     }
 
     // Where the markers of a list opened now start: inside the open item, or, for a list placed right inside another
     // list, inside that list's last item, as browsers show it.
     int nestedListIndent() const {
         const auto it = std::find_if(stack.rbegin(), stack.rend(), [](const HtmlMdFrame& f) {
-            return f.tag == "li" || f.tag == "ul" || f.tag == "ol";
+            return f.tag == "li" || f.tag == "ul" || f.tag == "ol" || f.markedQuote;
         });
-        if (it == stack.rend())
+        if (it == stack.rend() || it->markedQuote)
             return 0;
         if (it->tag == "li")
             return it->listIndent;
@@ -1746,10 +1882,38 @@ void HtmlOpenLi(HtmlMdCtx& c, const HtmlTagToken&) {
     c.stack.push_back({"li", 0, (std::min)(indent + static_cast<int>(marker.size()), kMaxListIndentSpaces)});
 }
 
+// Whether a quote opened now can be marked: only blocks are around it, and it is not in a table.
+bool HtmlCanMarkQuote(const HtmlMdCtx& c) {
+    static const std::unordered_set<std::string> kBlocks = {"p", "div", "ul", "ol", "li", "blockquote", "span", "u"};
+    return c.markQuotes && c.outPtrStack.size() == 1 &&
+           std::all_of(c.stack.begin(), c.stack.end(),
+                       [](const HtmlMdFrame& f) { return kBlocks.count(f.tag) != 0; }) &&
+           std::count_if(c.stack.begin(), c.stack.end(), [](const HtmlMdFrame& f) { return f.markedQuote; }) <
+               kMaxQuoteDepth;
+}
+
 void HtmlOpenBlockquote(HtmlMdCtx& c, const HtmlTagToken&) {
-    c.indentBlockInItem();
+    const bool marked = HtmlCanMarkQuote(c);
+    if (marked) {
+        std::string& sink = c.tail();
+        const std::size_t text = sink.find_last_not_of(" \t");
+        const std::size_t lineStart = text == std::string::npos ? 0 : text + 1;
+        int indent = c.itemIndent();
+        if (text != std::string::npos && sink[text] != '\n' && !c.atItemStart(sink))
+            sink += '\n';    // a quote starts on its own line
+        else if (indent > 0) // blanks of the HTML can have moved the item as well
+            indent = (std::max)(indent, static_cast<int>((std::min)(sink.size() - lineStart,
+                                                                    static_cast<std::size_t>(kMaxListIndentSpaces))));
+        c.quoteIndents.push_back(indent);
+    } else {
+        c.indentBlockInItem();
+    }
     c.stack.push_back({"blockquote", 0, 0});
-    c.tail() += "> ";
+    c.stack.back().markedQuote = marked;
+    if (marked)
+        (c.tail() += kQuoteOpen) += '\n';
+    else
+        c.tail() += "> ";
 }
 
 // The code is collected first: how long its fence must be depends on it.
@@ -1764,8 +1928,14 @@ void HtmlOpenPre(HtmlMdCtx& c, const HtmlTagToken& tok) {
 // <u> emits nothing, so it leaves the pending text run open.
 void AppendHtmlInlineMark(HtmlMdCtx& c, const std::string& tag) {
     const std::string md = HtmlInlineOpenMd(tag);
-    if (!md.empty())
-        c.inlineTail() += md;
+    if (md.empty())
+        return;
+    const bool afterTilde = md == "~~" && !c.pendingVerbatim && c.codeStart == 0 && !c.pendingText.empty() &&
+                            c.pendingText.back() == '~' && !c.inCell();
+    std::string& sink = c.inlineTail();
+    if (afterTilde && MarkdownTableCell::BackslashesBefore(sink, sink.size() - 1) % 2 == 0)
+        sink.insert(sink.size() - 1, 1, '\\'); // as in flushText, with the text first
+    sink += md;
 }
 
 void HtmlOpenInlineMark(HtmlMdCtx& c, const HtmlTagToken& tok) {
@@ -1802,7 +1972,12 @@ void HtmlVoidBr(HtmlMdCtx& c, const HtmlTagToken&) {
         c.tail() += "  \n";
 }
 
-void HtmlVoidHr(HtmlMdCtx& c, const HtmlTagToken&) { c.tail() += "\n---\n\n"; }
+void HtmlVoidHr(HtmlMdCtx& c, const HtmlTagToken&) {
+    std::string& sink = c.tail();
+    if (!sink.empty() && sink.back() != '\n')
+        sink += '\n'; // right under text, the line would make it a heading
+    sink += "\n---\n\n";
+}
 
 void HtmlVoidImg(HtmlMdCtx& c, const HtmlTagToken& tok) {
     c.inlineTail() += "![" + EscapeMdImageAlt(tok.alt) + "](" + MdDestination(tok.src) + ")";
@@ -1830,9 +2005,12 @@ std::string HtmlCloseGenericPop(HtmlMdCtx& c, const std::string& t) {
                 c.linkHrefs.pop_back();
         }
         const size_t targetIdx = std::distance(it, c.stack.rend()) - 1;
-        while (c.stack.size() > targetIdx + 1)
+        while (c.stack.size() > targetIdx) {
+            // In a cell that is still open the mark would be a part of the cell; the quote then ends with the document.
+            if (c.stack.back().markedQuote && c.outPtrStack.size() == 1)
+                (c.tail() += kQuoteClose) += "\n\n";
             c.stack.pop_back();
-        c.stack.pop_back();
+        }
     }
     return poppedLinkHref;
 }
@@ -1890,6 +2068,8 @@ void HtmlClosePre(HtmlMdCtx& c, const HtmlTagToken&) {
     c.outPtrStack.pop_back();
     const int indent = c.itemIndent();
     std::string& sink = c.tail();
+    if (!sink.empty() && sink.back() != '\n' && !c.atItemStart(sink) && MayEndInTable(sink))
+        sink += '\n';
     sink += '\n';
     sink += FencedCodeMarkdown(c.preLanguage, c.preAcc, indent);
     c.preAcc.clear();
@@ -2040,8 +2220,69 @@ std::string HtmlCollapseNewlines(const std::string& result) {
     return collapsed;
 }
 
+// Whether the first text of `quote`, after its signs and list markers, is the fence of a code block.
+bool QuoteStartsWithCode(const std::string& quote) {
+    const std::size_t first = quote.find_first_not_of("> -.0123456789");
+    return first != std::string::npos && quote.compare(first, 3, "```") == 0;
+}
+
+// `md` with the text between the marks of each quote written as a quote, and long runs of newlines collapsed. A quote
+// that is still open ends with the text.
+std::string HtmlFinishQuotes(const std::string& md, const std::vector<int>& indents) {
+    if (indents.empty())
+        return HtmlCollapseNewlines(md);
+    const char marks[] = {kQuoteOpen, kQuoteClose, '\0'};
+    std::vector<std::string> open(1);
+    std::vector<int> openIndents;
+    std::size_t opened = 0;
+    std::size_t indentBudget = kMaxCodeIndentBytes;
+    const auto closeQuote = [&]() {
+        const int indent = openIndents.back();
+        const std::string quote = QuotedMarkdown(HtmlCollapseNewlines(open.back()), indent, indentBudget);
+        open.pop_back();
+        openIndents.pop_back();
+        std::string& around = open.back();
+        const std::size_t text = around.find_last_not_of(" \t");
+        around.resize(text == std::string::npos ? 0 : text + 1); // the quote has its own indent
+        if (!around.empty() && around.back() != '\n') {
+            // After the marker of a list item. At the most indent, or without one, the lines of the quote stand left of
+            // the text after the marker. Code that comes first needs its own line as well: md4c can read the marker's
+            // line as text of the line above, or end the code after one line, and the text of the code is live then.
+            if (quote[0] == ' ' && indent < kMaxListIndentSpaces && !QuoteStartsWithCode(quote)) {
+                around += ' ';
+                around.append(quote, static_cast<std::size_t>(indent), std::string::npos);
+                return;
+            }
+            // Right under text, a `-` alone on its line would make that text a heading.
+            const std::size_t lineStart = around.rfind('\n') + 1;
+            if (lineStart > 1 && around[lineStart - 2] != '\n')
+                around.insert(lineStart, 1, '\n');
+            around += '\n';
+        }
+        around += quote;
+    };
+    std::size_t pos = 0;
+    while (pos < md.size()) {
+        const std::size_t mark = (std::min)(md.find_first_of(marks, pos), md.size());
+        open.back().append(md, pos, mark - pos);
+        pos = mark + 1;
+        if (mark == md.size())
+            break;
+        if (md[mark] == kQuoteOpen && opened < indents.size()) {
+            open.emplace_back();
+            openIndents.push_back(indents[opened++]);
+        } else if (md[mark] == kQuoteClose && !openIndents.empty()) {
+            closeQuote();
+        }
+    }
+    while (!openIndents.empty())
+        closeQuote();
+    return HtmlCollapseNewlines(open.back());
+}
+
 std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting) {
     HtmlMdCtx c;
+    c.markQuotes = html.find(kQuoteOpen) == std::string::npos && html.find(kQuoteClose) == std::string::npos;
     const auto& allowed = HtmlAllowedTags();
     const auto& openHandlers = HtmlOpenHandlers();
     const auto& closeHandlers = HtmlCloseHandlers();
@@ -2121,7 +2362,7 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vect
         *outFellBack = c.fellBack;
     if (outLostFormatting)
         *outLostFormatting = std::move(c.lostFormatting);
-    return HtmlCollapseNewlines(c.out.str());
+    return HtmlFinishQuotes(c.out.str(), c.quoteIndents);
 }
 
 } // namespace md_detail

@@ -2,7 +2,10 @@
 
 #include "SmatchetAndroidPlatform.h" // SLOG / SLOGE
 
+#include "TouchRoutePure.h"
+
 #include "imgui.h"
+#include "imgui_internal.h" // the active text field, for the tap re-raise
 
 namespace smatchet {
 namespace mobile {
@@ -51,6 +54,10 @@ bool SmatchetAndroidImeBridge::Init(JavaVM* vm, jobject activity) {
     // without it still gets a working keyboard — insets just stay 0 (full-screen, pre-fix behavior).
     pollContentInsets_ = env->GetMethodID(clazz, "pollContentInsets", "()J");
     if (pollContentInsets_ == nullptr && env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    pollKeyboardInset_ = env->GetMethodID(clazz, "pollKeyboardInset", "()I"); // optional, as the one above
+    if (pollKeyboardInset_ == nullptr && env->ExceptionCheck()) {
         env->ExceptionClear();
     }
     env->DeleteLocalRef(clazz);
@@ -128,10 +135,12 @@ void SmatchetAndroidImeBridge::ShowKeyboardIfNeeded(ImGuiIO& io) {
         // while a text widget wants input. ImGui keeps WantTextInput true after a Back/swipe dismiss,
         // so it never falls — only a new tap signals "bring the keyboard back" (item 11 / #1055).
         // There is deliberately NO steady-state re-raise: that is item 10 (#1054) — a dismiss leaves
-        // the field focused but the keyboard stays down until the user taps the field again. Because
-        // the tap that deactivates a field also drops WantTextInput in the same frame, a tap on a
-        // non-text widget hits `want == false` here and cannot spuriously re-raise.
-        if (!lastWantTextInput_ || tapEdge) {
+        // the field focused but the keyboard stays down until the user taps the field again.
+        // WantTextInput lags the frame by one: on the frame after a tap on a button it is still true
+        // though the field has already lost the caret. The tap counts only while a text field holds it.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool textFieldActive = g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID;
+        if (touchroute::RaiseKeyboard(want, lastWantTextInput_, tapEdge, textFieldActive)) {
             env->CallVoidMethod(activity_, showSoftInput_);
         }
     } else if (lastWantTextInput_) {
@@ -183,6 +192,18 @@ void SmatchetAndroidImeBridge::PollContentInsets(int& left, int& top, int& right
     top = static_cast<int>((packed >> 32) & 0xFFFF);
     right = static_cast<int>((packed >> 16) & 0xFFFF);
     bottom = static_cast<int>(packed & 0xFFFF);
+}
+
+int SmatchetAndroidImeBridge::PollKeyboardInset() {
+    if (!ready_ || pollKeyboardInset_ == nullptr) {
+        return 0;
+    }
+    JNIEnv* env = AcquireEnv();
+    if (env == nullptr) {
+        return 0;
+    }
+    const jint height = env->CallIntMethod(activity_, pollKeyboardInset_);
+    return height > 0 ? static_cast<int>(height) : 0;
 }
 
 } // namespace mobile

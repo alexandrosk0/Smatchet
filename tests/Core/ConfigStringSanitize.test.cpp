@@ -83,8 +83,8 @@ TEST_CASE("SanitizeConfigStringValue: strips CR/LF/NUL from the DeepSeek header-
     CHECK(cleanedKey == "sk-deepseek-tail");
     CHECK(cleanedKey.size() == 16u);
 
-    // A DeepSeek key that is nothing but control chars sanitizes to empty — the WriteSecretFields
-    // empty-check now keys off this sanitized value to decide whether to drop the legacy plaintext.
+    // A DeepSeek key that is nothing but control chars sanitizes to empty, and a save then
+    // removes the stored key (SaveSecretsAndPurgeLegacy).
     CHECK(SanitizeConfigStringValue("\r\n\r\n").empty());
 }
 

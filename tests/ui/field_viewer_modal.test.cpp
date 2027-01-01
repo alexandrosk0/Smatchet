@@ -25,9 +25,10 @@
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h" // CellWriteKey
 #include "Ui/SmatchetSubmitKeys.h"
-#include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
-#include "two_tracker_panes.h"    // a second pane on another tracker
-#include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
+#include "Ui/SmatchetUiSession.h"  // g_ui: the grid edit pipeline a long-text Save goes through
+#include "two_tracker_panes.h"     // a second pane on another tracker
+#include "FontChangeTestHelpers.h" // another font of the same size
+#include "UiTestWriteScope.h"      // the fresh profile is read-only, which disables the inputs under test
 
 #include "imgui.h"
 #include "imgui_internal.h" // the popup stack: which modal is on top
@@ -44,6 +45,7 @@
 #include <functional>
 #include <future>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -312,6 +314,50 @@ static void RegisterFieldViewerHistoryReplacesComments(ImGuiTestEngine* engine) 
         ctx->Yield(2);
 
         CloseViewerWithEscape(ctx);
+        IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+    };
+}
+
+// OfflineFirst/FieldViewer_HeightsFollowTheFont: comments and history keep the heights of texts out of view, and
+// measure them again for another font of the same size (#3211).
+static void RegisterFieldViewerHeightsFollowTheFont(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "FieldViewer_HeightsFollowTheFont");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        AppController* app = SmatchetActiveUiTestAppController();
+        const std::shared_ptr<ITrackerBackend> backend = app != nullptr ? app->BackendShared() : nullptr;
+        auto* const fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        if (fake == nullptr) {
+            IM_CHECK_NO_RET(fake != nullptr);
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset networkReset;
+        IM_CHECK_NO_RET(WaitForOnline(ctx, *app));
+
+        std::string text;
+        for (int i = 0; i < 120; ++i) {
+            text += "wrapping words ";
+        }
+        std::vector<TrackerIssueComment> comments(20);
+        std::string history;
+        for (std::size_t i = 0; i < comments.size(); ++i) {
+            comments[i].Id = "font-" + std::to_string(i);
+            comments[i].Author = "Ana";
+            comments[i].Body = text;
+            history += "[Ana] 2026-01-02\nsummary: " + text + " -> x\n\n";
+        }
+        const std::string issue = "OFF-LONG"; // no other case reads its comments
+        fake->SetIssueComments(issue, comments);
+        OpenCommentsModal(*app, issue);
+        font_change_test::CheckHeightsFollowFont(ctx, "##CommentsThread");
+        CloseCommentsViewer(ctx);
+        fake->SetIssueComments(issue, {});
+
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, MakeTicketWithHistory("OFF-1", history.c_str()), "history"));
+        font_change_test::CheckHeightsFollowFont(ctx, "##ActivityLogScroll");
+        CloseCommentsViewer(ctx);
         IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
     };
 }
@@ -1758,6 +1804,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterFieldViewerHistoryOpensAndEscCloses(engine);
     RegisterFieldViewerUnknownFieldRejected(engine);
     RegisterFieldViewerHistoryReplacesComments(engine);
+    RegisterFieldViewerHeightsFollowTheFont(engine);
     RegisterCommentsUserOpenPutsCaretInPostBox(engine);
     RegisterCommentsProgrammaticOpenLeavesKeyboard(engine);
     RegisterCommentsEscKeepsTypedText(engine);

@@ -462,9 +462,7 @@ AppController::PaneCatalogWriteOutcome AppController::writePaneCatalog_(GridCont
         return PaneCatalogWriteOutcome::KeptExisting; // a saved catalog never replaces the one the pane already has
     }
     previousWarning = cat.LastTrackerFieldCatalogWarning;
-    cat.AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(result.Fields));
-    cat.AvailableComponents = std::move(result.Components);
-    cat.AvailableIssueTypeMeta = std::move(result.IssueTypeMeta);
+    cat.ReplaceListsLocked(std::move(result.Fields), std::move(result.Components), std::move(result.IssueTypeMeta));
     // Pinned with the catalog it describes: the components editor trusts the catalog's list for a row only when
     // this names the row's project (GetPaneFieldCatalogProjectKey / ComponentOptionsPickPure.h).
     cat.currentCatalogProjectKey_ = result.ProjectKey;

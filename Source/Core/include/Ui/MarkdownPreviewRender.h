@@ -46,8 +46,9 @@ struct PlanWord {
     std::string text; // empty when forceBreak == true
     std::uint8_t marks = 0;
     std::string href;
-    bool forceBreak = false; // '\n' inside the source — forces a hard wrap
-    float widthPx = 0.0f;    // ImGui::CalcTextSize().x with the marks-resolved font
+    bool spaceBefore = false; // false: goes on right after the word before, as the comma in "**foo**,"
+    bool forceBreak = false;  // '\n' inside the source — forces a hard wrap
+    float widthPx = 0.0f;     // ImGui::CalcTextSize().x with the marks-resolved font
 };
 
 struct TableCellData {
@@ -94,6 +95,9 @@ struct PreviewPlan {
         // invariant makes the laundered const-correctness safe in practice.
         mutable std::vector<PlanWord> words; // kPara, kHeading
         mutable bool wordsBuilt = false;
+        // The font and size the widths were measured with: another one, or a zoom, measures again.
+        mutable float wordsFontSize = 0.0f;
+        mutable unsigned int wordsFontId = 0;
     };
     std::vector<Block> blocks;
 };

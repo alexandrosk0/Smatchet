@@ -79,8 +79,8 @@ TEST_CASE("concurrent mixed config saves stay valid + terminate (no tear, no dea
     // DIFFERENT section — exactly the cross-section lost-update / tear scenario the RMW mutex guards.
     // Run on a worker thread with a generous deadline so a deadlock (e.g. RMW re-locking the IO mutex)
     // would surface as a timeout rather than hanging the suite.
-    constexpr int kThreads = 12;
-    auto hammer = [kThreads]() {
+    static constexpr int kThreads = 12;
+    auto hammer = []() {
         std::vector<std::thread> ts;
         ts.reserve(kThreads);
         for (int i = 0; i < kThreads; ++i) {

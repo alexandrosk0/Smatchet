@@ -28,7 +28,7 @@ bool JiraSiteUsable(const TrackerConfig& cfg, const JiraBackendInstance& site) {
     if (jira_backends::NormalizeJiraHost(site.Domain).empty()) {
         return false;
     }
-    return !site.ApiToken.empty() || !cfg.JiraBackends[0].ApiToken.empty();
+    return !jira_backends::TokenFor(cfg, site).empty();
 }
 
 void AppendSingleJiraTarget(std::vector<NewPaneTarget>& out) {
