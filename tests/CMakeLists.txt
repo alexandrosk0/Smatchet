@@ -2832,6 +2832,11 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiCol
 # MSVC generator-expression guard keep Clang/Linux test presets untouched.
 target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
 
+# cl.exe stops at 65,279 sections per object file (C1128). Core/OfflineQueueServiceRuntime.test.cpp got there once in
+# the Release build for ARM64, which runs after a merge only, and other test files are not far behind. For the whole
+# target, so that no list of large files needs care. scripts/dev/check-warning-flags.py fails a pull request without it.
+target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
+
 # Pillar-3 sanitizer coverage of the doctest rig (infra: asan-doctest-rig-not-instrumented).
 # The ninja-msvc-asan preset historically instrumented only the app targets
 # (SmatchetStandalone / SmatchetCore_DX12), so heap UAF inside a test TU compiled
