@@ -2821,15 +2821,6 @@ class AppController : public IAppThreading,
 
     PluginHost* runtimePluginHost_ = nullptr;
 
-#if defined(SMATCHET_WITH_MCP)
-    // `limits::Get().McpActivityLogMax` + `mcpActivityMutex_` + `mcpActivityLog_` moved into
-    // AppController::Impl (pImpl #19b). The HTTP-traffic tracking atomics below stay (hot,
-    // lock-free, read on the UI thread; not part of the activity-log storage).
-    /** `steady_clock` epoch offset in nanoseconds; 0 means no client HTTP activity yet. */
-    std::atomic<std::uint64_t> mcpLastClientHttpActivityNs_{0};
-    std::atomic<std::uint64_t> mcpHttpTrafficEpoch_{0};
-#endif
-
 #if defined(SMATCHET_WITH_AI)
     // Smatchet Assistant — Phase B. `aiAssistant_` (unique_ptr<AiAssistantController>) moved into
     // AppController::Impl (pImpl #19b). Lifetime contract unchanged: constructed at the end of
