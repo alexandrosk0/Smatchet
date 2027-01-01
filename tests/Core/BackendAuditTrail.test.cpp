@@ -261,8 +261,11 @@ TEST_CASE("BackendAuditTrail: text cut inside a character, or not valid UTF-8, s
 
     AuditDirGuard guard;
     const std::string opId = MakeOperationId("cut-text");
-    AppendResult("update_issue", "test", "ABC-1", opId, false, euroAtLimit, nlohmann::json{{"note", euroAtLimit}});
-    AppendResult("update_issue", "test", "ABC-2", opId, false, broken, nlohmann::json{{"note", broken}});
+    {
+        const FieldEditAuditSource::ScopedOverride byTool(FieldEditAuditSource::kMcp);
+        AppendResult("update_issue", "test", "ABC-1", opId, false, euroAtLimit, nlohmann::json{{"note", euroAtLimit}});
+        AppendResult("update_issue", "test", "ABC-2", opId, false, broken, nlohmann::json{{"note", broken}});
+    }
     REQUIRE(WaitForOperationLines(opId, 2) >= 2);
     const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
     int seen = 0;
@@ -271,6 +274,8 @@ TEST_CASE("BackendAuditTrail: text cut inside a character, or not valid UTF-8, s
             continue;
         }
         ++seen;
+        CHECK(e.value("source", std::string()) == "test"); // the rest of the row is kept too
+        CHECK(e.value("caller", std::string()) == "mcp");
         if (e.value("issue_key", std::string()) == "ABC-1") {
             CHECK(e["error"].get<std::string>() == std::string(999, '.') + mark);
             CHECK(e["data"]["note"].get<std::string>() == std::string(999, '.') + mark);
@@ -318,6 +323,7 @@ TEST_CASE("BackendAuditTrail: events a full writer queue dropped are counted in 
             dropped += e["data"]["count"].get<std::size_t>();
             CHECK_FALSE(e.value("success", true));
             CHECK(e.value("phase", std::string()) == "result");
+            CHECK(e.value("caller", std::string()) == "app");
         } else if (e.value("operation_id", std::string()) == opId) {
             ++written;
         }

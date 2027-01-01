@@ -305,7 +305,7 @@ static bool WriteDroppedEventsRecord(std::size_t count) {
         j["timestamp_local"] = NowLocalIso();
         j["action"] = "audit_events_dropped";
         j["source"] = "app";
-        j["caller"] = FieldEditAuditSource::kApp; // whoever started the writer thread did not ask for this
+        j["caller"] = FieldEditAuditSource::kApp; // nobody asked for this row
         j["issue_key"] = "";
         j["operation_id"] = MakeOperationId("audit-dropped");
         j["phase"] = "result";
