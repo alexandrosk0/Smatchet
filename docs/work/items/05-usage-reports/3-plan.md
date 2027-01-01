@@ -1,6 +1,6 @@
 # 05 · Report a problem from the app — Plan
 
-> Draft for sign-off, together with [the specification](1-specification.md) and [the design](2-design.md). No product code before that.
+> Signed off by the user on 2027-01-01 (UTC), at commit `f0e30be`, together with [the specification](1-specification.md) and [the design](2-design.md).
 
 Six pull requests, in this order, **one open at a time**, each useful and complete without the next. For each: tests first, the fast gates,
 a code review and a security review in separate contexts, French texts, snapshots.

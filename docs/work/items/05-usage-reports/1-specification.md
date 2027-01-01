@@ -1,7 +1,7 @@
 # 05 · Report a problem from the app, with help from the AI assistant — Specification
 
-> The user confirmed the choices S1 to S6 on 2026-12-31 and then added B9 (see Decisions by the user). How B9 works in detail is the agent's
-> proposal. Sign-off of the specification, design and plan together is still to come.
+> The user confirmed the choices S1 to S6 on 2026-12-31 and then added B9 (see Decisions by the user). How B9 works in detail was the agent's
+> proposal. **Signed off together with the design and the plan on 2027-01-01** (UTC), at commit `f0e30be`.
 
 Extends the shipped [log-a-bug-github](../../../plans/shipped/log-a-bug-github.md). There stays one report dialog and one way to send.
 
@@ -354,6 +354,9 @@ among the eight Issues.
 - **Outside AI (2026-12-31):** "An external AI session using the MCP should have the same capabilities." The agent reads "same capabilities"
   as including the same limits: the person allows what is read, and only the person sends (B9).
   The existing commands, which read the log without a question, are left alone (B9.10); changing that is a separate decision.
+
+- **Sign-off (2027-01-01 UTC):** "I sign off", on the specification, design and plan at commit `f0e30be`. Deploying the relay keeps its own
+  approval.
 
 ## Open questions handed to design
 

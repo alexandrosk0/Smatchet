@@ -1,6 +1,6 @@
 # 05 · Report a problem from the app — Design
 
-> Draft for sign-off, together with [the specification](1-specification.md) and [the plan](3-plan.md). `B…` and `A…` refer to the specification.
+> Signed off by the user on 2027-01-01 (UTC), at commit `f0e30be`, together with [the specification](1-specification.md) and [the plan](3-plan.md). `B…` and `A…` refer to the specification.
 
 ## Approach in short
 
