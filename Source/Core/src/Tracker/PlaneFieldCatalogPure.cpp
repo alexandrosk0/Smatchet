@@ -119,6 +119,51 @@ bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out) {
     return true;
 }
 
+TrackerField MakeCoreField(const char* id, const char* name, const char* type, TrackerFieldFamily family,
+                           bool readOnly) {
+    TrackerField field;
+    field.Id = id;
+    field.Name = name;
+    field.Type = type;
+    field.Family = family;
+    field.ReadOnly = readOnly;
+    field.IsUserType = (family == TrackerFieldFamily::UserSingle || family == TrackerFieldFamily::UserMulti);
+    return field;
+}
+
+TrackerField MakeAssigneeField() {
+    return MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserMulti, false);
+}
+
+TrackerField MakePriorityField() {
+    TrackerField field = MakeCoreField("priority", "Priority", "option", TrackerFieldFamily::SelectSingle, false);
+    const std::vector<std::string>& priorities = PlanePriorities();
+    field.AllowedValueOptions.reserve(priorities.size());
+    for (const std::string& priority : priorities) {
+        TrackerFieldOption option;
+        option.Id = priority;
+        option.Value = priority; // rows store the same spelling
+        field.AllowedValueOptions.push_back(std::move(option));
+    }
+    return field;
+}
+
+void UpgradeSavedPlaneField(TrackerField& field) {
+    if (field.IsCustom) {
+        return;
+    }
+    if (field.Id == "assignee" && field.Family == TrackerFieldFamily::UserSingle) {
+        TrackerField current = MakeAssigneeField();
+        current.AllowedValueOptions = std::move(field.AllowedValueOptions);
+        for (TrackerFieldOption& person : current.AllowedValueOptions) {
+            person.Value = PlanePersonLabel(person.Value); // as rows spell the name
+        }
+        field = std::move(current);
+    } else if (field.Id == "priority" && field.Family == TrackerFieldFamily::Text) {
+        field = MakePriorityField();
+    }
+}
+
 std::string AppendPlaneRowOption(const nlohmann::json& row, const char* idKey, const char* nameKey,
                                  TrackerField& field) {
     const std::string id = JsonFieldToString(row, idKey);
