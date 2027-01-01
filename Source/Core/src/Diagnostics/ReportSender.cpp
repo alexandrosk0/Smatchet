@@ -238,10 +238,14 @@ UploadedFile UploadScreenshotAsset(const std::string& baseUrl, const std::string
         }
     }
     LOG_WARN("BugReport: screenshot upload HTTP %ld", resp.status_code);
-    // A lost answer is asked for again, and the second try is then refused because the file exists (422, 409).
-    const bool refused =
-        resp.status_code >= 400 && resp.status_code < 500 && resp.status_code != 409 && resp.status_code != 422;
-    return refused ? UploadedFile() : FindPicture(url, pat, file);
+    if (resp.status_code == 401 || resp.status_code == 404) {
+        return UploadedFile(); // no try of it can have arrived
+    }
+    // The client tries again after a lost answer, so a refusal (the file exists, too many requests) can hide an upload
+    // that did arrive. Without a sign of it, a refusal is taken at its word.
+    const UploadedFile found = FindPicture(url, pat, file);
+    const bool refused = resp.status_code == 403 || resp.status_code == 429;
+    return refused && !found.Confirmed ? UploadedFile() : found;
 }
 
 // True only when the repo is confirmed PRIVATE. The decision itself lives in the pure

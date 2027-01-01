@@ -91,7 +91,7 @@ std::string ReplaceServers(const std::string& text) {
         // Not ended by a '<': an earlier pass may have put "<name>" or "<redacted>" into it. "<https://host>" keeps its
         // '>'.
         std::size_t stop = end;
-        if (text[end - 1] == '>' && text.find('<', start) >= end) {
+        if (text[end - 1] == '>' && std::count(text.data() + start, text.data() + end, '<') == 0) {
             --stop;
         }
         const std::string server = text.substr(start, stop - start);

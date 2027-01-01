@@ -200,18 +200,41 @@ TEST_CASE("Direct report: a picture whose upload answer was useless is still fou
     CHECK(server.LastBody()["sha"] == "s2");
 }
 
-TEST_CASE("Direct report: a picture that GitHub refused is neither looked for nor reported") {
+TEST_CASE("Direct report: a picture that GitHub refused is not reported") {
     smatchet_tests::TestEnvGuard env;
     Server server;
     ScriptUploads(server);
     server.Http.ScriptStatus(kIssues, 422, "POST");
-    server.Http.SetStatusHandler([](const httplib::Request& r) { return r.method == "PUT" ? 403 : 0; });
+    int upload = 403;
+    int lookup = 404;
+    SUBCASE("and it is not there") {}
+    SUBCASE("and the lookup is refused too") { lookup = 403; }
+    SUBCASE("for a bad token") { upload = lookup = 401; }
+    server.Http.SetStatusHandler([upload, lookup](const httplib::Request& r) {
+        if (r.path.find("/contents/") == std::string::npos) {
+            return 0;
+        }
+        return r.method == "PUT" ? upload : lookup;
+    });
     const SubmitResult r = SendReport(Direct(server.Url()), Report(), Screenshot());
     CHECK_FALSE(r.Ok);
-    CHECK(server.Count("PUT /repos/dev/reports/contents/bug-assets/") == 1);
-    CHECK(server.Count("GET /repos/dev/reports/contents/") == 0);
+    CHECK(server.Count("PUT /repos/dev/reports/contents/bug-assets/") >= 1);
+    CHECK(server.Count("GET /repos/dev/reports/contents/") == (upload == 401 ? 0 : 1));
     CHECK(server.Count("DELETE") == 0);
     CHECK(r.Error.find("screenshot") == std::string::npos);
+}
+
+TEST_CASE("Direct report: a picture that arrived before its second try was refused is removed") {
+    smatchet_tests::TestEnvGuard env;
+    Server server;
+    server.Http.ScriptJson("/repos/dev/reports/git/ref/heads/bug-report-assets", nlohmann::json::object());
+    server.Http.SetFallbackHandler(
+        [](const httplib::Request&) { return nlohmann::json{{"html_url", "https://gh/x.png"}, {"sha", "s2"}}; });
+    server.Http.ScriptStatus(kIssues, 422, "POST");
+    server.Http.SetStatusHandler([](const httplib::Request& r) { return r.method == "PUT" ? 403 : 0; });
+    CHECK_FALSE(SendReport(Direct(server.Url()), Report(), Screenshot()).Ok);
+    CHECK(server.Count("DELETE /repos/dev/reports/contents/bug-assets/") == 1);
+    CHECK(server.LastBody()["sha"] == "s2");
 }
 
 TEST_CASE("Direct report: a picture that may never have arrived is not called removed") {
