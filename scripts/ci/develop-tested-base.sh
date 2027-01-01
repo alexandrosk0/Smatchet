@@ -11,8 +11,10 @@
 # <before> may never have been tested. Comparing with it would hide its changes: after an
 # overtaken C++ commit, a documents-only push would skip every build, and no run would ever
 # have built that C++. So this prints the newest commit, from <before> backwards, whose own
-# push run of build-and-test.yml finished as success or failure. A cancelled, waiting or
-# running run, or none at all, is no verdict, and the search goes on to the parent.
+# push run of build-and-test.yml succeeded. Any other commit is passed over, a failed run
+# included: when one job fails, the lanes that need it are skipped, so a failed run does not
+# say which lanes ran. A lane that a successful run skipped had nothing to test since the base
+# that run used, so nothing is lost from one base to the next.
 #
 # Prints one commit id and exits 0. Exits 1 and prints nothing on stdout when it cannot
 # tell (the API does not answer, <before> is not in HEAD's history, no such commit within
@@ -39,7 +41,7 @@ tested=""
 for attempt in 1 2 3; do
     if tested="$(timeout 20 gh api \
         "repos/$REPO/actions/workflows/build-and-test.yml/runs?branch=develop&event=push&status=completed&per_page=$MAX_COMMITS" \
-        --jq '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .head_sha')"; then
+        --jq '.workflow_runs[] | select(.conclusion == "success") | .head_sha')"; then
         break
     fi
     tested=""
@@ -49,11 +51,11 @@ done
 # First parents only: those are the commits develop itself pointed at.
 while IFS= read -r sha; do
     if [ -n "$sha" ] && grep -Fxq -- "$sha" <<<"$tested"; then
-        [ "$sha" = "$before" ] || echo "develop-tested-base: $before was never tested; comparing with $sha" >&2
+        [ "$sha" = "$before" ] || echo "develop-tested-base: $before has no successful run; comparing with $sha" >&2
         printf '%s\n' "$sha"
         exit 0
     fi
 done < <(git rev-list --first-parent --max-count="$MAX_COMMITS" "$before" 2>/dev/null)
 
-echo "develop-tested-base: no finished develop run found in the last $MAX_COMMITS commits" >&2
+echo "develop-tested-base: no successful develop run found in the last $MAX_COMMITS commits" >&2
 exit 1

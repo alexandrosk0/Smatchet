@@ -6,7 +6,8 @@
 #
 #   * only a first-attempt push shares a group, and a run that holds it always finishes;
 #   * the run that overtook a commit still tests that commit's changes
-#     (scripts/ci/develop-tested-base.sh, used by the `changes` job and the C++ lint);
+#     (scripts/ci/develop-tested-base.sh, used by the `changes` job, the C++ lint and the
+#     operand-order check);
 #   * the readers of develop runs take an overtaken run as "not tested": the release gate
 #     refuses and runs it again, and the develop-red sweep looks past it.
 #
@@ -151,19 +152,25 @@ _groups_ok() {
 
 @test "documents pushed after a tested commit skip the builds, as before" {
     _repo
-    local verdict
-    for verdict in success failure; do
-        _runs "$C2:$verdict" "$C1:success"
-        _changes
-        grep -qx "push_base=$C2" "$OUT"
-        grep -qx "code=false" "$OUT" || { echo "$verdict"; cat "$OUT"; false; }
-    done
+    _runs "$C2:success" "$C1:success"
+    _changes
+    grep -qx "push_base=$C2" "$OUT"
+    grep -qx "code=false" "$OUT" || { cat "$OUT"; false; }
 }
 
-@test "no conclusion but success and failure is a verdict" {
+# A failed build skips the lanes that need it: no push run would ever run them on that code.
+@test "a commit whose run failed is not a base, so what it skipped runs next time" {
+    _repo
+    _runs "$C2:failure" "$C1:success"
+    _changes
+    grep -qx "push_base=$C1" "$OUT"
+    grep -qx "source_core_cpp=true" "$OUT"
+}
+
+@test "only a successful run makes a base" {
     _repo
     local conclusion
-    for conclusion in cancelled skipped timed_out action_required stale startup_failure neutral null; do
+    for conclusion in failure cancelled skipped timed_out action_required stale startup_failure neutral null; do
         _runs "$C2:$conclusion" "$C1:success"
         run env PATH="$W/bin:$PATH" GH_TOKEN=t REPO=o/r bash -c 'cd "$1" && bash scripts/ci/develop-tested-base.sh "$2" 2>/dev/null' _ "$R" "$C2"
         [ "$status" -eq 0 ]
@@ -174,7 +181,7 @@ _groups_ok() {
 @test "every lane runs when the last tested commit cannot be found" {
     _repo
     local all; all="$(printf 'code=true\nsource_core_cpp=true\nandroid_only=false')"
-    # No finished run in reach; a finished run on a commit develop does not hold; no answer.
+    # No successful run in reach; a successful run on a commit develop does not hold; no answer.
     _runs "$C2:cancelled" "$C1:cancelled"
     _changes; [ "$(cat "$OUT")" = "$all" ]
     _runs "0123456789012345678901234567890123456789:success"
@@ -204,6 +211,27 @@ _groups_ok() {
     grep -qx "range=" "$OUT"
     _lint_range "$C2" >/dev/null
     grep -qx "count=0" "$OUT"
+}
+
+@test "the operand-order check starts at the last tested commit, and reads every test when that is unknown" {
+    local want
+    # A stand-in for python3 that says what the step asked for.
+    mkdir -p "$W/py"; printf '#!/usr/bin/env bash\necho "$*" >> "$W/asked"\n' > "$W/py/python3"; chmod +x "$W/py/python3"
+    _asked() { : > "$W/asked"; python3 "$W/wf.py" step "$WF" mobile-posix-core-check operand-order "$@" > "$W/step.sh"
+               PATH="$W/py:$PATH" bash "$W/step.sh"; want="$(tail -n 1 "$W/asked")"; }
+    _asked github.event_name=push needs.changes.outputs.push_base=abc
+    [ "$want" = "scripts/dev/check-operand-order.py --base abc" ]
+    _asked github.event_name=push
+    [ "$want" = "scripts/dev/check-operand-order.py --all" ]
+    _asked github.event_name=pull_request
+    [ "$want" = "scripts/dev/check-operand-order.py --base HEAD^1" ]
+}
+
+# A lane added later with the old idea of "since the previous push" would miss overtaken commits.
+@test "no step takes the commit before the push as its base without asking what was tested" {
+    [ "$(grep -cF 'github.event.before' "$WF")" -eq 2 ]
+    [ "$(grep -cF 'range="${before}' "$WF")" -eq 0 ]
+    [ "$(grep -cE "^[^#]*HEAD(\^1|~1)" "$WF")" -eq 3 ] || { grep -nE "^[^#]*HEAD(\^1|~1)" "$WF"; false; }
 }
 
 @test "a pull request's scripts get no token" {

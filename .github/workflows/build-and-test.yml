@@ -105,7 +105,7 @@ on:
 # only the newest and cancels the others before any of their jobs start. An overtaken
 # commit is untested, not passed:
 #   - the run that overtook it covers its changes, because the `changes` job compares
-#     with the last commit whose run finished (scripts/ci/develop-tested-base.sh);
+#     with the last commit whose run succeeded (scripts/ci/develop-tested-base.sh);
 #   - the release gate reads its cancelled run as missing and runs it again. A re-run
 #     has a group of its own, so the next push cannot overtake it a second time.
 # Do not use cancel-in-progress for develop: a merge within the run's length then
@@ -3014,8 +3014,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-          # The base commit too: the operand-order check compares with HEAD^1.
-          fetch-depth: 2
+          # The operand-order check compares with HEAD^1, or on develop with push_base.
+          fetch-depth: 0
           persist-credentials: false
 
       # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
@@ -3099,12 +3099,18 @@ jobs:
 
       - name: Changed tests compare nothing that one side changes and the other reads
         # MSVC and Clang run the two sides of a comparison in a different order, so such a CHECK
-        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit,
-        # and the previous commit on develop. Last: a header that does not compile is reported in
-        # full by the steps above.
+        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit.
+        # A develop push compares with the last tested commit, and checks every test file when
+        # that is unknown. Last: a header that does not compile is reported in full by the steps above.
+        id: operand-order
+        env:
+          PUSH_BASE: ${{ needs.changes.outputs.push_base }}
         run: |
+          if [ "${{ github.event_name }}" != push ]; then mode=(--base 'HEAD^1')
+          elif [ -n "$PUSH_BASE" ]; then mode=(--base "$PUSH_BASE")
+          else mode=(--all); fi
           python3 scripts/dev/check-operand-order.py --selftest
-          python3 scripts/dev/check-operand-order.py --base HEAD^1
+          python3 scripts/dev/check-operand-order.py "${mode[@]}"
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
@@ -3541,8 +3547,7 @@ jobs:
           fi
 
       - name: cppcheck (curated, compile-DB-free) over diff
-        # Report-only, and too slow for the whole tree, so it needs a range.
-        if: ${{ steps.range.outputs.count != '0' && steps.range.outputs.range != '' }}
+        if: ${{ steps.range.outputs.count != '0' }}
         shell: bash
         run: |
           set -uo pipefail
