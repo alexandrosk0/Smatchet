@@ -4772,3 +4772,428 @@ TEST_CASE("OfflineQueueServiceRuntime: a create whose account changes around its
         CHECK(rig.Cache->LoadDeadPendingCreates().size() == 1u);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Edits kept in case the app is killed (ADR-0016, amended 2026-12-31): the row of an edit that was being sent names
+// the value the tracker shows once it has arrived.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct KeptEditCase {
+    TrackerField Field;
+    nlohmann::json Payload;
+    std::string Base;
+    std::string Sent;
+    std::string Theirs; // what the tracker shows after the restart
+    std::string BaseRich = std::string();
+    std::string TheirsRich = std::string();
+};
+
+PendingFieldEditRecord KeptRow(const std::string& issue, const std::string& fieldId, const nlohmann::json& payload,
+                               const std::string& base, const std::string& sent) {
+    PendingFieldEditRecord row;
+    row.BackendKey = "Jira";
+    row.IssueKey = issue;
+    row.FieldId = fieldId;
+    row.FieldsPayloadJson = payload.dump();
+    row.OriginalValue = base;
+    row.HasOriginalValue = true;
+    row.HasSentDisplayValue = true;
+    row.SentDisplayValue = sent;
+    return row;
+}
+
+void SetServerValue(FakeOfflineQueueDeps& deps, const std::string& issue, const std::string& fieldId,
+                    const std::string& value, const std::string& rich = std::string()) {
+    CachedTicket fresh;
+    fresh.id = issue;
+    fresh.fieldValues[fieldId] = value;
+    if (!rich.empty()) {
+        fresh.fieldRichValues[fieldId] = rich;
+    }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+}
+
+enum class KeptEditEnd { Dropped, Sent, Asked };
+
+// Writes the row as a save before suspend does, lets the process "die" (a new service knows no hold) and replays.
+KeptEditEnd ReplayKeptEdit(const KeptEditCase& c) {
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {c.Field};
+    SetServerValue(deps, "PROJ-90", c.Field.Id, c.Theirs, c.TheirsRich);
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    {
+        OfflineQueueService killed(deps);
+        PendingFieldEditRecord row = KeptRow("PROJ-90", c.Field.Id, c.Payload, c.Base, c.Sent);
+        row.OriginalRichValue = c.BaseRich;
+        std::string err;
+        REQUIRE(killed.KeepFieldEditRow(row, err) > 0);
+    }
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(svc.GetDeadPendingFieldEdits().empty());
+    const std::size_t writes =
+        deps.BackendImpl->UpdateIssueFieldsCallCount() + deps.BackendImpl->AddIssueToSprintCallCount();
+    const auto rows = svc.GetPendingFieldEdits();
+    if (!rows.empty()) {
+        CHECK(rows.front().HasMergeConflict);
+        CHECK(writes == 0u);
+        return KeptEditEnd::Asked;
+    }
+    REQUIRE(writes <= 1u);
+    return writes == 0u ? KeptEditEnd::Dropped : KeptEditEnd::Sent;
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a kept edit that reached the tracker is not written again" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    KeptEditCase c;
+    SUBCASE("a status") {
+        c = {MakeField("status", TrackerFieldFamily::Status), {{"status", {{"id", "3"}}}}, "To Do", "Done", "Done"};
+    }
+    SUBCASE("a person") {
+        c = {MakeTypedField("assignee", TrackerFieldFamily::UserSingle, "user"),
+             {{"assignee", {{"accountId", "acc-1"}}}},
+             "Bo Ito",
+             "Ann Lee",
+             "Ann Lee"};
+    }
+    SUBCASE("a priority") {
+        c = {MakeTypedField("priority", TrackerFieldFamily::SelectSingle, "priority"),
+             {{"priority", {{"id", "5"}}}},
+             "Major",
+             "Trivial",
+             "Trivial"};
+    }
+    SUBCASE("a sprint") {
+        c = {MakeField("customfield_10020", TrackerFieldFamily::Sprint),
+             {{"sprint_add", "42"}},
+             "Sprint 41",
+             "Sprint 42",
+             "Sprint 42"};
+    }
+    SUBCASE("a title") { c = {MakeField("summary"), {{"summary", "New"}}, "Old", "New", "New"}; }
+    SUBCASE("a cleared date") {
+        c = {MakeTypedField("duedate", TrackerFieldFamily::Date, "date"), {{"duedate", nullptr}}, "2026-12-01", "", ""};
+    }
+    SUBCASE("labels the tracker lists in another order") {
+        c = {MakeField("labels", TrackerFieldFamily::Labels), {{"labels", {"b", "a"}}}, "a", "b, a", "a, b"};
+    }
+    SUBCASE("a formatted text") {
+        c = {MakeField("description"),
+             {{"description", MarkdownConvert::MarkdownToAdf("**new** text")}},
+             "old text",
+             "**new** text",
+             "new text",
+             MarkdownConvert::MarkdownToAdf("old text").dump(),
+             MarkdownConvert::MarkdownToAdf("**new** text").dump()};
+    }
+    SUBCASE("a formatted text where there was none") {
+        c = {MakeField("description"),
+             {{"description", MarkdownConvert::MarkdownToAdf("**new** text")}},
+             "",
+             "**new** text",
+             "new text",
+             "",
+             MarkdownConvert::MarkdownToAdf("**new** text").dump()};
+    }
+    CHECK(ReplayKeptEdit(c) == KeptEditEnd::Dropped);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a kept edit that never arrived is sent once, and one overtaken asks" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    KeptEditCase c = {
+        MakeField("status", TrackerFieldFamily::Status), {{"status", {{"id", "3"}}}}, "To Do", "Done", ""};
+    KeptEditEnd expected = KeptEditEnd::Sent;
+    SUBCASE("the tracker still has the old value") { c.Theirs = "To Do"; }
+    SUBCASE("somebody else changed it") {
+        c.Theirs = "Blocked";
+        expected = KeptEditEnd::Asked;
+    }
+    SUBCASE("another formatted text than the sent one") {
+        c = {MakeField("description"),
+             {{"description", MarkdownConvert::MarkdownToAdf("**new** text")}},
+             "",
+             "**new** text",
+             "their text",
+             "",
+             MarkdownConvert::MarkdownToAdf("their text").dump()};
+        expected = KeptEditEnd::Asked;
+    }
+    SUBCASE("the old labels in another order") {
+        c = {MakeField("labels", TrackerFieldFamily::Labels), {{"labels", {"c"}}}, "b, a", "c", "a, b"};
+    }
+    SUBCASE("a list too long to compare in any order") {
+        const std::string tail(64 * 1024, 'x');
+        c = {
+            MakeField("labels", TrackerFieldFamily::Labels), {{"labels", {"b", "a"}}}, "a", "b, " + tail, tail + ", b"};
+        expected = KeptEditEnd::Asked;
+    }
+    SUBCASE("other labels than the sent ones") {
+        c = {MakeField("labels", TrackerFieldFamily::Labels), {{"labels", {"b", "a"}}}, "a", "b, a", "a, c"};
+        expected = KeptEditEnd::Asked;
+    }
+    CHECK(ReplayKeptEdit(c) == expected);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a cleared text has arrived only when the tracker shows the field empty" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("description")};
+    CachedTicket fresh;
+    fresh.id = "PROJ-92";
+    std::size_t expectedWrites = 1u;
+    SUBCASE("the answer leaves the field out") {}
+    SUBCASE("the field is there and empty") {
+        fresh.fieldValues["description"] = "";
+        expectedWrites = 0u;
+    }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    {
+        OfflineQueueService killed(deps);
+        PendingFieldEditRecord row = KeptRow("PROJ-92", "description", {{"description", nullptr}}, "old text", "");
+        row.OriginalRichValue = MarkdownConvert::MarkdownToAdf("old text").dump();
+        std::string err;
+        REQUIRE(killed.KeepFieldEditRow(row, err) > 0);
+    }
+    OfflineQueueService svc(deps);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == expectedWrites);
+    CHECK(svc.GetPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a kept edit moved to another account during the reread is not dropped" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    SetServerValue(deps, "PROJ-93", "summary", "New");
+    std::int64_t id = 0;
+    const nlohmann::json payload = {{"summary", "New"}};
+    {
+        OfflineQueueService killed(deps);
+        std::string err;
+        REQUIRE(killed.KeepFieldEditRow(KeptRow("PROJ-93", "summary", payload, "Old", "New"), err) > 0);
+        id = deps.CacheImpl->LoadPendingFieldEdits().front().Id;
+    }
+    bool moved = false;
+    deps.BackendImpl->OnFetchIssuesForKeys = [&]() {
+        moved = deps.CacheImpl->ReassignPendingRow(SyncQueue::FieldEdits, id, {"Jira", "", payload.dump()},
+                                                   {"Jira", "mark-2", payload.dump()}) ||
+                moved;
+    };
+    OfflineQueueService svc(deps);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(moved);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    REQUIRE(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().front().QueuedAccount == "mark-2");
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the newer edit of a kept edit's cell follows it without a question" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    SetServerValue(deps, "PROJ-91", "summary", "First"); // the first edit arrived before the kill
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    {
+        OfflineQueueService killed(deps);
+        std::string err;
+        REQUIRE(killed.KeepFieldEditRow(KeptRow("PROJ-91", "summary", {{"summary", "First"}}, "Old", "First"), err) >
+                0);
+        PendingFieldEditRecord newer = KeptRow("PROJ-91", "summary", {{"summary", "Second"}}, "First", "");
+        newer.HasSentDisplayValue = false;
+        REQUIRE(killed.KeepFieldEditRow(newer, err) > 0);
+    }
+    OfflineQueueService svc(deps);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(svc.GetPendingFieldEdits().empty());
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCalls().front().Fields == nlohmann::json{{"summary", "Second"}});
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a kept row is neither sent, listed nor counted while the app lives" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    SetServerValue(deps, "PROJ-92", "summary", "Old");
+    OfflineQueueService svc(deps);
+    std::string err;
+    const auto ticket = svc.KeepFieldEditRow(KeptRow("PROJ-92", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    REQUIRE(ticket > 0);
+    REQUIRE(err.empty());
+    REQUIRE(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+    const std::int64_t id = deps.CacheImpl->LoadPendingFieldEdits().front().Id;
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(svc.GetPendingFieldEdits().empty());
+    CHECK_FALSE(svc.MayHaveQueuedFieldEdit("Jira", "PROJ-92", "summary"));
+    REQUIRE(svc.Snapshot() != nullptr); // what the panel, the status bar and the grid draw from
+    CHECK(svc.Snapshot()->PendingEdits.empty());
+    CHECK(svc.IsFieldEditRowHeld(*deps.CacheImpl, id));
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u); // on disk all the same
+
+    svc.SettleFieldEditRow(ticket);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK_FALSE(svc.IsFieldEditRowHeld(*deps.CacheImpl, id));
+    svc.SettleFieldEditRow(ticket); // a second time is harmless
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a settled row that could not be deleted is deleted later" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    const auto first = svc.KeepFieldEditRow(KeptRow("PROJ-97", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    const auto second = svc.KeepFieldEditRow(KeptRow("PROJ-98", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    REQUIRE(first > 0);
+    REQUIRE(second > 0);
+    SUBCASE("the delete failed; the next settled edit tries again") {
+        deps.CacheImpl->DeletePendingFieldEditThrows = true;
+        svc.SettleFieldEditRow(first);
+        deps.CacheImpl->DeletePendingFieldEditThrows = false;
+        CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 2u);
+        CHECK(svc.GetPendingFieldEdits().empty()); // still held
+        svc.SettleFieldEditRow(second);
+    }
+    SUBCASE("there was no cache; the next load of the view tries again") {
+        std::unique_ptr<smatchet_tests::FakeSyncCache> away = std::move(deps.CacheImpl);
+        svc.SettleFieldEditRow(first);
+        svc.SettleFieldEditRow(second);
+        deps.CacheImpl = std::move(away);
+        CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 2u);
+        svc.PublishSnapshot(*deps.CacheImpl);
+    }
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: an edit that ended in the queue keeps its place before the newer one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    SetServerValue(deps, "PROJ-99", "summary", "Old"); // the first request never arrived
+    {
+        OfflineQueueService killed(deps);
+        std::string err;
+        const auto sent =
+            killed.KeepFieldEditRow(KeptRow("PROJ-99", "summary", {{"summary", "First"}}, "Old", "First"), err);
+        REQUIRE(sent > 0);
+        PendingFieldEditRecord newer = KeptRow("PROJ-99", "summary", {{"summary", "Second"}}, "First", "");
+        newer.HasSentDisplayValue = false;
+        REQUIRE(killed.KeepFieldEditRow(newer, err) > 0);
+        const auto queued = killed.QueueFieldEditOffline("PROJ-99", "summary", R"({"summary":"First"})", err,
+                                                         std::string(), "Old", true);
+        REQUIRE(queued > 0);
+        killed.QueueKeptFieldEditRow(sent, queued);
+        const auto shown = killed.GetPendingFieldEdits();
+        REQUIRE(shown.size() == 1u); // the user sees one queued edit
+        CHECK(shown.front().Id < queued);
+        CHECK(shown.front().SentDisplayValue == "First");
+    }
+    const auto left = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(left.size() == 2u);
+    CHECK(nlohmann::json::parse(left[0].FieldsPayloadJson) == nlohmann::json{{"summary", "First"}});
+    CHECK(nlohmann::json::parse(left[1].FieldsPayloadJson) == nlohmann::json{{"summary", "Second"}});
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the kept row goes when the queued one cannot be replaced") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    const auto kept = svc.KeepFieldEditRow(KeptRow("PROJ-89", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    REQUIRE(kept > 0);
+    svc.QueueKeptFieldEditRow(kept, 4711); // sent or deleted by the user already
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a queued row that is being sent is not replaced by the kept one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    SetServerValue(deps, "PROJ-88", "summary", "Old");
+    OfflineQueueService svc(deps);
+    std::string err;
+    const auto kept = svc.KeepFieldEditRow(KeptRow("PROJ-88", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    REQUIRE(kept > 0);
+    const auto queued =
+        svc.QueueFieldEditOffline("PROJ-88", "summary", R"({"summary":"New"})", err, std::string(), "Old", true);
+    REQUIRE(queued > 0);
+    std::vector<std::int64_t> whileSending;
+    deps.BackendImpl->SetOnUpdateIssueFields([&]() {
+        svc.QueueKeptFieldEditRow(kept, queued);
+        for (const PendingFieldEditRecord& row : deps.CacheImpl->LoadPendingFieldEdits()) {
+            whileSending.push_back(row.Id);
+        }
+    });
+    ReplayQueuedNow(svc);
+    CHECK(whileSending == std::vector<std::int64_t>{queued}); // the kept row went, not the one on its way
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: settling a kept row never deletes a row of a newer cache") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    const auto kept = svc.KeepFieldEditRow(KeptRow("PROJ-93", "summary", {{"summary", "New"}}, "Old", "New"), err);
+    REQUIRE(kept > 0);
+    const std::unique_ptr<smatchet_tests::FakeSyncCache> before = std::move(deps.CacheImpl);
+    deps.CacheImpl = std::make_unique<smatchet_tests::FakeSyncCache>();
+    const auto other = svc.QueueFieldEditOffline("PROJ-94", "summary", R"({"summary":"Mine"})", err, std::string());
+    REQUIRE(other == kept); // a new cache counts from the start again
+
+    CHECK(svc.GetPendingFieldEdits().size() == 1u); // the hold is on the other cache's row
+    svc.SettleFieldEditRow(kept);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a kept row is refused like any queued edit") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    PendingFieldEditRecord row = KeptRow("PROJ-95", "summary", {{"summary", "New"}}, "Old", "New");
+    row.FieldsPayloadJson.clear();
+    CHECK(svc.KeepFieldEditRow(row, err) == 0);
+    CHECK_FALSE(err.empty());
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: resolving a kept edit's conflict forgets the value that was sent") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    {
+        OfflineQueueService killed(deps);
+        std::string err;
+        REQUIRE(killed.KeepFieldEditRow(KeptRow("PROJ-96", "summary", {{"summary", "New"}}, "Old", "New"), err) > 0);
+    }
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    svc.ResolveFieldEditConflict(svc.GetPendingFieldEdits().front().Id, "Merged", std::string(), "scalar");
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasSentDisplayValue);
+    CHECK(svc.GetPendingFieldEdits().front().SentDisplayValue.empty());
+}

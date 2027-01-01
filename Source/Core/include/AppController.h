@@ -223,6 +223,8 @@ class AppController : public IAppThreading,
     /// touch AppController internals directly. Tests substitute `FakeOfflineQueueDeps` /
     /// `FakeTicketSyncDeps` so they can exercise the services without an AppController.
     friend class GridContextDepsAdapter;
+    /// Forwards to `fieldEdit_` and `offlineQueue_`, for the grid's save before the app is suspended.
+    friend class KeptFieldEditStore;
 
   public:
     /// Creates the default (kDefaultPaneId) GridLiveContext so `focusedContext()` is valid

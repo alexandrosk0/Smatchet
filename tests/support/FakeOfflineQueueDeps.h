@@ -38,6 +38,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
   public:
     /// In-memory sync cache (no SQLite). Owned by the fixture so each test starts with an empty queue.
     std::unique_ptr<FakeSyncCache> CacheImpl{std::make_unique<FakeSyncCache>()};
+    /// What CacheShared() counts as the owner, so that a weak_ptr to the cache can be locked, as with the real one.
+    std::shared_ptr<int> CacheOwner{std::make_shared<int>(0)};
     /// In-memory tracker backend. Tests script `CreateIssue` / `UpdateIssueFields` responses
     /// before running the service-under-test.
     std::shared_ptr<FakeTrackerClient> BackendImpl{std::make_shared<FakeTrackerClient>()};
@@ -77,7 +79,7 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     /// DR6: CacheImpl is a unique_ptr owned by the fixture for its whole lifetime, so hand back a
     /// non-owning aliasing shared_ptr (no-op deleter) over the same cache — safe for tests.
     std::shared_ptr<ISyncCache> CacheShared() override {
-        return std::shared_ptr<ISyncCache>(std::shared_ptr<void>(), CacheImpl.get());
+        return std::shared_ptr<ISyncCache>(CacheOwner, CacheImpl.get());
     }
     /// Latched strong role handles (debt 2026-06-07): swap-during-replay tests reset
     /// `BackendImpl` mid-replay — the handle a worker captured must keep the old fake alive.

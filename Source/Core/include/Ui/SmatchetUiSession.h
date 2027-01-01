@@ -146,7 +146,8 @@ namespace smatchet {
 namespace grid {
 namespace commit {
 struct SuspendSave; // SmatchetGridFieldEditPipeline.cpp
-}
+class KeptEditRows; // Ui/KeptEditRows.h
+} // namespace commit
 } // namespace grid
 } // namespace smatchet
 
@@ -271,6 +272,7 @@ struct FieldEditCommitResult {
     bool QueuedAfterTransportFailure = false;
     /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
     bool Unconfirmed = false;
+    std::int64_t QueueId = 0;    ///< QueuedOffline only: the row in the offline queue
     bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
     bool HeldForSite = false;    ///< QueuedOffline only: see FieldEditCommitOutcome
 };
@@ -1374,6 +1376,11 @@ struct UiDrawSession {
     /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
     /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
+    /// The queue rows that keep the in-flight edit (or batch, by row) in case the app is killed; its worker shares it.
+    std::shared_ptr<smatchet::grid::commit::KeptEditRows> inFlightKeptRows;
+    /// The same for the newer edits of cells whose earlier edit was in flight at the last save before suspend. Null
+    /// once a frame runs again: they are in memory, and the pump removes their rows.
+    std::shared_ptr<smatchet::grid::commit::KeptEditRows> waitingKeptRows;
     /// The waiting edits a save before suspend (SaveUnsentGridFieldEditsBeforeSuspend) gave to a worker that writes
     /// them to the offline queue, until their results are applied. While set, the pump sends nothing: an edit made
     /// after a resume must not overtake them. Null otherwise.

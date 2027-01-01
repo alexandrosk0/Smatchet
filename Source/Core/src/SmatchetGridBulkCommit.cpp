@@ -6,6 +6,7 @@
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "SmatchetUiSession.h"
+#include "Ui/KeptEditRows.h"
 
 #include <atomic>
 #include <cstddef>
@@ -26,6 +27,7 @@ std::atomic<CommitStep> g_failingStep{CommitStep::None};
 
 // The rows of one batch, shared by the worker and every completion so that no row's field is copied.
 using BatchRows = std::shared_ptr<const std::vector<PendingFieldEdit>>;
+using KeptRows = std::shared_ptr<KeptEditRows>;
 
 bool CanLeadBulkRun(const PendingFieldEdit& edit) {
     return edit.BulkJobId != 0 && !edit.IsUndo && !edit.IsRedo && !edit.Target.PaneId.empty();
@@ -63,10 +65,12 @@ FieldEditBatchRequest BuildBatchRequest(AppController& app, const std::vector<Pe
     return batch;
 }
 
-void PostRowResult(AppController& app, UiDrawSession& d, const BatchRows& rows, std::size_t i,
+void PostRowResult(AppController& app, UiDrawSession& d, const BatchRows& rows, const KeptRows& kept, std::size_t i,
                    FieldEditCommitOutcome&& outcome) {
     const FieldEditCommitResult result = ToCommitResult(std::move(outcome));
-    app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, rows, i, result]() {
+    SettleCommitted(app, *kept, i, result);
+    app.mainThreadDispatcher.PostCompletionToMainThread([&app, &d, rows, kept, i, result]() {
+        SettleShownFailure(app, kept, i, result);
         const PendingFieldEdit& row = (*rows)[i];
         if (d.inFlightBatch == rows) {
             d.inFlightBatchApplied.at(i) = 1;
@@ -84,12 +88,13 @@ void PostRowResult(AppController& app, UiDrawSession& d, const BatchRows& rows, 
     });
 }
 
-void RunBulkWorker(AppController& app, UiDrawSession& d, const BatchRows& rows, const FieldEditBatchRequest& batch) {
+void RunBulkWorker(AppController& app, UiDrawSession& d, const BatchRows& rows, const KeptRows& kept,
+                   const FieldEditBatchRequest& batch) {
     std::vector<char> posted(rows->size(), 0);
     try {
         ThrowIfFailingForTest(CommitStep::SendBatch);
         app.CommitFieldEditBatchOrQueue(batch, [&](std::size_t i, FieldEditCommitOutcome&& outcome) {
-            PostRowResult(app, d, rows, i, std::move(outcome));
+            PostRowResult(app, d, rows, kept, i, std::move(outcome));
             posted[i] = 1;
         });
     } catch (const std::exception& ex) {
@@ -101,7 +106,7 @@ void RunBulkWorker(AppController& app, UiDrawSession& d, const BatchRows& rows, 
         if (posted[i] == 0) { // the job would wait for this row for ever
             FieldEditCommitOutcome lost;
             lost.Error = kFieldEditThrewMessage;
-            PostRowResult(app, d, rows, i, std::move(lost));
+            PostRowResult(app, d, rows, kept, i, std::move(lost));
         }
     }
     // Completions run in the order they were posted: by now every row has been applied.
@@ -154,7 +159,10 @@ void DispatchBulkRun(AppController& app, UiDrawSession& d, std::vector<PendingFi
     const std::shared_ptr<const FieldEditBatchRequest> batch =
         std::make_shared<const FieldEditBatchRequest>(BuildBatchRequest(app, *shared));
 
+    const KeptRows kept = std::make_shared<KeptEditRows>(shared->size());
+
     d.inFlightBatch = shared;
+    d.inFlightKeptRows = kept;
     d.inFlightBatchApplied.assign(shared->size(), 0);
     d.inFlightEdit = PendingFieldEdit();
     for (const PendingFieldEdit& row : *shared) {
@@ -163,7 +171,8 @@ void DispatchBulkRun(AppController& app, UiDrawSession& d, std::vector<PendingFi
     LOG_INFO("GridBulkEdit: sending %zu rows of job %llu together", shared->size(),
              static_cast<unsigned long long>(shared->front().BulkJobId));
 
-    if (!LaunchCommitWorker(app, d, [&app, &d, shared, batch]() { RunBulkWorker(app, d, shared, *batch); })) {
+    if (!LaunchCommitWorker(app, d,
+                            [&app, &d, shared, kept, batch]() { RunBulkWorker(app, d, shared, kept, *batch); })) {
         d.inFlightBatch.reset();
         d.inFlightBatchApplied.clear();
         for (const PendingFieldEdit& row : *shared) {

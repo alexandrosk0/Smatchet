@@ -131,6 +131,18 @@ struct UnsentFieldEdits {
     std::vector<FieldEditCommitRequest> InFlight;
     /// The edits still waiting behind it, oldest first.
     std::vector<FieldEditCommitRequest> Waiting;
+    /// Removes the rows a save before suspend wrote for the same edits. Called once all of them are queued; may be
+    /// empty.
+    std::function<void()> DropKeptRows;
+};
+
+/// The queue row of an edit that is still in memory, made by FieldEditPipelineService::PrepareKeptEdit.
+struct KeptFieldEdit {
+    bool Ok = false;
+    /// `SentDisplayValue` is what the tracker shows once the edit has landed.
+    PendingFieldEditRecord Row;
+    std::string SentRichValue; ///< the same for a rich field; empty for any other
+    std::string Error;
 };
 
 struct UnsentFieldEditsSummary {
@@ -174,6 +186,10 @@ class FieldEditPipelineService {
     /// shutdown path, #2448: the edit replays on the next start). Refused, as Failed with Error set, for a field the
     /// queue cannot hold or in read-only mode. Same payload, queue row and audit pair as a queued CommitOrQueue.
     FieldEditCommitOutcome QueueWithoutSending(const FieldEditCommitRequest& req);
+
+    /// Worker-safe: the row that keeps `req`, an edit still in memory, in case the app is killed. Nothing is written or
+    /// sent. Not Ok, with Error set, for a field the queue cannot hold.
+    KeptFieldEdit PrepareKeptEdit(const FieldEditCommitRequest& req);
 
     /// Apply a saved or queued edit's display values to `target`'s pane: its cache namespace and grid. UI
     /// thread. A no-op when that pane was retired or switched tracker since (its next sync shows the edit);
@@ -229,6 +245,10 @@ class FieldEditPipelineService {
                                             nlohmann::json& outFieldsPayload,
                                             std::unordered_map<std::string, std::string>& outDisplayValues,
                                             std::string& outError);
+
+    /// QueuePreparedEdit / PrepareKeptEdit: the queue row of `req` and the values it shows. Makes no network request.
+    bool PrepareQueueRow(const FieldEditCommitRequest& req, const PendingActionTarget& target,
+                         FieldEditResult& outPrepared, PendingFieldEditRecord& outRow, std::string& outError);
 
     /// CommitOrQueue helper — prepare the payload (no network) and persist it to the offline queue under
     /// `target`'s cache key through IFieldEditDeps::EnqueueOfflineFieldEdit.
