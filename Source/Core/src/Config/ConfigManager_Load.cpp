@@ -4,6 +4,7 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
+#include "JsonParseUtil.h"
 
 #include "Logger.h"
 #include "UiThreadAffinity.h"
@@ -1238,6 +1239,7 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
             smatchet::config_detail::ReadConfigFile(ConfigManager::GetConfigPath());
         unreadable = user.State == smatchet::config_detail::ConfigFileState::Unreadable;
         hasSetupConfig = !user.Json.empty();
+        smatchet::config_detail::NoteSettingsRead(user);
         nlohmann::json j = smatchet::config_detail::MergeOverDefaultSettings(user.Json);
         std::uint64_t after = before;
         hasRunningValues = !skipRunningValues && smatchet::config_detail::ApplyRunningValues(j, &after);
@@ -1428,6 +1430,9 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, LoadFor purpose) 
     }
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
     smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
+    if (!unreadable) {
+        cfg.Baseline = smatchet::config_detail::MakeBaseline(cfg, JsonStringFieldOr(j, "domain"));
+    }
 
     if (canUseCache) {
         KeepLoadedImage(cfg, cacheGeneration);

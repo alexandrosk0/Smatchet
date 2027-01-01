@@ -189,6 +189,7 @@ struct StoredSecret {
     bool SecretMigrationFlags::*EagerMigration;
 };
 
+// Also names its keys for the two-instance save: see SettingGroupOf.
 const StoredSecret kStoredSecrets[] = {
     {"token", "token_enc", &TrackerConfig::ApiToken, false, nullptr},
     {"plane_api_key", "plane_api_key_enc", &TrackerConfig::PlaneApiKey, false, nullptr},
@@ -326,6 +327,27 @@ void KeepOverriddenAddressWithNewSecret(const nlohmann::json& j, const TrackerCo
 }
 
 } // namespace
+
+std::string PlainKeyOfSecret(const std::string& key) {
+    for (const StoredSecret& secret : kStoredSecrets) {
+        if (key == secret.PlainKey || key == secret.EncKey) {
+            return secret.PlainKey;
+        }
+    }
+    return std::string();
+}
+
+void AddSecretValues(nlohmann::json& j, const TrackerConfig& config) {
+    for (const StoredSecret& secret : kStoredSecrets) {
+        j[secret.EncKey] = TrimCopyAsciiWhitespace(config.*secret.Value);
+    }
+    nlohmann::json sites = nlohmann::json::array();
+    for (std::size_t i = 1; i < config.JiraBackends.size(); ++i) {
+        const JiraBackendInstance& site = config.JiraBackends[i];
+        sites.push_back({{"domain", site.Domain}, {"email", site.Email}, {"token_enc", site.ApiToken}});
+    }
+    j["jira_backends"] = std::move(sites);
+}
 
 std::string SecretSiteOf(const std::string& url, const char* defaultScheme) {
     std::string authority = TrimCopyAsciiWhitespace(SanitizeConfigStringValue(url));
@@ -473,19 +495,19 @@ void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrati
 
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
     cfg.JiraBackends.clear();
-    if (!j.contains("jira_backends") || !j["jira_backends"].is_array()) {
+    const auto sites = j.find("jira_backends");
+    if (sites == j.end() || !sites->is_array()) {
         return;
     }
-    for (const auto& item : j["jira_backends"]) {
-        if (!item.is_object()) {
+    for (const nlohmann::json& item : *sites) {
+        // One bad row or field must not cost the sites after it.
+        const std::string domain = item.is_object() ? JsonStringFieldOr(item, "domain") : std::string();
+        if (domain.empty()) {
             continue;
         }
         JiraBackendInstance inst;
-        inst.Domain = item.value("domain", std::string{});
-        inst.Email = item.value("email", std::string{});
-        if (inst.Domain.empty()) {
-            continue;
-        }
+        inst.Domain = domain;
+        inst.Email = JsonStringFieldOr(item, "email");
         LoadedSecret loaded = ReadPlatformSecret(item, "token", "token_enc");
         inst.ApiToken = std::move(loaded.Value);
         inst.UnreadableToken = std::move(loaded.Ciphertext);
@@ -497,6 +519,12 @@ void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMi
 }
 
 namespace {
+
+// A site's row that is kept as it is, except that plain text is encrypted where the platform does that.
+nlohmann::json KeptSite(nlohmann::json row) {
+    EncryptKeptSecret(row, "token", "token_enc", PlatformSecretStorage(), PlatformSecretCodec());
+    return row;
+}
 
 // The row `j` has for the extra Jira site `domain`; null when there is none.
 const nlohmann::json* FindStoredExtra(const nlohmann::json& j, const std::string& domain) {
@@ -512,6 +540,26 @@ const nlohmann::json* FindStoredExtra(const nlohmann::json& j, const std::string
 }
 
 } // namespace
+
+void EncryptKeptSecrets(nlohmann::json& j, const std::set<std::string>& keys) {
+    for (const StoredSecret& secret : kStoredSecrets) {
+        if (keys.count(secret.PlainKey) != 0 || keys.count(secret.EncKey) != 0) {
+            EncryptKeptSecret(j, secret.PlainKey, secret.EncKey, PlatformSecretStorage(), PlatformSecretCodec());
+        }
+    }
+}
+
+void EncryptKeptJiraTokens(nlohmann::json& j) {
+    j = KeptSite(std::move(j)); // the first site's token has the same keys as a row's
+    const auto sites = j.find("jira_backends");
+    if (sites != j.end() && sites->is_array()) {
+        for (nlohmann::json& row : *sites) {
+            if (row.is_object()) {
+                row = KeptSite(std::move(row));
+            }
+        }
+    }
+}
 
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
     nlohmann::json arr = nlohmann::json::array();
@@ -542,7 +590,7 @@ void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
             return jira_backends::HostsMatch(JsonStringFieldOr(row, "domain"), config.Domain);
         });
         if (stored != nullptr && !written) {
-            arr.push_back(*stored);
+            arr.push_back(KeptSite(*stored));
         }
     }
     if (arr.empty()) {

@@ -462,6 +462,9 @@ std::vector<std::string> EnvOverrideNames();
 // Whether the value a save would write is still the one the override gave.
 bool IsSettingOverridden(const TrackerConfig& config, const std::string& jsonKey, const nlohmann::json& now);
 bool IsSecretOverridden(const TrackerConfig& config, const std::string& encKey, const std::string& now);
+// Whether `now` is the same choice as `before`. Preferences and the panes write a tracker type and an address back in
+// their own spelling, which is no change of the user's.
+bool SameSetting(const std::string& jsonKey, const nlohmann::json& before, const nlohmann::json& now);
 // SaveScalarFields over the file content `j`, except that a setting still overridden keeps what `j` has.
 void SaveScalarFieldsKeepingOverridden(nlohmann::json& j, const TrackerConfig& config);
 
@@ -501,6 +504,75 @@ void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey);
 
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config);
+
+// -------- two instances, one settings file (ConfigManager_OtherInstance.cpp, DAT-07) ----
+
+// What a loaded config held when it was loaded or last saved (TrackerConfig::Baseline), by settings key and without
+// secrets. Every copy of the config shares it: read and changed only under GetConfigRmwMutexRef().
+struct ConfigBaseline {
+    nlohmann::json Settings;
+    std::string FileDomain; // the first Jira site the file had at the load, also where the environment overrides it
+};
+std::shared_ptr<ConfigBaseline> MakeBaseline(const TrackerConfig& loaded, const std::string& fileDomain);
+
+// The settings a save of `persisted` (after jira_backends::PrepareForPersist) writes, whatever the file holds, with a
+// fingerprint in place of each secret. Two of them differ where the config does.
+nlohmann::json ComparableSettings(const TrackerConfig& persisted);
+// `settings` with a fingerprint in place of each stored secret, encrypted or not.
+nlohmann::json WithoutSecrets(nlohmann::json settings);
+// The name of the settings that are kept or written together with `key`; `key` itself when it stands alone.
+std::string SettingGroupOf(const std::string& key);
+
+// The user's settings file each time this process reads it at a load, reads it to change it, and has written it. What
+// changed in it otherwise is another instance's. A whole save calls, inside one ConfigFileTransaction:
+// NoteSettingsBeforeWrite, FindOtherInstanceChanges, KeepOtherInstanceChanges, MergeJiraSites, and NoteSettingsWritten
+// once the file is written. Empty settings before a write mean that the file is missing or damaged.
+void NoteSettingsRead(const ConfigFileRead& user);
+void NoteSettingsBeforeWrite(const nlohmann::json& userSettings);
+void NoteSettingsWritten(const nlohmann::json& written);
+
+struct OtherInstanceChanges {
+    std::set<std::string> KeptGroups;    // SettingGroupOf: these stay as they are in the file
+    std::set<std::string> UnchangedKeys; // changed by another instance, and the config has the value it was loaded with
+    bool HasJiraSites = false;           // another instance changed a Jira site: see MergeJiraSites
+};
+
+// What a whole save of `config` has to keep of the file. `now` is ComparableSettings of the config; `chosenKeys` are
+// the user's explicit choices in Preferences, which count as changed whatever their value.
+OtherInstanceChanges FindOtherInstanceChanges(const TrackerConfig& config, const nlohmann::json& now,
+                                              const std::set<std::string>& chosenKeys);
+// Puts the kept groups back into `j`, which is what the save is about to write over `file`.
+void KeepOtherInstanceChanges(const nlohmann::json& file, const OtherInstanceChanges& changes, nlohmann::json& j);
+
+// Every setting of a whole save but the secrets, the extra Jira sites and the Lua consent (ConfigManager_Save.cpp).
+void SavePlainFields(nlohmann::json& j, const TrackerConfig& config);
+// The rest in ConfigManager_Secrets.cpp. The plain-text key of a stored secret, by either of its two keys; else empty.
+std::string PlainKeyOfSecret(const std::string& key);
+// The config's secrets and extra Jira sites, in plain text: for ComparableSettings only, never for a file.
+void AddSecretValues(nlohmann::json& j, const TrackerConfig& config);
+// EncryptKeptSecret for the stored secrets among `keys`, by either of their keys.
+void EncryptKeptSecrets(nlohmann::json& j, const std::set<std::string>& keys);
+// The same for the first Jira site's token and the extra sites.
+void EncryptKeptJiraTokens(nlohmann::json& j);
+
+// -------- two instances, the Jira sites (ConfigManager_JiraSites.cpp) ----
+
+bool IsJiraSiteKey(const std::string& key);
+// The part of `settings` under those keys.
+nlohmann::json JiraSiteSettings(const nlohmann::json& settings);
+
+struct JiraSiteMerge {
+    const nlohmann::json& File;    // the settings on disk
+    const nlohmann::json& Ours;    // what the config alone would write
+    const nlohmann::json& Then;    // ConfigBaseline::Settings
+    const nlohmann::json& Now;     // ComparableSettings of the config
+    bool IsFirstSiteChosen;        // in Preferences, over a command's value
+    bool IsDomainOverridden;       // by the environment or the command line
+    bool IsDomainChangedElsewhere; // since the config was loaded
+};
+// Writes the merged sites to `j`: a site the config changed since its baseline as the config has it, any other one as
+// the file has it.
+void MergeJiraSites(const JiraSiteMerge& merge, nlohmann::json& j);
 
 } // namespace config_detail
 } // namespace smatchet

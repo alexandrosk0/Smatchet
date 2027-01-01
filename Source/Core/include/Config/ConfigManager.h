@@ -83,7 +83,8 @@ inline std::vector<CommentTemplate> GetDefaultDescriptionTemplates() {
 namespace smatchet {
 namespace config_detail {
 struct ConfigOverrides; // ConfigManager_Internal.h
-}
+struct ConfigBaseline;  // ConfigManager_Internal.h
+} // namespace config_detail
 } // namespace smatchet
 
 struct JiraBackendInstance {
@@ -132,6 +133,11 @@ struct TrackerConfig {
     // In-memory only. What `Load` took from the environment or the command line instead of the file; null when nothing.
     // A save keeps the file's value of each such setting that still has the overriding value. Travels with a copy.
     std::shared_ptr<const smatchet::config_detail::ConfigOverrides> Overrides;
+
+    // In-memory only. What this config held when it was loaded or last saved, without secrets; null unless it is from a
+    // load. A save uses it to keep what another instance changed in the file and this config did not (DAT-07). Copies
+    // share it: a save of one settles it for all.
+    std::shared_ptr<smatchet::config_detail::ConfigBaseline> Baseline;
 
     // Tracker Type: "Jira" or "Plane"
     std::string TrackerType = SmatchetDefaults::kDefaultBackendType;

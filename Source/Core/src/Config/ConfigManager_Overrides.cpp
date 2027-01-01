@@ -153,31 +153,29 @@ std::string WithoutTrailingSlashes(const std::string& url) {
     return s;
 }
 
-// Whether `now` is still the value the override gave. Preferences and the panes write a tracker type and an address
-// back in their own spelling, which is no choice of the user's.
-bool SameSetting(const std::string& jsonKey, const nlohmann::json& taken, const nlohmann::json& now) {
-    if (taken == now) {
+} // namespace
+
+namespace smatchet {
+namespace config_detail {
+
+bool SameSetting(const std::string& jsonKey, const nlohmann::json& before, const nlohmann::json& now) {
+    if (before == now) {
         return true;
     }
-    if (!taken.is_string() || !now.is_string()) {
+    if (!before.is_string() || !now.is_string()) {
         return false;
     }
-    const std::string& a = taken.get_ref<const std::string&>();
+    const std::string& a = before.get_ref<const std::string&>();
     const std::string& b = now.get_ref<const std::string&>();
     if (jsonKey == "tracker_type") {
         return ToLowerAsciiCopy(a) == ToLowerAsciiCopy(b) ||
                ConfigManager::NormalizeViewsBackendKey(a) == ConfigManager::NormalizeViewsBackendKey(b);
     }
     if (jsonKey == "domain") {
-        return smatchet::config_detail::SecretSiteOf(a) == smatchet::config_detail::SecretSiteOf(b);
+        return SecretSiteOf(a) == SecretSiteOf(b);
     }
     return jsonKey != "log_min_level" && WithoutTrailingSlashes(a) == WithoutTrailingSlashes(b);
 }
-
-} // namespace
-
-namespace smatchet {
-namespace config_detail {
 
 std::vector<std::string> EnvOverrideNames() {
     std::vector<std::string> names;

@@ -4,6 +4,7 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
+#include "JsonParseUtil.h"
 
 #include "Config/TrackerConfigSaveQueue.h"
 #include "Config/TrackerConfigSaveRepair.h"
@@ -429,16 +430,20 @@ struct Settled {
     std::vector<std::string> Keys;
     std::map<std::string, nlohmann::json> Running; // a kept key's value in the image: what this process runs
     std::map<std::string, nlohmann::json> Choices;
+    std::shared_ptr<smatchet::config_detail::ConfigBaseline> Baseline; // the image's, which gets `Now`; may be null
+    nlohmann::json Now;
 };
 
 // `j` was built from a whole image. Where it still carries the stale value, the image never learned of the new
-// one: keep the new one. Any other value, or a value the user chose in Preferences, came after the command: it wins
-// and the key is settled, but only by `CommitSettledLocked` once `j` is on disk.
-void KeepPendingKeysLocked(nlohmann::json& j, Settled& settled) {
-    const std::map<std::string, nlohmann::json> chosen = ChosenValues();
+// one: keep the new one. So it is for `unlearnedKeys`, where the stale value was another instance's. Any other value,
+// or a value the user chose in Preferences, came after the command: it wins and the key is settled, but only by
+// `CommitSettledLocked` once `j` is on disk.
+void KeepPendingKeysLocked(nlohmann::json& j, Settled& settled, const std::set<std::string>& unlearnedKeys) {
+    const std::map<std::string, nlohmann::json>& chosen = settled.Choices;
     for (const auto& kv : PendingKeysLocked()) {
         nlohmann::json& value = j[kv.first];
-        if (chosen.count(kv.first) == 0 && (kv.second.sticky || value == kv.second.stale)) {
+        const bool isStale = value == kv.second.stale || unlearnedKeys.count(kv.first) != 0;
+        if (chosen.count(kv.first) == 0 && (kv.second.sticky || isStale)) {
             if (!kv.second.sticky) { // the image's value is what runs; it differs only for a choice taken as stale
                 settled.Running[kv.first] = value;
             }
@@ -447,12 +452,14 @@ void KeepPendingKeysLocked(nlohmann::json& j, Settled& settled) {
             settled.Keys.push_back(kv.first);
         }
     }
-    settled.Choices = chosen;
 }
 
 // The image `settled` came from is on disk. A failed write leaves the file as it was, so the table, the running
 // values and the choices stay too.
 void CommitSettledLocked(const Settled& settled) {
+    if (settled.Baseline) {
+        settled.Baseline->Settings = settled.Now;
+    }
     std::map<std::string, PendingKey>& keys = PendingKeysLocked();
     for (const std::string& key : settled.Keys) {
         keys.erase(key);
@@ -564,7 +571,15 @@ bool TakeWritablePendingLocked(TrackerConfig& out) {
     return true;
 }
 
-void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j);
+// What a save of `live` stores. Puts back any field a capture scenario has temporarily pinned, see RepairedForSave
+// (#2047).
+TrackerConfig PersistedImage(const TrackerConfig& live) {
+    TrackerConfig persisted = RepairedForSave(live);
+    smatchet::jira_backends::PrepareForPersist(persisted);
+    return persisted;
+}
+
+void LayImageOver(const TrackerConfig& config, ConsentSource consent, nlohmann::json& j);
 
 // Whole-image tracker write. The caller must already hold a ConfigFileTransaction: every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
@@ -574,7 +589,9 @@ void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann
 // (#2641): two writes let a failed snapshot retry land after the raw write and revert it.
 // Returns false, leaving `j` alone, when nothing may be written (#2646): the file exists but cannot be read, or
 // `configIn` holds defaults because it could not be read when that image was loaded.
-bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j) {
+// With `settled`, for a write of the live settings or of an edited copy: keeps what another instance changed.
+bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j,
+                       Settled* settled = nullptr) {
     if (configIn.FromUnreadableFile) {
         NoteUnreadableImageRefused(consent);
         return false;
@@ -582,22 +599,61 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     if (!smatchet::config_detail::LoadConfigWriteBase(j)) {
         return false;
     }
+    const nlohmann::json file = settled != nullptr ? j : nlohmann::json();
     smatchet::config_detail::StartLinearAccountList(j); // before the image: it reads the key that is in the file
-    LayImageOver(configIn, consent, j);
+    const TrackerConfig config = PersistedImage(configIn);
+    LayImageOver(config, consent, j);
+    if (settled == nullptr) {
+        return true;
+    }
+    std::set<std::string> chosenKeys;
+    if (consent == ConsentSource::Disk) {
+        settled->Choices = ChosenValues();
+        for (const auto& kv : settled->Choices) {
+            // Preferences names every restart key of its page; a value nobody changed is a choice only over a
+            // command's.
+            if (PendingKeysLocked().count(kv.first) != 0) {
+                chosenKeys.insert(kv.first);
+            }
+        }
+    }
+    if (config.Baseline) {
+        settled->Baseline = config.Baseline;
+        settled->Now = smatchet::config_detail::ComparableSettings(config);
+    }
+    const smatchet::config_detail::OtherInstanceChanges others =
+        smatchet::config_detail::FindOtherInstanceChanges(config, settled->Now, chosenKeys);
+    const nlohmann::json ownSites =
+        others.HasJiraSites ? smatchet::config_detail::JiraSiteSettings(j) : nlohmann::json();
+    if (consent == ConsentSource::Disk) { // an Update image was read from the file, so it has the new values
+        KeepPendingKeysLocked(j, *settled, others.UnchangedKeys);
+    }
+    // After the pending keys: a value another instance wrote over a command's is the newer one.
+    smatchet::config_detail::KeepOtherInstanceChanges(file, others, j);
+    if (others.HasJiraSites) {
+        // A mark alone may be older than the load, and a command of this process may have written the address since.
+        const nlohmann::json fileDomain = JsonStringFieldOr(file, "domain");
+        const auto command = PendingKeysLocked().find("domain");
+        const bool isDomainOurs = command != PendingKeysLocked().end() &&
+                                  smatchet::config_detail::SameSetting("domain", command->second.target, fileDomain);
+        const bool isDomainTheirs =
+            others.UnchangedKeys.count("domain") != 0 && !isDomainOurs &&
+            !smatchet::config_detail::SameSetting("domain", nlohmann::json(config.Baseline->FileDomain), fileDomain);
+        const smatchet::config_detail::JiraSiteMerge merge{
+            file,
+            ownSites,
+            config.Baseline->Settings,
+            settled->Now,
+            chosenKeys.count("domain") != 0,
+            smatchet::config_detail::IsSettingOverridden(config, "domain", config.Domain),
+            isDomainTheirs};
+        smatchet::config_detail::MergeJiraSites(merge, j);
+    }
     return true;
 }
 
-// Writes every key of `configIn`'s tracker image into `j` and drops the retired ones. No file is read or written.
-void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j) {
-    // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
-    TrackerConfig config = RepairedForSave(configIn);
-    smatchet::jira_backends::PrepareForPersist(config);
-
-    // Table-driven plain scalar fields (string / bool / int / float). One source-of-truth row
-    // per field in kStringFields / kBoolFields / kIntFields / kFloatFields — see LoadScalarFields.
-    smatchet::config_detail::SettleSitesOfKeptSecrets(j, config); // reads the sites that are in the file
-    smatchet::config_detail::SaveScalarFieldsKeepingOverridden(j, config);
-
+// The plain settings that are not in the tables of SaveScalarFields; drops the retired keys.
+void SaveComposedFields(nlohmann::json& j, const TrackerConfig& config) {
     // The legacy global project scope is no longer persisted. Erase explicitly so any legacy keys
     // carried in from disk via LoadMergedConfigJson() are dropped.
     j.erase("project_key");
@@ -645,7 +701,6 @@ void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann
 #endif
     j["mcp_export_fields"] = config.McpExportFields;
     j["quick_comment_templates"] = config.QuickCommentTemplates;
-    SaveLuaConsentFields(j, config, consent);
     j["toolbar"] = config.Toolbar;
     j["keybindings"] = config.Keybindings;
     j["migrated_bugreport_hotkey_v1"] = config.MigratedBugReportHotkeyV1;
@@ -680,19 +735,19 @@ void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann
     j.erase("mcp_server_window_h");
 
     SaveInheritFieldIds(j, config);
-    SaveSecretsAndPurgeLegacy(j, config);
-    SaveJiraBackendExtras(j, config);
 }
 
-bool BuildTrackerConfigJsonLocked(const TrackerConfig& configIn, ConsentSource consent, Settled& settled,
-                                  nlohmann::json& j) {
-    if (!ImageToJsonLocked(configIn, consent, j)) {
-        return false;
-    }
-    if (consent == ConsentSource::Disk) { // an Update image was read from the file, so it has the new values
-        KeepPendingKeysLocked(j, settled);
-    }
-    return true;
+// Writes every key of the tracker image `config` (a PersistedImage) into `j` and drops the retired ones. No file is
+// read or written.
+void LayImageOver(const TrackerConfig& config, ConsentSource consent, nlohmann::json& j) {
+    smatchet::config_detail::SettleSitesOfKeptSecrets(j, config); // reads the sites that are in the file
+    // Table-driven plain scalar fields (string / bool / int / float). One source-of-truth row
+    // per field in kStringFields / kBoolFields / kIntFields / kFloatFields — see LoadScalarFields.
+    smatchet::config_detail::SaveScalarFieldsKeepingOverridden(j, config);
+    SaveComposedFields(j, config);
+    SaveLuaConsentFields(j, config, consent);
+    SaveSecretsAndPurgeLegacy(j, config);
+    SaveJiraBackendExtras(j, config);
 }
 
 // Writes the image and leaves the cache alone: the caller decides whether the settings changed.
@@ -700,7 +755,7 @@ bool WriteTrackerImageLocked(const TrackerConfig& configIn, ConsentSource consen
     Settled settled;
     nlohmann::json j;
     bool ok = false;
-    if (BuildTrackerConfigJsonLocked(configIn, consent, settled, j)) {
+    if (ImageToJsonLocked(configIn, consent, j, &settled)) {
         const SettleWindow window(settled);
         ok = ConfigManager::WriteConfigJson(j);
         if (ok) {
@@ -779,8 +834,13 @@ namespace config_detail {
 nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config) {
     nlohmann::json j = nlohmann::json::object();
     StartLinearAccountList(j); // as ImageToJsonLocked does
-    LayImageOver(config, ConsentSource::Image, j);
+    LayImageOver(PersistedImage(config), ConsentSource::Image, j);
     return j;
+}
+
+void SavePlainFields(nlohmann::json& j, const TrackerConfig& config) {
+    SaveScalarFields(j, config);
+    SaveComposedFields(j, config);
 }
 
 namespace {
@@ -901,7 +961,7 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
     std::unique_ptr<SettleWindow> window;
     try {
         nlohmann::json j;
-        const bool haveBase = hasPending ? BuildTrackerConfigJsonLocked(pending, ConsentSource::Disk, settled, j)
+        const bool haveBase = hasPending ? ImageToJsonLocked(pending, ConsentSource::Disk, j, &settled)
                                          : smatchet::config_detail::LoadConfigWriteBase(j);
         if (haveBase) {
             if (mutate) {
@@ -1090,8 +1150,7 @@ void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vecto
     if (jsonKeys.empty()) {
         return;
     }
-    TrackerConfig persisted = RepairedForSave(live); // the values a save of `live` writes, sanitized as it does
-    smatchet::jira_backends::PrepareForPersist(persisted);
+    const TrackerConfig persisted = PersistedImage(live); // the values a save of `live` writes, sanitized as it does
     nlohmann::json saved = nlohmann::json::object();
     smatchet::config_detail::SaveScalarFields(saved, persisted);
     RunningValues& values = RunningValuesRef();
@@ -1109,6 +1168,23 @@ void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vecto
         }
     }
 }
+
+namespace {
+
+// The file has the key as `config` has it now, so it is no change of that config's own. Caller holds the RMW mutex.
+void SettleKeyInBaseline(const std::string& jsonKey, const TrackerConfig& config) {
+    if (!config.Baseline) {
+        return;
+    }
+    nlohmann::json now = nlohmann::json::object();
+    smatchet::config_detail::SaveScalarFields(now, PersistedImage(config)); // a key command writes only these
+    const auto value = now.find(jsonKey);
+    if (value != now.end()) {
+        config.Baseline->Settings[jsonKey] = *value;
+    }
+}
+
+} // namespace
 
 ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live) {
     // One critical section for the live copy, the queued snapshot and the table: a key written in between would
@@ -1129,11 +1205,13 @@ ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, Trac
         if (live->Overrides) { // the value copied may be the environment's again; the file has the one just written
             live->Overrides->ForgetChanged(write.JsonKey);
         }
+        SettleKeyInBaseline(write.JsonKey, *live);
         smatchet::config_save_queue::PatchPending([&write](TrackerConfig& queued) {
             CopyConfigKey(write.JsonKey, write.Image, queued);
             if (!queued.Overrides) { // an image of `Update`: the value copied may be the environment's
                 queued.Overrides = write.Image.Overrides;
             }
+            SettleKeyInBaseline(write.JsonKey, queued);
         });
     }
     return KeyApply::Applied;
