@@ -520,6 +520,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/CommentHtmlPure.test.cpp
         Core/PublishedSnapshot.test.cpp
         Core/SerialTaskQueue.test.cpp
+        # The MCP server's activity lines and request times (Diagnostics/McpActivityLog.h): several threads.
+        Core/McpActivityLog.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/McpActivityLog.cpp"
         Core/LaunchClaim.test.cpp
         Core/StringUtilTrim.test.cpp
         Core/TrackerIssueExistsProbe.test.cpp
@@ -1764,6 +1767,9 @@ add_executable(SmatchetTests
     Core/CommentBlobFormatPure.test.cpp
     Core/PublishedSnapshot.test.cpp
     Core/SerialTaskQueue.test.cpp
+    # The MCP server's activity lines and request times.
+    Core/McpActivityLog.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/McpActivityLog.cpp"
     Core/LaunchClaim.test.cpp
     Core/BulkImportStatusPure.test.cpp
     Core/LazyEnrichmentCarryForwardPure.test.cpp
