@@ -1,9 +1,9 @@
 #include <doctest/doctest.h>
 
+#include "../support/TimeGrowth.h"
 #include "MarkdownConvert.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <string>
 
@@ -503,17 +503,25 @@ TEST_CASE("HtmlToMarkdown: a table cell with a block that needs its own lines fa
 }
 
 TEST_CASE("HtmlToMarkdown: closing tags after many backslashes in a cell take linear time") {
-    const std::size_t count = 100000;
-    std::string html = "<table><tr><td>" + std::string(count, '\\');
-    for (std::size_t i = 0; i < count; ++i)
-        html += "</p>";
-    html += "</td></tr></table>";
-    const auto start = std::chrono::steady_clock::now();
-    const std::string markdown = Md(html);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(markdown.size() < 5 * count);
-    // Milliseconds when linear; reading the backslashes again at every tag took over ten seconds.
-    CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+    const auto cell = [](std::size_t count) {
+        std::string html = "<table><tr><td>" + std::string(count, '\\');
+        for (std::size_t i = 0; i < count; ++i)
+            html += "</p>";
+        html += "</td></tr></table>";
+        return html;
+    };
+    const std::size_t tags = 2000;
+    const std::string small = cell(tags);
+    const std::string large = cell(tags * 4);
+    const double limit = 7; // reading the backslashes again at every tag gives over 10
+    const double growth = smatchet_tests::TimeGrowth(
+        [&](std::size_t count) {
+            const std::string markdown = Md(count == tags ? small : large);
+            CHECK(markdown.size() < 5 * count);
+        },
+        tags, limit);
+    MESSAGE("growth at 4x input: " << growth << "x");
+    CHECK(growth < limit);
 }
 
 TEST_CASE("HtmlToMarkdown: a huge code block in a deep list is written without the list indent") {
