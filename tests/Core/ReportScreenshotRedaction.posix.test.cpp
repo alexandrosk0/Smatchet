@@ -98,6 +98,24 @@ TEST_CASE("Report screenshot: text on the captured frame") {
     ImGui::EndFrame();
 }
 
+TEST_CASE("Report screenshot: a document's text keeps its size on the captured frame") {
+    HeadlessImGui gui;
+    const auto sizes = [] {
+        std::vector<float> all;
+        ImGui::NewFrame();
+        for (ImFont* font : {SmatchetGetPreviewFonts().Regular, SmatchetGetPreviewFonts().Mono}) {
+            ImGui::PushFont(font);
+            all.push_back(ImGui::GetFontSize());
+            ImGui::PopFont();
+        }
+        ImGui::EndFrame();
+        return all;
+    };
+    const std::vector<float> normal = sizes();
+    REQUIRE(SmatchetPushRedactionFonts());
+    CHECK(sizes() == normal);
+}
+
 TEST_CASE("Report screenshot: text on the captured frame, with a font from the host") {
     HeadlessImGui gui;
     HostFont font;

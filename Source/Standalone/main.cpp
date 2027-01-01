@@ -843,8 +843,8 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
     }
 
     // font-redaction censor — if the bug-report modal asked for it last frame,
-    // swap the whole UI to the redaction font BEFORE NewFrame so this (captured)
-    // frame renders all text as blocks. Popped after the screenshot capture below.
+    // swap the whole UI to the redaction font BEFORE NewFrame so this frame
+    // renders all text as blocks. A report asks for two such frames and captures the second. Popped below.
     const bool redactThisFrame = g_ui.requestRedactFontThisFrame && SmatchetPushRedactionFonts();
     g_ui.requestRedactFontThisFrame = false;
 
@@ -1123,7 +1123,7 @@ static int RunFrameLoop(MainBootState& boot) {
             HandleResizeRequest(window);
             HandleScreenshotRequest(window, boot, redactThisFrame);
 
-            // Restore normal fonts after the redacted capture frame (next frame is normal).
+            // Restore normal fonts after a redacted frame; the next one is normal unless it is asked for too.
             if (redactThisFrame) {
                 SmatchetPopRedactionFonts();
             }

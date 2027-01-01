@@ -33,15 +33,15 @@ Slices 2 and 3 are independent of slice 1 and of each other; ship in whatever or
 ## Files to modify
 
 1. [`Source/Core/src/Ui/SmatchetImGuiFonts.cpp`](../../../Source/Core/src/Ui/SmatchetImGuiFonts.cpp) — Redaction `ImFont` bake + `Push`/`Pop` repoint; add run-length normalisation hook (slice 2) if done at the font/advance layer.
-2. [`Source/Core/include/Ui/SmatchetImGuiFonts.h:38`](../../../Source/Core/include/Ui/SmatchetImGuiFonts.h#L38) — Redaction-font declarations + the comment that anchors this plan (`SmatchetPushRedactionFonts`/`SmatchetPopRedactionFonts`, line 43).
+2. [`Source/Core/include/Ui/SmatchetImGuiFonts.h`](../../../Source/Core/include/Ui/SmatchetImGuiFonts.h) — Redaction-font declarations + the comment that anchors this plan (`SmatchetPushRedactionFonts`/`SmatchetPopRedactionFonts`).
 3. [`Source/Standalone/main.cpp`](../../../Source/Standalone/main.cpp) — push-before-`NewFrame` / pop-after-capture wiring; offscreen-capture render pass for the flash fix (slice 1, Standalone/GL side).
 4. [`Source/Core/src/Ui/SmatchetBugReportUi.cpp`](../../../Source/Core/src/Ui/SmatchetBugReportUi.cpp) — `requestRedactFontThisFrame` arm path; "Attach screenshot" (always-redacted) flow.
 5. [`Source/Core/src/Imaging/ScreenshotCensor.cpp`](../../../Source/Core/src/Imaging/ScreenshotCensor.cpp) / [`.h`](../../../Source/Core/include/Imaging/ScreenshotCensor.h) — retained downscale; candidate home for texture-region blur (slice 3).
 
 ## Existing utilities reused
 
-- `SmatchetPushRedactionFonts` / `SmatchetPopRedactionFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h:43` — the one-frame whole-UI swap primitive built in v1; all three slices build on it rather than replacing it.
-- `SmatchetGetPreviewFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h:36` — the preview font set the swap repoints (plus `io.FontDefault`).
+- `SmatchetPushRedactionFonts` / `SmatchetPopRedactionFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h` — the one-frame whole-UI swap primitive built in v1; all three slices build on it rather than replacing it.
+- `SmatchetGetPreviewFonts` — `Source/Core/include/Ui/SmatchetImGuiFonts.h` — the preview font set the swap repoints (plus `io.FontDefault`).
 - `ScreenshotCensor` downscale-to-1280px — `Source/Core/src/Imaging/ScreenshotCensor.cpp` — retained from v1; the coarse fallback for texture-baked text (slice 3).
 - The capture handshake after Submit in `SmatchetBugReportUi.cpp` (`bugReportShotFramesLeft` / ready signal) — reused; offscreen pass slots into it.
 
@@ -49,7 +49,7 @@ Slices 2 and 3 are independent of slice 1 and of each other; ship in whatever or
 
 Per `AGENTS.md` § UX Pillars.
 
-- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state impact — the swap is a one-shot pointer repoint on a single user-triggered capture frame. The extra Redaction `ImFont` adds one-time atlas-bake cost + atlas memory, not per-frame work. Offscreen capture (slice 1) is one extra render pass on the capture frame only.
+- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state impact — the swap is a one-shot pointer repoint on the two redacted frames of a user-triggered capture. The extra Redaction `ImFont` adds one-time atlas-bake cost + atlas memory, not per-frame work. Offscreen capture (slice 1) is one extra render pass on the capture frame only.
 - **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: no new sync I/O on the UI thread; capture/encode already runs off the hot path. The offscreen pass is GPU-bound and one-frame.
 - **Pillar 3 (never crash)**: the Redaction font never falls back to readable text: without a U+2588 glyph the characters are empty spaces, and a frame whose fonts could not be swapped is not captured. `Push`/`Pop` is **not re-entrant** (one capture at a time) — pairing must survive an exception/early-return between push and capture, else `io.FontDefault` is left dangling at the Redaction font; bracket with RAII-style guaranteed pop.
 - **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: largely N/A (diagnostic capture path, not interactive UI). Minor: killing the 1-frame `█` flash (slice 1) also removes a brief full-screen flash — a small photosensitivity win.

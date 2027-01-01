@@ -536,7 +536,8 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
     g_PreviewFonts.Italic = newFont;
     g_PreviewFonts.BoldItalic = newFont;
     g_PreviewFonts.Mono = newFont;
-    g_PreviewFonts.Redaction = SmatchetAddRedactionFont(*io.Fonts, std::string(), std::string(), fontSizePixels);
+    // The built-in font has a size of its own; the blocks take that one, or documents would grow in the picture.
+    g_PreviewFonts.Redaction = SmatchetAddRedactionFont(*io.Fonts, std::string(), std::string(), newFont->LegacySize);
     std::lock_guard<std::mutex> lock(g_FontReloadMutex);
     g_CurrentFontName = "Proggy (Clean/Default)";
     g_CurrentFontSize = fontSizePixels;
