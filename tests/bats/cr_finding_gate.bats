@@ -1822,12 +1822,7 @@ post_gh() {
                 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" != --jq ] || filter="$1"; done
                 jq -r "$filter" "$STATUSES"
                 echo >> "$READS"
-                # LATE_PASS: another run's pass lands right after the first look.
-                # LATE_WAIVER: so do the waiver labels (the pass is their run's override).
-                if [ -n "${LATE_PASS:-}" ] && [ "$(wc -l < "$READS")" -eq 1 ]; then
-                    jq -c --argjson n "$LATE_PASS" '[$n] + .' "$STATUSES" > "$STATUSES.new" && mv "$STATUSES.new" "$STATUSES"
-                    [ -z "${LATE_WAIVER:-}" ] || printf '%s\n' cr-out-of-band cr-disposition:rate-limit-acked > "$LABELS_FILE"
-                fi ;;
+                ;;
             */labels*) cat "$LABELS_FILE" ;;
             */pulls/*) echo ;;
             */statuses/*) printf '%s\n' "$@" >> "$POST_LOG" ;;
@@ -1843,14 +1838,9 @@ post_gh() {
     [ "$status" -eq 0 ]
     [ ! -s "$POST_LOG" ]
     [[ "$output" == *"not posting it again"* ]]
-    # It looked twice before skipping.
-    [ "$(wc -l < "$READS")" -eq 2 ]
-    # A pass that lands between the two looks is replaced by the failure.
-    : > "$READS"
-    LATE_PASS="$(st success 'CodeRabbit: 0 actionable findings on current head')" run post failure "$text"
-    [ "$status" -eq 0 ]
-    grep -qx 'state=failure' "$POST_LOG"
-    [ "$(wc -l < "$READS")" -eq 2 ]
+    # One look: a second one would leave time for another run's pass to land
+    # and then be overwritten.
+    [ "$(wc -l < "$READS")" -eq 1 ]
     # A different text, a newer pass or pending over the old failure, no status at
     # all, and a failed read: each one posts.
     : > "$POST_LOG"; jq -nc --argjson a "$(st failure "another text")" '[$a]' > "$STATUSES"
@@ -1865,10 +1855,12 @@ post_gh() {
     run post failure "$text"; grep -qx 'state=failure' "$POST_LOG"
     : > "$POST_LOG"; jq -nc --argjson a "$(st failure "$text")" '[$a]' > "$STATUSES"
     GH_STATUS_RC=1 run post failure "$text"; grep -qx 'state=failure' "$POST_LOG"
-    # A waiver applied during the wait is seen: the override is posted, not the failure.
-    : > "$POST_LOG"; : > "$READS"
+    # A waiver applied since the run started is seen: the override is posted, not
+    # the failure.
+    : > "$POST_LOG"
+    printf '%s\n' cr-out-of-band cr-disposition:rate-limit-acked > "$LABELS_FILE"
     jq -nc --argjson a "$(st failure "$text")" '[$a]' > "$STATUSES"
-    LATE_WAIVER=1 LATE_PASS="$(st success 'cr-out-of-band + cr-disposition set — gate overridden')" run post failure "$text"
+    run post failure "$text"
     [ "$status" -eq 0 ]
     grep -qx 'state=success' "$POST_LOG"
     ! grep -qx 'state=failure' "$POST_LOG" || false
