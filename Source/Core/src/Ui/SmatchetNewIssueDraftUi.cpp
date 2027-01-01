@@ -838,7 +838,10 @@ void RunDraftAttachmentPicker(AppController& app, UiDrawSession& d) {
 // "Add attachment..." and "Clear all": only on a tracker that takes attachments. Drawn inside the cell's in-flight
 // disabled block.
 void DrawDraftAttachmentButtons(AppController& app, UiDrawSession& d, const ImVec2& buttonSize) {
-    if (ImGui::Button("Add attachment...", buttonSize)) {
+    // The phone's key column is too narrow for the full label.
+    const bool phone = d.effectiveUiMode == EffectiveUiMode::Mobile;
+    if (ImGui::Button(phone ? SmatchetLocalization::T("mobile.new_issue.attach", "Attach...") : "Add attachment...",
+                      buttonSize)) {
         RunDraftAttachmentPicker(app, d);
     }
     if (!d.newIssueDraft.StagedAttachments.empty() || RowFilesPreparing()) {

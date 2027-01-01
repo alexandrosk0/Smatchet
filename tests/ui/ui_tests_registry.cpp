@@ -81,6 +81,7 @@ extern "C" void SmatchetRegisterGridUndoWrongTargetTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterMobileViewsConfirmModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileViewQuickSwitcherTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileFirstRunTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterMobileTicketListTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileDesktopLayoutRoundtripTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterViewsFieldSelectionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine);
@@ -203,6 +204,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterMobileViewsConfirmModalTests(engine);
     SmatchetRegisterMobileViewQuickSwitcherTests(engine);
     SmatchetRegisterMobileFirstRunTests(engine);
+    SmatchetRegisterMobileTicketListTests(engine);
     SmatchetRegisterMobileDesktopLayoutRoundtripTests(engine);
     SmatchetRegisterViewsFieldSelectionTests(engine);
     SmatchetRegisterViewsEditorHeaderTests(engine);

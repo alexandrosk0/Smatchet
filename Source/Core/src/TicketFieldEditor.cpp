@@ -237,7 +237,7 @@ void DrawClippedPreviewTooltip(bool tooltipsEnabled, const char* previewCStr, fl
         return;
     }
     ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+    ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
     ImGui::TextUnformatted(previewCStr);
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
@@ -279,7 +279,7 @@ void DrawTextCellTooltip(const CachedTicket& ticket, const TrackerField& field, 
         // mangles the layout. Render each line full-width like the cell path.
         DrawColoredCallstackText(tipSource.c_str());
     } else {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
+        ImGui::PushTextWrapPos(SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f));
         ImGui::TextUnformatted(tipSource.c_str());
         ImGui::PopTextWrapPos();
     }

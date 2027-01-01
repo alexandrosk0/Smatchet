@@ -27,7 +27,7 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58780}"
-FILTER="${UI_TEST_FILTER:-GridSpreadsheet}"
+FILTER="${UI_TEST_FILTER:-GridSpreadsheet,MobileTicketList,MobileBack,MobileSettings,MobileToast,MobileTooltip}"
 MAX_ATTEMPTS="${UI_TEST_WARMUP_RETRIES:-8}"
 # Wall-clock budget of one --spawn run. Without --timeout the CLI derives it from the frame count (600 frames ->
 # 40 s, ScenarioWaitMs in CliArgCoercion.cpp), and under llvmpipe a test of this group costs ~2.5 s. On 2026-12-26

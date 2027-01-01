@@ -68,6 +68,8 @@ struct ActiveProjectDrawCtx {
     // untouched column these are equal, which is the direct fix for the phantom "unsaved
     // layout" strip on every launch (column-view-save-simplification).
     std::vector<float> requestedColumnWidths{};
+    // Screen pixels per stored column pixel (ViewColumnsPure.h): 1 except on the phone, where the text is larger.
+    float columnScale = 1.0f;
     // The pane's cache namespace (AppController::PaneCacheBackendKey), resolved ONCE per window: the key every
     // offline-queue row of this pane's tracker is stored under, and so the first part of the pending-overlay lookup.
     std::string cacheBackendKey{};

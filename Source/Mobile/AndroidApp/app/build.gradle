@@ -140,6 +140,17 @@ android {
         }
     }
 
+    sourceSets {
+        main {
+            // The icon font the desktop app ships (fonts/fa-solid-900.ttf), packed from its one copy in the repo.
+            assets.srcDirs += '../../../../assets'
+        }
+    }
+    androidResources {
+        // The first two are ours (not needed on the phone); the rest is the tool's own default list.
+        ignoreAssetsPattern '!images:!README.md:!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~'
+    }
+
     buildTypes {
         release {
             minifyEnabled false
