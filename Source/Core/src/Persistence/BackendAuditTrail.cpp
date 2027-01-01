@@ -295,9 +295,9 @@ static bool WriteAuditLine(const std::string& line) {
     }
 }
 
-// Writes the record for `count` events that a full queue pushed out. An event whose own write failed is not counted;
-// the log reports those. False when it did not reach a file; the
-// caller then keeps the count for a later try, so the gap is not lost with it.
+// Writes the record for `count` events that a full queue pushed out. Events whose own write failed are only in the
+// log and are not part of the count. False when the record did not reach a file: the caller then keeps the count for
+// a later try, so the gap is not lost with it.
 static bool WriteDroppedEventsRecord(std::size_t count) {
     try {
         nlohmann::json j = nlohmann::json::object();
