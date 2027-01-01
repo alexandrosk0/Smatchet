@@ -492,9 +492,12 @@ bool QueryActivityFlag(android_app* app, const char* methodName) {
     const jmethodID method = env->GetMethodID(clazz, methodName, "()Z");
     if (method != nullptr) {
         answer = (env->CallBooleanMethod(app->activity->clazz, method) == JNI_TRUE);
-    } else if (env->ExceptionCheck()) {
-        // Older Activity without the method: clear the pending NoSuchMethodError, treat as no.
+    }
+    if (env->ExceptionCheck()) {
+        // An Activity without the method, or a method that threw: an exception left pending would end the app at the
+        // next JNI call. Treat as no.
         env->ExceptionClear();
+        answer = false;
     }
     env->DeleteLocalRef(clazz);
     return answer;

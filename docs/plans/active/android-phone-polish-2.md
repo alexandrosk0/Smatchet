@@ -37,7 +37,7 @@ No tracker, command, Lua, MCP, config, view-file or SQLite change.
 | `std::string KeyNamedText(const char*)`, `std::string ShownKeys(std::string)` | `Ui/SmatchetSubmitKeys.h` | The text or keys as given with a keyboard, without the names when there is none. |
 | `MarkLastItemAsSidewaysDragSurface()` | `Ui/TouchInputRouter.h` | Beside `MarkLastItemAsTouchDragSurface()`. |
 | `SmatchetTheme::MakePopupsOpaque()` | `Ui/SmatchetTheme.h` | Changes the live style only. |
-| `bool HasHardwareKeyboard(AConfiguration*)` | `SmatchetAndroidPlatform.h` | False when the configuration is missing. |
+| `boolean hasHardwareKeyboard()` | `SmatchetActivity.java` | Read over JNI at the start and on every configuration change. False when the method is missing or throws. |
 
 ## Files to modify
 1. `SmatchetMobileShellUi.cpp`, `SmatchetViewsDashboardUi.cpp`, `SmatchetViewsDashboardUi_widgets.cpp`
@@ -45,7 +45,7 @@ No tracker, command, Lua, MCP, config, view-file or SQLite change.
 3. `SmatchetGridHeaderUi.cpp`
 4. `SmatchetUiModeIds.h`, `Ui/KeyNamesPure.h` (new), `SmatchetSubmitKeys.{h,cpp}`, `SmatchetLocalizedImGui.h`, and the texts that name keys on a screen the phone shows
 5. `SmatchetTheme.{h,cpp}`, `SmatchetUI.cpp`
-6. `android_main.cpp`, `SmatchetAndroidPlatform.{h,cpp}`, `AndroidManifest.xml` (`keyboard` in `configChanges`, or attaching one would restart the activity)
+6. `android_main.cpp`, `SmatchetActivity.java`, `AndroidManifest.xml` (`keyboard` in `configChanges`, or attaching one would restart the activity)
 7. Tests: `tests/Core/KeyNamesPure.test.cpp` (new), `tests/ui/mobile_ticket_list.test.cpp`, `tests/ui/touch_gestures.test.cpp`, `tests/ui/mobile_first_run.test.cpp`, `tests/ui/mobile_view_quick_switcher.test.cpp`
 
 ## Existing utilities reused
@@ -103,9 +103,9 @@ Plan commit, then characterization tests, then the failing phone tests with the 
 - The review added: the filter popup's key row, the sidebar search tip and the refresh tip's "Shift+click" are left out without a keyboard; the undo entry loses only its last brackets, so a field name keeps its own; a drag is judged from the point that the gesture uses.
 
 ## Verification (actual)
-- UI tests: `MobileTicketList` 17, `MobileBack` 8, `MobileSettings` 2, `MobileViewQuickSwitcher` 2, `TouchGestures` 17, `TouchCellEditor` 5, first run 28; `BulkFieldEdit` 71, `OfflineFirst` 66, `GridSpreadsheet` 59, `AiComposer` 43, `DescriptionComposer` 36, `FilterDropdown` 36, `Worklog` 30, `GridFacetChips` 14, all green. The phone groups also pass in a 700 px high window.
+- UI tests: `MobileTicketList` 17, `MobileBack` 8, `MobileSettings` 2, `MobileViewQuickSwitcher` 2, `TouchGestures` 17, `TouchCellEditor` 5, first run 28; `BulkFieldEdit` 79, `OfflineFirst` 67, `GridSpreadsheet` 59, `AiComposer` 43, `DescriptionComposer` 37, `FilterDropdown` 36, `Worklog` 30, `GridFacetChips` 14, all green. The phone groups also pass in a 700 px high window. There `TabTap_CleanSwitchDoesNotPrompt` failed now and then: toasts of earlier tests lay over the view tabs. It clears them now.
 - Unit suite 7 of 7 ctest entries; the DX12 library and the APK build.
-- Emulator: hold menu without key names after the keyboard is detached and with them after it is attached again, in one process; all four Views tabs; columns reordered by finger; a swipe from the slider scrolls and a sideways drag moves it; Details.
+- Emulator: hold menu without key names after the keyboard is detached and with them after it is attached again, in one process; all four Views tabs; columns reordered by finger; a swipe from the slider scrolls and a sideways drag moves it. Again on the final code: sign-in from an empty app, Details, hold menu, and a cell edit saved with an injected Enter. Taps on the on-screen keyboard itself showed an older fault: letters stay hidden until the word is committed, and its Enter does not save. That needs its own change.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

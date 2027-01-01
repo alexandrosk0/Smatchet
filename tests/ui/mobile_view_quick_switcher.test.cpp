@@ -30,6 +30,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -76,6 +77,7 @@ bool EnterMobileGridShell(ImGuiTestContext* ctx) {
     g_ui.mobilePage = MobilePage::Grid;
     g_ui.viewsDirty = false;
     g_ui.viewsShowDiscardConfirm = false;
+    SmatchetToastManager::Instance().DismissAllLive();
     ctx->SetRef("##MobileShell");
     return YieldUntil(ctx, [&] {
         const ImGuiWindow* w = ImGui::FindWindowByName("##MobileShell");
@@ -145,6 +147,9 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(false);
             return;
         }
+        // Toasts of earlier tests stack up to the view tabs in a low window and would take the click.
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
         ctx->ItemClick("**/+##MobileNewView");
         const bool secondTabExists = YieldUntil(ctx, [&] { return ctx->ItemExists("**/Default Plane View"); });
         IM_CHECK_NO_RET(secondTabExists);
@@ -161,6 +166,8 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
         g_ui.viewsShowDiscardConfirm = false;
         const std::string beforeName(g_ui.viewNameBuf);      // "New View" — the just-created active view
         IM_CHECK_NO_RET(beforeName != "Default Plane View"); // precondition: we start on the other view
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
         ctx->ItemClick("**/Default Plane View");
         const bool switched = YieldUntil(ctx, [] { return g_ui.viewNameBuf == "Default Plane View"; });
         if (!switched) {
