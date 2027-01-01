@@ -110,6 +110,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 
 #include "TicketSyncService.h"
+#include "Tracker/StreamedFetchCollect.h"
 
 #include "TrackerHttpUtils.h"
 
@@ -802,13 +803,19 @@ TrackerIssueFetchPack AppController::FetchIssuesForActiveView(const TrackerConfi
     std::lock_guard<std::mutex> lock(g_TrackerIssueFetchMutex);
 
     TrackerError fetchErrorStructured;
-    pack.Tickets = backend->Reader().FetchIssues(&pack.FullSyncCompleted, configOverride, viewsOverride,
-                                                 &pack.FetchError, &pack.Warning, &fetchErrorStructured);
+    // Quitting joins the thread that runs this, so the walk stops at its next page once the app is closing.
+    pack.Tickets = smatchet::tracker::FetchThroughStream(backend->Reader(), &pack.FullSyncCompleted, configOverride,
+                                                         viewsOverride, &pack.FetchError, &pack.Warning,
+                                                         &fetchErrorStructured, [this]() { return IsShuttingDown(); });
     // Classify at the composition seam (N12): the kind the backend classified at its own error
     // site (item 12). Every backend fills it whenever FetchError is set (Plane's
     // resolve/exception paths closed in slice 3); an unclassified error is a bug shape and lands
     // on the safe non-transient branch.
     pack.FetchErrorTransient = !pack.FetchError.empty() && fetchErrorStructured.IsRetryable();
+    if (pack.FetchError.empty() && !pack.FullSyncCompleted && IsShuttingDown()) {
+        pack.FetchError = "Smatchet is closing, so the fetch was stopped.";
+        pack.FetchErrorTransient = true;
+    }
 
     return pack;
 }

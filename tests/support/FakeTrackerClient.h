@@ -340,7 +340,8 @@ class FakeTrackerClient : public ITrackerBackend,
     // --- delta-sync roster (scripted) --------------------------------------------------------
     bool SupportsVersionedRoster() const override { return rosterSupported_; }
     Result<TrackerRoster, TrackerError> FetchViewRoster(const TrackerConfig& cfg, const ViewsStore& /*views*/,
-                                                        const CancelCallback& /*shouldCancel*/) override {
+                                                        const CancelCallback& shouldCancel) override {
+        lastRosterCancel_ = shouldCancel;
         RequestedDomainLog::Record(AskedServer(cfg));
         ++fetchRosterCalls_;
         if (onRoster_) {
@@ -404,6 +405,8 @@ class FakeTrackerClient : public ITrackerBackend,
     }
     void SetRosterError(TrackerError error) { rosterError_ = std::move(error); }
     void SetOnRoster(std::function<void()> hook) { onRoster_ = std::move(hook); }
+    /// What the last FetchViewRoster call was given to stop it.
+    const CancelCallback& LastRosterCancel() const { return lastRosterCancel_; }
     std::size_t FetchRosterCallCount() const { return fetchRosterCalls_; }
 
     /// Cancellable twins: forward to the plain call, then let a test hook run (typically to cancel the
@@ -1533,6 +1536,7 @@ class FakeTrackerClient : public ITrackerBackend,
     TrackerRoster roster_;
     TrackerError rosterError_;
     std::function<void()> onRoster_;
+    CancelCallback lastRosterCancel_;
     std::atomic<std::size_t> fetchRosterCalls_{0};
     std::atomic<std::size_t> fetchRosterForKeysCalls_{0};
     std::atomic<std::size_t> fetchChildRosterCalls_{0};

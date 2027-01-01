@@ -1330,3 +1330,28 @@ TEST_CASE("a fetch with no tracker or no database says so instead of finding not
     AppController app;
     CHECK_FALSE(app.FetchIssuesForActiveView(nullptr, nullptr).FetchError.empty());
 }
+
+TEST_CASE("sync.fetch_active_view: closing the app stops the fetch at its next page") {
+    smatchet_tests::TestEnvGuard env;
+    TempDb db("fetch_view_closing.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    GridLiveContext* const pane = OpenJiraPane(*app);
+    auto pagesStarted = std::make_shared<std::atomic<int>>(0);
+    auto client = std::make_shared<smatchet_tests::FakeTrackerClient>();
+    client->SetSlowStreamedPages(200, std::chrono::milliseconds(20));
+    client->SetOnSlowPageStarted(pagesStarted);
+    pane->InstallBackend(client, "Jira");
+    std::future<TrackerIssueFetchPack> fetch =
+        std::async(std::launch::async, [&app]() { return app->FetchIssuesForActiveView(nullptr, nullptr); });
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pagesStarted->load() == 0 && std::chrono::steady_clock::now() < giveUp) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    app->BeginClosing();
+    const TrackerIssueFetchPack pack = fetch.get();
+    CHECK(pagesStarted->load() > 0);
+    CHECK(pagesStarted->load() < 200);
+    CHECK_FALSE(pack.FullSyncCompleted);
+    CHECK(pack.FetchError.find("closing") != std::string::npos);
+}
