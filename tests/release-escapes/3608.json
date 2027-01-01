@@ -4,10 +4,15 @@
   "versions": [
     "0.7.0"
   ],
-  "state": "open",
+  "state": "not-an-escape",
   "what_escaped": "After an update from 0.7.0, a Plane assignee cell offers a choice of one person until the field list has been downloaded once, and a pick then replaces everybody shown in the cell. Found by the comparison of 0.7.0 with a develop build; the Issue says 0.7.0 itself showed and wrote one assignee only.",
   "root_cause": "0.7.0 saved the assignee field as a choice of one person. develop made it a choice of several, but used a field list saved by 0.7.0 as it was.",
   "gate": "R5",
   "gate_existed": false,
-  "reason": "Owed: the owner's decision whether this is an escape. The Issue says 0.7.0 itself showed and wrote one assignee, and that the code after it makes the field hold several; 0.7.0 is named as the version that saved the list. The tests that fail on the defect exist: the case 'FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assignee and priority on load (#3608)' in tests/Core/FieldCatalogCacheIndex.test.cpp, and the cases named 'Plane upgraded from 0.7.0: ...' in tests/Core/AppControllerPlaneUpgrade.posix.test.cpp."
+  "reason": "Not a fault of a published version: 0.7.0 itself shows and writes one assignee. The loss came from code after it that read the field list 0.7.0 had saved as its own. Fixed in develop by #3620, with the case 'FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assignee and priority on load (#3608)' in tests/Core/FieldCatalogCacheIndex.test.cpp and the cases named 'Plane upgraded from 0.7.0: ...' in tests/Core/AppControllerPlaneUpgrade.posix.test.cpp.",
+  "fixed_by": [
+    3620
+  ],
+  "owner": "alexandrosk0",
+  "decided": "2027-01-01"
 }
