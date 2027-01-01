@@ -779,7 +779,8 @@ TEST_CASE("OfflineQueueServiceRuntime: a text conflict is recorded when the trac
     fresh.fieldRichValues["summary"] = "Server moved on\xC3"; // plain-text rich, ending inside a character
     deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     const nlohmann::json payload = nlohmann::json{{"summary", "My local change"}};
     const auto id = svc.QueueFieldEditOffline("PROJ-31", "summary", payload.dump(), err, "Common ancestor");
@@ -848,7 +849,8 @@ TEST_CASE("OfflineQueueServiceRuntime: a conflict is recorded when the tracker's
     fresh.fieldValues["status"] = "Done\xC3"; // theirs, ending inside a character
     deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     const std::string payload = nlohmann::json{{"status", "In Review"}}.dump();
     const auto id = svc.QueueFieldEditOffline("PROJ-51", "status", payload, err, std::string(), "In Progress", true);
