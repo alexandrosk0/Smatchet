@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConfigManager.h"
+#include "SecureClear.h"
 #include "StringUtil.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 #include "Ui/PreferencesSectionChrome.h" // PrefsSectionBegin / PrefsSectionEnd / PrefsSection
@@ -168,6 +169,13 @@ inline std::string DateFormatIndexToOption(int index) {
     }
 }
 
+/// Trims a secret within its own memory: an assignment would give the block back with the secret still in it.
+inline void TrimSecret(std::string& secret) {
+    std::string trimmed = TrimCopyAsciiWhitespace(secret);
+    smatchet::SecureAssign(secret, trimmed);
+    smatchet::SecureClear(trimmed);
+}
+
 /// Issue #979 — trim leading/trailing ASCII whitespace from every credential /
 /// identity field `onPreferencesSaveAndSync` writes back from the text buffers.
 /// A trailing space in the Jira email (observed on a real user config) makes
@@ -177,15 +185,15 @@ inline std::string DateFormatIndexToOption(int index) {
 inline void TrimTrackerCredentialFields(TrackerConfig& cfg) {
     cfg.Domain = TrimCopyAsciiWhitespace(cfg.Domain);
     cfg.Email = TrimCopyAsciiWhitespace(cfg.Email);
-    cfg.ApiToken = TrimCopyAsciiWhitespace(cfg.ApiToken);
+    TrimSecret(cfg.ApiToken);
     cfg.PlaneUrl = TrimCopyAsciiWhitespace(cfg.PlaneUrl);
     cfg.PlaneWorkspaceSlug = TrimCopyAsciiWhitespace(cfg.PlaneWorkspaceSlug);
-    cfg.PlaneApiKey = TrimCopyAsciiWhitespace(cfg.PlaneApiKey);
+    TrimSecret(cfg.PlaneApiKey);
     cfg.GitHubBaseUrl = TrimCopyAsciiWhitespace(cfg.GitHubBaseUrl);
-    cfg.GitHubPat = TrimCopyAsciiWhitespace(cfg.GitHubPat);
+    TrimSecret(cfg.GitHubPat);
     cfg.GitHubOwner = TrimCopyAsciiWhitespace(cfg.GitHubOwner);
     cfg.GitHubRepo = TrimCopyAsciiWhitespace(cfg.GitHubRepo);
-    cfg.LinearApiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
+    TrimSecret(cfg.LinearApiKey);
     cfg.LinearBaseUrl = TrimCopyAsciiWhitespace(cfg.LinearBaseUrl);
     cfg.LinearTeamKey = TrimCopyAsciiWhitespace(cfg.LinearTeamKey);
     cfg.LinearTeamId = TrimCopyAsciiWhitespace(cfg.LinearTeamId);
@@ -193,7 +201,7 @@ inline void TrimTrackerCredentialFields(TrackerConfig& cfg) {
     for (std::size_t i = 0; i < cfg.JiraBackends.size(); ++i) {
         cfg.JiraBackends[i].Domain = TrimCopyAsciiWhitespace(cfg.JiraBackends[i].Domain);
         cfg.JiraBackends[i].Email = TrimCopyAsciiWhitespace(cfg.JiraBackends[i].Email);
-        cfg.JiraBackends[i].ApiToken = TrimCopyAsciiWhitespace(cfg.JiraBackends[i].ApiToken);
+        TrimSecret(cfg.JiraBackends[i].ApiToken);
     }
 }
 
@@ -320,9 +328,9 @@ inline bool JiraDomainTextDiffers(const std::string& saved, const std::string& t
 /// ImGui / no session state — so it is bucket-E/-A testable in isolation.
 inline void CopyAssistantAiFields(const TrackerConfig& src, TrackerConfig& dst) {
     dst.AiProviderKind = src.AiProviderKind;
-    dst.AiApiKey = src.AiApiKey;
-    dst.AiAnthropicApiKey = src.AiAnthropicApiKey;
-    dst.AiDeepSeekApiKey = src.AiDeepSeekApiKey;
+    smatchet::SecureAssign(dst.AiApiKey, src.AiApiKey);
+    smatchet::SecureAssign(dst.AiAnthropicApiKey, src.AiAnthropicApiKey);
+    smatchet::SecureAssign(dst.AiDeepSeekApiKey, src.AiDeepSeekApiKey);
     dst.AiBaseUrl = src.AiBaseUrl;
     dst.AiOllamaBaseUrl = src.AiOllamaBaseUrl;
     dst.AiDeepSeekBaseUrl = src.AiDeepSeekBaseUrl;

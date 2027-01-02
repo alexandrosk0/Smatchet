@@ -1628,7 +1628,9 @@ namespace {
 void DrawMcpTokenAdvice(UiDrawSession& d, bool tokenEditing) {
     if (d.mcpAuthTokenBuf.empty()) {
         if (ImGui::Button("Generate")) {
-            d.mcpAuthTokenBuf = smatchet::SecureRandomHex(32);
+            std::string token = smatchet::SecureRandomHex(32);
+            smatchet::SecureAssign(d.mcpAuthTokenBuf, token);
+            smatchet::SecureClear(token);
         }
         ImGui::SetItemTooltip(
             "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.");
@@ -1717,7 +1719,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
             d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
             if (tokenCommittable) { // the bind and its token change together
                 d.cfg.McpAllowRemote = d.mcpAllowRemote;
-                d.cfg.McpAuthToken = d.mcpAuthTokenBuf;
+                smatchet::SecureAssign(d.cfg.McpAuthToken, d.mcpAuthTokenBuf);
             }
             ConfigManager::ChooseConfigKeys(d.cfg, edited);
             MarkPrefsDirty(d);
@@ -1832,7 +1834,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     d.cfg.McpPort = d.mcpPort;
     d.cfg.McpAllowRemote = d.mcpAllowRemote;
     d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
-    d.cfg.McpAuthToken = d.mcpAuthTokenBuf;
+    smatchet::SecureAssign(d.cfg.McpAuthToken, d.mcpAuthTokenBuf);
     ConfigManager::ChooseConfigKeys(d.cfg, mcpEdited);
 #endif
     if (connectionEdited) {

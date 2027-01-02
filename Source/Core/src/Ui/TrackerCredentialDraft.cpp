@@ -117,18 +117,18 @@ void CopyTrackerCredentialDraft(const UiDrawSession& d, TrackerConfig& cfg) {
     const TrackerAddresses loaded = hasOverrides ? LoadedAddresses(d.cfg) : TrackerAddresses(); // `cfg` may be `d.cfg`
     cfg.Domain = d.domainBuf;
     cfg.Email = d.emailBuf;
-    cfg.ApiToken = d.tokenBuf;
+    smatchet::SecureAssign(cfg.ApiToken, d.tokenBuf);
     // No ProjectKey / PlaneProjectId writebacks — project is per-operation.
     cfg.TrackerType = ConfigManager::NormalizeViewsBackendKey(d.trackerTypeBuf);
     cfg.PlaneUrl = d.planeUrlBuf;
     cfg.PlaneWorkspaceSlug = d.planeWorkspaceBuf;
-    cfg.PlaneApiKey = d.planeApiKeyBuf;
+    smatchet::SecureAssign(cfg.PlaneApiKey, d.planeApiKeyBuf);
     cfg.GitHubBaseUrl = d.githubBaseUrlBuf;
-    cfg.GitHubPat = d.githubPatBuf;
+    smatchet::SecureAssign(cfg.GitHubPat, d.githubPatBuf);
     cfg.GitHubOwner = d.githubOwnerBuf;
     cfg.GitHubRepo = d.githubRepoBuf;
     cfg.GitHubProjectNumber = d.githubProjectNumber < 0 ? 0 : d.githubProjectNumber;
-    cfg.LinearApiKey = d.linearApiKeyBuf;
+    smatchet::SecureAssign(cfg.LinearApiKey, d.linearApiKeyBuf);
     cfg.LinearBaseUrl = d.linearBaseUrlBuf;
     cfg.LinearTeamKey = d.linearTeamKeyBuf;
     cfg.LinearTeamId = d.linearTeamIdBuf;
@@ -158,7 +158,7 @@ void CopyTrackerDraftToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
     smatchet::jira_backends::EnsureHydrated(cfg);
     cfg.JiraBackends[0].Domain = cfg.Domain;
     cfg.JiraBackends[0].Email = cfg.Email;
-    cfg.JiraBackends[0].ApiToken = cfg.ApiToken;
+    smatchet::SecureAssign(cfg.JiraBackends[0].ApiToken, cfg.ApiToken);
     std::vector<JiraBackendInstance> extras;
     std::vector<std::string> previousHosts;
     extras.reserve(d.extraJiraRows.size());
@@ -167,7 +167,7 @@ void CopyTrackerDraftToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
         JiraBackendInstance inst;
         inst.Domain = JiraSiteFromField(d.extraJiraRows[i].domain);
         inst.Email = d.extraJiraRows[i].email;
-        inst.ApiToken = d.extraJiraRows[i].token;
+        smatchet::SecureAssign(inst.ApiToken, d.extraJiraRows[i].token);
         if (JiraSiteRefused(d.extraJiraRows[i])) {
             // A saved site keeps what it has, a new token included in the refusal; a new row is dropped, and so is
             // a saved one whose own text is no site (stored before this check existed).
