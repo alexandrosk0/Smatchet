@@ -825,7 +825,7 @@ jobs:
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
     # matrix (three upgrade rows, a downgrade, two rollback rows and a Linear row
     # per release, ~30 min)
-    # + the differential draft (two builds driven through the whole script, the new one twice, ~15 min).
+    # + the differential draft (two builds driven through the whole script, the new one twice, ~20 min).
     timeout-minutes: 150
     permissions:
       contents: read

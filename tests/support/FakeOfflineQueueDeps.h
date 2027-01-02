@@ -21,6 +21,7 @@
 #include "IssueDraft.h"
 #include "FakeSyncCache.h"
 #include "ISyncCache.h"
+#include "OfflineQueueService.h"
 #include "TrackerFieldSchema.h"
 
 #include <atomic>
@@ -38,6 +39,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
   public:
     /// In-memory sync cache (no SQLite). Owned by the fixture so each test starts with an empty queue.
     std::unique_ptr<FakeSyncCache> CacheImpl{std::make_unique<FakeSyncCache>()};
+    /// What CacheShared() counts as the owner, so that a weak_ptr to the cache can be locked, as with the real one.
+    std::shared_ptr<int> CacheOwner{std::make_shared<int>(0)};
     /// In-memory tracker backend. Tests script `CreateIssue` / `UpdateIssueFields` responses
     /// before running the service-under-test.
     std::shared_ptr<FakeTrackerClient> BackendImpl{std::make_shared<FakeTrackerClient>()};
@@ -77,7 +80,7 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     /// DR6: CacheImpl is a unique_ptr owned by the fixture for its whole lifetime, so hand back a
     /// non-owning aliasing shared_ptr (no-op deleter) over the same cache — safe for tests.
     std::shared_ptr<ISyncCache> CacheShared() override {
-        return std::shared_ptr<ISyncCache>(std::shared_ptr<void>(), CacheImpl.get());
+        return std::shared_ptr<ISyncCache>(CacheOwner, CacheImpl.get());
     }
     /// Latched strong role handles (debt 2026-06-07): swap-during-replay tests reset
     /// `BackendImpl` mid-replay — the handle a worker captured must keep the old fake alive.
@@ -91,7 +94,11 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     }
     /// Built from the role accessors above, so a subclass that overrides one of them is honoured here too.
     std::vector<LatchedReplayBackend> LatchReplayTargets() const override {
-        std::vector<LatchedReplayBackend> targets{LatchOwnBackend()};
+        std::vector<LatchedReplayBackend> targets;
+        LatchedReplayBackend own = LatchOwnBackend();
+        if (own.Reader && !own.CacheKey.empty()) { // as the interface promises
+            targets.push_back(std::move(own));
+        }
         targets.insert(targets.end(), OtherTargets.begin(), OtherTargets.end());
         return targets;
     }
@@ -277,6 +284,13 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         AttachmentFailureNotices.emplace_back(issueKey, summary);
     }
 };
+
+/// A queue service for one test. On the heap and not on the stack: ThreadSanitizer forgets a std::mutex only when its
+/// heap block is freed. On the stack, the next test's mutexes stand at the same addresses, and it joins the lock orders
+/// of both services into a deadlock that does not exist.
+inline std::unique_ptr<OfflineQueueService> NewQueueService(IOfflineQueueDeps& deps) {
+    return std::make_unique<OfflineQueueService>(deps);
+}
 
 } // namespace smatchet_tests
 

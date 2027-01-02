@@ -83,6 +83,10 @@ inline EffectiveUiMode resolveEffectiveUiMode(UiMode persisted, bool hostPrefers
 // getter/setter live in SmatchetMobileShellUi.cpp, the one TU that consumes it (drawResolveUiMode).
 // Mirrors the SmatchetSetInjectedFontBytes host-injection seam.
 void SmatchetSetHostPrefersDesktopUi(bool prefers);
+// The height, in pixels, of the on-screen keyboard over the bottom of the app; 0 while it is hidden. The phone host
+// sets it every frame, and a page adds that much room below its last row so everything can be scrolled into view.
+void SmatchetSetHostKeyboardHeight(float px);
+float SmatchetHostKeyboardHeight();
 bool SmatchetHostPrefersDesktopUi();
 
 // --- Inline string converters (round-trip through ConfigManager JSON keys). ---

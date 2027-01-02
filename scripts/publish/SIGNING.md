@@ -661,7 +661,8 @@ The in-app updater installs an update only when the installer's certificate subj
 - For production distribution, use Azure Trusted Signing or a real OV/EV code-signing certificate. A self-signed certificate is fine only for local pipeline validation.
 - The in-app updater (`AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate`) runs
   `WinVerifyTrust` on the downloaded installer and refuses to launch it unless the signature
-  chains to a trusted root. When validating the update pipeline with a self-signed certificate,
-  either import your test root into the machine's trusted-root store, or set
-  `SMATCHET_UPDATE_ALLOW_UNSIGNED=1` in the updating client's environment (forgives everything
-  except a bad digest — a tampered file is never launched).
+  chains to a trusted root and, when the running application's own signature verifies, names the
+  same publisher. Nothing switches these checks off. To validate the update pipeline with a self-signed
+  certificate, use a disposable test machine: import your test root into its trusted-root store,
+  sign both the installed application and the installer with that certificate, and remove the root
+  afterwards. Never do this on a machine in normal use: it would trust anything signed with that key.

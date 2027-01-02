@@ -22,6 +22,10 @@ constexpr int kJiraRosterPageSize = kPageSize;
 
 // The ceilings below are user-tunable (Config/TunableLimits.h, config.json "limits"); each call reads the
 // currently published value, so callers snapshot it once before their page loop.
+//
+// The view defaults let a view load as many issues as v0.7.0 did: 50 pages (GitHub 10) of kPageSize rows. The byte
+// default is pages x json_safe::kDefaultMaxBytes, the most those pages can hold, and the time default is pages x the
+// 30 s request timeout, so no other guard ends a walk that the page guard lets through (JqlSearchGuards.test.cpp).
 
 inline int JiraMaxPages() { return limits::Get().JiraSearchMaxPages; }
 inline std::size_t JiraMaxTotalFetchBytes() { return limits::MiB(limits::Get().JiraSearchMaxFetchMiB); }
@@ -40,23 +44,33 @@ inline std::size_t GitHubMaxTotalFetchBytes() { return limits::MiB(limits::Get()
 inline std::size_t GitHubMaxResultCount() { return static_cast<std::size_t>(limits::Get().GitHubSearchMaxResults); }
 
 /// Background membership probes (Jira keys-only reconcile, Jira/Plane changed-since) walk a whole view or
-/// update window but must never act on a truncated list, so they get a looser ceiling than the interactive
-/// search above; a probe that still hits it reports a partial walk and the reconcile is skipped.
+/// update window but must never act on a truncated list, so their row, page and byte ceilings are at least those of
+/// the interactive search above; a probe that still hits one reports a partial walk and the reconcile is skipped.
+/// The time limit is shorter: a probe cannot be cancelled, the next one starts after the poll interval whether or
+/// not it has ended, and quitting waits for it.
 inline int ProbeMaxPages() { return limits::Get().MembershipProbeMaxPages; }
 inline std::size_t ProbeMaxResultCount() { return static_cast<std::size_t>(limits::Get().MembershipProbeMaxResults); }
 inline std::size_t ProbeMaxTotalFetchBytes() { return limits::MiB(limits::Get().MembershipProbeMaxFetchMiB); }
 
-/// Page, result-count and byte ceilings handed to a page loop, so one loop serves both the interactive
+/// Page, result-count, byte and time ceilings handed to a page loop, so one loop serves both the interactive
 /// search (per-backend caps above) and the background probes (ProbeCaps). A changed-since probe fetches
 /// full rows, so its byte ceiling is raised alongside its row ceiling.
 struct LoopCaps {
     int maxPages;
     std::size_t maxResultCount;
     std::size_t maxTotalFetchBytes;
+    int maxTotalSeconds;
 };
-inline LoopCaps JiraCaps() { return {JiraMaxPages(), JiraMaxResultCount(), JiraMaxTotalFetchBytes()}; }
-inline LoopCaps PlaneCaps() { return {PlaneMaxPages(), PlaneMaxResultCount(), PlaneMaxTotalFetchBytes()}; }
-inline LoopCaps ProbeCaps() { return {ProbeMaxPages(), ProbeMaxResultCount(), ProbeMaxTotalFetchBytes()}; }
+inline LoopCaps JiraCaps() {
+    return {JiraMaxPages(), JiraMaxResultCount(), JiraMaxTotalFetchBytes(), limits::Get().SearchMaxTotalSeconds};
+}
+inline LoopCaps PlaneCaps() {
+    return {PlaneMaxPages(), PlaneMaxResultCount(), PlaneMaxTotalFetchBytes(), limits::Get().SearchMaxTotalSeconds};
+}
+inline LoopCaps ProbeCaps() {
+    return {ProbeMaxPages(), ProbeMaxResultCount(), ProbeMaxTotalFetchBytes(),
+            limits::Get().MembershipProbeMaxTotalSeconds};
+}
 
 /// Wall-clock budget for one whole paginated fetch. The per-request timeout bounds a single call; this
 /// bounds the walk, so a huge query cannot hold a sync worker for pages x request-timeout.
@@ -69,8 +83,11 @@ class Deadline {
     std::chrono::steady_clock::time_point end_;
 };
 
-/// A deadline of limits::Get().SearchMaxTotalSeconds starting now.
+/// The time limit of a view load, starting now.
 inline Deadline StartSearchDeadline() { return Deadline(limits::Get().SearchMaxTotalSeconds); }
+
+/// The time limit of a background probe or a read by key, starting now.
+inline Deadline StartProbeDeadline() { return Deadline(limits::Get().MembershipProbeMaxTotalSeconds); }
 
 } // namespace search_guards
 } // namespace smatchet

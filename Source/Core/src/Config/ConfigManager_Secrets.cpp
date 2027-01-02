@@ -288,13 +288,19 @@ bool IsStoredValue(const nlohmann::json& j, const StoredSecret& secret, const st
            TrimCopyAsciiWhitespace(value);
 }
 
+// Whether `config` had the secret when it was loaded or last saved, and the user removed it since.
+bool IsSecretCleared(const TrackerConfig& config, const char* encKey, const std::string& value) {
+    return value.empty() && config.Baseline && !JsonStringFieldOr(config.Baseline->Settings, encKey).empty();
+}
+
 // True when a save of `config` must leave the stored secret, and the site recorded for it, alone.
 bool KeepsStoredSecret(const nlohmann::json& j, const TrackerConfig& config, const StoredSecret& secret) {
     const std::string& value = config.*secret.Value;
     const SiteBoundSecret* const site = FindSiteBound(secret);
     if (value.empty()) {
         // The load withheld it, or could not decrypt it, and no new one was entered.
-        if (site != nullptr && config.*site->Withheld && j.contains(site->SiteKey)) {
+        if (site != nullptr && config.*site->Withheld && j.contains(site->SiteKey) &&
+            !IsSecretCleared(config, secret.EncKey, value)) {
             return true;
         }
         const std::string stored = JsonStringFieldOr(j, secret.EncKey);
@@ -539,6 +545,27 @@ const nlohmann::json* FindStoredExtra(const nlohmann::json& j, const std::string
     return nullptr;
 }
 
+// Whether an extra site's row stays although the site is now the first one: a load leaves such a row out as a
+// duplicate, so the user never saw it.
+bool IsRowOfFirstSiteKept(const nlohmann::json& j, const TrackerConfig& config) {
+    if (IsSettingOverridden(config, "domain", config.Domain)) {
+        return true; // only for this run
+    }
+    // `config.set domain` named it: its token is still only in the row, until one is entered or cleared for the first
+    // site.
+    const nlohmann::json* const row = FindStoredExtra(j, config.Domain);
+    const bool hasToken =
+        row != nullptr && !(JsonStringFieldOr(*row, "token").empty() && JsonStringFieldOr(*row, "token_enc").empty());
+    const bool isFirstSinceLoad =
+        !config.Baseline ||
+        jira_backends::HostsMatch(JsonStringFieldOr(config.Baseline->Settings, "domain"), config.Domain);
+    // One from the environment is never stored, so it replaces none.
+    const bool isTokenReplaced =
+        (!config.ApiToken.empty() && !IsSecretOverridden(config, "token_enc", config.ApiToken)) ||
+        IsSecretCleared(config, "token_enc", config.ApiToken);
+    return hasToken && !isTokenReplaced && isFirstSinceLoad;
+}
+
 } // namespace
 
 void EncryptKeptSecrets(nlohmann::json& j, const std::set<std::string>& keys) {
@@ -583,8 +610,7 @@ void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
         }
         arr.push_back(std::move(one));
     }
-    // While the environment names an extra site as the first one, Preferences drops that extra as a duplicate.
-    if (IsSettingOverridden(config, "domain", config.Domain)) {
+    if (IsRowOfFirstSiteKept(j, config)) {
         const nlohmann::json* const stored = FindStoredExtra(j, config.Domain);
         const bool written = std::any_of(arr.begin(), arr.end(), [&config](const nlohmann::json& row) {
             return jira_backends::HostsMatch(JsonStringFieldOr(row, "domain"), config.Domain);

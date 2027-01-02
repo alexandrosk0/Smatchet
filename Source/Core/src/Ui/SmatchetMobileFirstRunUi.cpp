@@ -5,8 +5,10 @@
 #include "SmatchetUI.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetPreferencesUi_detail.h"
+#include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 
 void SmatchetUI::drawMobileFirstRunPage(AppController& app, UiDrawSession& d) {
     // The page edits the Preferences buffers, with no search narrowing its rows.
@@ -28,8 +30,8 @@ void SmatchetUI::drawMobileFirstRunPage(AppController& app, UiDrawSession& d) {
                                                          "and they appear here."));
         ImGui::Spacing();
         SmatchetPreferencesUiDetail::DrawTrackerFirstRunSetup(*this, app, d);
-        // Room to scroll the lowest field clear of the on-screen keyboard.
-        ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+        // Room to scroll Connect and what follows it clear of the on-screen keyboard.
+        ImGui::Dummy(ImVec2(0.0f, ImMax(ImGui::GetFrameHeight(), SmatchetHostKeyboardHeight())));
     }
     ImGui::EndChild();
 }

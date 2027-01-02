@@ -151,3 +151,21 @@ Two checks need a person, once, before the item is closed (A20):
 ## Not in this plan
 
 Everything under Out of scope in the specification. A new idea or defect that turns up goes to `Spawned.md` or an Issue.
+
+## Implementation log
+
+- PR 1, the dialog's bugs: characterization tests first, then `ReportDocument`, `ReportTextSafety`, `ReportRedactor` and `ReportSender`, with the
+  dialog, `bug.report` and the crash hand-over on top of them.
+
+## Deviations from plan
+
+PR 1:
+
+- The dialog's tests run headless in `SmatchetCommandsTests` (`BugReportDialog.posix.test.cpp`: ImGui without a window, a loopback relay), not in
+  bucket E: they run on every pull request, and cannot reach the real relay.
+- The user data folder is no longer in the report. It held the user's name and helped nobody.
+- The tracker and the read-only state stay in the "Version and system" part until PR 3.
+- The issue has a new order: the person's text, then the version and system, the crash summary, the log and the change history.
+- When the contents cannot be collected during a send, nothing is sent and the dialog says so; before, the report was stuck.
+- A report whose attachments are too large for the relay gets its message in PR 2, with the screenshot.
+- The uploaded picture has a random part in its name, so that one found after a lost answer is this report's own.

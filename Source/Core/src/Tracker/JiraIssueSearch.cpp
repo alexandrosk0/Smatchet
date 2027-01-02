@@ -401,7 +401,8 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
     const int kMaxPages = caps.maxPages;
     const size_t kMaxTotalFetchBytes = caps.maxTotalFetchBytes;
     const size_t kMaxResultCount = caps.maxResultCount;
-    const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
+    const smatchet::search_guards::Deadline deadline(caps.maxTotalSeconds);
+    bool guardWarned = false; // the size or count guard stopped the walk and said why, maybe on the last page
 
     for (int page = 1; page <= kMaxPages; ++page) {
         if (shouldCancel && shouldCancel()) {
@@ -448,6 +449,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
             AppendJiraTruncationWarning(summary, "Jira result size exceeded " +
                                                      std::to_string(kMaxTotalFetchBytes / 1024 / 1024) +
                                                      " MB; remaining issues not fetched. Narrow the view's JQL.");
+            guardWarned = true;
             result.endedCleanly = false;
             break;
         }
@@ -468,6 +470,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
         if (summary.FetchedCount >= kMaxResultCount && !outcome.Stop && !outcome.NextToken.empty()) {
             AppendJiraTruncationWarning(summary, "Jira result count reached " + std::to_string(kMaxResultCount) +
                                                      " issues; remaining issues not fetched. Narrow the view's JQL.");
+            guardWarned = true;
             result.endedCleanly = false;
             break;
         }
@@ -486,7 +489,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
     // Non-empty only when the loop broke before consuming a page's cursor (page cap, size/count
     // cap, pre-request cancel, HTTP error); every Stop outcome clears it.
     result.tokenLeftover = !nextPageToken.empty();
-    if (result.fetchedPages >= kMaxPages && result.tokenLeftover) {
+    if (!guardWarned && result.fetchedPages >= kMaxPages && result.tokenLeftover) {
         AppendJiraTruncationWarning(summary, "Jira pagination page cap (" + std::to_string(kMaxPages) +
                                                  ") reached; remaining issues not fetched. Narrow the view's JQL.");
     }
@@ -934,15 +937,16 @@ Result<TrackerRoster, TrackerError> JiraClient::FetchRosterForKeys(const Tracker
     roster.Complete = true;
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
+    const smatchet::search_guards::LoopCaps probe = smatchet::search_guards::ProbeCaps();
     for (std::size_t offset = 0; offset < deduped.size(); offset += kJiraRosterKeysPerRequest) {
         const std::size_t n = (std::min)(kJiraRosterKeysPerRequest, deduped.size() - offset);
         bool complete = false;
         std::string warning;
-        const TrackerError err = RunJiraRosterQuery(
-            base, headers, BuildKeyInJql(deduped, offset, n), static_cast<int>(n),
-            // One page of exactly `n` keys: never more pages or rows.
-            smatchet::search_guards::LoopCaps{1, n, smatchet::search_guards::ProbeMaxTotalFetchBytes()}, shouldCancel,
-            roster, complete, warning);
+        const TrackerError err =
+            RunJiraRosterQuery(base, headers, BuildKeyInJql(deduped, offset, n), static_cast<int>(n),
+                               // One page of exactly `n` keys: never more pages or rows.
+                               smatchet::search_guards::LoopCaps{1, n, probe.maxTotalFetchBytes, probe.maxTotalSeconds},
+                               shouldCancel, roster, complete, warning);
         if (!err.IsOk()) {
             return RosterResult::Err(err);
         }

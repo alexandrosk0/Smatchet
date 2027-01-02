@@ -378,6 +378,9 @@ struct SpreadsheetState {
     int KeyEditFrames = 0;
     /// Set by an inline editor that ended on Enter / Tab; the cursor keys move the active cell on it, then clear it.
     GridEditExit PendingEditExit = GridEditExit::None;
+    /// The phone's Back key took the caret from the open text editor: the edit ends as with Enter, not as with a tap
+    /// elsewhere, which a touch build does not save.
+    bool BackEndsEdit = false;
     /// The pending bulk command. ApplyValue carries the edited cell (issue, field) and the value to write.
     GridBulkCommand BulkCommand = GridBulkCommand::None;
     std::string BulkIssueId;
@@ -529,6 +532,7 @@ struct SpreadsheetState {
         EditingFieldId = "";
         EditingColumn = -1;
         EditJustStarted = false;
+        BackEndsEdit = false;
         PendingGridInputTextDeselect = false;
         PendingGridInputTextSelectAll = false;
         EditText.clear();
@@ -542,6 +546,7 @@ struct SpreadsheetState {
         EditingFieldId.clear();
         EditingColumn = col;
         EditJustStarted = true;
+        BackEndsEdit = false;
         PendingGridInputTextDeselect = true;
         SeedEditText(val);
     }
@@ -551,6 +556,7 @@ struct SpreadsheetState {
         EditingFieldId = fieldId;
         EditingColumn = -1;
         EditJustStarted = true;
+        BackEndsEdit = false;
         PendingGridInputTextDeselect = true;
         PendingGridInputTextSelectAll = false; // Enter asks for it after this call
         EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call

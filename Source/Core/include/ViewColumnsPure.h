@@ -59,6 +59,32 @@ inline float EffectiveColumnWidth(const ViewDefinition& view, const std::string&
     return DefaultColumnWidthPx(key);
 }
 
+/// Stored widths are desktop pixels at 16 pt. `scale` turns them into screen pixels where the text is larger (the
+/// phone); it is exactly 1 on the desktop, so a width there is what the view stores.
+inline float ColumnWidthOnScreen(float stored, float scale) { return stored * scale; }
+inline float ColumnWidthToStore(float onScreen, float scale) { return scale > 0.0f ? onScreen / scale : onScreen; }
+
+/// The width a phone gives a column the user never resized (its stored width is still the default): the summary
+/// takes what the key column leaves of `availLogical` (the list's width in stored units), so key and title show
+/// together without a scroll; the rest are narrower than on a desktop. A resized column keeps the user's width.
+inline float PhoneColumnWidth(const std::string& key, float stored, float availLogical) {
+    constexpr float kKeyWidth = 80.0f;
+    if (std::fabs(stored - DefaultColumnWidthPx(key)) > 0.5f) {
+        return stored;
+    }
+    if (key == "id") {
+        return kKeyWidth;
+    }
+    return key == "field:summary" ? std::max(120.0f, availLogical - kKeyWidth) : 120.0f;
+}
+
+/// The width to store for a column resized on a phone. One that lands on the desktop default is moved just past it:
+/// PhoneColumnWidth reads the default as "never resized" and would put the phone's own width back.
+inline float PhoneResizedWidth(const std::string& key, float stored) {
+    const float untouched = DefaultColumnWidthPx(key);
+    return std::fabs(stored - untouched) > 0.5f ? stored : untouched + 1.0f;
+}
+
 /// True when a captured width differs from what we asked ImGui to render meaningfully enough
 /// to persist. `requested` is the width the grid setup pushed via TableSetupColumn this frame;
 /// `given` is the column's own width read back after layout, before ImGui caps it to the visible room. On an untouched

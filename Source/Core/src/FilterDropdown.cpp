@@ -3,6 +3,7 @@
 #include "FilterDropdownPure.h"
 #include "RecentSelections.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "TextMatchPure.h"
 #include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/SmatchetMatchHighlight.h"
@@ -459,13 +460,13 @@ RowTextFit DrawRowText(ImDrawList* dl, BodyState& st, int rowIndex, const pure::
 // An option's own tooltip, else whatever the row could not show: the full label, the secondary text.
 void ShowRowTooltip(const RowContent& rc, const RowTextFit& fit) {
     if (rc.Option != nullptr && rc.Option->Tooltip != nullptr && rc.Option->Tooltip[0] != '\0') {
-        ImGui::SetTooltip("%s", rc.Option->Tooltip);
+        SmatchetLocalizedImGui::SetTooltip("%s", rc.Option->Tooltip);
     } else if (fit.LabelCut && fit.SecondaryHidden) {
-        ImGui::SetTooltip("%s\n%s", rc.Label, rc.Secondary);
+        SmatchetLocalizedImGui::SetTooltip("%s\n%s", rc.Label, rc.Secondary);
     } else if (fit.SecondaryHidden) {
-        ImGui::SetTooltip("%s", rc.Secondary);
+        SmatchetLocalizedImGui::SetTooltip("%s", rc.Secondary);
     } else if (fit.LabelCut) {
-        ImGui::SetTooltip("%s", rc.Label);
+        SmatchetLocalizedImGui::SetTooltip("%s", rc.Label);
     }
 }
 

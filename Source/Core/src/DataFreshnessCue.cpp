@@ -1,6 +1,7 @@
 #include "DataFreshnessCue.h"
 
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "imgui.h"
 
 namespace DataFreshnessCue {
@@ -30,7 +31,7 @@ void Draw(smatchet::offline::DataFreshness f, const char* detail) {
     }
     ImGui::TextDisabled("%s", text);
     if (detail && detail[0] && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", detail);
+        SmatchetLocalizedImGui::SetTooltip("%s", detail);
     }
 }
 
@@ -50,7 +51,7 @@ void DrawInlineBadge(smatchet::offline::DataFreshness f, const char* detail) {
     }
     ImGui::TextDisabled("%s", badge);
     if (detail && detail[0] && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", detail);
+        SmatchetLocalizedImGui::SetTooltip("%s", detail);
     }
 }
 

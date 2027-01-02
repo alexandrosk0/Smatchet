@@ -51,6 +51,10 @@
 
 namespace {
 
+std::string PhoneSecretLabel(const char* label) {
+    return SmatchetPreferencesUiDetail::PhoneFieldLabel(label, SmatchetPreferencesUiDetail::SecretFieldTrailingWidth());
+}
+
 // Persistent across frames + tab toggles — was a cluster of function-scope
 // `static` locals. Re-seeded from the working copy on first paint + on provider
 // change + on Discard (see SeedAssistantBuffers).
@@ -261,7 +265,8 @@ AiProvider RenderProviderComboAndTest(AppController& app, UiDrawSession& d, Trac
         providerIdx = static_cast<int>(std::distance(providers.begin(), providerIt));
     }
     if (d.prefsFilter.ShowSetting("ai_voice.assistant.provider") &&
-        ImGui::Combo("AI provider", &providerIdx, providerLabels.data(), static_cast<int>(providerLabels.size()))) {
+        ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("AI provider").c_str(), &providerIdx,
+                     providerLabels.data(), static_cast<int>(providerLabels.size()))) {
         const int newKind = static_cast<int>(providers[providerIdx].Kind);
         LOG_INFO("Preferences: AiProviderKind (working) %d -> %d", work.AiProviderKind, newKind);
         work.AiProviderKind = newKind;
@@ -322,7 +327,8 @@ void RenderModelPicker(UiDrawSession& d, const char* comboLabel, const char* fre
                        AiProvider catalogProvider, char* modelBuf, std::size_t modelBufCap, std::string& cfgField) {
     const std::vector<smatchet::ai::ModelOption> catalog = smatchet::ai::KnownModels(catalogProvider);
     if (catalog.empty()) {
-        if (ImGui::InputTextWithHint(freeFormLabel, freeFormHint, modelBuf, static_cast<int>(modelBufCap))) {
+        if (ImGui::InputTextWithHint(SmatchetPreferencesUiDetail::PhoneFieldLabel(freeFormLabel).c_str(), freeFormHint,
+                                     modelBuf, static_cast<int>(modelBufCap))) {
             cfgField = modelBuf;
             ClearStaleTestResult(d);
         }
@@ -347,7 +353,8 @@ void RenderModelPicker(UiDrawSession& d, const char* comboLabel, const char* fre
         selectedIdx = 0;
     }
     int comboIdx = (selectedIdx >= 0) ? selectedIdx : 0;
-    if (ImGui::Combo(comboLabel, &comboIdx, displayPtrs.data(), static_cast<int>(displayPtrs.size()))) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel(comboLabel).c_str(), &comboIdx, displayPtrs.data(),
+                     static_cast<int>(displayPtrs.size()))) {
         std::snprintf(modelBuf, modelBufCap, "%s", catalog[static_cast<std::size_t>(comboIdx)].Id.c_str());
         cfgField = modelBuf;
         ClearStaleTestResult(d);
@@ -468,7 +475,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         const bool isLocalCompat = (selectedKind == AiProvider::OllamaOpenAiCompat);
         const char* keyLabel = isLocalCompat ? "API key (optional for local)" : "OpenAI API key";
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.openai_api_key") &&
-            SmatchetSecretInputText(keyLabel, work.AiApiKey)) {
+            SmatchetSecretInputText(PhoneSecretLabel(keyLabel).c_str(), work.AiApiKey)) {
             ClearStaleTestResult(d);
         }
         // A local server names its own models, so its catalog is empty and the picker is a
@@ -484,15 +491,15 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         }
         const char* urlHint = isLocalCompat ? "http://127.0.0.1:1234 (LM Studio)" : "https://api.openai.com";
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
-                                   SmatchetInput::ReplaceValueOptions(urlHint))
+            SmatchetInput::TextBuf(SmatchetPreferencesUiDetail::PhoneFieldLabel("Base URL").c_str(), b.baseUrlBuf,
+                                   sizeof(b.baseUrlBuf), SmatchetInput::ReplaceValueOptions(urlHint))
                 .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
     } else if (selectedKind == AiProvider::Anthropic) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.anthropic_api_key") &&
-            SmatchetSecretInputText("Anthropic API key", work.AiAnthropicApiKey)) {
+            SmatchetSecretInputText(PhoneSecretLabel("Anthropic API key").c_str(), work.AiAnthropicApiKey)) {
             ClearStaleTestResult(d);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_anthropic")) {
@@ -502,7 +509,8 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         // AiBaseUrl is shared with the OpenAI branch above — the probe + client
         // resolve Anthropic through the same field (see AiPrefsTestConnectionPure::ResolveProbeTarget).
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
+            SmatchetInput::TextBuf(SmatchetPreferencesUiDetail::PhoneFieldLabel("Base URL").c_str(), b.baseUrlBuf,
+                                   sizeof(b.baseUrlBuf),
                                    SmatchetInput::ReplaceValueOptions("https://api.anthropic.com"))
                 .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
@@ -514,7 +522,8 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               AiProvider::OllamaNative, b.ollamaModelBuf, sizeof(b.ollamaModelBuf), work.AiModelOllama);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.ollama_base_url") &&
-            SmatchetInput::TextBuf("Ollama base URL", b.ollamaBaseUrlBuf, sizeof(b.ollamaBaseUrlBuf),
+            SmatchetInput::TextBuf(SmatchetPreferencesUiDetail::PhoneFieldLabel("Ollama base URL").c_str(),
+                                   b.ollamaBaseUrlBuf, sizeof(b.ollamaBaseUrlBuf),
                                    SmatchetInput::ReplaceValueOptions("http://localhost:11434"))
                 .edited) {
             work.AiOllamaBaseUrl = b.ollamaBaseUrlBuf;
@@ -522,7 +531,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         }
     } else if (selectedKind == AiProvider::DeepSeek) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.deepseek_api_key") &&
-            SmatchetSecretInputText("DeepSeek API key", work.AiDeepSeekApiKey)) {
+            SmatchetSecretInputText(PhoneSecretLabel("DeepSeek API key").c_str(), work.AiDeepSeekApiKey)) {
             ClearStaleTestResult(d);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_deepseek")) {
@@ -530,7 +539,8 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               sizeof(b.deepseekModelBuf), work.AiModelDeepSeek);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.deepseek_base_url") &&
-            SmatchetInput::TextBuf("Base URL", b.deepseekBaseUrlBuf, sizeof(b.deepseekBaseUrlBuf),
+            SmatchetInput::TextBuf(SmatchetPreferencesUiDetail::PhoneFieldLabel("Base URL").c_str(),
+                                   b.deepseekBaseUrlBuf, sizeof(b.deepseekBaseUrlBuf),
                                    SmatchetInput::ReplaceValueOptions("https://api.deepseek.com"))
                 .edited) {
             work.AiDeepSeekBaseUrl = b.deepseekBaseUrlBuf;
@@ -561,7 +571,8 @@ void RenderReasoningEffort(UiDrawSession& d, TrackerConfig& work) {
             break;
         }
     }
-    if (ImGui::Combo("Default reasoning effort", &effortIdx, kEffortLabels, 4)) {
+    if (ImGui::Combo(SmatchetPreferencesUiDetail::PhoneFieldLabel("Default reasoning effort").c_str(), &effortIdx,
+                     kEffortLabels, 4)) {
         LOG_INFO("Preferences: AiReasoningEffort (working) %s -> %s", work.AiReasoningEffort.c_str(),
                  kEffortIds[effortIdx]);
         work.AiReasoningEffort = kEffortIds[effortIdx];
@@ -598,7 +609,8 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
         ImGui::Spacing();
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.global_path")) {
-        if (SmatchetInput::TextBuf("Global agents.md path", b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf),
+        if (SmatchetInput::TextBuf(SmatchetPreferencesUiDetail::PhoneFieldLabel("Global agents.md path").c_str(),
+                                   b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf),
                                    SmatchetInput::ReplaceValueOptions())
                 .edited) {
             work.AgentsMdGlobalPath = b.agentsMdGlobalBuf;
@@ -610,8 +622,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
                                    "at a checked-in shared file.");
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.project_path")) {
-        if (SmatchetInput::TextBuf("Project agents.md path (override)", b.projectAgentsMdBuf,
-                                   sizeof(b.projectAgentsMdBuf), SmatchetInput::ReplaceValueOptions())
+        if (SmatchetInput::TextBuf(
+                SmatchetPreferencesUiDetail::PhoneFieldLabel("Project agents.md path (override)").c_str(),
+                b.projectAgentsMdBuf, sizeof(b.projectAgentsMdBuf), SmatchetInput::ReplaceValueOptions())
                 .edited) {
             work.ProjectAgentsMdPath = b.projectAgentsMdBuf;
         }

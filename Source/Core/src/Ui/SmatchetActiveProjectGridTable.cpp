@@ -612,7 +612,8 @@ static int RequestedColumnIndex(const GridPane& pane, const GridColumnRequest& r
 // pane's own view as the request asks, and autosaves as those drags do. The request is dropped while a cell
 // editor is open, so a column never moves from under it.
 static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane& pane,
-                                   const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView) {
+                                   const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView,
+                                   float columnScale, bool phone) {
     const GridColumnRequest request = pane.columnRequest;
     pane.columnRequest.Frame = -1;
     ImGuiTable* table = ImGui::GetCurrentTable();
@@ -647,8 +648,13 @@ static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane&
             return;
         }
         const float em = ImGui::GetFontSize();
-        it->Width = StepColumnWidth(smatchet::ui::GridColumnWidthBeforeCap(*table, index),
-                                    request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1, em * 2.0f, em * 3.0f);
+        it->Width = ColumnWidthToStore(StepColumnWidth(smatchet::ui::GridColumnWidthBeforeCap(*table, index),
+                                                       request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1,
+                                                       em * 2.0f, em * 3.0f),
+                                       columnScale);
+        if (phone) {
+            it->Width = PhoneResizedWidth(it->Key, it->Width);
+        }
     }
     if (isActiveColumn && gs.ActiveRow >= 0) {
         gs.ScrollToRow = gs.ActiveRow; // the column the keyboard is on stays in view
@@ -1090,9 +1096,19 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // column per frame, AND is what drawActiveProjectGridPost compares its post-layout readback
     // against — see ActiveProjectDrawCtx::requestedColumnWidths.
     std::vector<float> colWidths(columns.size());
+    ctx.columnScale = ctx.embedded ? ImGui::GetFontSize() / 16.0f : 1.0f;
+    // What two columns can fill: the table less its scrollbar and their cell padding and borders.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float phoneAvail = ColumnWidthToStore(ImGui::GetCurrentTable()->OuterRect.GetWidth() - style.ScrollbarSize -
+                                                    (style.CellPadding.x * 2.0f + 1.0f) * 2.0f,
+                                                ctx.columnScale);
     for (size_t ci = 0; ci < columns.size(); ++ci) {
         colWidths[ci] = widthsArePanesOwn ? EffectiveColumnWidth(*activeViewForGrid, columns[ci].Key)
                                           : DefaultColumnWidthPx(columns[ci].Key);
+        if (ctx.embedded) {
+            colWidths[ci] = ImTrunc(
+                ColumnWidthOnScreen(PhoneColumnWidth(columns[ci].Key, colWidths[ci], phoneAvail), ctx.columnScale));
+        }
     }
     for (size_t ci = 0; ci < columns.size(); ++ci) {
         ImGui::TableSetupColumn(columns[ci].Label.c_str(), ImGuiTableColumnFlags_WidthFixed, colWidths[ci]);
@@ -1501,7 +1517,10 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
                         auto it = std::find_if(mutableActive->Columns.begin(), mutableActive->Columns.end(),
                                                [&](const ViewColumn& c) { return c.Key == key; });
                         if (it != mutableActive->Columns.end()) {
-                            it->Width = given;
+                            it->Width = ColumnWidthToStore(given, ctx.columnScale);
+                            if (ctx.embedded) {
+                                it->Width = PhoneResizedWidth(key, it->Width);
+                            }
                             widthChanged = true;
                         }
                     }
@@ -1517,7 +1536,7 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
             CaptureHeaderDragColumnOrder(d, ViewState, columns, *mutableActive);
 
             // After the captures, which compare against this frame's layout.
-            ApplyGridColumnRequest(d, ViewState, ctx.pane, columns, *mutableActive);
+            ApplyGridColumnRequest(d, ViewState, ctx.pane, columns, *mutableActive, ctx.columnScale, ctx.embedded);
         }
     }
 }

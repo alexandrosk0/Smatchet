@@ -124,6 +124,9 @@ class SmatchetUI {
     /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
     /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
+    /// The phone's Back key: closes the topmost open thing or returns to the home page. False when the system should
+    /// take the key. Call between frames, on the UI thread.
+    bool HandleBack();
     /// The host is about to be suspended and may be killed without a clean exit (Android's APP_CMD_SAVE_STATE): writes
     /// what would otherwise only be written by a later frame or at exit. That is the ImGui layout (the mobile shell's
     /// own file while it is attached), a layout edit still inside the autosave debounce, and the grid edits not sent
@@ -357,6 +360,9 @@ class SmatchetUI {
     void drawEmbeddedFocusedGrid(AppController& app, UiDrawSession& d, GridPane& focused);
     void seedMobileGridDock(unsigned int gridDockId);
     void drawMobileGridDetail(AppController& app, UiDrawSession& d, GridPane* focused);
+    void drawMobileGridDetailBody(AppController& app, UiDrawSession& d, GridPane& pane, const std::string& activeId);
+    // Opens, follows and closes the Details pane; true while it is shown.
+    bool updateMobileDetailsOpen(UiDrawSession& d, GridPane* focused);
     void drawMobileEnsureIniAttached(UiDrawSession& d);
     void drawMobileRestoreDesktopIni(UiDrawSession& d);
     // The mobile drawer's saved-views section: the desktop sidebar (drawViewsSidebar), whose view pick also closes
@@ -411,6 +417,7 @@ class SmatchetUI {
     void flushDebouncedLayoutSaves(const char* when);
 #if defined(SMATCHET_BUILD_UI_TESTS)
     void serviceUiTestSuspendRequest(AppController& app); // SmatchetUiTestRequestSaveBeforeSuspend
+    void serviceUiTestBackRequest();                      // SmatchetUiTestRequestBack
 #endif
 
     /// Hoisted Draw-body function-local `static`s. Behaviour-identical for this single
