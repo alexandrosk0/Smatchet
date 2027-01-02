@@ -8,11 +8,15 @@ constexpr const char kUi[] = "ui";
 constexpr const char kMcp[] = "mcp";
 /** In-process Lua: automation batch, hooks setup/reload, console actions, custom windows. */
 constexpr const char kLua[] = "lua";
+/** A pass that sends queued writes: it runs on its own schedule, so the row that queued a write names who made it. */
+constexpr const char kReplay[] = "replay";
+/** Smatchet itself: a change that nobody asked for, such as a migration at startup. */
+constexpr const char kApp[] = "app";
 
-/** Thread-local initiator for `field_edit_diff` audit rows (default `kUi`). */
+/** Thread-local initiator (default `kUi`): the `caller` of every audit row this thread appends. */
 const char* Current();
 
-/** Push `source` (`kUi` / `kMcp` / `kLua`) for this scope; nested scopes stack. */
+/** Push `source` (one of the constants above) for this scope; nested scopes stack. */
 struct ScopedOverride {
     explicit ScopedOverride(const char* source);
     ~ScopedOverride();

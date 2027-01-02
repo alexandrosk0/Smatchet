@@ -14,6 +14,7 @@
 #include "Sync/SyncTypes.h"             // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
 #include "Config/CacheBackendKeyPure.h" // ShownLinearRows
 #include "ConfigManager.h"
+#include "Diagnostics/ReportDocument.h" // ReportDocument (the open problem report)
 #include "GridPane.h"
 #include "SmatchetDefaults.h"
 #include "CancelToken.h"
@@ -146,7 +147,8 @@ namespace smatchet {
 namespace grid {
 namespace commit {
 struct SuspendSave; // SmatchetGridFieldEditPipeline.cpp
-}
+class KeptEditRows; // Ui/KeptEditRows.h
+} // namespace commit
 } // namespace grid
 } // namespace smatchet
 
@@ -271,6 +273,7 @@ struct FieldEditCommitResult {
     bool QueuedAfterTransportFailure = false;
     /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
     bool Unconfirmed = false;
+    std::int64_t QueueId = 0;    ///< QueuedOffline only: the row in the offline queue
     bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
     bool HeldForSite = false;    ///< QueuedOffline only: see FieldEditCommitOutcome
 };
@@ -522,14 +525,19 @@ struct UiDrawSession {
     MobilePage mobilePage = MobilePage::Grid;
     bool mobileDrawerOpen = false;
     bool mobilePageSeeded = false;
+    // The Details pane of the mobile Grid page: shown, asked for by a tap on a ticket's key cell (it opens once the
+    // finger is up), and the frames left in which the list keeps that ticket in view while it shrinks.
+    bool mobileDetailsOpen = false;
+    bool mobileDetailsRequested = false;
+    int mobileDetailsRevealFrames = 0;
     // mobileDockSeeded doubles as the "mobile ini session active" latch: set true on the
     // Desktop->Mobile edge when the shell detaches io.IniFilename (so ImGui stops auto-saving
     // the desktop imgui.ini) and routes WantSaveIniSettings to imgui_mobile.ini; cleared at
     // END-OF-FRAME on the Mobile->Desktop edge after the desktop ini is re-attached + reloaded,
     // so desktop windows first submit on the next frame against a live dock tree. See slice 5.
     bool mobileDockSeeded = false;
-    // True between mobile entry and the first MobileContentDock submit when no imgui_mobile.ini
-    // existed — triggers the one-shot DockBuilder seed (grid list / detail vertical split).
+    // True between mobile entry and the first MobileContentDock submit when the saved imgui_mobile.ini
+    // has no docked ticket list: triggers the one-shot DockBuilder seed (grid list / detail vertical split).
     bool mobileDockNeedsSeed = false;
     // Host-owned desktop imgui.ini path pointer captured on the Desktop->Mobile edge so the exact
     // pointer is restored to io.IniFilename on the way back (re-attaches ImGui's desktop auto-save).
@@ -1374,6 +1382,11 @@ struct UiDrawSession {
     /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
     /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
+    /// The queue rows that keep the in-flight edit (or batch, by row) in case the app is killed; its worker shares it.
+    std::shared_ptr<smatchet::grid::commit::KeptEditRows> inFlightKeptRows;
+    /// The same for the newer edits of cells whose earlier edit was in flight at the last save before suspend. Null
+    /// once a frame runs again: they are in memory, and the pump removes their rows.
+    std::shared_ptr<smatchet::grid::commit::KeptEditRows> waitingKeptRows;
     /// The waiting edits a save before suspend (SaveUnsentGridFieldEditsBeforeSuspend) gave to a worker that writes
     /// them to the offline queue, until their results are applied. While set, the pump sends nothing: an edit made
     /// after a resume must not overtake them. Null otherwise.
@@ -1591,25 +1604,24 @@ struct UiDrawSession {
     // All bugReport* fields are read/written ONLY on the UI thread (the worker posts
     // its result back via mainThreadDispatcher), so no extra synchronisation is needed.
     bool showBugReport = false;
-    bool bugReportOpenLatch = false;         // set when newly opened — drives first-frame focus
-    bool bugReportInclScreenshot = true;     // attach-screenshot checkbox (seeded from config)
-    bool bugReportPreviewOpen = false;       // egress-preview collapsible open
-    bool bugReportInFlight = false;          // submit in progress (capture handshake or worker)
-    bool bugReportShotPending = false;       // requested a screenshot; waiting for the capture to land
-    bool bugReportShotArmed = false;         // submit pressed — arm capture on the NEXT (modal-suppressed) frame
-    bool bugReportShotReady = false;         // standalone capture path signals completion here (UI-thread only)
-    double bugReportShotDeadline = 0.0;      // ImGui::GetTime() deadline — frees the modal if capture never lands
-    bool bugReportCrashMode = false;         // phase-2: pre-filled crash report
-    std::string bugReportCrashContext;       // phase-2: crash summary seeded into the description on next launch
-    std::string bugReportCrashDumpPath;      // phase-2: minidump to upload as a Release asset on submit
-    bool bugReportInclCrashDump = true;      // consent gate for that dump (see DrawCrashDumpConsent)
-    bool bugReportPreviewDirty = true;       // rebuild preview text only when inputs changed
-    bool bugReportPreviewSeeded = false;     // preview buffer has been built at least once (drives BodyOverride)
-    bool bugReportPreviewUserEdited = false; // user edited the preview — stop auto-regenerating from inputs
-    bool bugReportPreviewGenerating = false; // preview being built on a worker (GatherContext does disk I/O)
-    std::vector<char> bugReportDescBuf;      // lazy multiline description buffer
-    std::vector<char> bugReportPreviewBuf;   // editable egress preview = exactly what gets sent
-    std::string bugReportStagedShotPath;     // captured screenshot path (post-swap)
+    bool bugReportOpenLatch = false;     // set when asked for: drives focus. Open it with SmatchetBugReportUi_Open.
+    bool bugReportWasShown = false;      // shown on the last frame, so a repeated open is told from a new one
+    bool bugReportInclScreenshot = true; // attach-screenshot checkbox (seeded from config)
+    bool bugReportInFlight = false;      // submit in progress (capture handshake or worker); outlives the window
+    bool bugReportShotPending = false;   // requested a screenshot; waiting for the capture to land
+    bool bugReportShotArmed = false;     // submit pressed — arm capture on the NEXT (modal-suppressed) frame
+    bool bugReportShotReady = false;     // standalone capture path signals completion here (UI-thread only)
+    double bugReportShotDeadline = 0.0;  // ImGui::GetTime() deadline — frees the modal if capture never lands
+    std::string bugReportStagedShotPath; // captured screenshot path (post-swap)
+    std::string bugReportCrashDumpPath;  // minidump to upload as a Release asset on submit
+    bool bugReportInclCrashDump = true;  // consent gate for that dump (see DrawCrashDumpConsent)
+    smatchet::diagnostics::ReportDocument bugReportDoc; // what the dialog shows and sends
+    std::uint64_t bugReportPartsRequest = 0;            // the latest gathering of its parts; an older answer is dropped
+    bool bugReportPartsFailed = false; // they could not be gathered: only the person's own text is sent
+    // Worked out at the last change of the text:
+    std::size_t bugReportExcessBytes = 0; // how far the report is over the limit
+    std::string bugReportTitle;           // of the issue
+    std::string bugReportClosingLine;     // added to end a block that the description leaves open
     std::shared_ptr<smatchet::diagnostics::SubmitResult> bugReportResult; // posted back from the worker
 
     // --- Quick-create issue popup (docs/plans/quick-create-issue-unreal-context.md) ---
@@ -1617,6 +1629,7 @@ struct UiDrawSession {
     // fields are read/written ONLY on the UI thread; the prefill worker posts its text back
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
+    bool quickCreateHiddenWithPanel = false; // its panel was hidden, the window not closed: its issue goes on
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"

@@ -17,8 +17,8 @@
 #include "Diagnostics/BugReportService.h"
 #include "Logger.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetBugReportUi.h"
 
-#include <cstdlib>
 #include <string>
 #include <utility>
 
@@ -37,9 +37,7 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
 
             if (ctx.DryRun) {
                 const TrackerConfig cfg = ConfigManager::Load();
-                const char* envTok = std::getenv("SMATCHET_BUGREPORT_GITHUB_TOKEN");
-                const diagnostics::ResolvedBugTarget target =
-                    diagnostics::ResolveBugReportTarget(cfg, envTok ? std::string(envTok) : std::string());
+                const diagnostics::ResolvedBugTarget target = diagnostics::CurrentBugReportTarget(cfg);
                 nlohmann::json out = nlohmann::json::object();
                 out["resolved"] = target.Ok;
                 if (target.Ok && target.UseRelay) {
@@ -61,9 +59,7 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
             // Modal mode (no description) — flip the UI latch on the UI thread; no submit here.
             if (description.empty()) {
                 return RunOnUiThreadAsCommandResult(poster, [screenshot]() {
-                    g_ui.showBugReport = true;
-                    g_ui.bugReportOpenLatch = true;
-                    g_ui.bugReportInclScreenshot = screenshot;
+                    SmatchetBugReportUi_Open(g_ui, screenshot);
                     return CommandResult::Success({{"modalOpened", true}});
                 });
             }
@@ -79,12 +75,16 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
                     "A bug report can only be sent without the dialog by the person using this computer.",
                     "Call bug.report with no description to open the dialog, or use the command line with --spawn.");
             }
-            diagnostics::BugReportOptions opts;
-            opts.UserDescription = description;
-            opts.IncludeScreenshot = false;
-            const diagnostics::SubmitResult r = diagnostics::SubmitBugReport(app, opts);
+            diagnostics::ReportDocument report;
+            report.OwnText = description;
+            const diagnostics::SubmitResult r =
+                diagnostics::SubmitBugReport(app, std::move(report), diagnostics::ReportFiles());
             if (!r.Ok) {
-                return CommandResult::Failure(ErrorCode::BackendError, "Bug report failed: " + r.Error);
+                return CommandResult::Failure(ErrorCode::BackendError, "Bug report failed: " + r.Error,
+                                              r.MayHaveArrived
+                                                  ? "The report may have been filed. Look for it on GitHub "
+                                                    "before you send it again."
+                                                  : "");
             }
             nlohmann::json out = nlohmann::json::object();
             out["ok"] = true;

@@ -10,8 +10,10 @@
 #include "FieldEditPipelineService.h"   // field-edit delegators forward to fieldEdit_ (decomposition Phase 2).
 #include "IssueTransitionsCacheService.h" // transitions delegators forward to transitions_.
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
+#include "KeptFieldEditStore.h"     // its members, next to the delegators they belong with
 #include "LocalCacheManager.h" // direct: AppController.h now fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
-#include "LookupPayloadsPure.h" // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "LookupPayloadsPure.h"  // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "OfflineQueueService.h" // KeptFieldEditStore forwards to offlineQueue_.
 #include "ScopeExit.h"
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
@@ -250,9 +252,7 @@ void FinishCatalogError(GridContextFieldCatalog& cat, ErrorRestoreSnapshot snap,
         }
         const bool restored = snap.Loaded && cat.AvailableFields->empty();
         if (restored) {
-            cat.AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(snap.Fields));
-            cat.AvailableComponents = std::move(snap.Components);
-            cat.AvailableIssueTypeMeta = std::move(snap.IssueTypeMeta);
+            cat.ReplaceListsLocked(std::move(snap.Fields), std::move(snap.Components), std::move(snap.IssueTypeMeta));
             if (snap.Unscoped) {
                 cat.currentCatalogProjectKey_.clear(); // the unscoped catalog is no project's
             } else {
@@ -422,9 +422,7 @@ bool ApplyFieldCatalogInto(GridContextFieldCatalog& cat, std::vector<TrackerFiel
         if (!scoped.Holds()) {
             return false;
         }
-        cat.AvailableFields = std::make_shared<std::vector<TrackerField>>(std::move(fields));
-        cat.AvailableComponents = std::move(components);
-        cat.AvailableIssueTypeMeta = std::move(issueTypeMeta);
+        cat.ReplaceListsLocked(std::move(fields), std::move(components), std::move(issueTypeMeta));
         scoped.PinProjectLocked(cat);
         cat.LastTrackerFieldCatalogError.clear();
         cat.LastTrackerFieldCatalogErrorTransient = false;
@@ -971,26 +969,14 @@ void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, c
 
 RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                                       const std::string& issueTypeName) const {
-    RequiredFieldSet result;
-    const GridContextFieldCatalog& cat = fieldCatalog();
-    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
-    const auto it =
-        std::find_if(cat.AvailableIssueTypeMeta.begin(), cat.AvailableIssueTypeMeta.end(),
-                     [&](const TrackerIssueTypeCreateMeta& meta) {
-                         if (!meta.ProjectKey.empty() && !projectKey.empty() && meta.ProjectKey != projectKey) {
-                             return false;
-                         }
-                         return (!issueTypeId.empty() && meta.IssueTypeId == issueTypeId) ||
-                                (!issueTypeName.empty() && meta.IssueTypeName == issueTypeName);
-                     });
-    if (it != cat.AvailableIssueTypeMeta.end()) {
-        result.FieldIds = it->RequiredFieldIds;
-        result.IsSubtask = it->IsSubtask;
-    }
-    return result; // empty -> hard minimum only
+    return IssueDraftHelpers::RequiredFieldsOf(*issueTypeCreateMeta_(), projectKey, issueTypeId, issueTypeName);
 }
 
 std::vector<TrackerIssueTypeCreateMeta> AppController::CopyIssueTypeCreateMeta() const {
+    return *issueTypeCreateMeta_();
+}
+
+std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> AppController::issueTypeCreateMeta_() const {
     const GridContextFieldCatalog& cat = fieldCatalog();
     std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
     return cat.AvailableIssueTypeMeta;
@@ -1595,8 +1581,6 @@ bool AppController::ApplyStartupFieldCatalogSnapshot(GridContextFieldCatalog& ca
     // but Plane, not only Jira, as the live fetch of a GitHub or Linear catalog already gets them.
     ApplyCatalogCorrections(snapFields, activeTrackerType);
     const std::size_t fieldCount = snapFields.size();
-    std::shared_ptr<const std::vector<TrackerField>> published =
-        std::make_shared<std::vector<TrackerField>>(std::move(snapFields));
     const char* const kind = activeTrackerType == "Plane" ? "Plane field catalog" : "tracker field catalog";
     const std::string warning =
         std::string("Working offline: ") + kind + " loaded from local snapshot until a live refresh succeeds.";
@@ -1610,9 +1594,7 @@ bool AppController::ApplyStartupFieldCatalogSnapshot(GridContextFieldCatalog& ca
         // Record the scope the snapshot was saved under, so FieldCatalogLacksProjectScope (#2146) describes the
         // catalog actually in memory until the grid's live fetch replaces it.
         cat.currentCatalogProjectKey_ = projectKey;
-        cat.AvailableFields = std::move(published);
-        cat.AvailableComponents = std::move(snapComponents);
-        cat.AvailableIssueTypeMeta = std::move(snapIssueTypeMeta);
+        cat.ReplaceListsLocked(std::move(snapFields), std::move(snapComponents), std::move(snapIssueTypeMeta));
         cat.fieldCatalogEverLoaded_ = true;
         cat.LastTrackerFieldCatalogError.clear();
         cat.LastTrackerFieldCatalogErrorTransient = false;
@@ -1969,6 +1951,30 @@ FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditComm
 
 FieldEditCommitOutcome AppController::QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req) {
     return fieldEdit_->QueueWithoutSending(req);
+}
+
+KeptFieldEdit KeptFieldEditStore::Prepare(const FieldEditCommitRequest& req) const {
+    return app_.fieldEdit_->PrepareKeptEdit(req);
+}
+
+std::int64_t KeptFieldEditStore::Keep(const PendingFieldEditRecord& row, std::string& outError) const {
+    if (!app_.offlineQueue_) {
+        outError = "Offline queue not initialized.";
+        return 0;
+    }
+    return app_.offlineQueue_->KeepFieldEditRow(row, outError);
+}
+
+void KeptFieldEditStore::Settle(std::int64_t ticket) const {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->SettleFieldEditRow(ticket);
+    }
+}
+
+void KeptFieldEditStore::TakePlaceOfQueued(std::int64_t ticket, std::int64_t queuedId) const {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->QueueKeptFieldEditRow(ticket, queuedId);
+    }
 }
 
 std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,

@@ -111,6 +111,11 @@ struct PendingFieldEditRecord {
     /// genuinely blank-but-captured base is still conflict-checked. False for rich fields and for
     /// legacy rows queued before this column existed (those keep last-write-wins). See ADR-0016.
     bool HasOriginalValue = false;
+    /// True when this edit was already on its way to the tracker when the app saved it (Android suspend), so the
+    /// tracker may hold it. `SentDisplayValue` is what the tracker then shows; blank means the edit cleared the
+    /// field. Replay drops the row when the tracker shows it (ADR-0016, amendment of 2026-12-31).
+    bool HasSentDisplayValue = false;
+    std::string SentDisplayValue;
     /// True when the offline-replay conflict gate (rich 3-way merge OR scalar 2-way compare OR
     /// an unverifiable re-fetch) suspended this row. The record stays in the queue and is not
     /// retried until the user resolves via the conflict UI.

@@ -264,6 +264,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+        Core/HeldFieldEditRows.test.cpp
+        Core/KeptEditRows.test.cpp
         # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
         Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
@@ -590,9 +593,12 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
         Core/QueuedRowDiscards.test.cpp
+        Core/ReplayReachability.test.cpp
+        Core/ReplaySchedule.test.cpp
         Core/PendingActionPolicyPure.test.cpp
         Core/PendingActionSubmitAsync.test.cpp
         Core/AnnotateContextCommentPure.test.cpp
+        Core/OfflineQueueTwoBackendReplay.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
         Core/ConfigUnreadableFile.test.cpp
@@ -706,6 +712,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # temp names (FileIo.h), so they run on the Linux lane too.
         Core/FieldCatalogCacheIndex.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp" # upgrades a saved Plane list
         # Field-icon pipeline: SHA-256 cache names + shape predicates (the _detail TU is ImGui/cpr-free) and the
         # worker-side disk cache driven by a fake fetch and decoder.
         Core/SmatchetFieldIconRender_detail.test.cpp
@@ -763,6 +770,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         md4c
     )
     target_compile_features(SmatchetTsanTests PRIVATE cxx_std_14)
+    smatchet_apply_test_warnings(SmatchetTsanTests)
     smatchet_apply_sanitizers(SmatchetTsanTests)
     add_test(NAME smatchet_tsan_tests COMMAND SmatchetTsanTests)
     # Skip the full SmatchetTests rig below (ImGuiLib-linked).
@@ -942,8 +950,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
-    # (and that the unscoped key never sees them). FieldCatalogCache.cpp depends only on
-    # ConfigManager (already linked) + nlohmann — no cpr/sqlite, safe in the doctest rig.
+    # (and that the unscoped key never sees them). FieldCatalogCache.cpp needs no
+    # cpr/sqlite, and what it does need is linked here, so it is safe in the doctest rig.
     Core/FieldCatalogCacheScopedRoundTrip.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/FieldCatalogCache.cpp"
     # The snapshot index (recently used list, Forget, LRU cap) survives a reload.
@@ -1296,6 +1304,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which local file an icon path may name, and which paths reach the disk at all. Header-only.
+    Core/FieldIconPathConfine.test.cpp
     # Which Lua function names a scenario may bind as a cell provider. Header-only.
     Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
@@ -1334,6 +1344,9 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Queue rows of edits that are still in memory (Sync/HeldFieldEditRows.h, Ui/KeptEditRows.h). Header-only.
+    Core/HeldFieldEditRows.test.cpp
+    Core/KeptEditRows.test.cpp
     # The run of edits one "saved" toast stands for, and why a grid cell is read-only. Header-only.
     Core/SavedToastRunPure.test.cpp
     Core/GridReadOnlyPure.test.cpp
@@ -1410,6 +1423,8 @@ add_executable(SmatchetTests
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/PendingActionPolicyPure.test.cpp
     Core/PendingActionSubmitAsync.test.cpp
     Core/AnnotateContextCommentPure.test.cpp
@@ -1668,12 +1683,19 @@ add_executable(SmatchetTests
     # Which system fonts hold the Chinese, Japanese and Korean glyphs, in which order (header-only).
     Core/CjkFontFilesPure.test.cpp
     # docs/plans/shipped/log-a-bug-github.md Slice 2 — pure half of the bug-report
-    # service (target/PAT resolution + markdown body) + redaction + censor. The
+    # service (target/PAT resolution + title + relay request) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.
     Core/BugReportBody.test.cpp
     # RedactLogLine scans vs the regex pipeline they replaced (#2304) + long-token inputs.
     Core/TextRedactionScan.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/BugReportBody.cpp"
+    # What a problem report holds, how it is redacted, and that none of it is read as markup (work item 05, PR 1).
+    Core/ReportDocument.test.cpp
+    Core/ReportRedactor.test.cpp
+    Core/ReportTextSafety.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportDocument.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportRedactor.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/ReportTextSafety.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Privacy/TextRedaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Imaging/ScreenshotCensor.cpp"
     # debug.log_tail selection rules (header-only; Logger.cpp + TextRedaction.cpp are
@@ -1936,6 +1958,9 @@ add_executable(SmatchetTests
     Core/PlanDocIndex.test.cpp
     # Android: bringing the drawing surface back on a context lost in the background (#3142).
     Core/SurfaceBringUpPure.test.cpp
+    # Android: which touch events go to the touch router and which stay with ImGui's backend.
+    Core/AndroidTouchRoutePure.test.cpp
+    Core/MobileBackPure.test.cpp
     # Unreal overlay: the characters a WM_CHAR stream types (#3286).
     Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
@@ -2001,7 +2026,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
     Plugins/Mcp/McpAuthFailureLimit.test.cpp
-    Plugins/Mcp/McpListenSocket.test.cpp
+    Core/ExclusiveListenSocket.test.cpp
     Core/SecureRandom.test.cpp
     Core/P4ArgumentPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
@@ -2654,6 +2679,8 @@ target_include_directories(SmatchetTests PRIVATE _helpers)
 target_include_directories(SmatchetTests PRIVATE monkey)
 target_include_directories(SmatchetTests PRIVATE
     "${CMAKE_SOURCE_DIR}/Source/Plugins/LuaConsole")
+# The updater's launch step with a supplied verdict (AppUpdateInternal.h) exists in this program only.
+target_compile_definitions(SmatchetTests PRIVATE SMATCHET_UPDATER_TEST_SEAM=1)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
 
@@ -2797,6 +2824,17 @@ if(WIN32)
 endif()
 
 target_compile_features(SmatchetTests PRIVATE cxx_std_14)
+smatchet_apply_test_warnings(SmatchetTests)
+# TextEditor.cpp is third-party code that this target compiles itself, so it carries this target's warning flags.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(_smatchet_texteditor_quiet -w)
+else()
+    set(_smatchet_texteditor_quiet ${SMATCHET_S0_FLAGS})
+    list(FILTER _smatchet_texteditor_quiet INCLUDE REGEX "^/w[e1][0-9]+$")
+    list(TRANSFORM _smatchet_texteditor_quiet REPLACE "^/w[e1]" "/wd")
+endif()
+set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
+    PROPERTIES COMPILE_OPTIONS "${_smatchet_texteditor_quiet}")
 
 # B8 (/EHsc on SmatchetTests, docs/plans/b8-bucket-e-coverage.md) — force
 # C++ exception unwinding ON for the doctest rig, immune to flag clobbering. The
@@ -2809,6 +2847,11 @@ target_compile_features(SmatchetTests PRIVATE cxx_std_14)
 # Without /EHsc, doctest's CHECK_THROWS* static_asserts fire C2338. PRIVATE + the
 # MSVC generator-expression guard keep Clang/Linux test presets untouched.
 target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
+
+# cl.exe stops at 65,279 sections per object file (C1128). Core/OfflineQueueServiceRuntime.test.cpp got there once in
+# the Release build for ARM64, which runs after a merge only, and other test files are not far behind. For the whole
+# target, so that no list of large files needs care. scripts/dev/check-warning-flags.py fails a pull request without it.
+target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 
 # Pillar-3 sanitizer coverage of the doctest rig (infra: asan-doctest-rig-not-instrumented).
 # The ninja-msvc-asan preset historically instrumented only the app targets
@@ -2855,6 +2898,9 @@ target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
+foreach(_helper subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
+    smatchet_apply_test_warnings(${_helper})
+endforeach()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
@@ -2912,6 +2958,8 @@ set(_smatchet_pure_sync_test_files
     Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
+    Core/ReplayReachability.test.cpp
+    Core/ReplaySchedule.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
     Core/OfflineQueueBackendSwap.test.cpp
     Core/OfflineQueueBackendKey.test.cpp
@@ -3077,6 +3125,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # The assignee and priority cells of a Plane profile upgraded from 0.7.0, before its field list is fetched (#3608).
+        Core/AppControllerPlaneUpgrade.posix.test.cpp
         # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
         Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
@@ -3085,6 +3135,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The project picker's listing while the pane switches tracker: the old backend outlives the request.
         Core/ProjectPickerLiveSwap.posix.test.cpp
+        # The merge-watch notify server: one per port, and it gives the port back when it stops.
+        Core/MergeWatchNotifyServer.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
@@ -3123,6 +3175,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneScope.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
+        # Which queued writes are sent while panes on two trackers are open (#3303).
+        Core/AppControllerReplayTrackers.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # What becomes of a cached issue the pane's query no longer returns (#3169).
@@ -3139,8 +3193,13 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        Core/FieldIconPathConfine.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp
+        # Sending a report over loopback: every way it can fail, and what is removed again after a refusal.
+        Core/ReportSender.posix.test.cpp
+        # The report dialog in a headless ImGui context: sent equals shown, one send, no stuck state, one crash report.
+        Core/BugReportDialog.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
@@ -3204,6 +3263,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     # SMATCHET_SANITIZER is set, but if the build dir IS configured for ASan (the monkey
     # nightly does), the exe must link the runtime too or it fails at link time.
     smatchet_apply_sanitizers(SmatchetCommandsTests)
+    smatchet_apply_test_warnings(SmatchetCommandsTests)
     add_test(NAME smatchet_commands_tests COMMAND SmatchetCommandsTests)
 
     # ============================================================================
@@ -3246,6 +3306,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         httplib::httplib
     )
     smatchet_apply_sanitizers(SmatchetMonkeyCli)
+    smatchet_apply_test_warnings(SmatchetMonkeyCli)
     # Bounded, fixed-seed smoke so the driver never bit-rots and stays reproducible. The
     # nightly runs the binary directly with a large --steps/--time-budget-ms budget.
     add_test(NAME monkey_command_registry_smoke

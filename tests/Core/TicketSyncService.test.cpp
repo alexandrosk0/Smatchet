@@ -14,6 +14,7 @@
 // Per-case isolation: every TEST_CASE constructs its own FakeTicketSyncDeps + FakeSyncCache +
 // fresh TicketSyncService. No statics, no shared world state, no order dependencies.
 
+#include "ScopedLimits.h"
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/ScriptedTrackerBackendFactory.h"
@@ -2785,6 +2786,41 @@ TEST_CASE("Change monitor roster probe: a roster error skips the cycle") {
     fake.SetRosterError(TrackerErrorTransport("down"));
     CHECK(smatchet::sync::RunRosterProbe(fake, cfg, views, {{"A-1", "T1"}}, "pane", fetched, verdicts) ==
           smatchet::sync::RosterProbeOutcome::Skipped);
+}
+
+TEST_CASE("Change monitor roster probe: a walk that ran out of time is not tried again before the pane reloads") {
+    // Nothing but the time limit cancels this walk.
+    ProbeCountingClient fake;
+    fake.SetRosterSupported(true);
+    fake.SetRosterError(TrackerErrorCancelled());
+    TrackerConfig cfg;
+    std::vector<CachedTicket> fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> verdicts;
+    smatchet::sync::ChangeProbeCycleNotes notes;
+    smatchet::sync::RosterProbeContext context;
+    context.Notes = &notes;
+    CHECK(smatchet::sync::RunRosterProbe(fake, cfg, ViewsStore(), {{"A-1", "T1"}}, "pane", fetched, verdicts,
+                                         context) == smatchet::sync::RosterProbeOutcome::UseLegacy);
+    CHECK(notes.RosterIncomplete);
+    CHECK(fetched.empty());
+    CHECK(verdicts.empty());
+}
+
+TEST_CASE("Change monitor roster probe: the roster walk gets the background time limit") {
+    const smatchet_tests::ScopedLimits limits(
+        [](smatchet::limits::LimitsConfig& l) { l.MembershipProbeMaxTotalSeconds = 1; });
+    ProbeCountingClient fake;
+    fake.SetRosterSupported(true);
+    TrackerConfig cfg;
+    std::vector<CachedTicket> fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> verdicts;
+    bool stoppedAtOnce = true;
+    fake.SetOnRoster([&]() { stoppedAtOnce = fake.LastRosterCancel()(); });
+    smatchet::sync::RunRosterProbe(fake, cfg, ViewsStore(), {{"A-1", "T1"}}, "pane", fetched, verdicts);
+    CHECK_FALSE(stoppedAtOnce);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    REQUIRE(fake.LastRosterCancel());
+    CHECK(fake.LastRosterCancel()());
 }
 
 TEST_CASE("Change monitor roster probe: an incomplete roster asks for the legacy path and fetches/probes nothing") {

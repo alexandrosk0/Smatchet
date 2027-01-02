@@ -352,6 +352,68 @@ TEST_CASE("queue backend_key migration: pre-1c DB gains the column on open and r
     CHECK(TableHasColumn(raw, "pending_field_edits_dead", "queued_account"));
 }
 
+TEST_CASE("queue sent_display_value migration: rows waiting in an older file stay and count as never sent" *
+          doctest::test_suite("[high-risk]")) {
+    TempDbFile tmp;
+    {
+        SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        CreatePre1cQueueSchema(raw);
+        SeedLegacyQueueRows(raw);
+        raw.exec("UPDATE pending_field_edits SET fields_payload_json = '{\"summary\":\"typed offline\"}', "
+                 "original_value = 'before', has_original_value = 1, attempts = 2");
+    }
+    for (int open = 0; open < 2; ++open) { // the second start finds the column and changes nothing
+        LocalCacheManager mgr(tmp.Path());
+        const std::vector<PendingFieldEditRecord> rows = mgr.LoadPendingFieldEdits();
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].IssueKey == "ABC-1");
+        CHECK(rows[0].FieldsPayloadJson == "{\"summary\":\"typed offline\"}");
+        CHECK(rows[0].OriginalValue == "before");
+        CHECK(rows[0].HasOriginalValue);
+        CHECK(rows[0].Attempts == 2);
+        CHECK_FALSE(rows[0].HasSentDisplayValue);
+        CHECK(mgr.LoadDeadPendingFieldEdits().size() == 1);
+    }
+    {
+        LocalCacheManager mgr(tmp.Path());
+        REQUIRE(mgr.RestoreDeadPendingFieldEdit(1)); // an old failed row goes back without a sent value either
+        REQUIRE(mgr.LoadPendingFieldEdits().size() == 2);
+        CHECK_FALSE(mgr.LoadPendingFieldEdits()[1].HasSentDisplayValue);
+    }
+    SQLite::Database raw(tmp.Path(), SQLite::OPEN_READONLY);
+    CHECK(TableHasColumn(raw, "pending_field_edits", "sent_display_value"));
+    CHECK(TableHasColumn(raw, "pending_field_edits_dead", "sent_display_value"));
+}
+
+TEST_CASE("queue sent_display_value downgrade: an older version reads and writes the queue beside the new column" *
+          doctest::test_suite("[high-risk]")) {
+    TempDbFile tmp;
+    {
+        LocalCacheManager mgr(tmp.Path());
+        PendingFieldEditRecord edit;
+        edit.IssueKey = "ABC-3";
+        edit.FieldId = "status";
+        edit.FieldsPayloadJson = "{}";
+        edit.HasSentDisplayValue = true;
+        edit.SentDisplayValue = "Done";
+        REQUIRE(mgr.AddPendingFieldEdit(edit) > 0);
+    }
+    {
+        // What an older version does: its CREATE changes nothing, and its statements name their own columns.
+        SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE);
+        CreatePre1cQueueSchema(raw);
+        SeedLegacyQueueRows(raw);
+        SQLite::Statement q(raw, "SELECT issue_key FROM pending_field_edits ORDER BY id");
+        REQUIRE(q.executeStep());
+        CHECK(std::string(q.getColumn(0).getText()) == "ABC-3");
+    }
+    LocalCacheManager mgr(tmp.Path());
+    const std::vector<PendingFieldEditRecord> rows = mgr.LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].SentDisplayValue == "Done");
+    CHECK_FALSE(rows[1].HasSentDisplayValue);
+}
+
 TEST_CASE("queue backend_key stamp: legacy rows take the configured key once; flag persists across reopen" *
           doctest::test_suite("[high-risk]")) {
     TempDbFile tmp;

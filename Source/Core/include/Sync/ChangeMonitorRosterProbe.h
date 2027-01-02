@@ -3,6 +3,7 @@
 // Worker half of the change monitor's ROSTER path (docs/plans/active/delta-sync.md § Phases (phase 6)). Header-only and
 // free of AppController state so it is unit-testable against a fake reader.
 
+#include "Config/TunableLimits.h"
 #include "ITrackerIssueReader.h"
 #include "Logger.h"
 #include "Sync/ChangeMonitorPaneState.h"
@@ -91,14 +92,25 @@ inline void FilterRosterDiff(RosterDiff& diff, const RosterProbeContext& context
 /// One FetchViewRoster call replaces FetchIssuesChangedSince + FetchIssueKeysForView: diffs the roster against
 /// `residentUpdated` (id -> held stamp), downloads only the changed / new bodies and probes the vanished keys.
 /// The roster walk shares the RELOAD's caps (a view the reload would truncate must not grow past that here), so
-/// a larger view always yields an incomplete roster: that is UseLegacy, and nothing was fetched or probed.
+/// a larger view always yields an incomplete roster: that is UseLegacy, and nothing was fetched or probed. Only the
+/// time limit is the background one: the reload can be cancelled, and this walk cannot.
 inline RosterProbeOutcome RunRosterProbe(ITrackerIssueReader& reader, const TrackerConfig& cfg, const ViewsStore& views,
                                          const std::unordered_map<std::string, std::string>& residentUpdated,
                                          const std::string& paneId, std::vector<CachedTicket>& outFetched,
                                          std::vector<MembershipRemovalVerdict>& outVerdicts,
                                          const RosterProbeContext& context = RosterProbeContext()) {
-    const std::function<bool()> neverCancel = []() { return false; };
-    Result<TrackerRoster, TrackerError> roster = reader.FetchViewRoster(cfg, views, neverCancel);
+    const std::chrono::steady_clock::time_point end =
+        std::chrono::steady_clock::now() + std::chrono::seconds(limits::Get().MembershipProbeMaxTotalSeconds);
+    const std::function<bool()> timeIsUp = [end]() { return std::chrono::steady_clock::now() >= end; };
+    Result<TrackerRoster, TrackerError> roster = reader.FetchViewRoster(cfg, views, timeIsUp);
+    if (!roster.has_value() && roster.error().Kind == TrackerErrorKind::Cancelled) {
+        LOG_INFO("ChangeMonitor roster took too long pane='%s': using the changed-since path this cycle",
+                 paneId.c_str());
+        if (context.Notes != nullptr) {
+            context.Notes->RosterIncomplete = true;
+        }
+        return RosterProbeOutcome::UseLegacy;
+    }
     if (!roster.has_value()) {
         LOG_INFO("ChangeMonitor roster probe skipped pane='%s': %s", paneId.c_str(), roster.error().Detail.c_str());
         return RosterProbeOutcome::Skipped;

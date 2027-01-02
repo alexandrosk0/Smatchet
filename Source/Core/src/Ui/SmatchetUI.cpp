@@ -23,6 +23,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
+#include "TouchCellEditGesture.h" // SetGesturesRouted; before the ImGui alias below
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
@@ -79,7 +80,9 @@
 UiDrawSession g_ui;
 static SmatchetPerfUi g_perfUi;
 
+#if defined(_WIN32)
 static bool g_openFilePathsHandlerInstalled = false;
+#endif
 
 // Forward decls for helpers shared with SmatchetUI_Layout.cpp / SmatchetUI_MainMenu.cpp.
 // Declarations duplicated here (and in SmatchetUI_Internal.h) so this TU can keep using
@@ -132,6 +135,7 @@ void SmatchetUI::Draw(AppController& app) {
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
 #if defined(SMATCHET_BUILD_UI_TESTS)
     serviceUiTestSuspendRequest(app);
+    serviceUiTestBackRequest();
 #endif
     drawInitConfigOnce(app, d);
     drawResolveUiMode(d);
@@ -177,6 +181,7 @@ void SmatchetUI::Draw(AppController& app) {
         return;
     }
 
+    SmatchetToastManager::Instance().SetPhoneLayout(false, 0.0f);
     drawChromeAndModeToggles(app, d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.
@@ -274,8 +279,8 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
     }
     ::ImGui::GetIO().FontGlobalScale = fontScale;
 
-    // Desktop touchscreen router (absent on Android / CLI contexts): push the current settings, then
-    // ask whether hit targets should be touch-sized right now.
+    // Touch router (desktop hosts and the Android host install one; CLI contexts have none): push the current
+    // settings, then ask whether hit targets should be touch-sized right now.
     smatchet::ui::touch::TouchInputRouter* touchRouter =
         smatchet::ui::touch::TouchInputRouter::ForContext(::ImGui::GetCurrentContext());
     if (touchRouter != nullptr) {
@@ -283,7 +288,9 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
         touchRouter->SetLongPressSeconds(d.cfg.TouchLongPressSeconds);
         touchRouter->SetPixelScale(SmatchetTheme::HostDensityScale());
     }
-    // Only hosts that installed the router (desktop) do touch sizing; Android has its own Mobile path.
+    // The cell editors' open gesture follows it: with the router a hold is the context menu.
+    SmatchetTouchEdit::SetGesturesRouted(touchRouter != nullptr && touchRouter->GesturesEnabled());
+    // Only hosts that installed the router do touch sizing.
     const bool touchTargetsNow = touchRouter != nullptr && touchRouter->WantsTouchSizing();
 
     // Apply density padding — only re-apply when the setting changes. Density writes FramePadding

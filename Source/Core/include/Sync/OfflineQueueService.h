@@ -15,14 +15,13 @@
 // concrete `GridContextDepsAdapter` to the service; tests substitute `FakeOfflineQueueDeps`
 // so they can exercise the service without constructing an AppController.
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -33,10 +32,12 @@
 // `DeadLetterDeleteSummary`, …) live in this leaf header (top-level / global namespace).
 // Relocated out of AppController.h so this service no longer drags in the orchestrator
 // (core-include-dag Phase 3 — severs the Sync -> AppController include back-edge).
+#include "Sync/HeldFieldEditRows.h"
 #include "Sync/OfflineQueueTypes.h"
 
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
 #include "Sync/PendingCreateHold.h"
+#include "Sync/ReplaySchedule.h"
 #include "Sync/SourcedSnapshot.h"
 #include "StagedCopyLeases.h"
 
@@ -68,6 +69,7 @@ struct CachedTicket;
 struct IssueCreateResult;
 struct IssueDraft; // formerly via AppController.h; used only by const-ref here (core-include-dag Phase 3)
 struct RequiredFieldSet;
+struct LatchedReplayBackend;
 struct PendingCreate;
 struct DeadPendingCreate;
 struct PendingFieldEditRecord;
@@ -168,6 +170,28 @@ class OfflineQueueService {
                                        const std::string& backendKey = std::string(),
                                        const std::string& queuedAccount = std::string());
 
+    /// Store an edit that is still in this process's memory, so that a kill of the app does not lose it. The row is
+    /// held (Sync/HeldFieldEditRows.h): not sent, shown or counted while this process lives. An edit whose request may
+    /// be on its way carries `SentDisplayValue`, and the replay after a kill then drops it when the tracker has it.
+    /// The same checks as QueueFieldEditOffline; returns the ticket of the hold, or 0 with `outError`. Writes SQLite: a
+    /// worker.
+    std::int64_t KeepFieldEditRow(const PendingFieldEditRecord& edit, std::string& outError);
+
+    /// The edit of a kept row is settled in memory: delete the row. One that cannot be deleted now, or while there is
+    /// no cache, stays held, and each later call and each load of the view tries again. A row whose cache was replaced
+    /// since is only released. Writes SQLite: a worker.
+    void SettleFieldEditRow(std::int64_t ticket);
+
+    /// The edit of a kept row went to the queue as row `queuedId`. The kept row is the older one, so a newer edit of
+    /// the cell stays behind it, and it knows what was sent: it becomes the queued edit and the new row goes. When the
+    /// new row is already being sent or gone, the kept one goes instead. Writes SQLite: a worker.
+    void QueueKeptFieldEditRow(std::int64_t ticket, std::int64_t queuedId);
+
+    /// Whether the row belongs to an edit this process still has in memory (KeepFieldEditRow).
+    bool IsFieldEditRowHeld(const ISyncCache& cache, std::int64_t id) const {
+        return heldFieldEdits_.IsHeld(cache, id);
+    }
+
     /// False only when the queue was read and holds no edit of this cell. An unreadable queue answers true: a write
     /// sent past an edit that waits in it would be overwritten when that edit replays. Reads SQLite: a worker.
     bool MayHaveQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
@@ -209,22 +233,20 @@ class OfflineQueueService {
     ::DeadFieldEditDeleteSummary DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds);
 
     // --- Phase 1C: replay loops + replay-timer accessors ---------------------------------
-    /// Replay queued offline creates. Called from the UI tick. Rate-limited internally via
-    /// `nextOfflineReplayAt_` and guarded by `offlineReplayInFlight_` so concurrent ticks
-    /// (or re-entry from worker callbacks) become no-ops.
+    /// Replay queued offline creates. Called from the UI tick. `createSchedule_` limits the
+    /// rate and lets one pass run per lane, so concurrent ticks (or re-entry from worker callbacks) become no-ops.
     void TickOfflineCreates();
 
-    /// Replay queued offline field edits. Same rate-limit + in-flight guard as
-    /// `TickOfflineCreates`; uses its own pair of state variables.
+    /// Replay queued offline field edits. Same rate limit and guard as `TickOfflineCreates`,
+    /// in a schedule of its own.
     void TickOfflineFieldEdits();
 
-    /// Push both replay timers (creates + field-edits) forward to at least `pushTo`. Called
-    /// from `AppController::PushOfflineReplayTimersDuringTransportOutage` when a tracker
-    /// connectivity probe reports the transport is down — there's no point retrying replay
-    /// against an unreachable server. Existing schedule is preserved via `max(current, pushTo)`.
-    void PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo);
+    /// Push both replay timers (creates + field-edits) of the tracker `key` forward to at least `pushTo`. Called
+    /// when a probe or a sync finds that tracker down (`GridContextDepsAdapter::PushReplayTimers`): there's no point
+    /// retrying replay against an unreachable server. Existing schedule is preserved via `max(current, pushTo)`.
+    void PushReplayTimersForward(const std::string& key, std::chrono::steady_clock::time_point pushTo);
 
-    /// Reset both replay timers to `now`, scheduling immediate replay on the next tick.
+    /// Reset both replay timers of every tracker to `now`, scheduling immediate replay on the next tick.
     /// Called from `AppController::ConsumeTrackerConnectivityRecovery` when transport
     /// reachability is regained.
     void RestartReplayTimersNow(std::chrono::steady_clock::time_point now);
@@ -251,10 +273,13 @@ class OfflineQueueService {
     bool RunLegacyProjectSweepOn(ISyncCache& cache, const std::string& trackerType,
                                  const std::string& legacyProjectKey = std::string());
 
-    /// When the next pass over the queued creates is due.
-    std::chrono::steady_clock::time_point NextCreateReplayAtForTest() {
-        std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-        return nextOfflineReplayAt_;
+    /// When the next pass over the queued creates of `key` is due.
+    std::chrono::steady_clock::time_point NextCreateReplayAtForTest(const std::string& key) const {
+        return createSchedule_->NextAt(key);
+    }
+    /// The same for its queued field edits.
+    std::chrono::steady_clock::time_point NextFieldEditReplayAtForTest(const std::string& key) const {
+        return fieldEditSchedule_->NextAt(key);
     }
 
   private:
@@ -315,7 +340,9 @@ class OfflineQueueService {
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
     /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
+    /// `AlreadyApplied` = the row was being sent when the app was killed, and the tracker has its value → drop the row
+    /// without a request.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held, AlreadyApplied };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -358,6 +385,11 @@ class OfflineQueueService {
     bool ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
                                 const CachedTicket& fresh) const;
 
+    /// True when `row` may have been sent before the app was killed and `fresh` shows what that send would have left.
+    /// Weaker than ServerHoldsQueuedValue, as two options can share a name: only such a row is judged by it (ADR-0016).
+    bool SentValueArrived(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                          const CachedTicket& fresh) const;
+
     /// Scalar conflict gate: compare the captured display base against the re-fetched display value via
     /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
     /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
@@ -371,7 +403,7 @@ class OfflineQueueService {
 
     /// 3-way merge gate: merge the captured rich base against the re-fetched server document.
     /// Mutates `fieldsPayload` in place on a clean merge. Returns Suspend when a conflict was
-    /// recorded, Proceed otherwise.
+    /// recorded, AlreadyApplied for a row that was being sent and whose text the server has, Proceed otherwise.
     FieldEditConflictOutcome ResolveFieldEditThreeWayMerge(const PendingFieldEditRecord& row,
                                                            nlohmann::json& fieldsPayload, const CachedTicket& fresh,
                                                            ISyncCache* cache, FieldEditReplayTally& tally);
@@ -400,6 +432,19 @@ class OfflineQueueService {
     /// delete either comes first (false: nothing is sent) or is refused. False too when the user discarded the row, it
     /// changed, or it cannot be read (#2996).
     bool BeginFieldEditSend(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
+
+    /// The tracker has the edit's value: delete its row and announce it. Shared by a send that succeeded and a row that
+    /// was already applied.
+    void FinishReplayedFieldEdit(const PendingFieldEditRecord& row, ISyncCache& cache, bool alreadyApplied,
+                                 IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally);
+
+    /// Delete the rows of settled edits that are still in `cache`.
+    void DeleteSettledFieldEditRows(ISyncCache& cache);
+    /// False when the queue could not be read, which is logged.
+    bool LoadFieldEditsToReplay(ISyncCache& cache, const std::string& backendKey,
+                                std::vector<PendingFieldEditRecord>& outRows) const;
+    /// The body of QueueFieldEditOffline (returns the row's id) and KeepFieldEditRow (returns the hold's ticket).
+    std::int64_t AddFieldEditRow(const PendingFieldEditRecord& asked, bool held, std::string& outError);
 
     /// Handle a failed `UpdateIssueFields` for a replayed field edit: one that waits for its setup stays as it is, one
     /// that can be repeated (`TrackerError::CanRepeatQueuedWrite`) bumps the attempt count (archiving at the cap), and
@@ -447,17 +492,15 @@ class OfflineQueueService {
     /// How long to wait after a pass that found rows (`hadRows`) or left one to its open draft (`leftToDraft`).
     static std::chrono::seconds NextCreatePassDelay(const CreateReplayTally& tally, bool hadRows, bool leftToDraft);
 
-    /// End a create replay pass: publish the queue it left, then allow the next pass after `delay`. `onlyHeld` says
-    /// that the pass held a row and failed no send: the next one is then also due once the settings differ from
-    /// `settingsAtStart`.
-    void FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld, std::uint64_t settingsAtStart);
+    /// Start a pass that sends the rows queued for `target`, when it has some, may be sent to and one is due.
+    void StartFieldEditPass(const LatchedReplayBackend& target);
+    void StartCreatePass(const LatchedReplayBackend& target);
 
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
     /// `backendKey` is the cache namespace CAPTURED at work-capture time (issue #1081) — the
     /// key the rows were queued + filtered against, never a write-time deps re-read.
-    void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
-                         const std::vector<TrackerField>& catalog, const std::string& backendKey,
+    void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, const LatchedReplayBackend& target,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
     /// The issue exists without some of its fields (its status, a sprint): each one that can be sent
     /// again, or was held back, is queued as a field edit. A refused one goes to the failed list of `failedList`, or
@@ -467,8 +510,7 @@ class OfflineQueueService {
     void KeepFieldFailures(const std::string& backendKey, const std::string& account, ISyncCache* failedList,
                            IssueCreateResult& result);
     /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
-    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
-                                const std::vector<TrackerField>& catalog, const std::string& backendKey,
+    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, const LatchedReplayBackend& target,
                                 CreateReplayTally& tally);
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
@@ -514,35 +556,29 @@ class OfflineQueueService {
     bool EnsureSnapshotLoaded();
 
     IOfflineQueueDeps& deps_;
+    /// Before snapshot_, whose loader reads it.
+    smatchet::sync::HeldFieldEditRows heldFieldEdits_;
     smatchet::SourcedSnapshot<OfflineQueueSnapshot, ISyncCache> snapshot_;
 
-    /// Outcomes of sent creates whose row could not be updated yet, by row id. Only the create replay pass uses it, and
-    /// passes never overlap (offlineReplayInFlight_, handed over under offlineReplayScheduleMutex_).
+    /// When each tracker's next pass of a queue is due, and which passes run. Shared with the passes.
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> createSchedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
+    const std::shared_ptr<smatchet::sync::ReplaySchedule> fieldEditSchedule_ =
+        std::make_shared<smatchet::sync::ReplaySchedule>();
+
+    /// The outcome of a sent create, kept until its row is updated; null when none is.
+    std::shared_ptr<const IssueCreateResult> UnsavedCreateResult(std::int64_t id) const;
+    void KeepCreateResult(std::int64_t id, std::shared_ptr<const IssueCreateResult> result);
+    void DropCreateResult(std::int64_t id);
+    /// Guards the two members below; never held across a request or a database call.
+    mutable std::mutex createSendMutex_;
     std::unordered_map<std::int64_t, std::shared_ptr<const IssueCreateResult>> unsavedCreateResults_;
+    /// The queued creates whose request is out. A row's claim in the database protects it from a delete for one lease
+    /// only, and a create that uploads files can take longer.
+    std::set<std::int64_t> sendingCreateIds_;
 
-    // Offline-replay throttle + in-flight guards. Moved here from AppController in Phase 1C.
-    // All accesses go through `offlineReplayScheduleMutex_`. UI thread sets the schedule
-    // (via the public methods above); the background worker spawned by `TickOffline*` reads
-    // the in-flight flags + updates `next*ReplayAt_` when it finishes.
-    mutable std::mutex offlineReplayScheduleMutex_;
-    std::chrono::steady_clock::time_point nextOfflineReplayAt_ = std::chrono::steady_clock::now();
-    bool offlineReplayInFlight_ = false;
-    std::chrono::steady_clock::time_point nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now();
-    bool offlineFieldEditReplayInFlight_ = false;
-    // ConfigManager::ChangeCount() before a pass that held a row and failed no send: a later change makes
-    // the next pass due at once.
-    static constexpr std::uint64_t kNothingHeld = (std::numeric_limits<std::uint64_t>::max)();
-    /// Whether a replay pass may start: its wait is over, or the settings changed since a pass that held a row and
-    /// failed no send.
-    static bool IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings);
-    std::uint64_t createsHeldAtSettings_ = kNothingHeld;
-    std::uint64_t fieldEditsHeldAtSettings_ = kNothingHeld;
-
-    /// The field edit whose request is out, 0 when none is. Its mutex is held across the re-read before a send and
-    /// across a delete, never across a request.
+    /// The field edits whose request is out. The mutex is held across the re-read before a send and across a delete,
+    /// never across a request.
     std::mutex fieldEditSendMutex_;
-    std::int64_t sendingFieldEditId_ = 0;
-    /// The queued create whose request is out, 0 when none is. Its claim in the database protects it from a delete for
-    /// one lease only, and a create that uploads files can take longer.
-    std::atomic<std::int64_t> sendingCreateId_{0};
+    std::set<std::int64_t> sendingFieldEditIds_;
 };

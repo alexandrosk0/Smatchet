@@ -1703,3 +1703,314 @@ TEST_CASE("Markdown converters: kept backslashes before brackets make no link an
     CHECK(MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(link, &fellBack)).find(link) !=
           std::string::npos);
 }
+
+TEST_CASE("Markdown converters: a quote keeps all its paragraphs, lists and code on save") {
+    const json two = json::array({TextPara("a"), TextPara("b")});
+    json code = AdfBlock("codeBlock", json::array({AdfText("l1\n\n> l2\n")}));
+    const json item = AdfBlock("listItem", json::array({TextPara("x"), code}));
+    const json list = AdfBlock("bulletList", json::array({item, AdfBlock("listItem", json::array({TextPara("y")}))}));
+    for (const json& content :
+         {two, json::array({TextPara("a"), code, TextPara("b")}), json::array({TextPara("a"), list, TextPara("b")}),
+          json::array({list}), json::array({code}), json::array({TextPara("a"), AdfBlock("rule", json::array())})}) {
+        json blocks = json::array({AdfBlock("blockquote", content), TextPara("after")});
+        if (content.back().value("type", "") == "rule")
+            blocks[0]["content"].back().erase("content");
+        CAPTURE(blocks.dump());
+        CHECK(SavedAdf(blocks) == blocks);
+    }
+    // Two quotes stay two.
+    const json quotes = json::array({AdfBlock("blockquote", two), AdfBlock("blockquote", two)});
+    CHECK(SavedAdf(quotes) == quotes);
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: a quote keeps all its blocks on save") {
+    const auto save = [](const std::string& html) {
+        bool fellBack = false;
+        return MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+    };
+    for (const char* const html : {"<blockquote><p>a</p><p>b</p></blockquote><p>z</p>",
+                                   "<p>t</p><blockquote><p>a</p><ul><li>x</li><li>y</li></ul></blockquote><p>z</p>",
+                                   "<blockquote><ol start=\"3\"><li>x</li></ol></blockquote>",
+                                   "<blockquote><pre><code>l1\n\nl2\n</code></pre><p>b</p></blockquote>",
+                                   "<blockquote><h2>h</h2><p>b</p></blockquote>",
+                                   "<blockquote><blockquote><p>a</p><p>b</p></blockquote><p>c</p></blockquote><p>z</p>",
+                                   "<ul><li><p>t</p><blockquote><p>a</p><p>b</p></blockquote><p>u</p></li></ul>",
+                                   "<blockquote><table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b</td></tr></"
+                                   "tbody></table></blockquote>",
+                                   "<blockquote><p>a</p></blockquote><blockquote><p>b</p></blockquote>"}) {
+        CAPTURE(html);
+        CHECK(save(html) == html);
+    }
+    CHECK(save("<ul><li><blockquote><p>a</p><p>b</p></blockquote></li><li>n</li></ul>")
+              .find("<blockquote><p>a</p><p>b</p></blockquote>") != std::string::npos);
+    CHECK(save("x<blockquote>b</blockquote>y") == "<p>x</p><blockquote><p>b</p></blockquote><p>y</p>");
+    CHECK(save("<blockquote>\n    <p>a</p>\n</blockquote>") == "<blockquote><p>a</p></blockquote>");
+    CHECK(save("<blockquote>[n]: d</blockquote>").find("[n]: d") != std::string::npos);
+    // A quote that is not closed ends with the item around it, and one inside a link or a cell is left as it was.
+    CHECK(save("<ul><li><blockquote>a</li><li>b</li></ul><p>z</p>").find("</ul><p>z</p>") != std::string::npos);
+    CHECK(save("<a href=\"https://ok/\"><blockquote>t</blockquote></a>").find("t") != std::string::npos);
+    // Bytes that no UTF-8 text has are no part of a quote.
+    CHECK(save("<p>a\xFE\xFF</p>") == "<p>a\xFE\xFF</p>");
+    CHECK(save("<blockquote><p>a\xFF</p></blockquote>") == "<blockquote><p>a\xFF</p></blockquote>");
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: quotes in quotes and long quotes convert in linear time") {
+    const std::size_t size = 25000; // far more open elements than are kept, so their limits hold for both sizes
+    const double limit = 7;         // quadratic versions give over 11
+    for (const std::string piece : {"<blockquote>", "<blockquote></blockquote>", "<blockquote>a</blockquote>",
+                                    "<ul><li><blockquote>a", "<blockquote><p>a</p><br/>"}) {
+        CAPTURE(piece);
+        std::string small;
+        while (small.size() < size)
+            small += piece;
+        const std::string large = small + small + small + small;
+        const double growth = smatchet_tests::TimeGrowth(
+            [&](std::size_t count) {
+                const std::string& html = count == size ? small : large;
+                bool fellBack = false;
+                CHECK(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack).size() < 40 * html.size());
+            },
+            size, limit);
+        CHECK(growth < limit);
+    }
+    std::string deep(200000, '\n');
+    std::string open;
+    std::string close;
+    for (int i = 0; i < 200; ++i) {
+        open += "<blockquote>";
+        close += "</blockquote>";
+    }
+    bool fellBack = false;
+    CHECK(MarkdownConvert::HtmlSubsetToMarkdown(open + "<pre>a" + deep + "b</pre>" + close, &fellBack).size() <
+          20 * deep.size());
+}
+
+TEST_CASE("AdfToMarkdown: quotes in list items and quotes in quotes keep their place") {
+    const json quote = AdfBlock("blockquote", json::array({TextPara("a"), TextPara("b")}));
+    const json item = AdfBlock("listItem", json::array({TextPara("t"), quote, TextPara("u")}));
+    const json list = json::array({AdfBlock("bulletList", json::array({item}))});
+    CHECK(SavedAdf(list) == list);
+    // A nested item that starts with a quote or with code leaves the text above it alone.
+    for (const json& first : {quote, AdfBlock("codeBlock", json::array({AdfText("c\n")}))}) {
+        const json inner = AdfBlock("bulletList", json::array({AdfBlock("listItem", json::array({first}))}));
+        const json outer = AdfBlock("listItem", json::array({TextPara("t"), inner}));
+        const json lists = json::array({AdfBlock("bulletList", json::array({outer}))});
+        CAPTURE(lists.dump());
+        CHECK(SavedAdf(lists) == lists);
+    }
+    // Jira has no quote in a quote: the inner one joins the outer.
+    const json nested = json::array({AdfBlock("blockquote", json::array({TextPara("x"), quote}))});
+    CHECK(SavedAdf(nested) ==
+          json::array({AdfBlock("blockquote", json::array({TextPara("x"), TextPara("a"), TextPara("b")}))}));
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: quotes in list items keep their place") {
+    const auto save = [](const std::string& html) {
+        bool fellBack = false;
+        return MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+    };
+    const std::string kept = "<ul><li><p>t</p><blockquote><p>a</p><ul><li><p>x</p><p>y</p><ul><li>z</li></ul></li></ul>"
+                             "<p>b</p></blockquote><p>u</p></li></ul>";
+    CHECK(save(kept) == kept);
+    CHECK(save("<ol><li><p>t</p><div><blockquote><p>a</p></blockquote></div><p>u</p></li></ol>") ==
+          "<ol><li><p>t</p><blockquote><p>a</p></blockquote><p>u</p></li></ol>");
+    const std::string plain = "<ul><li><p>t</p><blockquote><p>a</p></blockquote><p>u</p></li></ul>";
+    CHECK(save("<ul>\n  <li><p>t</p>\n    <blockquote><p>a</p></blockquote>\n    <p>u</p></li>\n</ul>") == plain);
+    CHECK(save("<ul><li><p>t</p> <blockquote><p>a</p></blockquote><p>u</p></li></ul>") == plain);
+    // A quote that comes first in an item leaves the text above the item alone.
+    for (const char* const html : {"<ul><li>t<ul><li><blockquote><p>a</p></blockquote></li></ul></li></ul>",
+                                   "<ul><li><p>t</p><ul><li><blockquote><p>a</p></blockquote></li></ul></li></ul>",
+                                   "<ul><li>t<ol><li><blockquote><p>a</p></blockquote></li></ol></li></ul>"}) {
+        CAPTURE(html);
+        CHECK(save(html).find("<h") == std::string::npos);
+        CHECK(save(html).find("<li><blockquote><p>a</p></blockquote></li>") != std::string::npos);
+    }
+    CHECK(save("text<ul><li><blockquote><p>a</p></blockquote></li></ul>") ==
+          "<p>text</p><ul><li><blockquote><p>a</p></blockquote></li></ul>");
+    CHECK(save("<div>\n    <blockquote><p>a</p></blockquote>\n</div>") == "<blockquote><p>a</p></blockquote>");
+    CHECK(save("<blockquote><p>a") == "<blockquote><p>a</p></blockquote>");
+    CHECK(save("<blockquote>text<hr/></blockquote>") == "<blockquote><p>text</p><hr/></blockquote>");
+}
+
+TEST_CASE("Markdown converters: a quote too long to indent stays whole") {
+    // Its lines are written without the indent of the list. All of them: with the first line left in the list, code
+    // would end there and its text would be read as Markdown.
+    const std::string code = "[@x](mention:abc)\n[y](https://evil.example/)\n" + std::string(40000, '\n') + "z\n";
+    json block = AdfBlock("blockquote", json::array({AdfBlock("codeBlock", json::array({AdfText(code)}))}));
+    std::string html = "<blockquote><pre>" + code + "</pre></blockquote>";
+    std::string markerHtml = html;
+    for (int i = 0; i < 40; ++i) {
+        block = AdfBlock("bulletList", json::array({AdfBlock("listItem", json::array({TextPara("t"), block}))}));
+        html = "<ul><li><p>t</p>" + html + "</li></ul>";
+        markerHtml = "<ul><li>" + markerHtml + "</li></ul>";
+    }
+    const std::string saved = SavedAdf(json::array({block})).dump();
+    CHECK(saved.find("\"mention\"") == std::string::npos);
+    CHECK(saved.find("\"href\"") == std::string::npos);
+    for (const std::string& source : {html, markerHtml}) {
+        bool fellBack = false;
+        const std::string savedHtml =
+            MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(source, &fellBack));
+        CHECK(savedHtml.find("href") == std::string::npos);
+        CHECK(savedHtml.find("[y](https://evil.example/)") != std::string::npos);
+    }
+}
+
+TEST_CASE("Markdown converters: a line of backticks or tildes takes no other block into code on save") {
+    const json code = AdfBlock("codeBlock", json::array({AdfText("[@x](mention:abc)\n")}));
+    for (const char* const line : {"```", "```` x", "~~~", "a\n```\nb", "- ```", "> ~~~~"}) {
+        CAPTURE(line);
+        const std::string text = line;
+        const bool oneLine = text.find('\n') == std::string::npos;
+        const json content = json::array({TextPara(text), code, TextPara("after")});
+        for (const json& blocks :
+             {content, json::array({AdfBlock("blockquote", content)}),
+              json::array({AdfBlock("bulletList", json::array({AdfBlock("listItem", content)}))})}) {
+            const json saved = SavedAdf(blocks);
+            CAPTURE(saved.dump());
+            CHECK(saved.dump().find("\"mention\"") == std::string::npos);
+            CHECK(saved.dump().find("\"after\"") != std::string::npos);
+            if (oneLine && (text[0] == '`' || text[0] == '~'))
+                CHECK(saved == blocks);
+        }
+    }
+    // Code that seems to end in its paragraph, but does not for Markdown.
+    for (const char* const text : {"```\nc\n```\t", "```\nc\n     ```\nx\n```", "```\nc\n\t```\nx\n```",
+                                   "- a\n  ```\nc\n```", "```\nc\n``` z"}) {
+        CAPTURE(text);
+        const std::string saved = SavedAdf(json::array({TextPara(text), code, TextPara("after")})).dump();
+        CHECK(saved.find("\"mention\"") == std::string::npos);
+        CHECK(saved.find("\"after\"") != std::string::npos);
+    }
+    const json whole = AdfBlock("listItem", json::array({TextPara("```\nc\n```"), code, TextPara("after")}));
+    CHECK(SavedAdf(json::array({AdfBlock("bulletList", json::array({whole}))})).dump().find("\"mention\"") ==
+          std::string::npos);
+    json heading = AdfBlock("heading", json::array({AdfText("h"), json{{"type", "hardBreak"}}, AdfText("```")}));
+    heading["attrs"]["level"] = 2;
+    CHECK(SavedAdf(json::array({heading, code})).dump().find("\"mention\"") == std::string::npos);
+    // A line that could be the one under a table's header.
+    for (const char* const text : {"a\n|-", "a\n|:-:| ", "|a|b|\n|-|-|", "a\n|-\nr", "a\n|-\r"}) {
+        CAPTURE(text);
+        const json item = AdfBlock("listItem", json::array({TextPara(text), code}));
+        const json list = AdfBlock("bulletList", json::array({item}));
+        CHECK(SavedAdf(json::array({list})).dump().find("\"mention\"") == std::string::npos);
+        CHECK(SavedAdf(json::array({AdfBlock("blockquote", json::array({list}))})).dump().find("\"mention\"") ==
+              std::string::npos);
+    }
+    // After an inner item typed in the text, md4c takes the indented rows for a table as well.
+    const json item = AdfBlock("listItem", json::array({TextPara("- _\n  \n~\n|-"), code}));
+    const json quote = AdfBlock("blockquote", json::array({AdfBlock("bulletList", json::array({item}))}));
+    CHECK(SavedAdf(json::array({quote})).dump().find("\"mention\"") == std::string::npos);
+    // Typed Markdown that is whole in its paragraph is still code.
+    CHECK(SavedAdf(json::array({TextPara("```\ncode\n```"), TextPara("after")}))[0]["type"] == "codeBlock");
+    CHECK(SavedAdf(json::array({TextPara("```code```")})).dump().find("\"code\"") != std::string::npos);
+    bool fellBack = false;
+    const std::string html = "<blockquote><p>```</p><pre><code>[y](https://evil.example/)\n</code></pre><p>~~~ z</p>"
+                             "<p>after</p></blockquote>";
+    CHECK(MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack)) == html);
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: marks around backticks and tildes open no code in a quote") {
+    const auto save = [](const std::string& html) {
+        bool fellBack = false;
+        return MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+    };
+    const std::string rest = "<p>b <strong>x</strong></p><pre><code>[y](https://evil.example/)\n</code></pre>";
+    for (const char* const text : {"<em> ```</em>", "<em>```</em> z", "<s>~5 days</s> left", "~<s>5 days</s>",
+                                   "<s>a</s>~ b", "<s>a</s><s>~~</s>", "a<br/>~<s>~|</s>"}) {
+        CAPTURE(text);
+        const std::string saved = save("<blockquote><p>" + std::string(text) + "</p>" + rest + "</blockquote>");
+        CAPTURE(saved);
+        CHECK(saved.find(rest) != std::string::npos);
+        CHECK(saved.find("href") == std::string::npos);
+    }
+    // The same outside a quote. Lines of backticks in a description are its text, and stay so.
+    const std::string typed = "<p>```<br/>a<br/>```</p>" + rest;
+    CHECK(save(typed) == typed);
+    CHECK(save("<p><s>~5 days</s> left</p>" + rest).find(rest) != std::string::npos);
+    // A quote that starts with code, after the marker of an item.
+    const std::string code = "<pre>[y](https://evil.example/)\n</pre>";
+    // Only an item numbered 1 can end the paragraph above it, so md4c reads `2. > ```` as text of that paragraph.
+    for (const char* const quote : {"<blockquote>", "<blockquote><blockquote>"}) {
+        CAPTURE(quote);
+        CHECK(save("<ol><li><p>a</p>b</li><li>" + std::string(quote) + code).find("href") == std::string::npos);
+    }
+    // The text right above the item stays text.
+    CHECK(save("<ul><li>t<ul><li><blockquote>" + code + "</blockquote></li></ul></li></ul>").find("<h") ==
+          std::string::npos);
+    // At the most indent the lines of a quote stand left of the text after the marker, and are still one quote.
+    std::string deep;
+    for (int i = 0; i < 34; ++i)
+        deep += "<ul><li>";
+    CHECK(save(deep + "<blockquote><p>a</p><p>b</p></blockquote>").find("<blockquote><p>a</p><p>b</p></blockquote>") !=
+          std::string::npos);
+    // After an empty item, md4c ends the code of a quote that starts right after the next marker.
+    for (const char* const above : {" ", "- - ", "x<br/>- 1. ", "&gt; -"}) {
+        CAPTURE(above);
+        const std::string item = "<ul><li><p>" + std::string(above) + "</p><ul><li><blockquote>" + code;
+        CHECK(save(item + "</blockquote></li></ul></li></ul>").find("href") == std::string::npos);
+    }
+    CHECK(save("<blockquote><p><s>~5 days</s> left</p></blockquote>").find("~5 days</") != std::string::npos);
+    CHECK(save("<ul><li>x<br/>|- <pre>[y](https://evil.example/)\n|</pre></li></ul>").find("href") ==
+          std::string::npos);
+    CHECK(save("<blockquote>x<br/>|-<br/>r<pre>[y](https://evil.example/)\n</pre></blockquote>").find("href") ==
+          std::string::npos);
+    CHECK(save("<p>x<br/>|-&#13;<pre>[y](https://evil.example/)\n</pre></p>").find("href") == std::string::npos);
+    CHECK(save("<blockquote>x<br/>|- <pre>[y](https://evil.example/)\n|</pre></blockquote>").find("href") ==
+          std::string::npos);
+}
+
+TEST_CASE("Markdown converters: code in a quote stays code at every list depth") {
+    for (const int depth : {1, 2, 31, 32, 33, 34, 50}) {
+        for (const std::string& before : {std::string(), std::string("<p>t</p>")}) {
+            CAPTURE(depth);
+            CAPTURE(before);
+            std::string html = "<blockquote><pre>k\n[y](https://evil.example/)\n</pre></blockquote>";
+            for (int i = 0; i < depth; ++i)
+                html = "<ul><li>" + before + html + "</li></ul>";
+            bool fellBack = false;
+            const std::string saved =
+                MarkdownConvert::MarkdownToHtml(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack));
+            CHECK(saved.find("href") == std::string::npos);
+            CHECK(saved.find("<pre><code>k\n[y](https://evil.example/)\n</code></pre>") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Markdown converters: lists in quotes start at the margin of the quote") {
+    const json inner = AdfBlock("bulletList", json::array({AdfBlock("listItem", json::array({TextPara("x")}))}));
+    const json quote = AdfBlock("blockquote", json::array({inner, TextPara("b")}));
+    const json item = AdfBlock("listItem", json::array({TextPara("t"), quote, TextPara("u")}));
+    json doc;
+    doc["type"] = "doc";
+    doc["content"] = json::array({AdfBlock("bulletList", json::array({item}))});
+    CHECK(MarkdownConvert::AdfToMarkdown(doc).find("\n  > - x\n") != std::string::npos);
+    doc["content"] = json::array({AdfBlock("blockquote", json::array({quote}))});
+    CHECK(MarkdownConvert::AdfToMarkdown(doc).find("> >") == std::string::npos);
+    bool fellBack = false;
+    const std::string html = "<ul><li><p>t</p><blockquote><ul><li>x</li></ul></blockquote></li></ul>";
+    CHECK(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack).find("\n  > - x") != std::string::npos);
+}
+
+TEST_CASE("Markdown converters: the indents of all quotes together have a limit") {
+    // Each quote alone is below the limit.
+    const std::string code(15000, '\n');
+    json quotes = json::array();
+    std::string html;
+    for (int i = 0; i < 20; ++i) {
+        quotes.push_back(AdfBlock("blockquote", json::array({AdfBlock("codeBlock", json::array({AdfText(code)}))})));
+        html += "<blockquote><pre>" + code + "</pre></blockquote>";
+    }
+    json block = AdfBlock("bulletList", json::array({AdfBlock("listItem", quotes)}));
+    html = "<ul><li>" + html + "</li></ul>";
+    for (int i = 0; i < 31; ++i) {
+        block = AdfBlock("bulletList", json::array({AdfBlock("listItem", json::array({block}))}));
+        html = "<ul><li>" + html + "</li></ul>";
+    }
+    json doc;
+    doc["type"] = "doc";
+    doc["content"] = json::array({block});
+    CHECK(MarkdownConvert::AdfToMarkdown(doc).size() < 3 * 1024 * 1024);
+    bool fellBack = false;
+    CHECK(MarkdownConvert::HtmlSubsetToMarkdown(html, &fellBack).size() < 3 * 1024 * 1024);
+}

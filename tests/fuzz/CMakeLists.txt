@@ -29,6 +29,7 @@ function(smatchet_add_fuzz_target NAME)
     endif()
     target_compile_features(${NAME} PRIVATE cxx_std_14)
     smatchet_apply_sanitizers(${NAME})
+    smatchet_apply_test_warnings(${NAME})
     if(FUZZ_CORPUS)
         add_test(NAME ${NAME}_smoke
             COMMAND ${NAME} -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${FUZZ_CORPUS}")

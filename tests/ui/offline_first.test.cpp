@@ -41,6 +41,7 @@
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
 #include "Ui/SmatchetUserInfoUi.h"
+#include "two_tracker_panes.h"
 #include "UiTestWriteScope.h" // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
 
 #include "imgui.h"
@@ -560,6 +561,53 @@ static void RegisterOfflineFirstCommentsPostedOfflineReplays(ImGuiTestEngine* en
             IM_CHECK_NO_RET(fake->AddCommentCalls().back().Body == "offline hello");
         }
         CloseCommentsModalWithEscape(ctx);
+    };
+}
+
+// OfflineFirst/Comments_OfUnfocusedPaneReplay (#3303): a comment queued in one pane is posted while a pane on another
+// tracker has the focus.
+static void RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_OfUnfocusedPaneReplay");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope; // the queue write must land: a rejected write would pass vacuously
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+        auto* const jira = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK_NO_RET(jira != nullptr);
+        IM_CHECK_NO_RET(app->GetPendingActionsSnapshot()->Pending.empty());
+        if (!jira) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        PendingActionTarget jiraPane = app->LatchPendingActionTarget();
+        two_tracker::GitHubPane gitHub;
+        const bool opened = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            const std::size_t postsBefore = jira->AddCommentCalls().size();
+            jiraPane.Connectivity = TrackerConnectivityState::TransportDown; // so the comment is queued, not sent
+            const PendingActionSubmitResult queued =
+                app->SubmitOrQueueComment(jiraPane, "OFF-1", "from the other pane");
+            IM_CHECK_NO_RET(queued.K == PendingActionSubmitResult::Kind::Queued);
+            app->RetryOfflineQueuesNow();
+            const bool drained =
+                YieldUntil(ctx, 600, [app]() { return app->GetPendingActionsSnapshot()->Pending.empty(); });
+            IM_CHECK_NO_RET(drained);
+            IM_CHECK_NO_RET(g_ui.focusedPaneId == gitHub.Id());
+            IM_CHECK_NO_RET(jira->AddCommentCalls().size() == postsBefore + 1);
+            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCalls().empty());
+            if (!drained && queued.QueueId > 0) {
+                app->DiscardPendingActions({queued.QueueId}); // never leak the row into a retry or a later test
+            }
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
     };
 }
 
@@ -1810,14 +1858,33 @@ std::string HeaderNewIssueButton(ImGuiTestContext* ctx) {
     return std::string();
 }
 
-// The full-pane "Couldn't load issues" state, drawn in place of the table.
-bool GridErrorStateShown() {
+// The full-pane "Couldn't load issues" state, drawn in place of the table; null while it is not shown.
+const ImGuiWindow* GridErrorStateWindow() {
     for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
         if (window->WasActive && std::strstr(window->Name, "##GridErrorState") != nullptr) {
-            return true;
+            return window;
         }
     }
-    return false;
+    return nullptr;
+}
+
+bool GridErrorStateShown() { return GridErrorStateWindow() != nullptr; }
+
+// The block's width is given in desktop pixels; the phone layout's larger text gets all the width there is. The
+// window is wider than that desktop width, or both layouts would look the same.
+void CheckErrorStateFillsThePhoneWidth(ImGuiTestContext* ctx) {
+    const UiMode before = g_ui.cfg.UiMode;
+    g_ui.cfg.UiMode = UiMode::Mobile;
+    ctx->Yield(12);
+    const bool shown = YieldUntil(ctx, 60, [] { return GridErrorStateShown(); });
+    const ImGuiWindow* block = GridErrorStateWindow();
+    const float width = block != nullptr ? block->Size.x : 0.0f;
+    const float room = block != nullptr ? block->ParentWindow->WorkRect.GetWidth() : 0.0f;
+    g_ui.cfg.UiMode = before;
+    ctx->Yield(12);
+    IM_CHECK_NO_RET(shown);
+    IM_CHECK_GT_NO_RET(room, 500.0f);
+    IM_CHECK_GE_NO_RET(width, room - 1.0f);
 }
 
 void CloseNewIssueRow(AppController& app) {
@@ -1879,6 +1946,11 @@ void RegisterOfflineFirstNewIssueUnderErrorBanner(ImGuiTestEngine* engine, const
         IM_CHECK_NO_RET(bannerIsError());
         // A reload that still runs shows the loading state first.
         IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return GridErrorStateShown() == noIssues; }));
+        if (noIssues) {
+            CheckErrorStateFillsThePhoneWidth(ctx);
+            g_ui.requestActiveProjectFocus = true;
+            ctx->Yield(5);
+        }
 
         g_ui.cfg.ReadOnlyMode = true;
         ctx->Yield(3);
@@ -1956,6 +2028,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstRawHtmlEditIsSentAsHtml(engine);
     RegisterOfflineFirstCommentsOfflineShowsCachedThread(engine);
     RegisterOfflineFirstCommentsPostedOfflineReplays(engine);
+    RegisterOfflineFirstCommentsOfUnfocusedPaneReplay(engine);
     RegisterOfflineFirstWorklogOfflineQueues(engine);
     RegisterOfflineFirstComponentsOfflineShowsSavedOptions(engine);
     RegisterOfflineFirstUsersRestoredFromSavedRoster(engine);

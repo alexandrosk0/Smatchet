@@ -84,7 +84,8 @@ TEST_CASE("offline create replay survives a backend swap mid-replay: completes a
     std::function<void()> captured;
     deps.BackgroundTaskRunner = [&captured](std::function<void()> t) { captured = std::move(t); };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     REQUIRE(svc.QueueCreateOffline(MakeDraft("swap victim")) > 0);
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
     REQUIRE(captured);
@@ -125,7 +126,8 @@ TEST_CASE("offline field-edit replay survives a swap-to-null (context-retirement
     std::function<void()> captured;
     deps.BackgroundTaskRunner = [&captured](std::function<void()> t) { captured = std::move(t); };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
@@ -159,7 +161,8 @@ TEST_CASE(
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
     PrimeCreateHappy(deps);
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     REQUIRE(svc.QueueCreateOffline(MakeDraft("queued for the old tracker")) > 0);
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
 
@@ -178,7 +181,8 @@ TEST_CASE("offline field-edit replay (#2871): a tracker switch during the tick n
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
@@ -206,7 +210,8 @@ TEST_CASE("offline replay (#2871): rows of a site whose token is withheld stay q
 
     FakeOfflineQueueDeps deps; // context key "Jira"
     PrimeCreateHappy(deps);
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     REQUIRE(svc.QueueCreateOffline(MakeDraft("waits for the token")) > 0);
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);

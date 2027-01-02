@@ -1,6 +1,7 @@
 #include "SmatchetMergeWatchNotifyServer.h"
 
 #include "Commands/IMainThreadPoster.h"
+#include "ExclusiveListenSocket.h"
 #include "Logger.h"
 #include "MergeWatchNotifyPure.h"
 #include "SmatchetToast.h"
@@ -82,6 +83,9 @@ bool SmatchetMergeWatchNotifyServer::Start(IMainThreadPoster& poster, std::uint1
     server_->set_keep_alive_max_count(1);
     RegisterRoutes(poster);
 
+    // One Smatchet per port. After a quick restart Windows can refuse the bind while an old connection is open.
+    // That session runs without the endpoint, and the merge watcher falls back to a native notification.
+    server_->set_socket_options(smatchet::net::OwnPortExclusively);
     // Bind 127.0.0.1 ONLY. cpp-httplib's bind_to_port returns true on success.
     if (!server_->bind_to_port("127.0.0.1", port)) {
         LOG_WARN("SmatchetMergeWatchNotifyServer::Start: bind 127.0.0.1:%u failed (in use?)",

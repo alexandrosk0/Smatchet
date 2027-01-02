@@ -6,6 +6,7 @@
 #include "TimeNowPure.h"
 #include "TrackerFieldSchema.h"
 
+#include "../support/PlaneCatalogV070.h"
 #include "../support/TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
@@ -398,6 +399,83 @@ TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families get
     using F = TrackerFieldFamily;
     CHECK(familiesAfterLoad("GitHub|https://api.github.com|o/r|") == std::vector<F>{F::Text, F::Status, F::Unknown});
     CHECK(familiesAfterLoad("Plane|https://p|w|") == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
+}
+
+namespace {
+
+/// One line per field of the catalog loaded from `key` after version 0.7.0 saved `fields` there:
+/// "id family type [options]".
+std::vector<std::string> LoadedFromV070(const CacheFileCleanup& file, const std::string& key,
+                                        const nlohmann::json& fields) {
+    WriteCacheFile(file, smatchet_tests::v070::CacheFile(key, "x", "y", fields));
+    std::vector<TrackerField> loaded;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::string err;
+    REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, loaded, components, meta, err));
+    std::vector<std::string> lines;
+    for (const TrackerField& field : loaded) {
+        std::string line = field.Id + " " + std::to_string(static_cast<int>(field.Family)) + " " + field.Type + " [";
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            line += option.Id + "=" + option.Value + ";";
+        }
+        lines.push_back(line + "]");
+    }
+    return lines;
+}
+
+const std::vector<std::string>& AsV070SavedIt() {
+    static const std::vector<std::string> kLines = {
+        "summary 1 string []",
+        "description 1 string []",
+        "priority 1 string []",
+        "status 14 string [s1=Backlog;]",
+        "assignee 6 user [u1=Ann Lee;u2=Bo Ito;u3=Doe, Jane;]",
+        "sprint 13 string [c1=Week 1;]",
+        "labels 5 array [l1=bug;]",
+        "created 4 datetime []",
+        "updated 4 datetime []",
+        "comments 2 number []",
+    };
+    return kLines;
+}
+
+} // namespace
+
+TEST_CASE("FieldCatalogCache: a Plane snapshot saved by 0.7.0 gets today's assignee and priority on load (#3608)") {
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    const std::string key = "Plane|https://api.plane.so|ws|";
+    nlohmann::json fields = smatchet_tests::v070::PlaneFields();
+    std::vector<std::string> expected = AsV070SavedIt();
+    SUBCASE("several assignees with names as rows spell them, and a list of priorities") {
+        expected[2] = "priority 8 option [none=none;low=low;medium=medium;high=high;urgent=urgent;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe Jane;]";
+    }
+    SUBCASE("a custom field is not the built-in one") {
+        fields[2]["is_custom"] = true;
+        fields[4]["is_custom"] = true;
+    }
+    SUBCASE("a field that is current already stays as saved") {
+        fields[2] = smatchet_tests::v070::Field("priority", "Priority", "option", 8, false,
+                                                nlohmann::json::array({smatchet_tests::v070::Option("high", "high")}));
+        fields[4]["family"] = 7;
+        expected[2] = "priority 8 option [high=high;]";
+        expected[4] = "assignee 7 user [u1=Ann Lee;u2=Bo Ito;u3=Doe, Jane;]";
+    }
+    CHECK(nlohmann::json(LoadedFromV070(file, key, fields)) == nlohmann::json(expected)); // JSON: a failure prints it
+}
+
+TEST_CASE("FieldCatalogCache: fields of that shape under another tracker's key load as saved (#3608)") {
+    // Jira and Linear have one assignee, and a GitHub list of people is not Plane's.
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    for (const std::string& key : std::vector<std::string>{
+             "Jira|https://acme.atlassian.net|PROJ", "GitHub|https://api.github.com|o/r|", "Linear|https://l|team|"}) {
+        CAPTURE(key);
+        CHECK(nlohmann::json(LoadedFromV070(file, key, smatchet_tests::v070::PlaneFields())) ==
+              nlohmann::json(AsV070SavedIt()));
+    }
 }
 
 TEST_CASE("FieldCatalogCache: an empty GitHub or Linear base URL keys and lists like its default") {

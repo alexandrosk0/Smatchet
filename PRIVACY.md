@@ -83,7 +83,8 @@ A submitted report may include:
   crash minidump" box ticked** in the report dialog
 
 Smatchet runs an automatic redaction pass over logs, audit events, and
-environment data to strip credentials and tokens before sending. **This
+environment data to strip credentials and tokens before sending, and takes your
+account name out of folder paths such as `C:\Users\<name>`. **This
 redaction is best-effort and cannot be guaranteed to catch everything** —
 please review a report's contents before submitting it, and use the screenshot
 censoring tool for anything sensitive on screen.

@@ -89,7 +89,8 @@ class ITicketSyncDeps {
     /// Swap the active backend (e.g. when the user changes tracker type from Jira to Plane).
     /// Takes ownership; passing `nullptr` clears the backend. `cacheKey` names the site the client was built for and
     /// is published with it as one value, so a write latched on another thread during the swap never pairs one site's
-    /// client with the other site's key (#2871).
+    /// client with the other site's key (#2871). When the site changes, the pane's field catalog and users go with the
+    /// old client.
     virtual void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) = 0;
     /// Factory for creating fresh `ITrackerBackend` instances when the tracker type changes.
     /// May be null if `Initialize` has not yet wired the default factory.
@@ -182,8 +183,8 @@ class ITicketSyncDeps {
     virtual void OnTicketsRemotelyChanged(const std::vector<std::string>& /*ids*/) {}
     virtual void SetLastTrackerConnectivityState(ConnectivityState state) = 0;
     virtual void SetNextTrackerConnectivityProbeAt(std::chrono::steady_clock::time_point at) = 0;
-    /// Forward to `OfflineQueueService::PushReplayTimersForward`. AppController routes this so
-    /// the two services don't need direct knowledge of each other.
+    /// The pane's tracker is down: its queues get no pass for a while. The adapter hands this to
+    /// `OfflineQueueService::PushReplayTimersForward`, so the two services don't need direct knowledge of each other.
     virtual void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now) = 0;
     virtual void RequestDeferredLiveTrackerBackendSuccessNotify() = 0;
     /// Surface a transient user-facing sync notification (a toast in the GUI build; a no-op /

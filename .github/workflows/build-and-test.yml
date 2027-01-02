@@ -253,6 +253,10 @@ jobs:
           # run at the pre-push gate (test-all.sh, where bats is installed), NOT here.
           # CI enforces the gate itself (--diff above); the bats are the gate's unit tests.
 
+      - name: AppController gains no state and no public method
+        # The step above has fetched origin/develop with its history.
+        run: python3 scripts/dev/check-appcontroller-growth.py --base origin/develop
+
   windows-msvc:
     name: Windows + MSVC
     needs: changes
@@ -260,7 +264,8 @@ jobs:
     runs-on: windows-2022
     # With about 400 cache misses the test build takes 22 minutes, ctest 8 and the app build,
     # most of which cannot be cached, 15: 45 cancelled three runs in the app build.
-    timeout-minutes: 60
+    # A change of compiler flags or of a central header empties most of the cache: 60 cancelled a run with 990 misses.
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -818,8 +823,9 @@ jobs:
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
-    # matrix (three upgrade rows, a downgrade, two rollback rows per release, ~30 min)
-    # + the differential draft (two builds driven through the whole script, the new one twice, ~15 min).
+    # matrix (three upgrade rows, a downgrade, two rollback rows and a Linear row
+    # per release, ~30 min)
+    # + the differential draft (two builds driven through the whole script, the new one twice, ~20 min).
     timeout-minutes: 150
     permissions:
       contents: read

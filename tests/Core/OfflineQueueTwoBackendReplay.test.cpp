@@ -1,41 +1,32 @@
-// Two live backends queuing + replaying at once — multi-grid Slice 4 (plan item 20, final
-// clause: "offline-queue concurrent replay (BackendKey-matched, landed S1) exercised with two
-// live backends queuing at once").
+// The offline queues of two trackers over one shared queue database (plan offline-replay-every-open-tracker, #3303).
 //
-// Topology under test (the realistic multi-grid shape): ONE shared queue DB
-// (production: `LocalCacheManager`; here the contract-suite-verified `FakeSyncCache` — ADR-0020)
-// holds rows for every backend, namespaced by `backend_key` (Slice 1c);
-// each `GridLiveContext` owns its OWN `OfflineQueueService` over a per-context deps adapter
-// that carries that context's backend key + backend handle (Slice 3). These tests put a "Jira"
-// pane and a "GitHub" pane over the same cache and prove the strict-equality replay filter
-// (`FilterRowsToReplayBackendKey`, Slice 1c) holds when both panes queue interleaved and then
-// replay — the core multi-grid isolation invariant: each backend replays ONLY its own rows,
-// never the other's, under any interleaving.
-//
-// Concurrency model: the two services share a SINGLE sync cache (production: one SQLite
-// connection). A genuine two-thread replay would drive that one connection from two threads
-// with no connection-level serialisation — a configuration that is itself racy, so a
-// real-thread test could not legitimately assert "clean". We therefore model logical
-// concurrency as a DETERMINISTIC INTERLEAVE (both panes queue while offline; each pane's
-// replay is scheduled independently and the ticks are interleaved). This exercises exactly the
-// property a concurrent scheduler must preserve — backend_key isolation — without asserting on
-// a known-racy setup. The real-thread / ThreadSanitizer pass over concurrent replay is gated
-// to Slice 5 (the plan already lands TSan there).
+// The app has one pair of queue services. A tick starts one pass per open tracker, on workers that run at the same
+// time; the last case here drives that with real threads. The cases before it use one service per tracker over one
+// cache and interleave them in a fixed order: whatever the order, each sends only the rows of its own `backend_key`.
+// LocalCacheManager serializes its one SQLite connection itself, and FakeSyncCache locks every method.
 
+#include "../support/AuditEventWindow.h"
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
+#include "PendingActionPolicyPure.h"
+#include "Persistence/FieldEditAuditSource.h"
+#include "Sync/PendingActionQueueService.h"
 
 #include <nlohmann/json.hpp>
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -45,8 +36,7 @@ using smatchet_tests::OfflineQueueTestEnvGuard;
 
 namespace {
 
-// Two services share ONE queue DB (the multi-grid topology: one cache, N per-context services
-// keyed by backend). `SharedCacheDeps` points its `Cache()` at the externally-owned shared
+// Two services share ONE queue DB. `SharedCacheDeps` points its `Cache()` at the externally-owned shared
 // manager and carries this context's backend key + its own `FakeTrackerClient` backend.
 class SharedCacheDeps : public FakeOfflineQueueDeps {
   public:
@@ -108,8 +98,10 @@ TEST_CASE("two-backend interleaved offline replay: each backend replays ONLY its
     github.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
     github.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
 
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     // --- Both panes queue while offline, fully INTERLEAVED (the logical-concurrency schedule).
     std::string err;
@@ -209,8 +201,10 @@ TEST_CASE("two-backend dead-letter coexistence: dead rows under both keys restor
 
     SharedCacheDeps jira(&sharedCache, "Jira");
     SharedCacheDeps github(&sharedCache, "GitHub");
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     // Dead CREATE under each key, present simultaneously.
     const std::int64_t jCreate =
@@ -283,8 +277,10 @@ TEST_CASE("two-backend swap-mid-replay: a deferred Jira replay completes ONLY ag
     std::function<void()> capturedJira;
     jira.BackgroundTaskRunner = [&capturedJira](std::function<void()> t) { capturedJira = std::move(t); };
 
-    OfflineQueueService svcJira(jira);
-    OfflineQueueService svcGitHub(github);
+    const auto svcJiraOwner = smatchet_tests::NewQueueService(jira);
+    OfflineQueueService& svcJira = *svcJiraOwner;
+    const auto svcGitHubOwner = smatchet_tests::NewQueueService(github);
+    OfflineQueueService& svcGitHub = *svcGitHubOwner;
 
     const std::int64_t jc = svcJira.QueueCreateOffline(MakeDraft("jira swap victim"));
     const std::int64_t gc = svcGitHub.QueueCreateOffline(MakeDraft("github bystander"));
@@ -326,4 +322,152 @@ TEST_CASE("two-backend swap-mid-replay: a deferred Jira replay completes ONLY ag
     // Dropping the worker capture releases the latched old-Jira handle — no leak.
     capturedJira = nullptr;
     CHECK(oldJira.expired());
+}
+
+namespace {
+
+/// One service's view of two open trackers. Every pass gets a thread of its own; what a pass reports is dropped,
+/// because the counters of the fake are not guarded.
+class ThreadedDeps : public FakeOfflineQueueDeps {
+  public:
+    ~ThreadedDeps() override { Join(); }
+    void Join() {
+        std::vector<std::thread> done;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            done.swap(threads_);
+        }
+        for (std::thread& thread : done) {
+            thread.join();
+        }
+    }
+    void LaunchBackgroundTask(std::function<void()> task) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        threads_.emplace_back(std::move(task));
+    }
+    void ShowCreatedIssues(const LatchedReplayBackend&, const std::vector<std::string>&) override {}
+    void NoteTrackerAnswered(const std::string&) override {}
+    void NoteFieldEditSent(const std::string&, const std::string&, const std::string&) override {}
+    CreateLeftoverOutcome QueueCreateLeftovers(const std::string&, const std::string&,
+                                               const IssueCreateResult&) override {
+        return CreateLeftoverOutcome();
+    }
+
+  private:
+    std::mutex mutex_;
+    std::vector<std::thread> threads_;
+};
+
+} // namespace
+
+TEST_CASE("one service sends the queues of two trackers at the same time (#3303)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    ThreadedDeps deps;
+    PrimeCreate(deps, "jira-origin");
+    FakeOfflineQueueDeps other; // only lends its client and lists
+    other.CacheBackendKeyImpl = "GitHub";
+    PrimeCreate(other, "github-origin");
+    deps.OtherTargets = {other.LatchOwnBackend()};
+    const auto serviceOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& service = *serviceOwner;
+
+    constexpr int kEach = 6;
+    std::atomic<int> inside{0};
+    std::atomic<bool> overlapped{false};
+    const auto meet = [&]() { // the two passes meet in their first send, or the wait ends
+        ++inside;
+        for (int i = 0; i < 2000 && inside < 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        overlapped = overlapped || inside >= 2;
+    };
+    for (FakeTrackerClient* const client : {deps.BackendImpl.get(), other.BackendImpl.get()}) {
+        client->OnCreateIssue = meet;
+        for (int i = 0; i < kEach; ++i) {
+            client->EnqueueCreateIssueSuccess("NEW-" + std::to_string(i));
+            client->EnqueueUpdateIssueFieldsSuccess();
+        }
+    }
+    const std::string draft = IssueDraftHelpers::ToJson(MakeDraft("queued"));
+    for (const char* const key : {"Jira", "GitHub"}) {
+        for (int i = 0; i < kEach; ++i) {
+            REQUIRE(deps.CacheImpl->EnqueuePendingCreate(key, draft) > 0);
+            REQUIRE(deps.CacheImpl->EnqueuePendingFieldEdit(key, "PROJ-" + std::to_string(i), "summary",
+                                                            FieldPayload("v")) > 0);
+        }
+    }
+    service.RequestSnapshotRefresh();
+    // The user opens and closes a queued draft meanwhile, and a tick can start at any time.
+    const PendingCreate opened = deps.CacheImpl->LoadPendingCreates().back();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < deadline &&
+           (!deps.CacheImpl->LoadPendingCreates().empty() || !deps.CacheImpl->LoadPendingFieldEdits().empty())) {
+        {
+            const std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = service.HoldPendingCreate(opened);
+            service.RestartReplayTimersNow(std::chrono::steady_clock::now());
+            service.TickOfflineCreates();
+            service.TickOfflineFieldEdits();
+        }
+        service.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        service.TickOfflineCreates(); // the draft is closed: its row can go now
+        (void)service.GetPendingCreateCount();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    deps.Join();
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(service.GetDeadPendingCreateCount() == 0u);
+    CHECK(overlapped);
+    for (FakeTrackerClient* const client : {deps.BackendImpl.get(), other.BackendImpl.get()}) {
+        CHECK(client->CreateIssueCallCount() == static_cast<std::size_t>(kEach)); // its own rows, each once
+        CHECK(client->UpdateIssueFieldsCallCount() == static_cast<std::size_t>(kEach));
+    }
+}
+
+TEST_CASE("the replay of every open tracker is audited as the replay, whoever's tick started it (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreate(deps, "jira-origin");
+    FakeOfflineQueueDeps other; // only lends its client and lists
+    other.CacheBackendKeyImpl = "GitHub";
+    PrimeCreate(other, "github-origin");
+    for (const FakeOfflineQueueDeps* const owner : {&deps, &other}) {
+        FakeTrackerClient& client = *owner->BackendImpl;
+        client.EnableCollaboration(true);
+        client.EnqueueCreateIssueSuccess(owner->CacheBackendKeyImpl + "-new");
+        client.EnqueueUpdateIssueFieldsSuccess();
+        const std::string& key = owner->CacheBackendKeyImpl;
+        REQUIRE(deps.CacheImpl->EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(MakeDraft("queued"))) > 0);
+        REQUIRE(deps.CacheImpl->EnqueuePendingFieldEdit(key, key + "-1", "summary", FieldPayload("v")) > 0);
+        REQUIRE(deps.CacheImpl->EnqueuePendingAction(
+                    key, PendingActionKindWire(PendingActionKind::CommentAdd), key + "-1",
+                    smatchet::pendingaction::BuildCommentActionPayload("hello", 1780000000),
+                    PendingActionState::kPending) > 0);
+    }
+    deps.OtherTargets = {other.LatchOwnBackend()};
+    OfflineQueueService service(deps);
+    PendingActionQueueService actions(deps);
+    service.RequestSnapshotRefresh();
+    actions.RequestSnapshotRefresh();
+
+    const smatchet_tests::AuditEventWindow audit;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp); // e.g. offline.replay_now
+        service.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        actions.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        service.TickOfflineCreates();
+        service.TickOfflineFieldEdits();
+        actions.Tick();
+    }
+    CHECK(audit.Attributions("offline_replay_create") == std::vector<std::string>(2, "result offline_replay replay"));
+    CHECK(audit.Attributions("offline_replay_field_edit") ==
+          std::vector<std::string>(2, "result offline_field_replay replay"));
+    CHECK(audit.Attributions("offline_replay_action") ==
+          std::vector<std::string>(2, "result offline_action_replay replay"));
+    for (const char* const key : {"Jira", "GitHub"}) { // one row each, not two of one tracker
+        CHECK(audit.Holds("offline_replay_create", std::string(key) + "-new"));
+        CHECK(audit.Holds("offline_replay_field_edit", std::string(key) + "-1"));
+        CHECK(audit.Holds("offline_replay_action", std::string(key) + "-1"));
+    }
 }

@@ -21,6 +21,7 @@
 #include "IssueDraft.h"
 #include "FakeSyncCache.h"
 #include "ISyncCache.h"
+#include "OfflineQueueService.h"
 #include "TrackerFieldSchema.h"
 
 #include <atomic>
@@ -38,14 +39,16 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
   public:
     /// In-memory sync cache (no SQLite). Owned by the fixture so each test starts with an empty queue.
     std::unique_ptr<FakeSyncCache> CacheImpl{std::make_unique<FakeSyncCache>()};
+    /// What CacheShared() counts as the owner, so that a weak_ptr to the cache can be locked, as with the real one.
+    std::shared_ptr<int> CacheOwner{std::make_shared<int>(0)};
     /// In-memory tracker backend. Tests script `CreateIssue` / `UpdateIssueFields` responses
     /// before running the service-under-test.
     std::shared_ptr<FakeTrackerClient> BackendImpl{std::make_shared<FakeTrackerClient>()};
     /// Test-controlled field catalog. Default empty — tests that exercise `TickOfflineCreates`
     /// against required-field validation populate this before each tick.
     std::vector<TrackerField> Fields;
-    /// Test-controlled required-field set. Returned verbatim by `GetRequiredFieldSet`.
-    RequiredFieldSet Required;
+    /// The issue types with the fields a new issue of each needs.
+    std::vector<TrackerIssueTypeCreateMeta> IssueTypes;
     /// Counts of side-effects so tests can assert "RefreshLocalData ran exactly N times".
     /// RefreshLocalDataCalls counts APPLIED refreshes (unchecked calls + checked calls whose
     /// generation matched at apply time — mirroring production, where the checked overload's
@@ -77,7 +80,7 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
     /// DR6: CacheImpl is a unique_ptr owned by the fixture for its whole lifetime, so hand back a
     /// non-owning aliasing shared_ptr (no-op deleter) over the same cache — safe for tests.
     std::shared_ptr<ISyncCache> CacheShared() override {
-        return std::shared_ptr<ISyncCache>(std::shared_ptr<void>(), CacheImpl.get());
+        return std::shared_ptr<ISyncCache>(CacheOwner, CacheImpl.get());
     }
     /// Latched strong role handles (debt 2026-06-07): swap-during-replay tests reset
     /// `BackendImpl` mid-replay — the handle a worker captured must keep the old fake alive.
@@ -90,11 +93,23 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         return collab ? std::shared_ptr<ITrackerCollaboration>(BackendImpl, collab) : nullptr;
     }
     /// Built from the role accessors above, so a subclass that overrides one of them is honoured here too.
-    LatchedReplayBackend LatchReplayBackend() const override {
+    std::vector<LatchedReplayBackend> LatchReplayTargets() const override {
+        std::vector<LatchedReplayBackend> targets;
+        LatchedReplayBackend own = LatchOwnBackend();
+        if (own.Reader && !own.CacheKey.empty()) { // as the interface promises
+            targets.push_back(std::move(own));
+        }
+        targets.insert(targets.end(), OtherTargets.begin(), OtherTargets.end());
+        return targets;
+    }
+    std::vector<LatchedReplayBackend> OtherTargets; ///< of unfocused panes
+    LatchedReplayBackend LatchOwnBackend() const {
         LatchedReplayBackend out;
         out.Reader = ReaderShared();
         out.Mutations = MutationsShared();
         out.Collaboration = CollaborationShared();
+        out.Fields = std::make_shared<std::vector<TrackerField>>(Fields);
+        out.IssueTypes = std::make_shared<std::vector<TrackerIssueTypeCreateMeta>>(IssueTypes);
         out.CacheKey = CacheBackendKeyImpl;
         out.Generation = BackendGenerationImpl;
         NotifyBackendKeyRead();
@@ -108,7 +123,7 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
             QueuedRowTracker own;
             // Production skips a pane that switched tracker between the two reads.
             if (generation == BackendGenerationImpl) {
-                own.Fields = AvailableFields();
+                own.Fields = std::make_shared<std::vector<TrackerField>>(Fields);
                 own.Mutations = MutationsShared();
             }
             return own;
@@ -139,19 +154,19 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         return EnqueueBlockImpl != smatchet::persistence::CacheEnqueueBlock::None ? EnqueueBlockImpl
                                                                                   : IOfflineQueueDeps::EnqueueBlock();
     }
-    /// Set by a test to model an outage the connectivity monitor has reported.
-    bool TrackerKnownDownImpl = false;
-    bool IsTrackerKnownDown() const override { return TrackerKnownDownImpl; }
-    int ProbeRequests = 0;
-    void RequestConnectivityProbe() override { ++ProbeRequests; }
+    /// Set by a test to model an outage that is known, or suspected. The answer to a check is TargetAnswersImpl.
+    smatchet::sync::ReplayGate ReplayGateImpl = smatchet::sync::ReplayGate::Send;
+    smatchet::sync::ReplayGate AskReplayGate(const std::string&) const override { return ReplayGateImpl; }
+    bool TargetAnswersImpl = true;
+    int Checks = 0;
+    bool CheckTargetAnswers(const LatchedReplayBackend&) override {
+        ++Checks;
+        return TargetAnswersImpl;
+    }
+    /// The cache keys RequestConnectivityProbe was called for, in order.
+    std::vector<std::string> ProbeRequests;
+    void RequestConnectivityProbe(const std::string& backendKey) override { ProbeRequests.push_back(backendKey); }
     std::uint64_t BackendGeneration() const override { return BackendGenerationImpl; }
-    std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override {
-        return std::make_shared<std::vector<TrackerField>>(Fields);
-    }
-    RequiredFieldSet GetRequiredFieldSet(const std::string& /*projectKey*/, const std::string& /*issueTypeId*/,
-                                         const std::string& /*issueTypeName*/) const override {
-        return Required;
-    }
     void LaunchBackgroundTask(std::function<void()> task) override {
         if (BackgroundTaskRunner) {
             BackgroundTaskRunner(std::move(task));
@@ -184,7 +199,12 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         ShownCreatedIssues.insert(ShownCreatedIssues.end(), issueKeys.begin(), issueKeys.end());
         RefreshLocalData(latched.Generation);
     }
-    void RequestDeferredLiveTrackerBackendSuccessNotify() override { ++DeferredLiveNotifyCalls; }
+    /// The cache keys NoteTrackerAnswered was called for, in order.
+    std::vector<std::string> AnsweredTrackers;
+    void NoteTrackerAnswered(const std::string& backendKey) override {
+        AnsweredTrackers.push_back(backendKey);
+        ++DeferredLiveNotifyCalls;
+    }
 
     /// An in-memory staging store: staged id -> the copy's path, size and hash.
     struct StagedFile {
@@ -264,6 +284,13 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         AttachmentFailureNotices.emplace_back(issueKey, summary);
     }
 };
+
+/// A queue service for one test. On the heap and not on the stack: ThreadSanitizer forgets a std::mutex only when its
+/// heap block is freed. On the stack, the next test's mutexes stand at the same addresses, and it joins the lock orders
+/// of both services into a deadlock that does not exist.
+inline std::unique_ptr<OfflineQueueService> NewQueueService(IOfflineQueueDeps& deps) {
+    return std::make_unique<OfflineQueueService>(deps);
+}
 
 } // namespace smatchet_tests
 

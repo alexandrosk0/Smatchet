@@ -298,7 +298,7 @@ log.sort(key=lambda line: line["action"], reverse=True)'
     _fails 'smatchet_backend_audit.jsonl / a#1: {"action":"a","source":"ui"} -> <absent>' "1 not approved"
 }
 
-@test "compare: database, the saved-permissions row of a new GitHub or Plane issue is timing, any other row is not" {
+@test "compare: database, the saved-permissions row of a new GitHub, Plane or Linear issue is timing, any other row is not" {
     _records
     local side
     for side in old new; do
@@ -307,7 +307,9 @@ log.sort(key=lambda line: line["action"], reverse=True)'
     _edit new 'r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
     {"backend_key": "GitHub", "kind": "editmeta_project_type", "cache_key": "|task", "payload_json": "{}"})
 r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
-    {"backend_key": "Plane@127.0.0.1/w", "kind": "editmeta_project_type", "cache_key": "DIF|task", "payload_json": "{}"})'
+    {"backend_key": "Plane@127.0.0.1/w", "kind": "editmeta_project_type", "cache_key": "DIF|task", "payload_json": "{}"})
+r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
+    {"backend_key": "Linear@h#w.u", "kind": "editmeta_project_type", "cache_key": "DIF|task", "payload_json": "{}"})'
     _compare
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     _edit new 'rows = r["database"]["writes"]["tables"]["lookup_cache"]["rows"]
@@ -315,12 +317,14 @@ rows.append(dict(rows[0], cache_key="UPG|task"))
 rows.append(dict(rows[0], kind="view_listing"))
 rows.append(dict(rows[0], backend_key="Jira@site", cache_key="|bug"))
 rows.append(dict(rows[1], cache_key="DIF|epic"))
-rows.append(dict(rows[1], backend_key="Linear@h#w.u", cache_key="ENG|task"))'
+rows.append(dict(rows[2], cache_key="DIF|story"))
+rows.append(dict(rows[1], backend_key="Jira@site", cache_key="ENG|task"))'
     _compare
     _fails "rows / lookup_cache / editmeta_project_type|UPG|task: <absent> ->" "rows / lookup_cache / view_listing||task: <absent> ->" \
         "rows / lookup_cache / editmeta_project_type||bug: <absent> ->" \
         "rows / lookup_cache / editmeta_project_type|DIF|epic: <absent> ->" \
-        "rows / lookup_cache / editmeta_project_type|ENG|task: <absent> ->" "5 not approved"
+        "rows / lookup_cache / editmeta_project_type|DIF|story: <absent> ->" \
+        "rows / lookup_cache / editmeta_project_type|ENG|task: <absent> ->" "6 not approved"
 }
 
 @test "compare: files, the hash of the run's API key is the run's, any other hash and the account's are not" {
@@ -1975,11 +1979,42 @@ assert driver.settle(quiet=0.2) and not held
 PY
 }
 
+@test "run: a printed line reaches the log when it is printed, not when the run ends" {
+    PYTHONUNBUFFERED='' "$PY" - "$RUN" <<'PY'
+import subprocess, sys, threading
+child = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('run', sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+try:
+    run.main(['no-such-mode'])
+except SystemExit:
+    pass
+print('first line')
+sys.stdin.read()
+"""
+process = subprocess.Popen([sys.executable, "-c", child, sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+try:
+    # The child waits for its input to close, so a line that is still in its buffer never comes.
+    got = []
+    reader = threading.Thread(target=lambda: got.append(process.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(30)
+    assert got and got[0].strip() == b"first line", got
+finally:
+    process.stdin.close()
+    process.wait(30)
+PY
+}
+
 @test "run: a steady candidate driven twice passes; a second run that could not be driven fails, a draft too" {
     _builds
     _run --repeat-candidate
     _passes
-    [[ "$output" == *"both builds, the candidate twice, driven in"* && "$output" == *"differs from itself in 0 place(s)"* ]]
+    [[ "$output" == *"v0.7.0 driven in "*"candidate driven in "*"candidate driven again in "*"both builds, the candidate twice, driven in"* ]]
+    [[ "$output" == *"differs from itself in 0 place(s)"* ]]
     "$PY" - "$RUN" "$W/work" "$W/approved.json" <<'PY'
 import contextlib, importlib.util, io, os, sys, types
 spec = importlib.util.spec_from_file_location("run", sys.argv[1])

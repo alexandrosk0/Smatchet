@@ -18,6 +18,7 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <cstdarg>
 #include <cstdint>
 #include <numeric>
 #include <string>
@@ -37,6 +38,10 @@ const SmatchetPreviewFonts& SmatchetGetPreviewFonts() {
 void DrawColoredCppText(const char*) {
     // No-op — only called from RenderPlan which we don't exercise here.
 }
+
+namespace SmatchetLocalizedImGui {
+void SetWrappedTooltipV(const char*, va_list) {} // SmatchetPhoneText.cpp reads the UI session; only RenderPlan calls it
+} // namespace SmatchetLocalizedImGui
 
 namespace ExternalUrlOpen {
 // Link clicks happen only inside RenderPlan, which these tests never reach; refuse everything.

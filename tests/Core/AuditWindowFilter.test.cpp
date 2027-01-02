@@ -14,6 +14,9 @@
 
 using SmatchetAudit::detail::ActionMatchesFilter;
 using SmatchetAudit::detail::AppendAuditGridRowTsv;
+using SmatchetAudit::detail::AuditGridCellText;
+using SmatchetAudit::detail::AuditGridColumn;
+using SmatchetAudit::detail::AuditGridColumns;
 using SmatchetAudit::detail::AuditGridTsvHeader;
 using SmatchetAudit::detail::ClampRowsPerPage;
 using SmatchetAudit::detail::CollectFilteredAuditIndices;
@@ -148,18 +151,36 @@ TEST_CASE("CollectFilteredAuditIndices applies filters, search, and ordering") {
     }
 }
 
+TEST_CASE("Audit grid: each column shows its own member, in the window and in the copy") {
+    nlohmann::json e = MakeEvent("issue_add_comment", false);
+    e["timestamp_local"] = "2026-12-31 12:00:00";
+    e["phase"] = "result";
+    e["issue_key"] = "PROJ-1";
+    e["source"] = "github_client";
+    e["caller"] = "mcp";
+    e["error"] = "refused";
+    std::string shown;
+    for (const AuditGridColumn& column : AuditGridColumns()) {
+        shown += std::string(column.Name) + "=" + AuditGridCellText(column, e) + ";";
+    }
+    CHECK(shown == "Time=2026-12-31 12:00:00;Phase=result;Action=issue_add_comment;Result=FAIL;Issue=PROJ-1;"
+                   "Source=github_client;Caller=mcp;Error=refused;Details=;"); // the caller fills in the details
+    CHECK(AuditGridTsvHeader() == "Time\tPhase\tAction\tResult\tIssue\tSource\tCaller\tError\tDetails\n");
+}
+
 TEST_CASE("Audit TSV copy: each row has one cell per header column") {
     // The Action and Result cells were once written with no tab between them, so every copied row
     // was a column short of its header and the action ran into "OK"/"FAIL".
     const std::size_t columns = SplitTsvLine(AuditGridTsvHeader()).size();
-    REQUIRE(columns == 8);
+    REQUIRE(columns == 9);
     CHECK(AuditGridTsvHeader().back() == '\n');
     for (const bool success : {true, false}) {
         nlohmann::json e = MakeEvent("issue_update", success);
         e["timestamp_local"] = "2026-10-20 17:30:00";
         e["phase"] = "send";
         e["issue_key"] = "PROJ-1";
-        e["source"] = "grid";
+        e["source"] = "jira_client";
+        e["caller"] = "mcp";
         e["error"] = "";
         std::string row;
         AppendAuditGridRowTsv(row, e, "{\"k\":1}");
@@ -170,7 +191,9 @@ TEST_CASE("Audit TSV copy: each row has one cell per header column") {
         CHECK(cells[2] == "issue_update");
         CHECK(cells[3] == (success ? "OK" : "FAIL"));
         CHECK(cells[4] == "PROJ-1");
-        CHECK(cells[7] == "{\"k\":1}");
+        CHECK(cells[5] == "jira_client");
+        CHECK(cells[6] == "mcp");
+        CHECK(cells[8] == "{\"k\":1}");
     }
 }
 
@@ -184,12 +207,14 @@ TEST_CASE("Audit TSV copy guards formula-like text and keeps each value in one c
     AppendAuditGridRowTsv(row, e, "");
     const std::vector<std::string> cells = SplitTsvLine(row);
     REQUIRE(cells.size() == SplitTsvLine(AuditGridTsvHeader()).size());
+    REQUIRE(cells.size() == 9);
     CHECK(cells[0] == "");
     CHECK(cells[1] == "-5");
     CHECK(cells[2] == "'=HYPERLINK(\"https://example.invalid\",\"x\")");
     CHECK(cells[5] == "'@SUM(A1)");
-    CHECK(cells[6] == "line one line two");
-    CHECK(cells[7] == "-"); // empty details: our own placeholder, unguarded
+    CHECK(cells[6] == ""); // a row written before the caller was recorded
+    CHECK(cells[7] == "line one line two");
+    CHECK(cells[8] == "-"); // empty details: our own placeholder, unguarded
     CHECK(std::count(row.begin(), row.end(), '\n') == 1);
 }
 
@@ -197,8 +222,8 @@ TEST_CASE("Audit TSV copy guards a formula in the details cell") {
     std::string row;
     AppendAuditGridRowTsv(row, MakeEvent("comment_add", true), "+cmd|' /C calc'!A0");
     const std::vector<std::string> cells = SplitTsvLine(row);
-    REQUIRE(cells.size() == 8);
-    CHECK(cells[7] == "'+cmd|' /C calc'!A0");
+    REQUIRE(cells.size() == 9);
+    CHECK(cells[8] == "'+cmd|' /C calc'!A0");
 }
 
 TEST_CASE("Audit search: every word, any order, case-folded beyond ASCII") {

@@ -31,7 +31,7 @@ tool debug.crash => visible-to=command-line-instance inputSchema={"type":"object
 tool debug.dock.dump => visible-to=every-client inputSchema={"type":"object"}
 tool debug.dock.reset => visible-to=every-client inputSchema={"type":"object"}
 tool debug.dump_self => visible-to=every-client inputSchema={"type":"object"}
-tool debug.grid.edit-burst => visible-to=every-client inputSchema={"type":"object"}
+tool debug.grid.edit-burst => visible-to=command-line-instance inputSchema={"type":"object"}
 tool debug.log => visible-to=every-client inputSchema={"type":"object"}
 tool debug.log_tail => visible-to=every-client inputSchema={"type":"object"}
 tool debug.lua_eval => visible-to=command-line-instance+lua-allowed inputSchema={"type":"object"}

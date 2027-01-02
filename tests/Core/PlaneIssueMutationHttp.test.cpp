@@ -10,6 +10,7 @@
 #include "HttpRequestCapture.h"
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "PlaneClient.h"
 #include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
@@ -321,6 +322,8 @@ TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project
             const smatchet_tests::AuditEventWindow audit; // the queue asks again on every pass, so no entries
             CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
             CHECK(waits(client.AddIssueToSprint(kIssueUuid, "c1")));
+            CHECK(waits(client.AddIssueCommentPlain(cfg, kIssueUuid, "text")));
+            CHECK(audit.Attributions("issue_add_comment").empty());
             bool read = false;
             CHECK(audit.FailedResults("issue_update_fields", read).empty());
             CHECK(read);
@@ -635,7 +638,11 @@ TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's na
     PlaneClient client; // empty cache, so the field's own options are used: no HTTP
     TrackerField labels;
     labels.Id = "labels";
-    labels.AllowedValueOptions = {TrackerFieldOption{"l1", "l2"}, TrackerFieldOption{"l2", "Bug"}};
+    labels.AllowedValueOptions.resize(2);
+    labels.AllowedValueOptions[0].Id = "l1";
+    labels.AllowedValueOptions[0].Value = "l2";
+    labels.AllowedValueOptions[1].Id = "l2";
+    labels.AllowedValueOptions[1].Value = "Bug";
     for (const char* const value : {"l2", "Bug"}) {
         const auto built = client.BuildFieldPayload(labels, {value});
         REQUIRE(built);
@@ -1015,4 +1022,39 @@ TEST_CASE("Plane BuildFieldPayload sends the id of a label with a comma in its n
         REQUIRE_FALSE(unclear.has_value());
         CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
     }
+}
+
+TEST_CASE("Plane audit — a comment and a create each leave a pair of rows that names who asked") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptProjectResolve(fx);
+    PlaneClient client;
+    const TrackerConfig cfg = LoopbackPlaneConfig(fx);
+    const std::vector<std::string> sent = {"begin plane_client mcp", "result plane_client mcp"};
+    const std::vector<std::string> refused = {"begin plane_client mcp", "result plane_client mcp failed"};
+    const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        fx.ScriptJson(kCommentsPath, nlohmann::json{{"id", "c1"}}, "POST");
+        CHECK(client.AddIssueCommentPlain(cfg, kIssueUuid, "a private remark").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == sent);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit;
+        fx.ScriptStatus(kCommentsPath, 403, "POST");
+        CHECK_FALSE(client.AddIssueCommentPlain(cfg, kIssueUuid, "a private remark").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+        CHECK_FALSE(audit.Holds("issue_add_comment", "private remark"));
+    }
+    {
+        const smatchet_tests::AuditEventWindow audit; // refused before a request
+        CHECK_FALSE(client.AddIssueCommentPlain(TrackerConfig(), kIssueUuid, "text").IsOk());
+        CHECK(audit.Attributions("issue_add_comment") == refused);
+    }
+    const smatchet_tests::AuditEventWindow audit;
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"id", kIssueUuid}, {"sequence_id", 9}}, "POST");
+    CHECK(client.CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", "new item"}}).has_value());
+    CHECK(audit.Attributions("issue_create") == sent);
 }

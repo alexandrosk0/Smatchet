@@ -25,6 +25,21 @@ enum class PreferencesCategory : std::uint8_t; // full definition in SmatchetUiS
 
 namespace SmatchetPreferencesUiDetail {
 
+/// Phone layout (the mobile shell's Settings page and its first-run page): a label to the right of its field is cut off
+/// on a narrow screen, so this draws `label` above the field and lets the field take the row, less `trailingWidth` for
+/// what is drawn after it (by default a help marker). Returns the label to give the field. On the desktop it draws
+/// nothing and returns `label`.
+std::string PhoneFieldLabel(const char* label, float trailingWidth = -1.0f);
+/// True while a phone page draws, where labels sit above their fields.
+bool PhoneFieldLayout();
+/// On the phone: the next field takes the row, less a button with this label beside it. Desktop: `desktopWidth`
+/// (0 = ImGui's own default width).
+void NextFieldBesideButton(const char* buttonLabel, float desktopWidth);
+/// What a masked field draws after itself on the phone: its Show button and the character count.
+float SecretFieldTrailingWidth();
+/// The same for a bounded number: its range text and a help marker.
+float RangeTrailingWidth(const char* range);
+
 /// True when the live global query hits at least one keybinding row (command
 /// label, command id or hotkey). The rows are dynamic and have no descriptors,
 /// so the schema-driven filter cannot see them; the caller feeds the answer back
@@ -69,6 +84,11 @@ bool PrefsSaveAndSyncHasWork(const UiDrawSession& d);
 // The Save & Sync action every entry point shares (button, Ctrl+S, close guard): the tracker /
 // MCP save plus the Assistant's staged edits.
 void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d);
+/// Body of the mobile shell's first-run page (SmatchetMobileFirstRunUi.cpp): the tracker choice as large
+/// buttons, the chosen tracker's sign-in rows with their labels above them, one full-width Connect with its
+/// verdict, and "look around first". Reads and writes the Preferences buffers, so the caller loads them first
+/// (SmatchetUI::loadPreferencesBuffers). Connect is the Settings > Tracker one: probe, then the verified save.
+void DrawTrackerFirstRunSetup(SmatchetUI& ui, AppController& app, UiDrawSession& d);
 
 /// Drop any armed hotkey-capture state in the Keybindings page. Called by the
 /// dispatch in drawPreferencesWindow whenever the page is not drawn (category
@@ -249,8 +269,8 @@ inline TrackerAddresses LoadedAddresses(const TrackerConfig& cfg) {
 inline void NormaliseTouchedSiteFields(const TrackerAddresses& loaded, const TrackerAddresses& typed,
                                        TrackerConfig& cfg) {
     struct Field {
-        std::string TrackerAddresses::*Text;
-        std::string TrackerConfig::*Value;
+        std::string TrackerAddresses::* Text;
+        std::string TrackerConfig::* Value;
     };
     static const Field kFields[] = {{&TrackerAddresses::Domain, &TrackerConfig::Domain},
                                     {&TrackerAddresses::PlaneUrl, &TrackerConfig::PlaneUrl},

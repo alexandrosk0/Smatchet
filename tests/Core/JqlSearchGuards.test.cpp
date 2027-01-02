@@ -16,7 +16,7 @@ namespace guards = smatchet::search_guards;
 TEST_SUITE("Issue search result guards") {
 
     TEST_CASE("each backend's result-count cap admits at least one full page") {
-        // The count cap is a user-tunable result ceiling (default 500): it may be hit before the page cap,
+        // The count cap is a user-tunable result ceiling: it may be hit before the page cap,
         // in which case the loop stops with a truncation warning. It must still admit one full page, or
         // every search would be cut off on its first page.
         const std::size_t page = static_cast<std::size_t>(guards::kPageSize);
@@ -25,11 +25,32 @@ TEST_SUITE("Issue search result guards") {
         CHECK(guards::GitHubMaxResultCount() >= page);
     }
 
-    TEST_CASE("default result-count caps are 500") {
+    TEST_CASE("the defaults let a view load as many issues as v0.7.0 did") {
+        // v0.7.0 bounded a walk by its pages alone: 50 of 100 rows on Jira and Plane, 10 of 100 on GitHub (the
+        // search API's own ceiling), 20 of 50 on Linear.
         const smatchet::limits::LimitsConfig defaults;
-        CHECK(defaults.JiraSearchMaxResults == 500);
-        CHECK(defaults.PlaneSearchMaxResults == 500);
-        CHECK(defaults.GitHubSearchMaxResults == 500);
+        CHECK(defaults.JiraSearchMaxResults == 5000);
+        CHECK(defaults.PlaneSearchMaxResults == 5000);
+        CHECK(defaults.GitHubSearchMaxResults == 1000);
+        CHECK(defaults.LinearMaxPages == 20);
+    }
+
+    TEST_CASE("neither the byte nor the time guard ends a walk the page guard lets through") {
+        const smatchet::limits::LimitsConfig defaults;
+        struct Guard {
+            int pages;
+            int fetchMiB;
+        };
+        for (const Guard& guard : {Guard{defaults.JiraSearchMaxPages, defaults.JiraSearchMaxFetchMiB},
+                                   Guard{defaults.PlaneSearchMaxPages, defaults.PlaneSearchMaxFetchMiB},
+                                   Guard{defaults.GitHubSearchMaxPages, defaults.GitHubSearchMaxFetchMiB}}) {
+            CAPTURE(guard.pages);
+            // A larger page is refused by the parser, so this is the most the pages can hold.
+            CHECK(smatchet::limits::MiB(guard.fetchMiB) >=
+                  static_cast<std::size_t>(guard.pages) * smatchet::json_safe::kDefaultMaxBytes);
+            // Every page answered within the request timeout.
+            CHECK(defaults.SearchMaxTotalSeconds >= guard.pages * (defaults.TrackerOverallTimeoutMs / 1000));
+        }
     }
 
     TEST_CASE("the page cap does not bind before the result-count cap") {
@@ -41,15 +62,19 @@ TEST_SUITE("Issue search result guards") {
         CHECK(static_cast<std::size_t>(guards::GitHubMaxPages()) * page >= guards::GitHubMaxResultCount());
     }
 
-    TEST_CASE("membership probes get a looser ceiling than the interactive search") {
-        // Keys-only reconcile and changed-since must see a whole view; a probe that hit the interactive
-        // cap would always report a partial walk and never prune stale rows.
+    TEST_CASE("membership probes reach at least as far as the interactive search, in less time") {
+        // Keys-only reconcile and changed-since must see a whole view; a probe that stopped earlier than the view
+        // did would always report a partial walk and never prune stale rows.
         const guards::LoopCaps probe = guards::ProbeCaps();
-        CHECK(probe.maxResultCount > guards::JiraCaps().maxResultCount);
-        CHECK(probe.maxResultCount > guards::PlaneCaps().maxResultCount);
+        CHECK(probe.maxResultCount >= guards::JiraCaps().maxResultCount);
+        CHECK(probe.maxResultCount >= guards::PlaneCaps().maxResultCount);
         CHECK(probe.maxPages >= guards::JiraCaps().maxPages);
-        CHECK(probe.maxTotalFetchBytes > guards::JiraCaps().maxTotalFetchBytes);
-        CHECK(probe.maxTotalFetchBytes > guards::PlaneCaps().maxTotalFetchBytes);
+        CHECK(probe.maxTotalFetchBytes >= guards::JiraCaps().maxTotalFetchBytes);
+        CHECK(probe.maxTotalFetchBytes >= guards::PlaneCaps().maxTotalFetchBytes);
+        // Nobody can cancel a probe and the next one starts after the poll interval (120 s by default).
+        CHECK(probe.maxTotalSeconds == 120);
+        CHECK(guards::JiraCaps().maxTotalSeconds > probe.maxTotalSeconds);
+        CHECK(guards::PlaneCaps().maxTotalSeconds > probe.maxTotalSeconds);
         // ...and its page cap can actually reach its own result cap.
         CHECK(static_cast<std::size_t>(probe.maxPages) * static_cast<std::size_t>(guards::kPageSize) >=
               probe.maxResultCount);
@@ -59,7 +84,7 @@ TEST_SUITE("Issue search result guards") {
         CHECK(guards::Deadline(0).Expired());
         CHECK_FALSE(guards::Deadline(3600).Expired());
         CHECK_FALSE(guards::StartSearchDeadline().Expired());
-        CHECK(smatchet::limits::LimitsConfig().SearchMaxTotalSeconds == 120);
+        CHECK_FALSE(guards::StartProbeDeadline().Expired());
     }
 
     TEST_CASE("each cumulative size cap admits several full pages") {

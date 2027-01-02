@@ -29,6 +29,7 @@ namespace cmd {
 class CellEditBurstScenario : public IScenario {
   public:
     std::string Name() const override { return "cell-edit-burst"; }
+    bool LocalUserOnly() const override { return true; } // as debug.grid.edit-burst, which it runs as Internal
 
     void OnStart(IAppScenarioHost& app, const nlohmann::json& args, std::string& outErr) override {
         const int count = (std::max)(1, args.value("count", 200));

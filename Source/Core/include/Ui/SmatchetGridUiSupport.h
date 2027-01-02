@@ -160,6 +160,9 @@ bool TellNewIssueRowIsBusy(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
 /// ready. The focused pane calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
+/// The app closes: waits for a "+ New Issue" create still running and settles the kept draft with its result, which no
+/// frame reads any more. Draws and shows nothing. UI thread; needs no ImGui context.
+void SettleNewIssueCreateAtShutdown(UiDrawSession& d);
 /// True when the new-issue draft row holds user-entered work worth guarding: a
 /// non-whitespace summary or description, or staged attachments (P2-H4). Inherited
 /// seed fields (assignee, priority, ...) alone do not count as content.

@@ -11,6 +11,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "FileInUse.h"
 #include "Persistence/LocalCacheManager.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "SmatchetLocalization.h"
@@ -18,7 +19,6 @@
 #include "SmatchetUiSession.h"
 #include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame
 
-#include <SQLiteCpp/SQLiteCpp.h>
 #include <ghc/filesystem.hpp>
 
 #include "imgui.h"
@@ -29,12 +29,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
-#include <exception>
-#include <future>
 #include <string>
 #include <system_error>
 #include <thread>
-#include <utility>
 
 namespace {
 
@@ -253,44 +250,6 @@ struct OlderCacheFile {
     OlderCacheFile& operator=(const OlderCacheFile&) = delete;
 };
 
-/// Keeps a cache file to itself on a thread of its own, as an older version that is using it, until it is destroyed.
-struct FileInUse {
-    bool Held = false;
-    explicit FileInUse(const std::string& path) {
-        std::promise<bool> locked;
-        std::future<bool> isLocked = locked.get_future();
-        std::shared_future<void> released = release_.get_future().share();
-        holder_ = std::thread(
-            [path, released](std::promise<bool> result) {
-                bool answered = false;
-                try {
-                    /* PILLAR2_WORKER_ONLY */ SQLite::Database db(path, SQLite::OPEN_READWRITE); // est-latency: 5ms
-                    db.exec("PRAGMA locking_mode=EXCLUSIVE");
-                    db.exec("BEGIN EXCLUSIVE");
-                    result.set_value(true);
-                    answered = true;
-                    released.wait();
-                } catch (const std::exception&) {
-                    if (!answered) {
-                        result.set_value(false);
-                    }
-                }
-            },
-            std::move(locked));
-        Held = isLocked.get();
-    }
-    ~FileInUse() {
-        release_.set_value();
-        holder_.join();
-    }
-    FileInUse(const FileInUse&) = delete;
-    FileInUse& operator=(const FileInUse&) = delete;
-
-  private:
-    std::promise<void> release_;
-    std::thread holder_;
-};
-
 // The row that offers changes an older version queued: it is drawn, its button is off while a take-over runs, and it
 // goes away once nothing is left. The file is empty, so nothing gets into this app's own offline queue.
 void RegisterOlderQueueRow(ImGuiTestEngine* engine) {
@@ -333,7 +292,7 @@ void RegisterOlderQueueRow(ImGuiTestEngine* engine) {
         if (opened && shown) {
             IM_CHECK_NO_RET(!TakeOverButtonIsOff(ctx));
             {
-                const FileInUse busy(older.Path);
+                const BucketE::FileInUse busy(older.Path);
                 IM_CHECK_NO_RET(busy.Held);
                 ctx->ItemClick(ImGuiTestRef(TakeOverButtonId()));
                 IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return TakeOverButtonIsOff(ctx); }));

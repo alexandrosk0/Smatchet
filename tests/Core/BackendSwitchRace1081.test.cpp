@@ -96,7 +96,8 @@ TEST_CASE("issue #1081: offline field-edit replay drops RefreshLocalData when th
     std::function<void()> captured;
     deps.BackgroundTaskRunner = [&captured](std::function<void()> t) { captured = std::move(t); };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
@@ -125,7 +126,8 @@ TEST_CASE("issue #1081 control: offline field-edit replay still refreshes when t
     std::function<void()> captured;
     deps.BackgroundTaskRunner = [&captured](std::function<void()> t) { captured = std::move(t); };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
@@ -160,7 +162,8 @@ TEST_CASE("issue #1081: post-replay refresh is dropped when the generation moves
     // wholesale-replaced the NEW backend's ActiveTickets with OLD-key rows (TOCTOU re-open).
     deps.OnCheckedRefreshLocalData = [&deps]() { deps.BackendGenerationImpl = 1; };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
@@ -189,7 +192,8 @@ TEST_CASE("issue #1081: offline create replay writes under the CAPTURED key afte
     std::function<void()> captured;
     deps.BackgroundTaskRunner = [&captured](std::function<void()> t) { captured = std::move(t); };
 
-    OfflineQueueService svc(deps);
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
     REQUIRE(svc.QueueCreateOffline(MakeDraft("key latch victim")) > 0); // queued under "Jira"
     // Enqueueing republishes the queue view on a worker; run it, so the tick below decides from it.
     REQUIRE(captured);

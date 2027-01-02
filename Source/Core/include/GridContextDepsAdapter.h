@@ -80,11 +80,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<ITrackerIssueReader> ReaderShared() const override;
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override;
     std::shared_ptr<ITrackerCollaboration> CollaborationShared() const override;
-    LatchedReplayBackend LatchReplayBackend() const override;
+    std::vector<LatchedReplayBackend> LatchReplayTargets() const override;
     QueuedRowTracker TrackerForQueuedRow(const std::string& backendKey) const override;
-    std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override;
-    RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
-                                         const std::string& issueTypeName) const override;
     void LaunchBackgroundTask(std::function<void()> task) override;
     void PostToMainThread(std::function<void()> fn) override;
     void RefreshLocalData() override;
@@ -100,7 +97,6 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,
                            const std::string& fieldId) override;
     void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
-    void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
                               const std::string& expectedSha256, StagedUploadFile& out) override;
     bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
@@ -110,9 +106,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override;
     void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
-    // Declared in BOTH interfaces (same signature) — this single override satisfies both,
-    // like RequestDeferredLiveTrackerBackendSuccessNotify above. Forwards to the context's
-    // mutex-guarded key (multi-grid Slice 1b).
+    // Declared in BOTH interfaces (same signature) — this single override satisfies both.
+    // Forwards to the context's mutex-guarded key (multi-grid Slice 1b).
     std::string CacheBackendKey() const override;
     /// The cache-recreate gate (IOfflineQueueDeps): a queued edit that finds no cache words its failure for it.
     bool IsCacheRecreating() const override;
@@ -130,8 +125,10 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void SetCacheBackendKey(const std::string& key) override;
     bool IdentifyTrackerAccount(TrackerConfig& cfg) override;
     void AdoptProvenQueuedWrites(const TrackerConfig& cfg) override;
-    bool IsTrackerKnownDown() const override;
-    void RequestConnectivityProbe() override;
+    smatchet::sync::ReplayGate AskReplayGate(const std::string& backendKey) const override;
+    bool CheckTargetAnswers(const LatchedReplayBackend& target) override;
+    void RequestConnectivityProbe(const std::string& backendKey) override;
+    void NoteTrackerAnswered(const std::string& backendKey) override;
     /// Records THIS pane's kept ids under (cache backend key, pane id). They stay after the hidden-pane LRU has
     /// evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
@@ -161,7 +158,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // UI thread (TickStreamingApply) — same single-thread
     // discipline as the latch itself.
     void OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) override;
-    // RequestDeferredLiveTrackerBackendSuccessNotify shared with IOfflineQueueDeps.
+    void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     std::mutex& ActiveTicketsMutex() override;
     std::vector<CachedTicket>& ActiveTickets() override;
     void SetActiveTicketsPublished(std::shared_ptr<const std::vector<CachedTicket>> snap) override;
@@ -186,8 +183,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::vector<std::shared_ptr<const std::vector<CachedTicket>>> GetActiveTicketsSnapshotsAllPanes() const override;
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override;
     // CONST overload — distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify()
-    // above (shared by IOfflineQueueDeps + ITicketSyncDeps). Both are needed; they forward to the
-    // same AppController method.
+    // above (ITicketSyncDeps). This one does not credit a
+    // tracker as answering (see its definition).
     void RequestDeferredLiveTrackerBackendSuccessNotify() const override;
     TrackerConnectivityState TrackerConnectivity() const override;
 
@@ -220,8 +217,10 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::string FocusedFieldCatalogWarning() const override;
     void ClearFocusedFieldCatalogWarning() override;
     void BumpFocusedFieldCatalogRevision() override;
-    void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override;
+    void PushReplayTimers(const std::string& siteKey, std::chrono::steady_clock::time_point pushTo) override;
     void RestartReplayTimers(std::chrono::steady_clock::time_point now) override;
+    std::string FocusedSiteKey() const override;
+    void NoteProbedTracker(const std::string& siteKey, bool down) override;
 
     // ---- IAttachmentAppUpdateDeps -----------------------------------------------------
     // All four are genuinely-new signatures (no sibling interface declares them): the host-callback
@@ -237,6 +236,11 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// `app_.focusedContext()` (re-resolved per call) in focus-following mode. Defined in the .cpp
     /// because AppController is only forward-declared here.
     GridLiveContext& ctx() const;
+    /// This adapter's own pane first, then the other open ones.
+    std::vector<const GridLiveContext*> OpenPanes() const;
+    /// Records that this tracker is up. When it was down, the queues start again at once.
+    void NoteAnswered(const std::string& backendKey) const;
+    void RestartQueues(std::chrono::steady_clock::time_point now) const;
 
     AppController& app_;   ///< Shared/global state (cache, connectivity, catalog, Lua).
     GridLiveContext* ctx_; ///< Frozen per-context state; null = follow the focused pane.

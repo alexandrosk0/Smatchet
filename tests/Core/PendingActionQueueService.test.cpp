@@ -113,6 +113,21 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue offline saves the comment wi
     CHECK(rig.svc.Snapshot()->Pending.size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService: the pass after a sent row is due within seconds, after a failure in 30 (#3303)") {
+    OfflineQueueTestEnvGuard guard;
+    Rig rig;
+    REQUIRE(rig.QueueComment("hello", "pending") > 0);
+    bool sent = false;
+    SUBCASE("sent") { sent = true; }
+    SUBCASE("not taken") { rig.Tracker().EnqueueAddCommentResult(TrackerErrorRateLimited("slow down")); }
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty() == sent);
+    const auto due = rig.svc.NextReplayAtForTest("Jira");
+    const auto now = std::chrono::steady_clock::now();
+    CHECK(due <= now + std::chrono::seconds(sent ? 6 : 31));
+    CHECK(due > now + std::chrono::seconds(sent ? 0 : 20));
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment under the one who sent it") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -135,6 +150,34 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue audits a queued comment unde
     CHECK(rows == 1);
 }
 
+TEST_CASE("PendingActionQueueService sends a comment as the one who wrote it, and a queued one as the replay") {
+    class SenderTracker : public smatchet_tests::FakeTrackerClient {
+      public:
+        std::vector<std::string> Senders;
+        TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
+                                          const std::string& plainText) override {
+            Senders.emplace_back(FieldEditAuditSource::Current());
+            return FakeTrackerClient::AddIssueCommentPlain(cfg, issueKey, plainText);
+        }
+    };
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const auto tracker = std::make_shared<SenderTracker>();
+    tracker->EnableCollaboration(true);
+    rig.deps.BackendImpl = tracker;
+    {
+        const FieldEditAuditSource::ScopedOverride byMcp(FieldEditAuditSource::kMcp);
+        CHECK(rig.svc
+                  .SubmitOrQueue(PendingActionKind::CommentAdd,
+                                 rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+                                 CommentPayload("live"))
+                  .K == PendingActionSubmitResult::Kind::Sent);
+        rig.QueueComment("queued", PendingActionState::kPending);
+        rig.ReplayNow();
+    }
+    CHECK(tracker->Senders == std::vector<std::string>{"mcp", "replay"});
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues nothing") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -146,6 +189,29 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue online sends once and queues
     CHECK(rig.Tracker().AddCommentCalls()[0].Body == "hello");
     CHECK(rig.Cache().LoadPendingActions().empty());
     CHECK(rig.deps.DeferredLiveNotifyCalls == 1);
+}
+
+TEST_CASE("PendingActionQueueService: a live send credits the tracker it went to, not the focused one (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    rig.deps.CacheBackendKeyImpl = "Jira@focused-now"; // the focus moved after the click
+    REQUIRE(rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ABC-1", CommentPayload("hello")).K ==
+            PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.deps.AnsweredTrackers == std::vector<std::string>{target.BackendKey});
+}
+
+TEST_CASE("PendingActionQueueService: a quit ends a pass after the row being sent (#3303)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    REQUIRE(rig.QueueComment("first", "pending") > 0);
+    REQUIRE(rig.QueueComment("second", "pending") > 0);
+    rig.Tracker().OnAddComment = [&rig]() { rig.deps.ShuttingDownImpl = true; };
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1u);
+    const std::vector<PendingActionRecord> left = rig.Cache().LoadPendingActions();
+    REQUIRE(left.size() == 1u);
+    CHECK(left[0].Attempts == 0);
 }
 
 TEST_CASE("PendingActionQueueService::SubmitOrQueue queues a send that may have landed as ambiguous") {
@@ -654,7 +720,7 @@ TEST_CASE("PendingActionQueueService replay never sends a comment discarded afte
     rig.QueueComment("keep", PendingActionState::kPending);
     const std::int64_t drop = rig.QueueComment("drop", PendingActionState::kPending);
     // Load the snapshot with replay held back, so the next load is the replay pass's own.
-    rig.svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    rig.svc.PushReplayTimersForward("Jira", std::chrono::steady_clock::now() + std::chrono::hours(1));
     rig.svc.RequestSnapshotRefresh();
     rig.svc.Tick();
     REQUIRE(rig.Tracker().AddCommentCalls().empty());

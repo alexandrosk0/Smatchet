@@ -1056,7 +1056,9 @@ TEST_CASE("queue survival S2-S5: an imported cache that is used again never send
     SUBCASE("S3: stopped after the rows were taken back, only the removal over there is repeated") {
         std::vector<QueueCopyRecord> copies;
         REQUIRE(ReadQueueCopies(source, copies));
-        { LocalCacheManager old(source); }
+        {
+            LocalCacheManager old(source);
+        }
         {
             SQLite::Database other(target, SQLite::OPEN_READWRITE); // as if its commit had not happened
             other.exec("INSERT INTO pending_creates (id, payload, created_at) VALUES (2, '{}', 1)");
@@ -1126,7 +1128,9 @@ TEST_CASE("queue survival S3: stopped between the two commits, whichever file is
     }
     SUBCASE("after the rows were stored: the target gives them up although it is opened first") {
         fs::copy_file(target, dir.File("kept"));
-        { LocalCacheManager old(source); }
+        {
+            LocalCacheManager old(source);
+        }
         fs::remove(target);
         fs::rename(dir.File("kept"), target); // as if its last commit had not happened
         lend();
@@ -1143,7 +1147,9 @@ TEST_CASE("queue survival S3: stopped between the two commits, whichever file is
     }
     SUBCASE("after the rows were stored, and the index of the target's markers is damaged") {
         fs::copy_file(target, dir.File("kept"));
-        { LocalCacheManager old(source); }
+        {
+            LocalCacheManager old(source);
+        }
         fs::remove(target);
         fs::rename(dir.File("kept"), target);
         lend();
@@ -1168,7 +1174,9 @@ TEST_CASE("queue survival S3c: a write error in the middle of a take-back leaves
     const std::string target = dir.File("new.sqlite");
     MakeCache(source, 3);
     REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
-    { LocalCacheManager cache(target); }
+    {
+        LocalCacheManager cache(target);
+    }
     {
         SQLite::Database raw(source, SQLite::OPEN_READWRITE); // the second of the three commits fails
         raw.exec("CREATE TRIGGER refuse BEFORE INSERT ON cache_meta WHEN NEW.key LIKE 'queue_taken_back%' "
@@ -1311,8 +1319,8 @@ TEST_CASE("queue survival I12: a list beside an older cache makes nobody write, 
     CHECK(std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
         return entry.message.find("still owed the queued changes of 1 older cache(s)") != std::string::npos;
     }));
-    CHECK(std::none_of(log.begin(), log.end(), [&other](const LogEntry& entry) {
-        return entry.message.find(other) != std::string::npos; // the list came with the file
+    CHECK(std::none_of(log.begin(), log.end(), [](const LogEntry& entry) {
+        return entry.message.find("other.sqlite") != std::string::npos; // the list came with the file
     }));
     CHECK(result.OwedCandidates.empty());
     CHECK(result.OtherCandidates.empty());
@@ -1531,7 +1539,8 @@ TEST_CASE("queue survival: an inherited record speaks only about rows of the fil
     CHECK(Access::QueryInt(cache, kDead) == 1);
 }
 
-TEST_CASE("queue survival: an edit keeps its account, and a discarded one is never queued, wherever they go") {
+TEST_CASE("queue survival: an edit keeps its account and its sent value, and a discarded one is never queued, wherever "
+          "they go") {
     TempDir dir;
     const std::string source = dir.File("old.sqlite");
     const std::string target = dir.File("new.sqlite");
@@ -1539,7 +1548,15 @@ TEST_CASE("queue survival: an edit keeps its account, and a discarded one is nev
     std::int64_t discarded = 0;
     {
         LocalCacheManager old(source);
-        kept = old.EnqueuePendingFieldEdit("Linear@x#1", "ABC-1", "summary", "{}", "", "", false, "account");
+        PendingFieldEditRecord sent;
+        sent.BackendKey = "Linear@x#1";
+        sent.IssueKey = "ABC-1";
+        sent.FieldId = "summary";
+        sent.FieldsPayloadJson = "{}";
+        sent.QueuedAccount = "account";
+        sent.HasSentDisplayValue = true;
+        sent.SentDisplayValue = "New title";
+        kept = old.AddPendingFieldEdit(sent);
         discarded = old.EnqueuePendingFieldEdit("Linear@x#1", "ABC-2", "summary", "{}", "", "", false, "account");
         REQUIRE(old.DiscardPendingRow(SyncQueue::FieldEdits, discarded));
     }
@@ -1548,6 +1565,8 @@ TEST_CASE("queue survival: an edit keeps its account, and a discarded one is nev
         REQUIRE(live.size() == 1);
         CHECK(live[0].IssueKey == "ABC-1");
         CHECK(live[0].QueuedAccount == "account");
+        CHECK(live[0].HasSentDisplayValue);
+        CHECK(live[0].SentDisplayValue == "New title");
         const std::vector<DeadPendingFieldEdit> dead = cache.LoadDeadPendingFieldEdits();
         REQUIRE(dead.size() == 1);
         CHECK(dead[0].IssueKey == "ABC-2");
@@ -1596,6 +1615,7 @@ TEST_CASE("queue survival: an edit keeps its account, and a discarded one is nev
         REQUIRE(old.RestoreDeadPendingFieldEdit(kept)); // the user checked the tracker
         REQUIRE(old.LoadPendingFieldEdits().size() == 1);
         CHECK(old.LoadPendingFieldEdits()[0].QueuedAccount == "account");
+        CHECK(old.LoadPendingFieldEdits()[0].SentDisplayValue == "New title");
     }
 }
 

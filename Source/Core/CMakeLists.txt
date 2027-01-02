@@ -446,8 +446,7 @@ endif()
 # are still needed (Core Ui TUs #include "imgui.h") but Core makes no raw gl* calls.
 # cpr/TLS resolve against the host's system OpenSSL here (no NDK cross-TLS yet). Reuses
 # the shared core-impl configure-fn + adds the imgui include set the per-world imgui
-# lib would otherwise supply. No strict-warnings: 0b is a portability gate, not a
-# warning-policy gate (the Android warning surface is triaged in a later slice).
+# lib would otherwise supply.
 if(SMATCHET_BUILD_POSIX_CORE_CHECK)
     add_library(SmatchetCore_PosixCheck STATIC EXCLUDE_FROM_ALL ${CORE_SOURCES})
     smatchet_configure_core_impl_target(SmatchetCore_PosixCheck)
@@ -458,13 +457,12 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
     # it fuzzes. NOTE: any executable that links this archive under a sanitizer must ALSO
     # call smatchet_apply_sanitizers() on itself (to link the runtime) — see the test exes.
     smatchet_apply_sanitizers(SmatchetCore_PosixCheck)
-    # The exception to "no strict-warnings" above: LP64 is where `%d` for a `long` is undefined.
-    smatchet_apply_format_checks(SmatchetCore_PosixCheck)
     target_include_directories(SmatchetCore_PosixCheck PRIVATE
             ${imgui_SOURCE_DIR}
             ${imgui_SOURCE_DIR}/backends
             ${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include)
     target_compile_definitions(SmatchetCore_PosixCheck PRIVATE IMGUI_USER_CONFIG="SmatchetImConfig.h")
+    smatchet_apply_strict_warnings(SmatchetCore_PosixCheck)
 
     # linear-tracker-backend.md — credential-gated LIVE end-to-end smoke for the
     # Linear backend, driven by .github/workflows/linear-live-smoke.yml (nightly +
@@ -480,6 +478,7 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
+    smatchet_apply_strict_warnings(SmatchetLinearLiveSmoke)
 
 
     # Opt-in write-then-read-back checks against real Plane, Linear and GitHub accounts. No workflow builds or runs
@@ -491,4 +490,5 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
+    smatchet_apply_strict_warnings(SmatchetTrackerLiveWrites)
 endif()

@@ -516,7 +516,7 @@ TEST_CASE("LocalCacheManager: SaveTickets persists every ticket in the batch") {
     SqliteMemFixture fix;
     std::vector<CachedTicket> batch = {MakeTicket("BATCH-1"), MakeTicket("BATCH-2"), MakeTicket("BATCH-3")};
     fix.Ref().SaveTickets(kBk, batch);
-    for (const std::string id : {std::string("BATCH-1"), std::string("BATCH-2"), std::string("BATCH-3")}) {
+    for (const std::string& id : {std::string("BATCH-1"), std::string("BATCH-2"), std::string("BATCH-3")}) {
         CachedTicket got;
         REQUIRE(fix.Ref().TryGetTicket(kBk, id, got));
         CHECK(got.GetFieldValue("summary") == "summary for " + id);

@@ -27,6 +27,9 @@ struct QuiescedSession {
     bool modalOpen = false;
     /// Token of the config-save repair hook covering UpdateCheckEnabled; 0 when none is armed.
     int configRepairToken = 0;
+    /// The ImGui context whose caret blink is held off; null when there was none at the first quiesce.
+    ImGuiContext* caretContext = nullptr;
+    bool caretBlink = true;
 };
 
 QuiescedSession g_savedSession;
@@ -75,12 +78,22 @@ void QuiesceCaptureFrame() {
         const bool userUpdateCheckEnabled = g_savedSession.updateCheckEnabled;
         g_savedSession.configRepairToken = config_repair::RegisterTrackerConfigRepair(
             [userUpdateCheckEnabled](TrackerConfig& cfg) { cfg.UpdateCheckEnabled = userUpdateCheckEnabled; });
+        g_savedSession.caretContext = ImGui::GetCurrentContext();
+        if (g_savedSession.caretContext != nullptr) {
+            g_savedSession.caretBlink = ImGui::GetIO().ConfigInputTextCursorBlink;
+        }
         g_savedSession.armed = true;
     }
     g_ui.cfg.UpdateCheckEnabled = false;
     g_ui.appUpdateStartupCheckStarted = true;
     g_ui.appUpdateCheckInFlight = false;
     g_ui.appUpdateModalOpen = false;
+
+    // ImGui hides the caret of a focused field for 0.4 s out of every 1.2 s of frame time, so whether a capture shows
+    // it depends on how fast the warm-up frames were (L_inf 213 in command-palette-fuzzy). Steady means always drawn.
+    if (g_savedSession.caretContext != nullptr && g_savedSession.caretContext == ImGui::GetCurrentContext()) {
+        ImGui::GetIO().ConfigInputTextCursorBlink = false;
+    }
 
     // Unsaved-layout strip: this used to be latched by drawActiveProjectGridPost's
     // width/sort write-back on a frame that moved with pane-focus + data-arrival timing,
@@ -103,6 +116,10 @@ void RestoreCaptureQuiesce() {
     g_ui.appUpdateModalOpen = g_savedSession.modalOpen;
     config_repair::UnregisterTrackerConfigRepair(g_savedSession.configRepairToken);
     g_savedSession.configRepairToken = 0;
+    if (g_savedSession.caretContext != nullptr && g_savedSession.caretContext == ImGui::GetCurrentContext()) {
+        ImGui::GetIO().ConfigInputTextCursorBlink = g_savedSession.caretBlink;
+    }
+    g_savedSession.caretContext = nullptr;
     g_savedSession.armed = false;
 }
 

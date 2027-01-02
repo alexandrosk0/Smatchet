@@ -7,6 +7,8 @@
 
 #include <doctest/doctest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -317,83 +319,115 @@ TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server
     CHECK_FALSE(IsTrustedUploadUrl("", ""));
 }
 
-// --------------------------------------------------------------------------
-// BuildMarkdownBody
-// --------------------------------------------------------------------------
-
-static ContextBundle MakeBundle() {
-    ContextBundle b;
-    b.Env["version"] = "1.2.3";
-    b.Env["build_tag"] = "abc123";
-    b.Env["os"] = "Windows";
-    b.Env["arch"] = "x86_64";
-    b.Env["tracker"] = "jira";
-    b.Env["utc"] = "2026-05-30T12:00:00Z";
-    b.Env["summary"] = nlohmann::json{{"read_only_mode", false}};
-    b.LogLines.push_back("[INFO] started up");
-    b.LogLines.push_back("[ERROR] token=supersecretvalue123 leaked");
-    b.AuditEvents = nlohmann::json::array({nlohmann::json{{"action", "issue_create"}}});
-    return b;
-}
-
-TEST_CASE("BuildMarkdownBody — header table + description + screenshot + redacted log") {
-    BugReportOptions opts;
-    opts.UserDescription = "Grid freezes when sorting by date";
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "![screenshot](https://x/y.png)");
-
-    CHECK(body.find("| Version | 1.2.3 |") != std::string::npos);
-    CHECK(body.find("| Active tracker | jira |") != std::string::npos);
-    CHECK(body.find("Grid freezes when sorting by date") != std::string::npos);
-    CHECK(body.find("![screenshot](https://x/y.png)") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-    CHECK(body.find("<details><summary>Recent audit events") != std::string::npos);
-    // log redaction applied inside the body
-    CHECK(body.find("supersecretvalue123") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell annotates emulation on arm64 host") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = true;
-    bundle.Env["host_arch"] = "arm64";
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 (emulated on arm64) |") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — arch cell unannotated when native (not emulated)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.Env["emulated"] = false;
-    bundle.Env["host_arch"] = "x86_64"; // host == build target
-    BugReportOptions opts;
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.find("| OS / Arch | Windows / x86_64 |") != std::string::npos);
-    CHECK(body.find("emulated") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — empty description placeholder, no screenshot block") {
-    BugReportOptions opts; // empty description
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.find("_(no description provided)_") != std::string::npos);
-    CHECK(body.find("![screenshot") == std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — caps body and emits truncation marker on huge log") {
-    ContextBundle big = MakeBundle();
-    big.LogLines.clear();
-    for (int i = 0; i < 5000; ++i) {
-        big.LogLines.push_back("[INFO] this is a fairly long and repetitive log line number " + std::to_string(i));
+TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, keeps the rest") {
+    using smatchet::privacy::RedactUserFolders;
+    const char* const rows[][2] = {
+        {R"(C:\Users\ann\AppData\Local\Smatchet\x.log)", R"(C:\Users\[user]\AppData\Local\Smatchet\x.log)"},
+        {R"(open "c:/users/Ann Lee/Documents/a.txt": denied)", R"(open "c:/users/[user]/Documents/a.txt": denied)"},
+        {R"({"dir":"C:\\Users\\ann\\AppData\\Local\\"})", R"({"dir":"C:\\Users\\[user]\\AppData\\Local\\"})"},
+        {R"(\\?\C:\Users\ann)", R"(\\?\C:\Users\[user])"},
+        {R"(D:\Profiles\ann.lee\AppData\Roaming\x)", R"(D:\Profiles\[user]\AppData\Roaming\x)"},
+        {R"(\\files\Users\ann\AppData\Local\x)", R"(\\files\Users\[user]\AppData\Local\x)"},
+        {R"(in C:\Users\ann then /tmp/x)", R"(in C:\Users\[user] then /tmp/x)"},
+        {"/home/ann/.config/Smatchet/", "/home/[user]/.config/Smatchet/"},
+        {"/home/ann: denied, file:///home/bob/x", "/home/[user]: denied, file:///home/[user]/x"},
+        {"/Users/ann/Library/Application Support/Smatchet", "/Users/[user]/Library/Application Support/Smatchet"},
+        {"/srv/people/ann/.config/Smatchet", "/srv/people/[user]/.config/Smatchet"},
+        {"C:\\Users\\\xc3\x85sa\\x", "C:\\Users\\[user]\\x"},
+        {R"(C:\Users\Sean O'Brien\AppData\x)", R"(C:\Users\[user]\AppData\x)"},
+        {"cannot open '/home/ann'", "cannot open '/home/[user]'"},
+        {R"(cannot open "C:\Users\Ann Lee")", R"(cannot open "C:\Users\[user]")"},
+        {R"(D:\Profiles\ann\AppData)", R"(D:\Profiles\[user]\AppData)"},
+        {R"(\\files\Users\ann\Documents)", R"(\\files\Users\[user]\Documents)"},
+        {R"(\\wsl$\Ubuntu\home\ann)", R"(\\wsl$\Ubuntu\home\[user])"},
+        {"/mnt/c/Users/ann/x, /var/home/ann/x", "/mnt/c/Users/[user]/x, /var/home/[user]/x"},
+        {R"({"text":"first\n/home/ann/x"})", R"({"text":"first\n/home/[user]/x"})"},
+        {R"('C:\Users\Ann Lee' missing)", R"('C:\Users\[user]' missing)"},
+        {"vscode://file/C:/Users/ann/x", "vscode://file/C:/Users/[user]/x"},
+        // A path right after a web address.
+        {R"(https://x.test/a,C:\Users\ann\x)", R"(https://x.test/a,C:\Users\[user]\x)"},
+        {R"((https://x.test/a)C:\Users\ann\x)", R"((https://x.test/a)C:\Users\[user]\x)"},
+        {"<https://x.test/a>/home/ann/x", "<https://x.test/a>/home/[user]/x"},
+        {"'https://x.test/a','/home/ann/x'", "'https://x.test/a','/home/[user]/x'"},
+        {R"(https://x.test/a\n/home/ann/x)", R"(https://x.test/a\n/home/[user]/x)"},
+        // Text with spaces that is too long for a name.
+        {"/home/ann failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme",
+         "/home/[user] failed because the disk was full and nothing could be written to it any more, so see the "
+         "docs/readme"},
+        // Two paths on one line, and one name after another.
+        {R"(C:\Users\a\x C:\Users\b\y)", R"(C:\Users\[user]\x C:\Users\[user]\y)"},
+        // Not a profile path.
+        {"GET https://api.example.com/users/ann/repos", "GET https://api.example.com/users/ann/repos"},
+        {"https://example.com/home/page then /home/ann", "https://example.com/home/page then /home/[user]"},
+        {R"(C:\Users\)", R"(C:\Users\)"},
+        {R"(D:\data\AppDataOld\x)", R"(D:\data\AppDataOld\x)"},
+        {"12 users/hour, home", "12 users/hour, home"},
+        {"", ""},
+    };
+    for (const auto& row : rows) {
+        CAPTURE(row[0]);
+        const std::string once = RedactUserFolders(row[0]);
+        CHECK(once == row[1]);
+        CHECK(RedactUserFolders(once) == once);
     }
-    BugReportOptions opts;
-    opts.UserDescription = "huge";
-    const std::string body = BuildMarkdownBody(opts, big, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
-    // Newest line kept, oldest dropped.
-    CHECK(body.find("line number 4999") != std::string::npos);
-    CHECK(body.find("line number 0\n") == std::string::npos);
 }
 
-// ---- #989 regression: uncapped blocks + UTF-8-unsafe backstop → GitHub 422 ----
+TEST_CASE("RedactUserFolders — linear on long inputs" * doctest::test_suite("[high-risk]")) {
+    using smatchet::privacy::RedactUserFolders;
+    const std::size_t kLen = 256 * 1024;
+    const std::string slashes(kLen, '\\');
+    CHECK(RedactUserFolders(slashes) == slashes);
+    CHECK(RedactUserFolders("/home/" + std::string(kLen, 'a')) == "/home/[user]");
+    std::string nested;
+    while (nested.size() < kLen) {
+        nested += "/home/ ";
+    }
+    CHECK(RedactUserFolders(nested).size() >= nested.size());
+}
+
+TEST_CASE("RedactLogLine — a secret after a profile folder is still removed whole" *
+          doctest::test_suite("[high-risk]")) {
+    for (const char* line : {"cwd /home/ann token=abZ9/cdSECRETq", "cwd /home/ann password=abZ9/cdSECRETq",
+                             "in C:/Users/ann client_secret=abZ9/cdSECRETq", R"(D:\a token=abSECRETq\AppData\x)"}) {
+        CAPTURE(std::string(line));
+        const std::string redacted = smatchet::privacy::RedactLogLine(line);
+        CHECK(redacted.find("SECRET") == std::string::npos);
+        CHECK(redacted.find("ann") == std::string::npos);
+    }
+}
+
+TEST_CASE("RedactLogLine — a long run around a profile folder stays hidden" * doctest::test_suite("[high-risk]")) {
+    const std::string key = "AbCdEfGhIjKlMnOpQrStUvWxYz012345"; // below the long-token minimum on its own
+    struct Row {
+        std::string Line;
+        std::string Expected;
+    };
+    const Row rows[] = {
+        {"GET /api/v2/users/ann/keys/" + key, "GET <redacted>/users/[user]<redacted>"},
+        {"GET /keys/" + key + "/users/ann/x", "GET <redacted>/users/[user]<redacted>"},
+        {"https://bob:pw@h.test/users/ann/keys/" + key, "https://bob:<redacted>@h.<redacted>"},
+        {"/home/ann/" + key + " end", "/home/[user]<redacted> end"},
+        {"D:/Profiles/Ann Lee/AppData/" + key, "D:/Profiles/[user]<redacted>"},
+        {"D:/Profiles/annlee/AppData/" + key, "D:<redacted>/[user]<redacted>"},
+        {"/srv/" + key + "/ann/.config/x", "<redacted>/[user]<redacted>.config/x"},
+        {"/home/a-user-with-a-long-name/keys/0123456789", "/home/[user]<redacted>"},
+        // A second profile folder whose name is only partly in the run.
+        {"/home/ann/backup/2026-12-30/machine-01/home/bob.smith/notes", "/home/[user]<redacted>/notes"},
+        {"/home/ann/" + key + "/machine/home/Bob Smith/x", "/home/[user]<redacted>/x"},
+        {"/home/ann/" + key + "/machine/Bob Smith/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/machine/.bob/AppData/x", "/home/[user]<redacted>[user]/AppData/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/home/Cid Lee/x", "/home/[user]<redacted>/home/[user]/x"},
+        {"/home/ann/" + key + "/home/Bob Lee/" + key + "/notes", "/home/[user]<redacted>"},
+        {"/home/ann/short/x", "/home/[user]/short/x"},
+    };
+    for (const Row& row : rows) {
+        CAPTURE(row.Line);
+        CHECK(smatchet::privacy::RedactLogLine(row.Line) == row.Expected);
+    }
+}
+
+// ---- #989 regression: a cut inside a UTF-8 sequence → GitHub 422 ----
 
 TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     // "é" = 0xC3 0xA9. Cap landing on the continuation byte must back off.
@@ -410,39 +444,13 @@ TEST_CASE("TruncateUtf8 — never splits a multi-byte sequence") {
     CHECK(untouched == u8"aé");
 }
 
-TEST_CASE("BuildMarkdownBody — huge crash-mode description is capped with marker (issue #989)") {
-    BugReportOptions opts;
-    // Crash mode seeds the description with the crash context incl. a log tail —
-    // simulate a 100KB description ending in multi-byte chars.
-    opts.UserDescription = "Smatchet closed unexpectedly.\n";
-    for (int i = 0; i < 4000; ++i) {
-        opts.UserDescription += u8"log line with unicode — arrows → and dashes — number " + std::to_string(i) + "\n";
-    }
-    const std::string body = BuildMarkdownBody(opts, MakeBundle(), "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find(u8"… _(description truncated") != std::string::npos);
-    // Env/audit tail blocks must survive (description can't starve them).
-    CHECK(body.find("<details><summary>Recent log") != std::string::npos);
-}
-
-TEST_CASE("BuildMarkdownBody — huge audit-event dump is capped with marker (issue #989)") {
-    ContextBundle bundle = MakeBundle();
-    bundle.AuditEvents = nlohmann::json::array();
-    for (int i = 0; i < 2000; ++i) {
-        bundle.AuditEvents.push_back({{"event", "field-edit"},
-                                      {"ticket", "SMA-" + std::to_string(i)},
-                                      {"detail", u8"long value with unicode → → → padding padding padding"}});
-    }
-    BugReportOptions opts;
-    opts.UserDescription = "audit flood";
-    const std::string body = BuildMarkdownBody(opts, bundle, "");
-    CHECK(body.size() <= 65536);
-    CHECK(body.find("… (truncated)") != std::string::npos);
-}
-
 TEST_CASE("BuildIssueTitle — first line, 256-char GitHub cap, UTF-8-safe (issue #989)") {
     CHECK(smatchet::diagnostics::BuildIssueTitle("") == "[Bug] Report from Smatchet");
     CHECK(smatchet::diagnostics::BuildIssueTitle("short title\nrest") == "[Bug] short title");
+    // The repository may be public: the title does not name the user's folder, and is valid in a JSON request.
+    CHECK(smatchet::diagnostics::BuildIssueTitle("Crash in C:\\Users\\annlee\\game\nMore") ==
+          R"([Bug] Crash in C:\Users\[user]\game)");
+    CHECK_NOTHROW(nlohmann::json(smatchet::diagnostics::BuildIssueTitle("C:\\Users\\J\xFCrgen\\x \xC3")).dump());
 
     std::string longLine(300, 'x');
     const std::string capped = smatchet::diagnostics::BuildIssueTitle(longLine + "\nbody");

@@ -38,13 +38,15 @@ name: Release
 #
 #   R3, job verify-upgrade: each of the newest published releases is installed
 #   from its own installer, creates data with its own commands (settings, a
-#   view, a pane, cached issues, queued creates), and is then upgraded with the
-#   installer built by this run. The data must be intact, the queue must replay
-#   with the requests the old build sends, the layout must not be reset, and
-#   the uninstaller must remove the program and leave the data. One row
+#   view, a pane, cached issues, queued creates, a queued field edit), and is
+#   then upgraded with the installer built by this run. The data must be
+#   intact, the queue must replay with the requests the old build sends, the
+#   layout must not be reset, and the uninstaller must remove the program and
+#   leave the data. One row
 #   downgrades to the newest published release and back. Two rows per release
 #   go back to it after the upgrade: nothing already delivered may be sent
-#   again, and what is queued there must be found (scripts/publish/upgrade-matrix.py).
+#   again, and what is queued there must be found. One row per release upgrades
+#   with a queue for Linear (scripts/publish/upgrade-matrix.py).
 #
 #   R4, job capture-fixtures: the build in the draft is run once and the user
 #   data it writes is kept as a fixture set that later code is tested against

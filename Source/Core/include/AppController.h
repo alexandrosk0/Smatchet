@@ -223,6 +223,8 @@ class AppController : public IAppThreading,
     /// touch AppController internals directly. Tests substitute `FakeOfflineQueueDeps` /
     /// `FakeTicketSyncDeps` so they can exercise the services without an AppController.
     friend class GridContextDepsAdapter;
+    /// Forwards to `fieldEdit_` and `offlineQueue_`, for the grid's save before the app is suspended.
+    friend class KeptFieldEditStore;
 
   public:
     /// Creates the default (kDefaultPaneId) GridLiveContext so `focusedContext()` is valid
@@ -826,8 +828,10 @@ class AppController : public IAppThreading,
                                    const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
 
     /**
-     * Resolve a URL or local path for field icons / Lua `imgui.image`.
-     * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
+     * Resolve a local path for field icons / Lua `imgui.image`. The file must lie under the Lua scripts directory
+     * or the runtime asset directory; anything else, an http(s) URL included, gives an empty string. Which URLs an
+     * icon may use is decided in SmatchetFieldIconRender, which also has a worker follow the links in the path and
+     * check it again before the file is opened: this looks at the text only. UI thread only.
      */
     std::string ResolveFieldIconAssetPath(const std::string& pathOrUrl) const;
 
@@ -975,8 +979,8 @@ class AppController : public IAppThreading,
     void ClearLastTrackerTicketSyncWarning();
 
     /**
-     * Runs FetchIssues under an internal mutex (safe with concurrent UI-triggered syncs).
-     * Does not touch the SQLite cache; the result is applied by the streaming sync path.
+     * Runs the view's fetch under an internal mutex (safe with concurrent UI-triggered syncs). Closing the app stops
+     * it. Does not touch the SQLite cache; the result is applied by the streaming sync path.
      */
     TrackerIssueFetchPack FetchIssuesForActiveView(const TrackerConfig* configOverride = nullptr,
                                                    const ViewsStore* viewsOverride = nullptr) override;
@@ -2509,6 +2513,8 @@ class AppController : public IAppThreading,
     // the rest of the engine state, ADR-0018).
     GridContextFieldCatalog& fieldCatalog() { return focusedContext().fieldCatalog; }
     const GridContextFieldCatalog& fieldCatalog() const { return focusedContext().fieldCatalog; }
+    /// The focused pane's issue types: an immutable snapshot, never null.
+    std::shared_ptr<const std::vector<TrackerIssueTypeCreateMeta>> issueTypeCreateMeta_() const;
     // LastTrackerTicketSyncWarning moved into ConnectivityMonitorService (Phase 3) as its single
     // owner; reached via `connectivity_->LastTicketSyncWarning()` / `SetLastTicketSyncWarning(...)`.
     // `AutomationLogSinks` moved to LuaAutomationHost in Phase 1A of the item 14 extraction.
@@ -2649,12 +2655,11 @@ class AppController : public IAppThreading,
     /// roster is not read again: during a sync the recorded ids are older than the rows on screen.
     void ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey, const std::vector<CachedTicket>& rows);
 
-    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
-    /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
-    /// from `LuaDrawList::Replay`. Both base directories (`luaScriptsDirectory_`,
-    /// `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never re-assigned,
-    /// so the function is pure w.r.t. its input string for the process lifetime. UI-thread only.
-    /// Size cap: `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
+    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path input: the same few paths are
+    /// normalised every frame from `LuaDrawList::Replay` and from grid cells. Both base directories
+    /// (`luaScriptsDirectory_`, `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never
+    /// re-assigned, so the function is pure w.r.t. its input string for the process lifetime. UI-thread only. Size cap:
+    /// `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
     mutable std::unordered_map<std::string, std::string> fieldIconAssetPathCache_;
 
     // The IssueEditMetaCache struct + editMetaMutex_ + its three containers + the editmeta
@@ -2713,7 +2718,7 @@ class AppController : public IAppThreading,
     void reapFinishedBackgroundWorkersLocked_();
 
     // The connectivity-probe FSM (DrainProbeFuture / ApplyProbeResult / MapReachabilityProbeKind /
-    // IsConnectivityDegradedForProbeInterval / PushOfflineReplayTimersDuringTransportOutage /
+    // IsConnectivityDegradedForProbeInterval /
     // requestDeferred / applyLive) and its 9 state members were lifted into ConnectivityMonitorService
     // (god-object decomposition Phase 3). They live on `connectivity_` below; the public connectivity
     // methods above are thin delegators forwarding into that service.
@@ -2754,10 +2759,6 @@ class AppController : public IAppThreading,
         const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
         const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
                                                                            const TrackerConfig&)>& call) const;
-    // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
-    // override forwards here, and AppController routes it on into the connectivity service (which adds
-    // the transport-down delay + the null-queue-guarded deps push).
-    void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
 
     std::atomic<bool> shuttingDown_{false};
     /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.

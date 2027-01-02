@@ -86,6 +86,8 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_undo_wrong_target.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mobile_views_confirm_modal.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mobile_view_quick_switcher.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mobile_first_run.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mobile_ticket_list.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mobile_desktop_layout_roundtrip.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/views_field_selection.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/views_editor_header.test.cpp"

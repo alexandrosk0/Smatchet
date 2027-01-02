@@ -3,6 +3,7 @@
 #include "CppSyntaxHighlight.h"
 #include "FieldPreviewLinePure.h"
 #include "MarkdownPreviewRender.h"
+#include "SmatchetLocalizedImGui.h"
 #include "TicketFieldEditorDescriptionPure.h"
 #include "Tracker/CommentBlobFormatPure.h"
 
@@ -22,7 +23,7 @@ bool IsCallstackField(const std::string* fieldId) {
     return fieldId != nullptr && !fieldId->empty() && !g_callstackFieldId.empty() && *fieldId == g_callstackFieldId;
 }
 
-float MarkdownTooltipWrapWidth() { return ImGui::GetFontSize() * 48.0f; }
+float MarkdownTooltipWrapWidth() { return SmatchetLocalizedImGui::TooltipWrapWidth(ImGui::GetFontSize() * 48.0f); }
 
 enum class TooltipSource { Markdown, PlainActivityBlob };
 
