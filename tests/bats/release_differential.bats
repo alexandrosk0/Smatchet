@@ -1311,6 +1311,263 @@ assert run.read_proposed(lines) == entries
 PY
 }
 
+# _annotate <proposed entries as JSON list> <rules as JSON list> [more arguments ...] : the listing, or the list for --read
+_annotate() {
+    printf '%s\n' "$1" > "$W/proposed.json"
+    printf '{"baseline": "v0.7.0", "rules": %s}\n' "$2" > "$W/rules.json"
+    shift 2
+    rm -f "$W/annotated.json"
+    run "$PY" "$RUN" annotate --entries "$W/proposed.json" --rules "$W/rules.json" --out "$W/annotated.json" "$@"
+    [[ "$output" != *"Traceback"* ]] || { echo "$output"; false; }
+}
+# _annotate_read <the same> : asks for the listing, then names its checksum, as somebody who has read it
+_annotate_read() {
+    _annotate "$@"
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    [[ "$output" =~ NOTHING\ WRITTEN.*--read\ ([0-9a-f]{16}) ]] || { echo "$output"; false; }
+    LISTING="$output"
+    _annotate "$@" --read "${BASH_REMATCH[1]}"
+}
+_entries() { grep -c '"where"' "$W/annotated.json" || true; }
+SUMMARY='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "", "why": "", "ref": ""}'
+SUMMARY_RULE='{"name": "upper", "kind": "intended", "ref": "#3466", "why": "summaries are upper-cased now", "match": "/ summary: two"}'
+WIDE_RULE='{"name": "wide", "kind": "intended", "ref": "#2", "why": "a rule for something else", "match": "."}'
+SOMETIMES_ENTRY='{"where": ["answers", "reads", "a#1", "b"], "from": "x", "to": "y", "kind": "old-build-defect", "why": "the old build lists fewer fields", "ref": "#3482", "sometimes": "depends on which answer comes last"}'
+
+@test "rules: a rule completes the entries it matches, and the gate accepts the result" {
+    _one_difference
+    _compare --draft
+    _annotate_read "$(cat "$W/report/proposed-entries.json")" "[$SUMMARY_RULE]"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$LISTING" == *"upper (intended, #3466), 1 new: summaries are upper-cased now"*"UPG-2 / summary: two -> TWO"* ]] || { echo "$LISTING"; false; }
+    cp "$W/annotated.json" "$W/approved.json"
+    _compare
+    _passes
+}
+
+@test "rules: a log is read directly" {
+    _one_difference
+    _compare --draft
+    printf '%s\n' "$output" > "$W/job.log"
+    printf '{"baseline": "v0.7.0", "rules": [%s]}\n' "$SUMMARY_RULE" > "$W/rules.json"
+    run "$PY" "$RUN" annotate --log "$W/job.log" --rules "$W/rules.json" --out "$W/annotated.json"
+    [ "$status" -eq 1 ] && [[ "$output" == *"1 proposed: 1 new with a rule"* ]] || { echo "$output"; false; }
+}
+
+@test "rules: nothing new is written until the listing that shows it was read" {
+    _annotate "[$SUMMARY]" "[$SUMMARY_RULE]" --read 0123456789abcdef
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    [[ "$output" =~ --read\ ([0-9a-f]{16}) ]]
+    sum="${BASH_REMATCH[1]}"
+    # Another value, another reason, one line more: the checksum no longer fits.
+    _annotate "[${SUMMARY/TWO/TOO}]" "[$SUMMARY_RULE]" --read "$sum"
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    _annotate "[$SUMMARY]" "[${SUMMARY_RULE/upper-cased/spelled}]" --read "$sum"
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    _annotate "[$SUMMARY, ${SUMMARY/UPG-2/UPG-3}]" "[$SUMMARY_RULE]" --read "$sum"
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    # So does the previous list: the listing is another one.
+    _approve "[${ENTRY/\"TWO\"/\"Two\"}]"
+    _annotate "[$SUMMARY]" "[$SUMMARY_RULE]" --read "$sum" --previous "$W/approved.json"
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+    # A difference behind the cut of the printed line counts too.
+    long="$(printf 'x%.0s' $(seq 300))"
+    _annotate "[${SUMMARY/TWO/${long}1}]" "[$SUMMARY_RULE]"
+    [[ "$output" =~ --read\ ([0-9a-f]{16}) ]]
+    _annotate "[${SUMMARY/TWO/${long}2}]" "[$SUMMARY_RULE]" --read "${BASH_REMATCH[1]}"
+    [[ "$output" == *"from character 0: \"two\" -> \"xxx"*" more character(s)"* ]] || { echo "$output"; false; }
+    [ "$status" -eq 1 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+}
+
+@test "rules: what no rule matches, and what a hold rule matches, gets no entry and fails" {
+    other='{"where": ["answers", "reads", "x#1", "data"], "from": 1, "to": 2, "kind": "", "why": "", "ref": ""}'
+    _annotate_read "[$SUMMARY, $other]" "[$SUMMARY_RULE]"
+    [ "$status" -eq 1 ] && [ "$(_entries)" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"NO RULE  answers / reads / x#1 / data: 1 -> 2"* ]] || { echo "$output"; false; }
+    # The first rule that matches decides, so a hold rule before a wider one keeps its entries out.
+    hold='{"name": "asked", "kind": "hold", "ref": "#1", "why": "the owner has not answered yet", "match": "x#1|sends_data"}'
+    _annotate_read "[$SUMMARY, $other]" "[$hold, $WIDE_RULE]"
+    [ "$status" -eq 1 ] && [ "$(_entries)" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"HELD (asked, #1: the owner has not answered yet)  answers / reads / x#1"* ]] || { echo "$output"; false; }
+    # It also sees what the printed line cuts off.
+    long="$(printf 'x%.0s' $(seq 300))"
+    _annotate '[{"where": ["answers", "reads", "y#1", "data"], "from": "<absent>", "to": {"aaa": "'"$long"'", "sends_data": true}, "kind": "", "why": "", "ref": ""}]' "[$hold, $WIDE_RULE]"
+    [ "$status" -eq 1 ] && [[ "$output" == *"HELD (asked"* ]] && [ "$(_entries)" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "rules: the listing marks what is gone, a setting that is on, and a place approved with another value" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import differential_rules as rules
+config = ["files", "setup", "json", "smatchet_config.json"]
+cases = [
+    (config + ["x"], "<absent>", True, "SETTING"), (config + ["x"], "a", "b", "SETTING"), (config + ["x"], False, True, "SETTING"),
+    (config + ["x"], "<absent>", False, ""), (config + ["x"], True, False, "GONE"), (config + ["x"], False, 0, ""),
+    (["files", "setup", "json", "views.json", "x"], "<absent>", True, ""), (["answers", "s", "smatchet_config.json"], 1, 2, ""),
+    (["database", "x", "summary"], "Title", "", "GONE"), (["requests", "s", "writes", "3"], "x", "<absent>", "GONE"),
+    (["database", "x", "summary"], "<absent>", "", ""),
+]
+rule = rules.Rule("r", "intended", "#1", "a reason long enough", __import__("re").compile("."), None)
+for where, before, after, mark in cases:
+    (_, entry, got, _), = rules.annotate([{"where": where, "from": before, "to": after}], [rule]).new
+    assert got == mark, (where, before, after, got)
+approved = dict(where=config + ["x"], **{"from": "a", "to": "b"}, kind="intended", ref="#1", why="a reason long enough")
+result = rules.annotate([{"where": config + ["x"], "from": "a", "to": "c"}], [rule], [approved])
+assert [new[2] for new in result.new] == ["CHANGED SETTING"] and result.gone == [approved] and not result.kept, result
+result = rules.annotate([{"where": config + ["x"], "from": "a", "to": "<absent>"}], [rule], [approved])
+assert [new[2] for new in result.new] == ["CHANGED GONE"], result
+# The same difference in one session more is another entry.
+result = rules.annotate([{"where": config + ["x"], "from": "a", "to": "b", "also_in": ["queue"]}], [rule], [approved])
+assert [new[2] for new in result.new] == ["CHANGED SETTING"], result
+# A picture that differs in another place by the same number of pixels is another entry.
+picture = {"where": ["images", "one", "pixels"], "region": [1, 2, 3, 4], "pixels": 10}
+result = rules.annotate([dict(picture, region=[5, 6, 7, 8])], [rule], [dict(picture, kind="intended", ref="#1", why="a reason long enough")])
+assert [new[2] for new in result.new] == ["CHANGED"], result
+# What the line does not show is shown below it: a difference behind the cut, and a changed order of lines.
+parting = lambda before, after: rules.parting({"where": ["answers", "x"], "from": before, "to": after})
+assert parting("a", "b") == ""
+assert '1"' in parting("x" * 300 + "1", "x" * 300 + "2") and '2"' in parting("x" * 300 + "1", "x" * 300 + "2")
+got = parting("x" * 100 + "1" * 200, "x" * 100 + "2" * 300)
+assert "and 80 more" in got and "and 180 more" in got, got
+assert parting("true", True) == "another type: str -> bool" and parting("x" * 300, "<absent>") == ""
+# Each part of the listing is in the checksum: a mark, a dropped entry, an open line.
+entry = {"where": ["answers", "s", "x"], "from": "a", "to": "b"}
+say = dict(kind="old-build-defect", ref="#1", why="a reason long enough", sometimes="seen now and then")
+plain = rules.annotate([entry], [rule])
+marked = rules.annotate([entry], [rule], [dict(entry, to="c", **say)])
+assert [new[2] for new in marked.new] == ["CHANGED"] and not marked.gone and marked.checksum != plain.checksum, marked
+hold = rules.Rule("h", "hold", "#1", "a reason long enough", __import__("re").compile("/ held"), None)
+held = {"where": ["answers", "s", "held"], "from": "a", "to": "b"}
+opened = rules.annotate([entry, held], [hold, rule])
+dropped = rules.annotate([entry, held], [hold, rule], [dict(held, **say)])
+assert opened.checksum != plain.checksum and dropped.gone and not opened.gone and dropped.checksum != opened.checksum
+assert parting("one\ntwo", "two\none") == 'from character 0: "one\\ntwo" -> "two\\none"', parting("one\ntwo", "two\none")
+PY
+}
+
+@test "rules: the previous list stays, except for an entry whose place this run shows differently" {
+    steady="${ENTRY/UPG-2/UPG-9}"
+    stale="${ENTRY/\"to\": \"TWO\"/\"to\": \"Two\"}"
+    _approve "[$SOMETIMES_ENTRY, $steady, $stale]"
+    _annotate_read "[$SUMMARY]" "[$SUMMARY_RULE]" --previous "$W/approved.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$LISTING" == *"CHANGED  answers"* && "$output" == *"2 kept from the previous list"* && "$output" == *"DROPPED from the previous list"*"two -> Two"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/annotated.json" <<'PY'
+import json, sys
+got = sorted((entry["where"][-2], entry["to"]) for entry in json.load(open(sys.argv[1]))["entries"])
+assert got == [("UPG-2", "TWO"), ("UPG-9", "TWO"), ("a#1", "y")], got
+PY
+    # What the list approves already is not new: it keeps its words, and nothing is to be read.
+    _approve "[${ENTRY/upper-cased/written large}]"
+    _annotate "[$SUMMARY]" "[$SUMMARY_RULE]" --previous "$W/approved.json"
+    [ "$status" -eq 0 ] && [ "$(_entries)" -eq 1 ] && grep -q "written large" "$W/annotated.json" || { echo "$output"; false; }
+    [[ "$output" != *"DROPPED"* ]] || { echo "$output"; false; }
+    # Also when no rule knows it any more.
+    _annotate "[$SUMMARY]" "[]" --previous "$W/approved.json"
+    [ "$status" -eq 0 ] && [ "$(_entries)" -eq 1 ] || { echo "$output"; false; }
+    # A list for another release is not mixed in.
+    sed -i 's/v0.7.0/v0.6.9/' "$W/approved.json"
+    _annotate "[$SUMMARY]" "[$SUMMARY_RULE]" --previous "$W/approved.json"
+    [ "$status" -eq 2 ] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+}
+
+@test "rules: a hold rule takes an entry out of the previous list, and a sometimes entry stays beside another value" {
+    again='{"where": ["answers", "reads", "a#1", "b"], "from": "x", "to": "y", "kind": "", "why": "", "ref": ""}'
+    hold='{"name": "asked", "kind": "hold", "ref": "#1", "why": "the owner has not answered yet", "match": "a#1"}'
+    _approve "[$SOMETIMES_ENTRY]"
+    _annotate "[$again]" "[$hold]" --previous "$W/approved.json"
+    [ "$status" -eq 1 ] && [ "$(_entries)" -eq 0 ] && [[ "$output" == *"HELD (asked"* ]] || { echo "$output"; false; }
+    _approve "[${ENTRY/UPG-2/a#1}]"
+    _annotate "[${SUMMARY/UPG-2/a#1}]" "[$hold]" --previous "$W/approved.json"
+    [ "$status" -eq 1 ] && [ "$(_entries)" -eq 0 ] || { echo "$output"; false; }
+    _approve "[$SOMETIMES_ENTRY]"
+    _annotate_read "[${again/\"y\"/\"z\"}]" "[$WIDE_RULE]" --previous "$W/approved.json"
+    [ "$status" -eq 0 ] && [ "$(_entries)" -eq 2 ] || { echo "$output"; false; }
+}
+
+@test "rules: a rule for the old build's defect carries its sometimes text" {
+    defect='{"name": "race", "kind": "old-build-defect", "ref": "#3482", "why": "the old build lists fewer fields", "sometimes": "depends on which answer comes last", "match": "UPG-2"}'
+    _annotate_read "[$SUMMARY]" "[$defect]"
+    [ "$status" -eq 0 ] && grep -q '"sometimes": "depends on which answer comes last"' "$W/annotated.json" || { echo "$output"; false; }
+}
+
+@test "rules: a picture is matched and listed with the size of its difference" {
+    image='{"where": ["images", "one", "pixels"], "region": [1, 2, 3, 4], "pixels": 10, "kind": "", "why": "", "ref": ""}'
+    rule='{"name": "edge", "kind": "intended", "ref": "#2", "why": "ten pixels at an edge", "match": "^images / one / pixels: 10 pixel"}'
+    _annotate_read "[$image]" "[$rule]"
+    [ "$status" -eq 0 ] && [[ "$LISTING" == *"images / one / pixels: 10 pixel(s) differ, inside [1, 2, 3, 4]"* ]] || { echo "$output"; false; }
+    cp "$W/annotated.json" "$W/approved.json"
+    _annotate "[${image/: 10/: 90000}]" "[$rule]" --previous "$W/approved.json"
+    [ "$status" -eq 1 ] && [[ "$output" == *"NO RULE  images / one / pixels: 90000 pixel(s)"* ]] || { echo "$output"; false; }
+    _annotate "[${image/: 10/: 90000}]" "[$WIDE_RULE]" --previous "$W/approved.json"
+    [ "$status" -eq 1 ] && [[ "$output" == *"CHANGED  images / one"* ]] && [ ! -e "$W/annotated.json" ] || { echo "$output"; false; }
+}
+
+@test "rules: half a surrogate pair in a value does not stop the list" {
+    _annotate_read "[$(sed 's/TWO/TWO\\ud83d/' <<< "$SUMMARY")]" "[$SUMMARY_RULE]"
+    [ "$status" -eq 0 ] && grep -qF '"TWO\ud83d"' "$W/annotated.json" || { echo "$output"; false; }
+}
+
+@test "rules: a broken rules file or a broken list of entries stops before anything is written" {
+    "$PY" - "$RUN" "$W" "$SUMMARY" "$SUMMARY_RULE" <<'PY'
+import json, os, subprocess, sys
+run, work, entry, rule = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4])
+entries, rules, out = (os.path.join(work, name) for name in ("e.json", "r.json", "o.json"))
+good = {"baseline": "v0.7.0", "rules": [rule]}
+
+def without(key): return {k: v for k, v in rule.items() if k != key}
+
+cases = {
+    "unknown key": (dict(good, rules=[dict(rule, note="x")]), [entry], "exactly"),
+    "no why": (dict(good, rules=[without("why")]), [entry], "exactly"),
+    "short why": (dict(good, rules=[dict(rule, why="x")]), [entry], "`why`"),
+    "bad ref": (dict(good, rules=[dict(rule, ref="3466")]), [entry], "`ref`"),
+    "bad kind": (dict(good, rules=[dict(rule, kind="fine")]), [entry], "`kind`"),
+    "bad pattern": (dict(good, rules=[dict(rule, match="(")]), [entry], "`match`"),
+    "empty pattern": (dict(good, rules=[dict(rule, match="")]), [entry], "`match`"),
+    "same name twice": (dict(good, rules=[rule, rule]), [entry], "repeats"),
+    "defect without sometimes": (dict(good, rules=[dict(rule, kind="old-build-defect")]), [entry], "`sometimes`"),
+    "intended with sometimes": (dict(good, rules=[dict(rule, sometimes="now and then it does")]), [entry], "`sometimes`"),
+    "no rules": ({"baseline": "v0.7.0"}, [entry], "exactly"),
+    "bad baseline": (dict(good, baseline="0.7.0"), [entry], "baseline"),
+    "entries are no list": (good, {"entries": [entry]}, "list"),
+    "an entry without a place": (good, [{"from": 1, "to": 2}], "where"),
+    "a place with a number": (good, [dict(entry, where=["answers", 1, "a"])], "where"),
+    "also_in is a number": (good, [dict(entry, also_in=5)], "draft run"),
+    "the same entry twice": (good, [entry, entry], "repeats"),
+    "a defect rule outside the answers": (dict(good, rules=[dict(rule, match=".", kind="old-build-defect", sometimes="now and then it does")]),
+                                          [dict(entry, where=["files", "a"])], "answers only"),
+    "a picture with an unknown key": (good, [{"where": ["images", "a", "pixels"], "region": [0, 0, 1, 1], "pixels": 1, "other_draws": []}], "draft run"),
+    "a region on an answer": (good, [dict(entry, region=[0, 0, 1, 1])], "draft run"),
+    "an entry without a value": (good, [{"where": entry["where"], "from": 1}], "draft run"),
+}
+for name, (rule_file, entry_file, wanted) in cases.items():
+    json.dump(rule_file, open(rules, "w")); json.dump(entry_file, open(entries, "w"))
+    done = subprocess.run([sys.executable, run, "annotate", "--entries", entries, "--rules", rules, "--out", out],
+                          capture_output=True, text=True, timeout=60)
+    said = done.stdout + done.stderr
+    assert done.returncode == 2 and wanted in said and "Traceback" not in said, (name, done.returncode, said)
+    assert not os.path.exists(out) and not os.path.exists(out + ".tmp"), name
+# Nested too deep, in the file and in one value.
+for name, text in (("the whole file", "[" * 200000), ("one value", json.dumps([dict(entry, to="@")]).replace('"@"', "[" * 5000 + "]" * 5000))):
+    json.dump(good, open(rules, "w")); open(entries, "w").write(text)
+    done = subprocess.run([sys.executable, run, "annotate", "--entries", entries, "--rules", rules, "--out", out],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2 and "Traceback" not in done.stderr and not os.path.exists(out), (name, done.returncode, done.stderr[-300:])
+PY
+}
+
+@test "rules: the repository's rules are valid and are for the baseline of the approved file" {
+    "$PY" - "$REPO_ROOT/scripts/publish" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import differential, differential_rules
+baseline, rules = differential_rules.load_rules(os.path.join(sys.argv[1], "differential-rules.json"))
+assert baseline == differential.load_approved(os.path.join(sys.argv[1], "differential-approved.json"))[0], baseline
+PY
+}
+
 @test "approved: a sometimes entry may match nothing, is printed either way, and approves nothing else" {
     _one_difference
     local entry='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "old-build-defect", "why": "the old build loses the capital letters in some runs", "ref": "#77", "sometimes": "two fetches race in the old build"}'

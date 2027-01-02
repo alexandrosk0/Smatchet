@@ -186,8 +186,34 @@ driven also prints those entries into its log, packed, between `PROPOSED ENTRIES
 (the log cuts a printed value at 200 characters and an entry needs the whole one);
 `differential-run.py proposed --log <saved log> --out <file>`
 reads them back, and writes nothing unless the block is whole and has its stated checksum. A list that packs
-to more than 3 MiB is not printed, and the log says so. After a release is published, set
-`baseline` to its tag and empty the list, as for the package contents.
+to more than 3 MiB is not printed, and the log says so.
+
+A change that causes many differences needs its reason written once. `differential-rules.json` holds
+one rule per change: `name`, `kind`, `ref`, `why`, and `match`, a pattern over the line the report
+prints, in which a long value is cut. The first rule that matches decides:
+
+```bash
+python3 scripts/publish/differential-run.py annotate --log job.log \
+  --rules scripts/publish/differential-rules.json \
+  --previous scripts/publish/differential-approved.json --out approved.json
+```
+
+- `--previous` is the list to add to, because a draft run proposes only what that list does not approve
+  yet. An entry of it is dropped, and named, when the run shows its place differently or a `hold` rule
+  matches it. A `sometimes` entry stays beside another value at its place. An entry that matches
+  nothing any more is named by the run itself and is removed by hand.
+- A rule only supplies the words. When something is new, the command lists every new entry under its
+  rule and writes nothing. Read each line and ask whether the rule's reason explains it: a pattern also
+  fits changes it was not written for. `CHANGED` marks a place that was approved with another value,
+  `GONE` a value that is gone or emptied, `SETTING` a setting that is newly on or changed. Under a line
+  that cuts a value or shows only some lines of a text stands the first place where the two sides part;
+  the whole values, and a long value that is new or gone, are in the proposed entries (`proposed --log`). Then run it again with
+  `--read <checksum>`; the checksum fits only that listing. With nothing new it writes at once.
+- A difference that no rule matches, or that a rule of kind `hold` matches (a change that waits for the
+  owner's answer), gets no entry and the command fails (exit 1).
+
+After a release is published, set `baseline` to its tag in both files and empty both lists, as for
+the package contents.
 
 ### What it does not cover
 
