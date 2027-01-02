@@ -70,8 +70,6 @@ class WhisperDictationScenario : public IScenario {
   public:
     std::string Name() const override { return "whisper-dictation-roundtrip"; }
 
-    bool LocalUserOnly() const override { return true; } // it presses the dictation key
-
     void OnStart(IAppScenarioHost& /*app*/, const nlohmann::json& args, std::string& outErr) override {
         if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
             outErr = "a dictation is in progress"; // the scenario's key press would end it

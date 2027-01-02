@@ -19,6 +19,7 @@
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/SmatchetScenarioRegistry.h"
 #include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
@@ -957,4 +958,93 @@ TEST_CASE("builtins — perf.toggle_panel writes the settings file only off the 
     CHECK(stored());
     g_ui.showPerformance = openBefore;
     g_ui.cfgInitialized = initializedBefore;
+}
+
+TEST_CASE("scenarios: which callers may start the built-in scenarios") {
+    BuiltinsFixture fx;
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    const std::vector<std::string> names = fx.App.Scenarios().ListNames();
+    REQUIRE(names.size() >= 20U);
+    // A dry run answers before anything starts, so this asks only who may start each one.
+    const auto mayStart = [&fx](const std::string& name, CommandSource source, bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        ctx.DryRun = true;
+        const CommandResult r = fx.App.Scenarios().Start(name, nlohmann::json::object(), ctx);
+        if (!r.Ok) {
+            CHECK(r.Error.Code == ErrorCode::Forbidden);
+        }
+        return r.Ok;
+    };
+    std::vector<std::string> openToRemoteCallers;
+    for (const std::string& name : names) {
+        CAPTURE(name);
+        CHECK(mayStart(name, CommandSource::Cli, false));
+        CHECK(mayStart(name, CommandSource::Mcp, true)); // the instance the user's own command line started
+        const bool mcp = mayStart(name, CommandSource::Mcp, false);
+        CHECK(mayStart(name, CommandSource::Lua, false) == mcp);
+        if (mcp) {
+            openToRemoteCallers.push_back(name);
+        }
+    }
+    // The scenarios an MCP client or a script may start. One that opts out of IScenario::LocalUserOnly is added
+    // here by hand, with the review that needs.
+    const std::vector<std::string> expected = {};
+    CHECK(openToRemoteCallers == expected);
+}
+
+TEST_CASE("scenarios: the commands that start or cancel one refuse an MCP client and a script") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    smatchet::cmd::RegisterAllScenarios(fx.App.Scenarios());
+    const auto dispatch = [&fx](const std::string& command, const nlohmann::json& args, CommandSource source,
+                                bool fromLocalCommandLine) {
+        CommandContext ctx = fx.Ctx;
+        ctx.Source = source;
+        ctx.FromLocalCommandLine = fromLocalCommandLine;
+        ctx.ConfirmedDestructive = true;
+        ctx.DryRun = true;
+        return DispatchFromWorker(fx, command, args, ctx);
+    };
+    const nlohmann::json idle = {{"name", "idle"}};
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        for (const char* command : {"scenario.run", "ui_test.run"}) {
+            CAPTURE(command);
+            const CommandResult refused = dispatch(command, idle, remote, false);
+            REQUIRE_FALSE(refused.Ok);
+            CHECK(refused.Error.Code == ErrorCode::Forbidden);
+        }
+    }
+    CHECK(dispatch("scenario.run", idle, CommandSource::Mcp, true).Ok); // the user's own command line
+    CHECK(dispatch("scenario.run", idle, CommandSource::Cli, false).Ok);
+
+    // Nothing runs: anyone may ask to cancel.
+    CommandContext remote = fx.Ctx;
+    remote.Source = CommandSource::Mcp;
+    CHECK(DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), remote).Ok);
+
+    // The local user's run: a remote caller cannot end it, they can.
+    CommandContext local = fx.Ctx;
+    local.Source = CommandSource::Cli;
+    local.ConfirmedDestructive = true;
+    REQUIRE(DispatchFromWorker(fx, "scenario.run", nlohmann::json{{"name", "idle"}, {"frames", 100000}}, local).Ok);
+    REQUIRE(fx.App.Scenarios().Active());
+    for (const CommandSource source : {CommandSource::Mcp, CommandSource::Lua}) {
+        remote.Source = source;
+        const CommandResult refused = DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), remote);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+        CHECK(fx.App.Scenarios().Active());
+    }
+    const CommandResult cancelled = DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), local);
+    REQUIRE(cancelled.Ok);
+    CHECK_FALSE(fx.App.Scenarios().Active());
+
+    // The user's own command line reaches the instance it started over MCP, and may cancel too.
+    REQUIRE(DispatchFromWorker(fx, "scenario.run", nlohmann::json{{"name", "idle"}, {"frames", 100000}}, local).Ok);
+    remote.Source = CommandSource::Mcp;
+    remote.FromLocalCommandLine = true;
+    CHECK(DispatchFromWorker(fx, "scenario.cancel", nlohmann::json::object(), remote).Ok);
+    CHECK_FALSE(fx.App.Scenarios().Active());
 }

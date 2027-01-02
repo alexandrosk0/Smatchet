@@ -205,16 +205,17 @@ TEST_CASE("ScenarioRunner::Start refuses a number the scenario cannot hold as an
 
 TEST_CASE("ScenarioRunner::Start refuses a local-user-only scenario to an MCP client and a script") {
     smatchet_tests::TestEnvGuard env;
-    class LocalProbeScenario : public ThreadedProbeScenario {
+    class OpenProbeScenario : public ThreadedProbeScenario {
       public:
         using ThreadedProbeScenario::ThreadedProbeScenario;
-        bool LocalUserOnly() const override { return true; }
+        bool LocalUserOnly() const override { return false; }
     };
     ScenarioRunner runner;
     auto running = std::make_shared<ReplaceProbe>();
     auto local = std::make_shared<ReplaceProbe>();
-    runner.RegisterFactory("running", [&running]() { return std::make_unique<ThreadedProbeScenario>(running); });
-    runner.RegisterFactory("local", [&local]() { return std::make_unique<LocalProbeScenario>(local); });
+    // "running" opts out; "local" keeps the default.
+    runner.RegisterFactory("running", [&running]() { return std::make_unique<OpenProbeScenario>(running); });
+    runner.RegisterFactory("local", [&local]() { return std::make_unique<ThreadedProbeScenario>(local); });
 
     NullScenarioHost host;
     CommandContext ctx;
@@ -239,6 +240,22 @@ TEST_CASE("ScenarioRunner::Start refuses a local-user-only scenario to an MCP cl
     ctx.DryRun = false;
     ctx.FromLocalCommandLine = true;
     CHECK(runner.Start("local", nlohmann::json::object(), ctx).Ok);
+    CHECK(running->onCancelCalls.load() == 1); // the local user may replace any run
+
+    // Now the local user's run is active: an MCP client or a script cannot replace it, not even with an open scenario.
+    ctx.FromLocalCommandLine = false;
+    for (const auto source : {smatchet::cmd::CommandSource::Mcp, smatchet::cmd::CommandSource::Lua}) {
+        for (const bool dryRun : {false, true}) {
+            CAPTURE(dryRun);
+            ctx.Source = source;
+            ctx.DryRun = dryRun;
+            const smatchet::cmd::CommandResult refused = runner.Start("running", nlohmann::json::object(), ctx);
+            CHECK_FALSE(refused.Ok);
+            CHECK(refused.Error.Code == smatchet::cmd::ErrorCode::Forbidden);
+        }
+    }
+    CHECK(local->onCancelCalls.load() == 0);
+    CHECK(runner.Active());
     runner.Cancel();
 }
 
