@@ -86,6 +86,26 @@ runs:
           # GitHub truncates description at 140 chars.
           desc="${desc:0:140}"
           echo "CR finding gate -> ${state}: ${desc}"
+          # A failure that already stands with the same text changes nothing if
+          # posted again, and every post is a new status event for whoever
+          # watches the PR. Skip it, on one look taken last, after the waiver
+          # re-read and with no wait, so that a pass or an override another run
+          # posted first is seen here and this verdict is posted as it always
+          # was. Only a failure is skipped: a pass must carry this run's
+          # target_url (the carry-forward reads it), and a pending or error is
+          # not a verdict. A read that fails posts as before. Nor is a failure
+          # skipped that takes back this run's own pass, one whose text sends
+          # the reader to this run's log, or one that another app wrote.
+          if [ "$state" = failure ] && [ "${answers_reread:-}" != true ] \
+             && [[ "$desc" != *"see the run log"* ]]; then
+            local standing_now
+            standing_now=$(gh api "repos/${OWNER}/${REPO}/commits/${SHA}/statuses?per_page=100" \
+              --jq "[.[] | select(.context == \"${CONTEXT}\")][0] | select(. != null and .creator.login == \"github-actions[bot]\") | \"\(.state)\t\(.description // \"\")\"" 2>/dev/null) || standing_now=""
+            if [ "$standing_now" = "failure"$'\t'"${desc}" ]; then
+              echo "CR finding gate: the same failure already stands on ${SHA:0:12}; not posting it again"
+              return 0
+            fi
+          fi
           # target_url names this run. It also marks a verdict as posted by
           # SHA-bound code (decide() reads only reviews on SHA, and no rollup
           # of another head): the merge-only carry-forward accepts only such

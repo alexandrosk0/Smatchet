@@ -24,7 +24,7 @@ run-name: "${{ github.event_name == 'issue_comment' && format('CR finding gate: 
 #
 # No on.paths filter — required checks must report on every PR (Pattern A,
 # docs/agent-rules/ci-required-check-pattern.md). The action itself decides
-# pending/success/failure, so it always posts a status.
+# pending/success/failure, so it always leaves a status standing.
 #
 # Fork-PR limitation: `pull_request` from a fork carries a read-only token, so
 # `gh api .../statuses/<sha>` cannot post. Smatchet is sole-maintainer with no
@@ -83,7 +83,7 @@ permissions:
 # re-trigger it (on #1937 five pull_request_review_comment runs were cancelled
 # in one second and the PR burned the poller's full budget). Running every
 # event is CORRECT here: each run evaluates the CURRENT head state via GraphQL
-# (never the triggering event's payload) and finishes by posting a status,
+# (never the triggering event's payload) and finishes by posting a status (or leaving an identical failure standing),
 # where last-write-wins — so parallel runs converge on the same verdict and
 # order cannot corrupt the result. The cost is bounded runner minutes per
 # burst (each run at most POLL_BUDGET_SECONDS + overhead, see the action),
