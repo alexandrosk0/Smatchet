@@ -479,10 +479,16 @@ elif BEFORE_RIG + step_limit > job_limit:
           "which cancels the job without a verdict")
 if "if" in step:
     print("the rig step has `if`, which can leave the rig unrun")
+if job.get("if") != "${{ needs.changes.outputs.source_core_cpp == 'true' }}":
+    print("the job's `if` is not the one of the sanitizer lanes, and a skipped check counts as passed")
+if "continue-on-error" in job:
+    print("the job's failure is ignored")
+if step.get("id") != "rig_asan":
+    print("the rig step's id is not `rig_asan`, which the warning about the label reads")
 if step.get("continue-on-error") not in (None, "${{ steps.oob.outputs.oob == '1' }}"):
     print("the rig step's failure is ignored without the label")
-reports = [s for s in steps if "ERROR: AddressSanitizer" in str(s.get("run") or "")]
-if not any(call.group(4) in s["run"] for s in reports):
+report = re.compile(r"grep [^\n|]*'ERROR: AddressSanitizer' " + re.escape(call.group(4)) + r"(?=\s)")
+if not any(report.search(str(s.get("run") or "")) for s in steps):
     print("no step that shows the sanitizer report reads the rig's log")
 EOF
 }
@@ -511,7 +517,10 @@ s/(LINE .*)$/\1; true/|script is not
 s/(LINE --jobs) [0-9]+/\1 1/|do not run side by side
 s/(LINE .*--timeout-minutes) [0-9]+/\1 999/|is not below the step's
 s/^( +)(- name: Run sanitized doctest rig \(ASan\))$/\1\2\n\1  if: false/|has `if`
-s/(ERROR: AddressSanitizer.) rig-msvc-asan\.log/\1 LastTest.log/;s/-f rig-msvc-asan\.log/-f LastTest.log/;s/(verdict=\)') rig-msvc-asan\.log/\1 LastTest.log/|reads the rig's log
+s/(ERROR: AddressSanitizer.) rig-msvc-asan\.log/\1 LastTest.log/|reads the rig's log
+s/^( +)id: rig_asan$/\1id: rig/|id is not `rig_asan`
+s/^(  sanitizer-asan:)$/\1\n    continue-on-error: true/|the job's failure is ignored
+/^  sanitizer-asan:$/,/^    runs-on:/s/^(    if:) .*$/\1 false/|the job's `if` is not
 EOF
     # The job's limit back to where the build and the rig no longer fit in it.
     "$PY" - "$PER_PR" "$SANDBOX/short.yml" <<'EOF'

@@ -2,7 +2,8 @@
 """run-doctest-shards.py -- run a doctest executable as several processes at once, prove that
 every test case ran, and always end with a verdict.
 
-Used by the MSVC rig steps of sanitizer-nightly.yml. One process ran the instrumented rig there
+Used by the MSVC rig steps of sanitizer-nightly.yml and of the per-PR job sanitizer-asan in
+build-and-test.yml. One process ran the instrumented rig in the nightly
 until the step's time limit stopped it in the middle of its tests on three nights running
 (Issue #3400): a stopped step prints no summary, so the lane could only report "no verdict".
 Measured on the same runner (run 52209629381): 6452 cases took 27 minutes in one process and

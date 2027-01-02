@@ -24,8 +24,8 @@
   and three pieces in three documents. It took 272, 296 and, on a slow runner, 620 seconds, more than the regex
   differential above; `CommentHtmlToMarkdown stays fast on hostile input (#3168)` adds 49 to 65. The sixteen ranges are
   equal in cases, not in time: 7 to 434 seconds in run 53135646133. Two checks in
-  `MarkdownConvertAdf.test.cpp` still have a limit in seconds (10 and 20) and no sanitizer allowance; if one fails under
-  the four-way load, move it to `TimeGrowth.h`, as #3595 did for its neighbours.
+  `MarkdownConvertAdf.test.cpp` still have a limit in seconds (10 and 20, the second for about 7 in this build); if one
+  fails under the four-way load, move it to `tests/support/TimeGrowth.h`, as the cases beside it are.
   Concrete next action: make the regex-against-scanner differential cases cheaper under `_DEBUG` with
   `__SANITIZE_ADDRESS__` (fewer inputs, same properties; the Clang rig keeps the full set), or measure the MSVC lane as
   RelWithDebInfo and decide whether Debug iterator checks are worth more than twice the run time. No longer time limit
