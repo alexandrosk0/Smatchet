@@ -3195,6 +3195,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        # The frame of a report screenshot: which text and which images it still shows.
+        Core/ReportScreenshotRedaction.posix.test.cpp
         Core/FieldIconPathConfine.test.cpp
         # The issue of a direct bug report over loopback: its own server and token create it (#3451).
         Core/BugReportIssue.posix.test.cpp

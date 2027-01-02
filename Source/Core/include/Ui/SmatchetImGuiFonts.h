@@ -51,8 +51,8 @@ struct SmatchetPreviewFonts {
     ImFont* Italic = nullptr;
     ImFont* BoldItalic = nullptr;
     ImFont* Mono = nullptr;
-    // Bug-report censor: renders every text codepoint as a U+2588 block (icons
-    // survive via merged FA). Falls back to Regular if the body font lacks U+2588.
+    // Bug-report censor: every character but the Font Awesome icons is a U+2588 block, or
+    // an empty space when the body font has no such glyph. Never shows text.
     ImFont* Redaction = nullptr;
 };
 
@@ -60,13 +60,24 @@ struct SmatchetPreviewFonts {
 // are invalidated after every SmatchetApplyImGuiFont call (i.e. font hot-reload).
 const SmatchetPreviewFonts& SmatchetGetPreviewFonts();
 
+// Adds the font behind SmatchetPreviewFonts::Redaction to `atlas`; the paths may be empty. Never null. For tests: the
+// app's font functions below call it.
+ImFont* SmatchetAddRedactionFont(ImFontAtlas& atlas, const std::string& bodyFontPath, const std::string& iconFontPath,
+                                 float fontSizePixels);
+
 // Bug-report censor (font-redaction): for
-// the single screenshot-capture frame, repoint every preview font + io.FontDefault
-// at the Redaction font so the captured frame renders all text as blocks (sharp,
-// layout-preserving). Push BEFORE ImGui::NewFrame; Pop after the capture. No-op
-// when no Redaction font is available. Not re-entrant (one capture at a time).
-void SmatchetPushRedactionFonts();
+// a redacted frame (a report draws two and captures the second), repoint every preview font + io.FontDefault
+// at the Redaction font so the frame renders all text as blocks (sharp,
+// layout-preserving). Push BEFORE ImGui::NewFrame; Pop after the capture. Returns
+// false, and the frame is a normal one that must not be attached, when no font was
+// applied yet. Not re-entrant (one capture at a time).
+bool SmatchetPushRedactionFonts();
 void SmatchetPopRedactionFonts();
+
+// Same frame, after ImGui::Render(): leaves out everything that is not drawn from the
+// font atlas (thumbnails, attachment previews, avatars), since a picture can show
+// what the text no longer does. Shapes and icon-font glyphs stay.
+void SmatchetHideImagesForRedaction(ImDrawData* drawData);
 
 // True iff the Font Awesome 6 Solid TTF was successfully merged into the active
 // atlas on the most-recent `SmatchetApplyImGuiFont` call. False when the TTF

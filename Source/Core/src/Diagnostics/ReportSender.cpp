@@ -572,6 +572,12 @@ SubmitResult SendReport(const ResolvedBugTarget& target, const ComposedReport& r
         result.Error = target.Error;
         return result;
     }
+    if (!files.ScreenshotPath.empty() && !files.ScreenshotRedacted) {
+        LOG_ERROR("BugReport: the screenshot was not redacted; nothing is sent");
+        SubmitResult result;
+        result.Error = "The screenshot was not redacted, so nothing was sent.";
+        return result;
+    }
     return target.UseRelay ? SendViaRelay(target, report, files) : SendDirect(target, report, files);
 }
 
