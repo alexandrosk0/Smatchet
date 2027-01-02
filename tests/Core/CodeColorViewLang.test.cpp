@@ -14,6 +14,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <regex>
@@ -543,4 +544,56 @@ TEST_CASE("CodeColorView::Tokenize — a very long string literal is one String 
         CHECK(toks[0].start == 0);
         CHECK(toks[0].length == static_cast<int>(src.size()));
     }
+}
+
+namespace {
+
+// The end of the last token: the furthest position in the text that drawing it reads.
+int EndOfTokens(const std::vector<Token>& tokens) {
+    int end = 0;
+    for (const Token& token : tokens) {
+        end = (std::max)(end, token.start + token.length);
+    }
+    return end;
+}
+
+} // namespace
+
+TEST_CASE("CodeColorView::TokenizeCached — every text gets tokens that cover it, and a repeated one is a hit") {
+    ResetCacheForTest();
+    std::vector<std::string> texts;
+    for (int lines = 1; lines <= 20; ++lines) {
+        std::string text;
+        for (int i = 0; i < lines; ++i) {
+            text += "x = 1;";
+        }
+        texts.push_back(text);
+    }
+    for (int round = 0; round < 2; ++round) {
+        for (const std::string& text : texts) {
+            CHECK(EndOfTokens(*TokenizeCachedForTest(text.data(), text.size(), CodeLang::Python)) ==
+                  static_cast<int>(text.size()));
+        }
+        CHECK(GetCacheRebuildCountForTest() == texts.size());
+    }
+    ResetCacheForTest();
+}
+
+TEST_CASE("CodeColorView::TokenizeCached — texts of different length with the same content hash keep their own tokens" *
+          doctest::test_suite("[high-risk]")) {
+    struct HashRestorer {
+        ~HashRestorer() {
+            SetContentHashForTest(nullptr);
+            ResetCacheForTest();
+        }
+    } restorer; // also when a check below throws
+    ResetCacheForTest();
+    SetContentHashForTest([](const char*, std::size_t) -> std::uint64_t { return 7; });
+    const std::string longer = "x = 1; y = 2; z = 3";
+    const std::string shorter = "x = 1";
+    for (const std::string* text : {&longer, &shorter, &longer}) {
+        CHECK(EndOfTokens(*TokenizeCachedForTest(text->data(), text->size(), CodeLang::Python)) ==
+              static_cast<int>(text->size()));
+    }
+    CHECK(GetCacheRebuildCountForTest() == 2U); // the third is a hit
 }

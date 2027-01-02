@@ -9,7 +9,7 @@
 // ImGuiColorTextEdit/TextEditor.h; Python / Bash / Json are hand-rolled in
 // CodeColorView.cpp (same shape as the in-tree Markdown() factory at
 // TextEditor.cpp:3630).
-// Lifecycle: tokenize-once cached by (content_hash, lang, theme_revision) —
+// Lifecycle: tokenize-once cached by (content_hash, length, lang, theme_revision) —
 // first render parses, subsequent frames replay; a theme switch bumps
 // SmatchetTheme::GetThemeRevision() so the key misses and the palette is
 // re-resolved (slice 3). Cache shape mirrors the existing s_messageHeightCache
@@ -102,7 +102,7 @@ const char* CanonicalName(CodeLang lang);
 void Tokenize(const char* utf8, std::size_t len, CodeLang lang, std::vector<Token>& outTokens);
 
 /// Draw `utf8` syntax-coloured for `lang`. Calls Tokenize internally (cached by
-/// content hash + lang); per-token emits ImGui::Text* with theme-coloured
+/// content hash, length + lang); per-token emits ImGui::Text* with theme-coloured
 /// PushStyleColor. For CPlusPlus / C, delegates to the existing
 /// DrawColoredCppText (CppSyntaxHighlight.h) so the existing test coverage
 /// stays asserted on that path. Requires an active ImGui context.
@@ -115,7 +115,7 @@ void DrawColoredCode(const char* utf8, CodeLang lang);
 void DrawColoredCodeBlock(const char* utf8, CodeLang lang, const std::string& langTagOrigin = std::string());
 
 /// Test-only accessor — returns the running count of cache-rebuild events
-/// (first-time tokenize for a (hash, lang, theme_revision) key). Slice-3
+/// (first-time tokenize for a (hash, length, lang, theme_revision) key). Slice-3
 /// doctest drives this through `TokenizeCachedForTest` (below) + a theme
 /// switch + asserts the count increments. Production callers MUST NOT depend
 /// on this counter; named with `ForTest` suffix per Smatchet convention
@@ -124,13 +124,16 @@ std::size_t GetCacheRebuildCountForTest();
 /// Test-only — clear the cache so tests start from a known state.
 void ResetCacheForTest();
 /// Test-only — drives the production `TokenizeCached` path so slice-3 doctest
-/// can exercise the (content_hash, lang, theme_revision) cache key + invalidation
+/// can exercise the (content_hash, length, lang, theme_revision) cache key + invalidation
 /// without an ImGui context (DrawColoredCode is the production caller; needs ImGui).
 /// Returns a shared, immutable handle to the tokenized span vector for the input
 /// (CPP_CODE_AUDIT.md #24 — TokenizeCached itself returns this shape now, not a
 /// reference into the cache, so a concurrent eviction can't dangle it); caller may
 /// discard.
 std::shared_ptr<const std::vector<Token>> TokenizeCachedForTest(const char* utf8, std::size_t len, CodeLang lang);
+/// Test-only — replaces the cache's content hash, so a test can give different texts the same one. nullptr restores
+/// it. Call while no other thread tokenizes.
+void SetContentHashForTest(std::uint64_t (*hash)(const char* utf8, std::size_t len));
 
 } // namespace code_color
 } // namespace smatchet
