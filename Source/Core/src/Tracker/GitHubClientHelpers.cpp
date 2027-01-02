@@ -1,5 +1,6 @@
 #include "GitHubClientHelpers.h"
 #include "Tracker/TrackerHttpPure.h"
+#include "Tracker/TrackerWebAddressPure.h"
 
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h" // RewriteMentionTokens
@@ -161,7 +162,7 @@ std::string BuildIssuePatchUrlSuffix(const std::string& owner, const std::string
 }
 
 Result<bool, std::string> IsValidGitHubBaseUrl(const std::string& baseUrl) {
-    // Strict host check — accept exactly "https://api.github.com" (cloud) or
+    // Strict host check — accept exactly "https://api.github.com" (cloud), "https://api.<name>.ghe.com", or
     // any URL whose path is exactly "/api/v3" on an arbitrary https host (Enterprise).
     // Reject any other shape so downstream URL composition lands on a working REST root.
     if (baseUrl.empty()) {
@@ -177,11 +178,20 @@ Result<bool, std::string> IsValidGitHubBaseUrl(const std::string& baseUrl) {
     if (baseUrl == "https://api.github.com") {
         return Result<bool, std::string>::Ok(true);
     }
+    // GitHub Enterprise Cloud with data residency: the API has a host of its own, and no /api/v3.
+    const std::string authority = baseUrl.substr(8, baseUrl.find('/', 8) - 8); // no '/' gives all of the rest
+    const std::string residency = web_address::GitHubResidencyWebHost(authority);
+    if (!residency.empty()) {
+        const std::string expected = "https://api." + residency;
+        return baseUrl == expected ? Result<bool, std::string>::Ok(true)
+                                   : Result<bool, std::string>::Err("The base URL of this server is " + expected);
+    }
     // Enterprise — must end with /api/v3 + host portion non-empty.
     const std::string apiSuffix = "/api/v3";
     if (baseUrl.size() <= 8 + apiSuffix.size()) {
         return Result<bool, std::string>::Err(
-            "GitHub base URL must be 'https://api.github.com' or 'https://<host>/api/v3'");
+            "GitHub base URL must be 'https://api.github.com', 'https://api.<name>.ghe.com' or "
+            "'https://<host>/api/v3'");
     }
     if (baseUrl.compare(baseUrl.size() - apiSuffix.size(), apiSuffix.size(), apiSuffix) != 0) {
         return Result<bool, std::string>::Err("GitHub Enterprise base URL must end with '/api/v3'");

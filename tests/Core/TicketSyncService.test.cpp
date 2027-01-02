@@ -338,6 +338,29 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack keeps the board values when th
     CHECK(got.GetFieldValue("pv2.priority").empty());
 }
 
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack keeps the parent when it was not read") {
+    FakeTicketSyncDeps deps;
+    for (const char* const id : {"ABC-1", "ABC-2"}) {
+        deps.ActiveTicketsImpl.push_back(MakeTicket(id));
+        deps.ActiveTicketsImpl.back().fieldValues["parent"] = "OPS-7";
+    }
+    TicketSyncService svc(deps);
+
+    TrackerIssueFetchPack pack;
+    pack.Tickets.push_back(MakeTicket("ABC-1", "renamed"));
+    pack.Tickets.back().ParentNotRead = true;
+    pack.Tickets.push_back(MakeTicket("ABC-2", "renamed")); // Jira says so that there is none any more
+    pack.FullSyncCompleted = false;
+    svc.ApplyIssueFetchPack(pack);
+
+    CachedTicket got;
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
+    CHECK(got.GetFieldValue("summary") == "renamed");
+    CHECK(got.GetFieldValue("parent") == "OPS-7");
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-2", got));
+    CHECK(got.fieldValues.count("parent") == 0);
+}
+
 TEST_CASE("TicketSyncService streaming apply carries the saved comment thread into cache and memory") {
     FakeTicketSyncDeps deps;
     deps.ActiveTicketsImpl.push_back(WithComments(MakeTicket("STREAM-1"), "1", "blob-1", "[\"thread-1\"]"));
@@ -2449,6 +2472,30 @@ TEST_CASE("Delta reload: an unchanged ancestor is served from the cache, not dow
     CHECK(rig.fake->FetchIssuesForKeysCallCount() == 0); // no ancestor body download
     CHECK(rig.deps.ActiveTicketsImpl.size() == 2);       // but the epic is on the grid (from the cache)
     CHECK(rig.svc.LastSessionStats().BodiesFetched == 0);
+}
+
+TEST_CASE("Delta reload: a parent that was not read keeps the ancestors the pane shows") {
+    DeltaRig rig;
+    rig.deps.ActiveTicketsImpl = {StampedChild("SUB-1", "EPIC-1", "T1"), StampedChild("EPIC-1", "INIT-1", "T1"),
+                                  Stamped("INIT-1", "T1")};
+    rig.Seed(rig.deps.ActiveTicketsImpl);
+    std::string changed = "SUB-1";
+    SUBCASE("of an issue of the view") {}
+    SUBCASE("of a parent") { changed = "EPIC-1"; }
+    rig.fake->SetRoster(MakeRoster({{"SUB-1", changed == "SUB-1" ? "T2" : "T1"}}));
+    CachedTicket row = Stamped(changed, "T2", "fresh");
+    row.ParentNotRead = true;
+    rig.fake->SetFetchIssuesForKeysResult(true, {row});
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(rig.deps.ActiveTicketsImpl.size() == 3);
+    CHECK(rig.deps.LastTrackerTicketSyncWarning.find("parent") != std::string::npos);
+    CachedTicket got;
+    REQUIRE(rig.deps.CacheImpl->TryGetTicket("Jira", changed, got));
+    CHECK(got.GetFieldValue("summary") == "fresh");
+    CHECK(got.GetFieldValue("parent") == (changed == "SUB-1" ? "EPIC-1" : "INIT-1"));
 }
 
 TEST_CASE("Delta reload: only a changed ancestor is downloaded") {

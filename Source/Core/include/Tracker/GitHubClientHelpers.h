@@ -78,8 +78,8 @@ std::string BuildCommitBrowseUrlSuffix(const std::string& owner, const std::stri
 /// milestone updates). Caller composes the JSON body; this only handles the URL.
 std::string BuildIssuePatchUrlSuffix(const std::string& owner, const std::string& repo, std::int64_t number);
 
-/// Validate a GitHub base URL — accepts `https://api.github.com` (cloud) or
-/// `https://<host>/api/v3` (GitHub Enterprise). Rejects empty / non-https /
+/// Validate a GitHub base URL — accepts `https://api.github.com` (cloud), `https://api.<name>.ghe.com` (data
+/// residency) or `https://<host>/api/v3` (GitHub Enterprise Server). Rejects empty / non-https /
 /// trailing-slash inconsistencies. `Ok(true)` when valid; `Err(msg)` on reject.
 Result<bool, std::string> IsValidGitHubBaseUrl(const std::string& baseUrl);
 

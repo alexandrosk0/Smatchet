@@ -154,7 +154,11 @@ void MapPlaneParent(const nlohmann::json& issue, const ProjectIdentifierLookup& 
         number.find_first_not_of("0123456789") != std::string::npos) {
         return;
     }
-    const std::string identifier = identifierOf(project);
+    std::string identifier;
+    if (!identifierOf(project, identifier)) {
+        ticket.ParentNotRead = true;
+        return;
+    }
     // Plane allows 12 characters. The value is copied into every row, so a huge one is not taken.
     constexpr std::size_t kMaxIdentifierBytes = 64;
     if (!identifier.empty() && identifier.size() <= kMaxIdentifierBytes) {

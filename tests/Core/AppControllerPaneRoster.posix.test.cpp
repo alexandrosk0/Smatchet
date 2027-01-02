@@ -477,6 +477,30 @@ TEST_CASE("pane roster: a change probe the tracker answered before a save does n
     CHECK(rig.StatusOf("A-1") == "Done");
 }
 
+TEST_CASE("pane roster: a change probe that could not read a parent keeps the one on screen") {
+    StoringRig rig;
+    const auto probe = [&rig](const char* status, const char* updated,
+                              const std::function<void(CachedTicket&)>& alter) {
+        for (const char* const id : {"A-1", "A-2"}) {
+            CachedTicket row = StatusRow(id, status, updated);
+            alter(row);
+            rig.Tracker->Store(row);
+        }
+        rig.Probe();
+        REQUIRE(WaitUntil([&]() {
+            rig.Pump();
+            return rig.StatusOf("A-1") == status && rig.StatusOf("A-2") == status;
+        }));
+    };
+    probe("In Progress", "2026-01-02T03:05:05.000+0000", [](CachedTicket& row) { row.fieldValues["parent"] = "B-7"; });
+    REQUIRE(rig.FieldOf("A-1", "parent") == "B-7");
+    REQUIRE(rig.FieldOf("A-2", "parent") == "B-7");
+
+    probe("Done", kStampSaved, [](CachedTicket& row) { row.ParentNotRead = row.id == "A-1"; });
+    CHECK(rig.FieldOf("A-1", "parent") == "B-7");
+    CHECK(rig.FieldOf("A-2", "parent").empty()); // left out without the flag: Jira says so that there is none
+}
+
 TEST_CASE("pane roster: a sync the tracker answered before a save does not put the old value back") {
     smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta;
     SUBCASE("a refresh") {}

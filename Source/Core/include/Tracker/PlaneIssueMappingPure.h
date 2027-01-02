@@ -47,8 +47,9 @@ struct UserDisplayLookup {
     std::string DisplayName;
 };
 
-/// The identifier ("SMT") of the project with this id, or empty when it is not known.
-using ProjectIdentifierLookup = std::function<std::string(const std::string& projectId)>;
+/// Gives the identifier ("SMT") of the project with this id, or empty when this account sees no such project. False
+/// when the projects could not be read, so that nothing is known about it.
+using ProjectIdentifierLookup = std::function<bool(const std::string& projectId, std::string& outIdentifier)>;
 
 /// Per-issue JSON → CachedTicket mapper. `projectIdentifier` is the Plane
 /// project's short identifier (e.g. "SMT"); when empty, the synthesised key
@@ -57,6 +58,7 @@ using ProjectIdentifierLookup = std::function<std::string(const std::string& pro
 /// nlohmann::json::exception on malformed input — the array variant catches.
 /// `parent` becomes the parent's key: Plane does not send its title. The field is left out when the
 /// answer has no parent field or `identifierOf` does not know the parent's project; it is empty when there is none.
+/// `ParentNotRead` is set when that is because the projects could not be read.
 CachedTicket MapPlaneWorkItemJsonToCachedTicket(const nlohmann::json& issue, const std::string& projectIdentifier,
                                                 const std::vector<UserDisplayLookup>& users,
                                                 const ProjectIdentifierLookup& identifierOf = {});

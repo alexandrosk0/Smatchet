@@ -433,4 +433,37 @@ TEST_SUITE("LocalCacheRetention") {
         REQUIRE(cache.TryGetTicket("GitHub", "ABC-1", got));
         CHECK(got.GetFieldValue("pv2.priority").empty());
     }
+
+    TEST_CASE("LocalCacheManager keeps the stored parent of a row whose parent was not read") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        const auto save = [&cache](const CachedTicket& row, const std::string& version) {
+            TicketSyncMeta meta;
+            meta.RemoteUpdated = version;
+            cache.SaveTicketsWithSyncMeta("Plane", {row}, {meta}, false);
+            CachedTicket got;
+            REQUIRE(cache.TryGetTicket("Plane", "ABC-1", got));
+            return got;
+        };
+        CachedTicket stored = Row("ABC-1");
+        stored.fieldValues["parent"] = "OPS-7";
+        stored.fieldValues["labels"] = "bug";
+        save(stored, "2026-01-01T00:00:00Z");
+
+        CachedTicket next = Row("ABC-1");
+        std::string expected = "OPS-7";
+        SUBCASE("not read") { next.ParentNotRead = true; }
+        SUBCASE("not read, and the version is not known") {
+            next.ParentNotRead = true;
+            CHECK(save(next, "").GetFieldValue("parent") == expected);
+        }
+        SUBCASE("left out: Jira says so that there is none") { expected.clear(); }
+        SUBCASE("removed") {
+            next.fieldValues["parent"] = "";
+            expected.clear();
+        }
+        const CachedTicket got = save(next, "2026-01-02T00:00:00Z");
+        CHECK(got.GetFieldValue("parent") == expected);
+        CHECK(got.fieldValues.count("labels") == 0); // no other field is kept
+    }
 }

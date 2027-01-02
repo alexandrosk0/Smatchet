@@ -847,7 +847,8 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
             enterPressed;
         FillIfEmpty(d.githubOwnerBuf, sizeof(d.githubOwnerBuf), found.Owner);
         FillIfEmpty(d.githubRepoBuf, sizeof(d.githubRepoBuf), found.Repo);
-        ImGui::SetItemTooltip("e.g. https://api.github.com or https://github.your-corp.com/api/v3");
+        ImGui::SetItemTooltip("e.g. https://api.github.com, https://api.your-corp.ghe.com or "
+                              "https://github.your-corp.com/api/v3");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_pat")) {
         enterPressed =

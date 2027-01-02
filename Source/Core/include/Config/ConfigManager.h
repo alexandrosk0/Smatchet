@@ -146,7 +146,7 @@ struct TrackerConfig {
     // PAT is DPAPI-encrypted on Win32 (same code path as AiApiKey); base URL defaults
     // to api.github.com; owner/repo carry the active repository the tracker views.
     std::string GitHubPat;     // Personal Access Token (DPAPI-encrypted on Win32)
-    std::string GitHubBaseUrl; // e.g. https://api.github.com or https://<enterprise>/api/v3
+    std::string GitHubBaseUrl; // https://api.github.com, https://api.<name>.ghe.com or https://<host>/api/v3
     std::string GitHubOwner;   // e.g. "alexandrosk0"
     std::string GitHubRepo;    // e.g. "Smatchet"
     // Projects v2 board number under GitHubOwner — the N in the board URL

@@ -36,9 +36,9 @@ TrackerField MakeAssigneeField();
 /// The built-in `priority` field with Plane's priorities as options.
 TrackerField MakePriorityField();
 
-/// Brings a built-in field of a saved field list to the kind FetchFieldCatalog gives it now. Up to 0.7.0 `assignee`
-/// held one person, whose name could contain a comma, and `priority` was free text; every other field, and a saved
-/// field that is current already, stays as it is. The people to pick from are kept.
+/// Brings a field of a saved field list to what FetchFieldCatalog gives now. Up to 0.7.0 `assignee` held one person,
+/// whose name could contain a comma, `priority` was free text, and a custom field could be saved as one that can be
+/// edited. Every other field, and one that is current already, stays as it is. The people to pick from are kept.
 void UpgradeSavedPlaneField(TrackerField& field);
 
 /// Append a `{id, value}` option to `field`'s AllowedValueOptions from a Plane row

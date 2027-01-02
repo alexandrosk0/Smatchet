@@ -480,6 +480,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// The project-board values stored for one ticket (LazyEnrichmentCarryForwardPure.h).
     std::vector<std::pair<std::string, std::string>>
     readBoardFields_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
+    /// Puts what `incoming` could not read, but the stored row has, into a copy of it. False, and `out` untouched, when
+    /// there is no such value.
+    bool withStoredValues_(const ConnGuard& guard, const std::string& backendKey, const CachedTicket& incoming,
+                           CachedTicket& out);
     /// Read one ticket's rows (false when absent); no transaction needed.
     bool readTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                          CachedTicket& out);
