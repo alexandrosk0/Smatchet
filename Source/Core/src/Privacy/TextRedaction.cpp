@@ -10,12 +10,12 @@
 // Each pass below is one forward scan for one shape. Most reproduce a pattern exactly, which is
 // quoted above the pass in ECMAScript regex notation (the form these passes replaced, kept so a
 // reviewer can check the scan against it; tests/Core/TextRedactionScan.test.cpp runs the two side
-// by side). The two passes for named secrets hide more than their old patterns did. std::regex is not used: its
-// backtracking matchers rescan an unbroken token from every start position, so the email and URL-userinfo shapes cost
-// time quadratic in the token length; the MSVC STL from toolset 14.51 on throws std::regex_error once a search exceeds
-// its complexity budget
-// (#2304); and libstdc++'s recursive matcher can exhaust the stack on a long run. Redaction runs on
-// every LOG_* call, so it must not throw and must stay linear in the line length.
+// by side). The two passes for named secrets hide more than their old patterns did, and the pass for URL passwords
+// leaves a quoted secret's name to them and hides a named value inside its match to the end. std::regex is not used:
+// its backtracking matchers rescan an unbroken token from every start position, so the email and URL-userinfo shapes
+// cost time quadratic in the token length; the MSVC STL from toolset 14.51 on throws std::regex_error once a search
+// exceeds its complexity budget (#2304); and libstdc++'s recursive matcher can exhaust the stack on a long run.
+// Redaction runs on every LOG_* call, so it must not throw and must stay linear in the line length.
 
 namespace smatchet {
 namespace privacy {
@@ -255,9 +255,12 @@ std::size_t MatchSecretParamName(const std::string& s, std::size_t pos) {
     return kNpos;
 }
 
-// True when the text up to `end` ends in a secret's name.
+// True when the text up to `end` ends in a secret's name or in `authorization`.
 bool EndsWithSecretName(const std::string& s, std::size_t end) {
-    const std::size_t kLongestName = 13; // "client_secret"
+    const std::size_t kLongestName = 13; // "client_secret", "authorization"
+    if (end >= kLongestName && MatchWordNoCase(s, end - kLongestName, "authorization") == end) {
+        return true;
+    }
     for (std::size_t begin = end > kLongestName ? end - kLongestName : 0; begin < end; ++begin) {
         if (MatchSecretParamName(s, begin) == end) {
             return true;
@@ -299,6 +302,11 @@ std::size_t UnquotedValueEnd(const std::string& s, std::size_t begin) {
             break;
         }
         ++end;
+    }
+    if (end < s.size() && IsQuote(s[end])) { // the backslashes before a quote are the quote's
+        while (end > begin && s[end - 1] == '\\') {
+            --end;
+        }
     }
     return end;
 }
@@ -423,6 +431,7 @@ std::size_t NamedValuesEnd(const std::string& s, std::size_t userBegin, std::siz
 }
 
 // ([a-zA-Z][a-zA-Z0-9+.\-]*://[^:/?#\s]+:)([^@/?#\s]+)(@)  ->  $1<redacted>$3
+// except where a quoted secret's name stands before the ':', and to the end of a named value (NamedValuesEnd).
 // Every match holds exactly one "://", directly after its scheme, so the scan visits each "://" and
 // checks the scheme run before it and the user:password@ after it. None of the runs can contain the
 // character that ends it, so each is decided without backtracking.
@@ -455,7 +464,7 @@ void RedactUrlPasswords(std::string& s) {
         if (userEnd == sep + 3 || userEnd >= n || s[userEnd] != ':') {
             continue;
         }
-        // {"url":"https://host","password":"p@ss word"}: the ':' is the next member's, whose value RedactSecretParams
+        // {"url":"https://host","password":"p@ss word"}: the ':' is the next member's, whose value its own pass
         // hides whole. Taken for a URL password, it would lose its opening quote and be hidden up to the '@' only.
         if (IsQuote(s[userEnd - 1])) {
             const std::size_t nameEnd = s[userEnd - 2] == '\\' ? userEnd - 2 : userEnd - 1;

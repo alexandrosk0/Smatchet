@@ -523,6 +523,8 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         // An authentication scheme belongs to the value that follows it.
         {"x-auth-token: Bearer abc123 next", "x-auth-token: <redacted> next"},
         {R"(token: Basic "a b" next)", R"(token: <redacted>" next)"},
+        {"token: Digest abc123 next", "token: <redacted> next"},
+        {"x-auth-token: Token abc123 next", "x-auth-token: <redacted> next"},
         // A name inside a value labels a value of its own.
         {"password: token = x1", "password: token = <redacted>"},
         {"api_key:password= x1", "api_key:password= <redacted>"},
@@ -538,6 +540,7 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         {R"({"token":["a","b]c"],"n":1})", R"({"token":[<redacted>],"n":1})"},
         {R"({"token":{"value":"a","x":{}},"n":1})", R"({"token":{<redacted>},"n":1})"},
         {R"({"token":["a)", R"({"token":[<redacted>)"},
+        {R"("{\"token\":{\"a\":\"b ] c\",\"d\":\"e\"},\"n\":1}")", R"("{\"token\":{<redacted>},\"n\":1}")"},
         // After a plain name a bracket can belong to the secret.
         {"token=[a b] next", "token=[<redacted>] next"},
         {"password=[x]hunter2", "password=<redacted>"},
@@ -560,6 +563,8 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         {R"(cannot read token: C:\Users\Ann Lee\x.txt)", R"(cannot read token: <redacted>)"},
         {R"(cannot open secret: C:\Users\O'Brien\x.txt)", R"(cannot open secret: <redacted>)"},
         {R"(cannot read token: D:\Profiles\Ann Lee\AppData\x)", R"(cannot read token: <redacted>)"},
+        {"token: D:/Profiles/Ann Lee/.config/x next", "token: <redacted> next"},
+        {R"(token=/home/a&password="b c" next)", R"(token=<redacted>&password="<redacted>" next)"},
         {"token: /home/ann lee/x/home/bob ray/y next", "token: <redacted> next"},
         {"token: /home/ann lee next", "token: <redacted> lee next"}, // where the name ends is not known
         {"cannot read token: /home/ann lee/x", "cannot read token: <redacted>"},
@@ -568,15 +573,20 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         {"token=[]abc next", "token=<redacted> next"},
         {"password={a}b&c=1", "password=<redacted>&c=1"},
         {"password=<redacted>@hunter2", "password=<redacted>"},
+        {"password:<redacted>hunter2 next", "password:<redacted> next"},
         // An address without a path ends at its quote.
         {R"({"url":"https://h.io","password":"p@ss word","n":1})",
          R"({"url":"https://h.io","password":"<redacted>","n":1})"},
+        {R"({"url":"https://h.io","Authorization":"Basic@x y","n":1})",
+         R"({"url":"https://h.io","Authorization":"<redacted>","n":1})"},
         {R"({"url":"https://h.io","token":["p@ss","word"]})", R"({"url":"https://h.io","token":[<redacted>]})"},
         {R"("{\"url\":\"https://h.io\",\"token\":\"p@ss word\"}")",
          R"("{\"url\":\"https://h.io\",\"token\":\"<redacted>\"}")"},
         // The rest of an address stays readable.
         {"https://x-access-token:abc@h.io/o/r.git", "https://x-access-token:<redacted>@h.io/o/r.git"},
         // JSON, also inside a JSON string.
+        {R"({"password":"a://b:token=x@\"c d","n":1})", R"({"password":"<redacted>","n":1})"},
+        {R"(say \"token=abc\" next)", R"(say \"token=<redacted>\" next)"},
         {R"({"password":"x","user":"bob"})", R"({"password":"<redacted>","user":"bob"})"},
         {R"({"password" : "two words & more"})", R"({"password" : "<redacted>"})"},
         {R"({"client_secret":"a\"b","n":1})", R"({"client_secret":"<redacted>","n":1})"},
@@ -591,6 +601,7 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         // Forty lowercase hex digits are a commit unless they are named as a secret.
         {"commit 0123456789abcdef0123456789abcdef01234567", "commit 0123456789abcdef0123456789abcdef01234567"},
         {"token 0123456789abcdef0123456789abcdef01234567", "token <redacted>"},
+        {"authorization 0123456789abcdef0123456789abcdef01234567", "authorization <redacted>"},
         {"api_key  0123456789abcdef0123456789abcdef01234567", "api_key  <redacted>"},
     };
     for (const Row& row : rows) {

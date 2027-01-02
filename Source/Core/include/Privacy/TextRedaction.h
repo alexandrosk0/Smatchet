@@ -32,8 +32,8 @@ namespace privacy {
 /// The control/ANSI strip runs first so a server-controlled string cannot forge a fake log line (CR/LF) or drive
 /// terminal escapes (ANSI). A 40-char lowercase-hex run (git SHA-1) is deliberately preserved so commit hashes
 /// survive in the report, unless a secret's name stands right before it.
-/// Not recognised: a secret under another name, the words after the first of an unquoted value, and JSON that is
-/// escaped more than once.
+/// Not recognised: a secret under another name, the words after the first of an unquoted value, JSON that is
+/// escaped more than once, and the end of an array or object in which an address and a later `@` look like one URL.
 /// Redacting an already-redacted text never shows more. Does not throw: if a pass cannot finish (allocation
 /// failure), the whole line comes back as `<redacted>` rather than partly scrubbed.
 std::string RedactLogLine(const std::string& line);
