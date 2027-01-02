@@ -3,6 +3,7 @@
 #include "SmatchetPreferencesUi_detail.h"
 
 #include <string>
+#include <vector>
 
 // Issue #979 (secondary root cause) — bucket-A coverage for the pure credential-trim
 // helper applied by onPreferencesSaveAndSync. A trailing space in the Jira email
@@ -11,6 +12,29 @@
 // `inline`, so the doctest rig needs no extra .cpp link.
 
 using SmatchetPreferencesUiDetail::TrimTrackerCredentialFields;
+
+TEST_CASE("TrimTrackerCredentialFields: a secret is trimmed where it is, so no copy of it is left in freed memory") {
+    const std::string typed = " " + std::string(64, 'k') + " ";
+    TrackerConfig cfg;
+    cfg.JiraBackends.resize(2);
+    const std::vector<std::string*> secrets{&cfg.ApiToken,
+                                            &cfg.PlaneApiKey,
+                                            &cfg.GitHubPat,
+                                            &cfg.LinearApiKey,
+                                            &cfg.JiraBackends[0].ApiToken,
+                                            &cfg.JiraBackends[1].ApiToken};
+    std::vector<const char*> blocks;
+    for (std::string* const secret : secrets) {
+        *secret = typed;
+        blocks.push_back(secret->data());
+    }
+    SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
+    for (std::size_t n = 0; n < secrets.size(); ++n) {
+        CAPTURE(n);
+        CHECK(*secrets[n] == std::string(64, 'k'));
+        CHECK(static_cast<const void*>(secrets[n]->data()) == static_cast<const void*>(blocks[n]));
+    }
+}
 
 TEST_CASE("TrimTrackerCredentialFields — strips leading + trailing whitespace on every credential field" *
           doctest::test_suite("[high-risk]")) {

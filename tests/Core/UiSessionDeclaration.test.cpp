@@ -87,3 +87,33 @@ TEST_CASE("fixed text buffers: the UI gets no new one, and none holds a credenti
     CHECK(found.size() > 0); // the scan still sees them
     CHECK(found.size() <= kMostAllowed);
 }
+
+// A plain assignment to a stored token gives its old memory back with the old token in it, when the new one needs a
+// larger block. Use SecureAssign, or TrimSecret (SmatchetPreferencesUi_detail.h).
+TEST_CASE("stored secrets: the UI replaces none by a plain assignment") {
+    const std::regex assigned(R"((?:\.|->)\w*(?:Token|ApiKey|Pat)(?:Buf)?\s*=(?!=))");
+    CHECK(std::regex_search("    cfg.ApiToken = d.tokenBuf;", assigned)); // what the scan must see
+    CHECK(std::regex_search("dst->AiDeepSeekApiKey=key;", assigned));
+    CHECK_FALSE(std::regex_search("if (cfg.ApiToken == saved) {", assigned));
+    CHECK_FALSE(std::regex_search("smatchet::SecureAssign(cfg.GitHubPat, d.githubPatBuf);", assigned));
+    const fs::path root(SMATCHET_TESTS_REPO_ROOT);
+    std::size_t files = 0;
+    for (const char* dir : {"Source/Core/include/Ui", "Source/Core/src/Ui", "Source/Plugins/Whisper"}) {
+        for (const auto& entry : fs::recursive_directory_iterator(root / dir)) {
+            const std::string ext = entry.path().extension().string();
+            if (ext != ".cpp" && ext != ".h") {
+                continue;
+            }
+            ++files;
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - unit test reading source files, no UI thread here
+            std::ifstream in(entry.path().string());
+            int number = 0;
+            for (std::string line; std::getline(in, line);) {
+                ++number;
+                INFO(fs::relative(entry.path(), root).generic_string() << ":" << number);
+                CHECK_FALSE(std::regex_search(line, assigned));
+            }
+        }
+    }
+    CHECK(files > 0);
+}
