@@ -1007,7 +1007,7 @@ void AppController::StartFieldCatalogRefresh(IAppThreading& threading, const Tra
     // Latched here, on the UI thread: on the worker, focus may already be on another pane.
     const GridCatalogFetchLatch latch = LatchGridCatalogFetch();
     // The background-task pool is joined at shutdown, before the panes go, so `this` outlives the task.
-    threading.LaunchBackgroundTask([this, latch, cfg, projectKey]() {
+    const LaunchResult launched = threading.TryLaunchBackgroundTask([this, latch, cfg, projectKey]() {
         try {
             RefreshFieldCatalog(latch, cfg, projectKey);
         } catch (const std::exception& e) {
@@ -1016,6 +1016,9 @@ void AppController::StartFieldCatalogRefresh(IAppThreading& threading, const Tra
             LOG_WARN("AppController: the background catalog refresh failed");
         }
     });
+    if (launched == LaunchResult::Failed) {
+        LOG_WARN("AppController: the background catalog refresh did not run");
+    }
 }
 
 bool AppController::RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,

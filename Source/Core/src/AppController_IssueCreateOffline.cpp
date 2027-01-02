@@ -176,15 +176,18 @@ IssueCreateResult SendLiveDraft(OfflineQueueService* queue, ITrackerIssueMutatio
     return result;
 }
 
-// A task a quit destroys before its body runs settles the future as not started, so the caller can tell it from a
-// create that threw half way and may have reached the tracker (a broken promise).
+// A task that a quit destroys before its body runs, or that no thread could start, settles the future as not started,
+// so the caller can tell it from a create that threw half way and may have reached the tracker (a broken promise). The
+// draft's files stay leased to the result, as after any create that failed.
 std::shared_ptr<smatchet::LaunchClaim>
-SettleIfNeverStarted(const std::shared_ptr<std::promise<IssueCreateResult>>& promise, const std::string& account) {
-    return std::make_shared<smatchet::LaunchClaim>([promise, account]() {
+SettleIfNeverStarted(const std::shared_ptr<std::promise<IssueCreateResult>>& promise, const std::string& account,
+                     const std::shared_ptr<smatchet::staging::StagedCopyLeases::Lease>& lease) {
+    return std::make_shared<smatchet::LaunchClaim>([promise, account, lease]() {
         IssueCreateResult unrun;
         unrun.NotStarted = true;
         unrun.QueuedAccount = account;
-        unrun.Error = "the create was abandoned before it started (the app is shutting down).";
+        unrun.StagedLease = std::move(*lease);
+        unrun.Error = "the create did not start (the app is shutting down, or no worker could start).";
         promise->set_value(std::move(unrun));
     });
 }
@@ -251,11 +254,12 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Tracker backend does not support issue mutations.");
     }
 
-    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draftCopy.QueuedAccount);
+    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draftCopy.QueuedAccount, lease);
     // `target` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, claim, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required,
-                          cancel, queueOnNetworkFailure, lease]() {
+    // Unless it starts, `claim` answers the future.
+    (void)TryLaunchBackgroundTask([this, claim, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy,
+                                   required, cancel, queueOnNetworkFailure, lease]() {
         if (!claim->TakeForRun()) {
             return;
         }
@@ -337,12 +341,13 @@ std::future<IssueCreateResult> smatchet::QueueCreateOfflineAsync(AppController& 
         std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
     const std::string key = backendKey.empty() ? app.FocusedCacheBackendKey() : backendKey;
-    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draft.QueuedAccount);
     // The draft can be closed while this waits, and its own lease ends with it: a replay of another row that shares the
     // files must not delete them before the new row names them. In a holder, as in LaunchIssueCreate_.
     const auto lease = std::make_shared<smatchet::staging::StagedCopyLeases::Lease>(
         GridContextDepsAdapter(app).StagedLeases().AcquireWithoutWaiting(OfflineQueueService::StagedIdsOf(draft)));
-    app.LaunchBackgroundTask([&app, claim, promise, draft, key, lease]() {
+    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draft.QueuedAccount, lease);
+    // Unless it starts, `claim` answers the future.
+    (void)app.TryLaunchBackgroundTask([&app, claim, promise, draft, key, lease]() {
         if (!claim->TakeForRun()) {
             return;
         }
@@ -687,7 +692,7 @@ void AppController::SendPendingActionAgain(std::int64_t id) {
 
 void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
                                 std::function<void(smatchet::sync::HeldRowSendResult)> onDone) {
-    LaunchBackgroundTask([this, send, onDone]() {
+    const LaunchResult launched = TryLaunchBackgroundTask([this, send, onDone]() {
         smatchet::sync::HeldRowSendResult result = smatchet::sync::HeldRowSendResult::Failed;
         try {
             const std::shared_ptr<ISyncCache> cache = SyncCacheShared();
@@ -715,6 +720,9 @@ void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
             }
         });
     });
+    if (launched == LaunchResult::Failed && onDone) {
+        onDone(smatchet::sync::HeldRowSendResult::Failed);
+    }
 }
 
 void AppController::RetryOfflineQueuesNow() {

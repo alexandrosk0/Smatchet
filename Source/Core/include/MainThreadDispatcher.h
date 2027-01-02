@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BackgroundTaskFirewall.h"
 #include "Logger.h"
 #include "MainThreadDispatcherDrain.h"
 #include "UiPerfMonitor.h"
@@ -12,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -77,6 +79,8 @@ class MainThreadDispatcher {
     /// unbounded posted lambda surfaces in `perf.snapshot` as a single hot row. The
     /// `lastDrainTaskCount_` accessor below lets perf-snapshot expose how many tasks ran
     /// without forcing every caller to instrument its own post-back lambdas.
+    /// A task that throws is logged and counted (`FailedTaskCount()`), and the next one runs: an exception that left
+    /// here would end the frame loop and destroy the rest of the batch unrun, completions included.
     void Drain() {
         SMATCHET_UI_PERF_SCOPE("dispatcher.drain");
         std::vector<Entry> tasks;
@@ -92,7 +96,7 @@ class MainThreadDispatcher {
         bool deferFailed = false;
         for (std::size_t i = 0; i < tasks.size(); ++i) {
             if (tasks[i].Fn) {
-                tasks[i].Fn();
+                RunFirewalled(tasks[i].Fn);
                 tasks[i].Fn = nullptr; // release captures eagerly; previous code held them across the loop
                 ++ran;
             }
@@ -168,6 +172,10 @@ class MainThreadDispatcher {
     /// grow. Any thread. Each loss is also logged (rate-limited); this is the exact total.
     std::uint64_t DroppedTaskCount() const noexcept { return droppedTasks_.load(std::memory_order_acquire); }
 
+    /// Tasks that threw since construction. Any thread. They ran, so `DroppedTaskCount()` leaves them out. Each is
+    /// also logged (rate-limited).
+    std::uint64_t FailedTaskCount() const noexcept { return failedTasks_.load(std::memory_order_acquire); }
+
   private:
     struct Entry {
         Entry(Task fn, bool completion) : Fn(std::move(fn)), Completion(completion) {}
@@ -176,6 +184,28 @@ class MainThreadDispatcher {
     };
 
     static bool IsCompletion(const Entry& e) { return e.Completion; }
+
+    /// Runs `task`; what it throws is counted and logged, and goes no further. UI thread (Drain) only.
+    void RunFirewalled(Task& task) {
+        std::string what;
+        const smatchet::BackgroundTaskOutcome outcome = smatchet::RunBackgroundTaskFirewalled(task, what);
+        if (outcome == smatchet::BackgroundTaskOutcome::Completed) {
+            return;
+        }
+        const std::uint64_t total = failedTasks_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (!ShouldLogLoss(lastFailureLogNs_)) {
+            return;
+        }
+        try {
+            LOG_ERROR("MainThreadDispatcher: a UI-thread task threw %s; the tasks behind it still run (%llu task(s) "
+                      "failed so far)",
+                      outcome == smatchet::BackgroundTaskOutcome::StdException ? what.c_str() : "a non-std exception",
+                      static_cast<unsigned long long>(total));
+        } catch (...) {
+            // catch-all-ok: the failure is already counted in FailedTaskCount(); a drain must not throw because its
+            // log line could not be formatted.
+        }
+    }
 
     /// A saturated queue loses tasks on every post; log a line a second per severity, not one a post.
     static constexpr std::int64_t kLossLogIntervalNs = 1000000000;
@@ -309,6 +339,9 @@ class MainThreadDispatcher {
         }
         out[i] = '\0';
     }
+
+    std::atomic<std::uint64_t> failedTasks_{0}; ///< tasks that threw in Drain()
+    std::atomic<std::int64_t> lastFailureLogNs_{kNeverLogged};
 
     mutable std::mutex mutex_;
     std::vector<Entry> queue_;

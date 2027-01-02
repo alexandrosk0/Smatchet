@@ -1296,9 +1296,22 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
              static_cast<unsigned long long>(reqId));
 
     // The worker reads the same immutable store the session latched (sessionViews_), not a second copy.
-    activeStreamingSync_.WorkerThread = std::thread([this, reqId, cfgCopy, views = sessionViews_, mode]() {
-        RunStreamingWorkerBody(reqId, cfgCopy, *views, mode);
-    });
+    try {
+        activeStreamingSync_.WorkerThread = std::thread([this, reqId, cfgCopy, views = sessionViews_, mode]() {
+            RunStreamingWorkerBody(reqId, cfgCopy, *views, mode);
+        });
+    } catch (const std::exception& ex) {
+        // Ends as a session whose worker failed: the next tick finalises it and the pane tries again later. Left
+        // active, it would hold back every later sync of this pane.
+        LOG_ERROR("TicketSyncService: no worker could start for request ID=%llu: %s",
+                  static_cast<unsigned long long>(reqId), ex.what());
+        {
+            std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
+            activeStreamingSync_.FetchError = std::string("The sync could not start: ") + ex.what();
+            activeStreamingSync_.FetchErrorKind = TrackerErrorKind::Unknown;
+        }
+        activeStreamingSync_.Active = false;
+    }
 }
 
 std::string TicketSyncService::LoadSessionMeta() {

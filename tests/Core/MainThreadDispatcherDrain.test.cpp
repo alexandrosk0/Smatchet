@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -174,4 +175,24 @@ TEST_CASE("TrimDispatcherQueue: drops the oldest droppable entries first, comple
     trim = smatchet::TrimDispatcherQueue(underCaps, 1, 1, isCompletion);
     CHECK(trim.DroppedDroppable + trim.DroppedCompletions == 0);
     CHECK(underCaps.size() == 2);
+}
+
+// A frame-loop exception ends the app, and unwinding used to destroy the rest of the batch unrun and uncounted.
+TEST_CASE("MainThreadDispatcher::Drain runs the tasks behind one that throws, and counts the throw") {
+    MainThreadDispatcher d;
+    std::vector<int> ran;
+    d.PostToMainThread([&]() { ran.push_back(1); });
+    d.PostToMainThread([]() { throw std::runtime_error("task 2"); });
+    d.PostToMainThread([]() { throw 3; });
+    d.PostCompletionToMainThread([&]() { ran.push_back(4); });
+    std::size_t taken = 0;
+    CHECK_NOTHROW(do {
+        d.Drain();
+        taken += d.LastDrainTaskCount();
+    } while (d.LastDrainDeferredCount() > 0));
+    CHECK(ran == std::vector<int>{1, 4});
+    CHECK(taken == static_cast<std::size_t>(4));
+    CHECK(d.FailedTaskCount() == 2u);
+    CHECK(d.DroppedTaskCount() == 0u); // they ran: a failure is not a loss
+    CHECK(d.QueueLen() == static_cast<std::size_t>(0));
 }

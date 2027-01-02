@@ -2688,7 +2688,11 @@ class AppController : public IAppThreading,
     /// Public so non-member callers (grid field-edit pipeline, etc.) can
     /// dispatch HTTP / SQLite work off the UI thread without re-implementing
     /// thread-bookkeeping.
+    /// A forwarding shim over `TryLaunchBackgroundTask`: a refused launch is silent, a failed one throws
+    /// std::system_error.
     void LaunchBackgroundTask(std::function<void()> task) override;
+    // SMATCHET_DEVIATION(rule=app-controller-growth; reason=IAppThreading's launch that reports its result, which replaces LaunchBackgroundTask caller by caller until that has none left; owner=orchestrator; revisit=2027-09-30)
+    SMATCHET_NODISCARD LaunchResult TryLaunchBackgroundTask(std::function<void()> task) noexcept override;
 
     /// True once shutdown has begun. Public so `EditMetaCacheService` (via the deps adapter) can
     /// poll it from its warm worker to bail out of long loops (god-object decomposition Phase 1).
@@ -2710,12 +2714,14 @@ class AppController : public IAppThreading,
 
   private:
     void JoinBackgroundTasks();
-    /// Join + erase any background workers whose task has completed (their `done` flag is set,
-    /// so the join returns immediately — no UI-thread stall). Called on each new launch so the
+    struct BackgroundWorker;
+    /// The throwing half of `TryLaunchBackgroundTask`: Started or Refused, or std::system_error / std::bad_alloc.
+    LaunchResult launchBackgroundTask_(std::function<void()> task);
+    /// Moves the workers that are done (task run and its captures destroyed) into `finished`, for the caller to join
+    /// once it has released `backgroundWorkersMutex_`, which it must hold here. Called on each new launch so the
     /// worker vector stays bounded mid-session instead of accumulating dead-but-joinable
     /// std::thread objects until shutdown (memory-budget-and-lifetime-hardening § Phase 4).
-    /// Caller MUST hold `backgroundWorkersMutex_`.
-    void reapFinishedBackgroundWorkersLocked_();
+    void takeFinishedBackgroundWorkersLocked_(std::vector<BackgroundWorker>& finished);
 
     // The connectivity-probe FSM (DrainProbeFuture / ApplyProbeResult / MapReachabilityProbeKind /
     // IsConnectivityDegradedForProbeInterval /
@@ -2763,9 +2769,9 @@ class AppController : public IAppThreading,
     std::atomic<bool> shuttingDown_{false};
     /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.
     std::atomic<bool> closing_{false};
-    /// One tracked background worker. `done` flips true when the task returns, so the pool can
-    /// reap finished threads mid-session (a finished thread's join() is instant) instead of
-    /// letting joinable-dead std::thread objects pile up until shutdown.
+    /// One tracked background worker. `done` flips true once the task has returned and its captures are
+    /// destroyed, so the pool can reap finished threads mid-session (a finished thread's join() is instant)
+    /// instead of letting joinable-dead std::thread objects pile up until shutdown.
     struct BackgroundWorker {
         std::thread thread;
         std::shared_ptr<std::atomic<bool>> done;

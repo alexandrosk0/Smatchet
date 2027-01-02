@@ -1357,9 +1357,9 @@ CommandResult QueuedCreateResult(const QueuedCreateOutcome& q) {
     return CommandResult::Success({{"queued", true}, {"offlineId", static_cast<long long>(q.QueueId)}});
 }
 
-// Waits for the live create. A create the quit destroyed before it started sent nothing: it goes to the offline queue
-// here, under the namespace latched at dispatch. One whose worker threw breaks its promise instead: it may have reached
-// the tracker, so it is reported, never resent. Never throws.
+// Waits for the live create. A create that never started (the app quit, or no worker could) sent nothing: it goes to
+// the offline queue here, under the namespace latched at dispatch. One whose worker threw breaks its promise instead:
+// it may have reached the tracker, so it is reported, never resent. Never throws.
 IssueCreateResult WaitCreateResult(IAppTicketMutations& app, const std::shared_future<IssueCreateResult>& fut,
                                    const IssueDraft& draft, const std::string& backendKey) {
     IssueCreateResult r;
@@ -1390,19 +1390,26 @@ IssueCreateResult WaitCreateResult(IAppTicketMutations& app, const std::shared_f
     return r;
 }
 
-// True when the create has settled already with an answer for the caller: refused up front. A create the quit dropped
-// has settled too, but still has to be queued, which is the worker's (or the shutdown's) to do.
-bool SettledUpFront(const std::shared_future<IssueCreateResult>& fut) {
-    if (!fut.valid() || fut.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+bool HasSettled(const std::shared_future<IssueCreateResult>& fut) {
+    return fut.valid() && fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+// True when the create's own task never ran, so nothing was sent. One that has settled with an error did run.
+bool NeverStarted(const std::shared_future<IssueCreateResult>& fut) {
+    if (!HasSettled(fut)) {
         return false;
     }
     try {
-        return !fut.get().NotStarted;
+        return fut.get().NotStarted;
     } catch (const std::exception& e) {
-        LOG_DEBUG("ticket.create: the create settled at once with an error: %s", e.what());
-        return true; // WaitCreateResult reports it
+        LOG_DEBUG("ticket.create: the create settled with an error: %s", e.what());
+        return false; // WaitCreateResult reports it
     }
 }
+
+// True when the create has settled already with an answer for the caller: refused up front. A create that never started
+// has settled too, but still has to be queued, which is the worker's (or the shutdown's) to do.
+bool SettledUpFront(const std::shared_future<IssueCreateResult>& fut) { return HasSettled(fut) && !NeverStarted(fut); }
 
 CommandResult LiveCreateResult(const IssueCreateResult& r) {
     if (r.Ok) {
@@ -1480,6 +1487,7 @@ CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, I
     command.Started["projectKey"] = draft.ProjectKey;
     UnrunWrite unrun;
     unrun.What = command.Name + " in project " + draft.ProjectKey;
+    std::shared_future<IssueCreateResult> liveCreate;
     if (offline) {
         if (LeavesUiThread(ctx)) {
             const std::string refusal = app.OfflineCreateRefusal();
@@ -1497,6 +1505,7 @@ CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, I
         };
     } else {
         const std::shared_future<IssueCreateResult> fut = StartLiveCreate(app, ctx, draft);
+        liveCreate = fut;
         if (ctx.ConfirmedTarget && !fut.valid()) {
             return PaneChangedResult();
         }
@@ -1514,8 +1523,9 @@ CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, I
     }
     command.OnUnrun = [appPtr, unrun]() { appPtr->StashUnrunWrite(unrun); };
     CommandResult result = RunOffUiThread(ctx, std::move(command));
-    if (!result.Ok && !offline && LeavesUiThread(ctx)) {
-        // Only the wait could not start; the create itself is running, so "could not start" would invite a duplicate.
+    if (!result.Ok && !offline && LeavesUiThread(ctx) && !NeverStarted(liveCreate)) {
+        // Only the wait could not start; the create itself is running or has just ended, so "could not start" would
+        // invite a duplicate.
         result.Error.Message = "The create was sent, but its result cannot be shown (" + result.Error.Message + ")";
         result.Error.Hint = kAmbiguousCreateHint;
         result.Error.Details = std::make_shared<nlohmann::json>(nlohmann::json{{"mayHaveBeenCreated", true}});
