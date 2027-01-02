@@ -823,7 +823,7 @@ fi
 
 # --- Enforcement-surface review advisory (WARN-first, never blocks) -------------------
 # The substantive test above is C++-only, so a diff to the review-enforcement scripts
-# themselves (agents/scripts/core, scripts/dev, scripts/git-hooks) never needs an ack.
+# themselves (agents/scripts/core, scripts/dev, scripts/ci, scripts/publish, scripts/git-hooks) never needs an ack.
 # Calibration phase: WARN when such a diff has no matching `enforcement` ack record.
 # The helpers come from the layer's review-ack.sh; an agent-layer/ mount pinned
 # before they existed skips the advisory (both here and in --ack-review above).
