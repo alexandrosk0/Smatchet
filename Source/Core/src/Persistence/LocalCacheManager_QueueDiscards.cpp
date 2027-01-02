@@ -73,7 +73,7 @@ bool LocalCacheManager::DiscardPendingRow(SyncQueue queue, std::int64_t id) {
     const QueueTables t = TablesOf(queue);
     const std::string columns = t.Columns;
     return LoggedQueueOp_("DiscardPendingRow", id, [&]() {
-        return RunTxn_("DiscardPendingRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
+        return RunDurableTxn_("DiscardPendingRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
             SQLite::Statement copy(db, std::string("INSERT INTO ") + t.Dead + " (original_id, " + columns +
                                            ", archived_at, terminal_reason) SELECT id, " + columns + ", ?2, ?3 FROM " +
                                            t.Live + " WHERE id = ?1" + t.DiscardIf);
@@ -93,7 +93,7 @@ bool LocalCacheManager::UndoDiscardedRow(SyncQueue queue, std::int64_t id) {
     const QueueTables t = TablesOf(queue);
     const std::string columns = t.Columns;
     return LoggedQueueOp_("UndoDiscardedRow", id, [&]() {
-        return RunTxn_("UndoDiscardedRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
+        return RunDurableTxn_("UndoDiscardedRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
             // The ids are AUTOINCREMENT, so no later row can have taken this one.
             if (ExecForRow(db,
                            std::string("INSERT INTO ") + t.Live + " (id, " + columns + t.RestoreColumns +
@@ -110,9 +110,9 @@ bool LocalCacheManager::UndoDiscardedRow(SyncQueue queue, std::int64_t id) {
 
 bool LocalCacheManager::DeleteDiscardedRow(SyncQueue queue, std::int64_t id) {
     return LoggedQueueOp_("DeleteDiscardedRow", id, [&]() {
-        const ConnGuard guard(*this, "DeleteDiscardedRow");
-        return ExecForRow(conn(guard), std::string("DELETE FROM ") + TablesOf(queue).Dead + kDiscardedCopy, id, true) >
-               0;
+        return RunDurableTxn_("DeleteDiscardedRow", [&](const ConnGuard&, SQLite::Database& db) {
+            return ExecForRow(db, std::string("DELETE FROM ") + TablesOf(queue).Dead + kDiscardedCopy, id, true) > 0;
+        });
     });
 }
 
@@ -140,7 +140,7 @@ bool LocalCacheManager::ReassignPendingRow(SyncQueue queue, std::int64_t id, con
     }
     sql += where;
     return LoggedQueueOp_("ReassignPendingRow", id, [&]() {
-        return RunTxn_("ReassignPendingRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
+        return RunDurableTxn_("ReassignPendingRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
             SQLite::Statement update(db, sql);
             update.bind(1, id);
             update.bind(2, to.BackendKey);
@@ -159,7 +159,7 @@ bool LocalCacheManager::ReassignPendingRow(SyncQueue queue, std::int64_t id, con
 bool LocalCacheManager::DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id) {
     const QueueTables t = TablesOf(queue);
     return LoggedQueueOp_(op, id, [&]() {
-        return RunTxn_(op, [&](const ConnGuard&, SQLite::Database& db) -> bool {
+        return RunDurableTxn_(op, [&](const ConnGuard&, SQLite::Database& db) -> bool {
             const bool removed = ExecForRow(db, std::string("DELETE FROM ") + t.Live + " WHERE id = ?1", id, false) > 0;
             ExecForRow(db, std::string("DELETE FROM ") + t.Dead + kDiscardedCopy, id, true);
             return removed;

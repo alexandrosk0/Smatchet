@@ -462,6 +462,18 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     auto RunTxn_(const char* op,
                  Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
 
+    /// RunTxn_ for the offline queue: the commit is on the disk when it returns (`synchronous=FULL`), so a power loss
+    /// neither drops a change the user was told is queued nor sends a claimed row again. Every write of a `pending_*`
+    /// table after the open. Costs a disk flush: worker threads only.
+    template <typename Body>
+    auto RunDurableTxn_(const char* op, Body&& body) -> decltype(body(std::declval<const ConnGuard&>(),
+                                                                      std::declval<SQLite::Database&>()));
+
+    /// Both of the above.
+    template <typename Body>
+    auto RunTxnWith_(bool durable, const char* op, Body&& body) -> decltype(body(std::declval<const ConnGuard&>(),
+                                                                                 std::declval<SQLite::Database&>()));
+
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
     bool DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
     /// Runs `sql` (one dead_id parameter) for every id in one transaction; returns the ids that had a row.

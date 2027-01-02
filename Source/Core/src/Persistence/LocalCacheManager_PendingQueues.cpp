@@ -17,18 +17,17 @@
 
 std::int64_t LocalCacheManager::EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) {
     try {
-        const ConnGuard guard(*this, "EnqueuePendingCreate");
-        SQLite::Database& db = conn(guard);
-        const auto now = std::chrono::system_clock::now();
-        const std::int64_t epoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-        SQLite::Statement insert(db, "INSERT INTO pending_creates (payload, backend_key, attempts, last_error, "
-                                     "created_at) VALUES (?, ?, 0, '', ?) RETURNING id");
-        insert.bind(1, payload);
-        insert.bind(2, backendKey);
-        insert.bind(3, epoch);
-        return lcm_detail::StepReturningId(insert);
+        return RunDurableTxn_("EnqueuePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+            const auto now = std::chrono::system_clock::now();
+            const std::int64_t epoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+            SQLite::Statement insert(db, "INSERT INTO pending_creates (payload, backend_key, attempts, last_error, "
+                                         "created_at) VALUES (?, ?, 0, '', ?) RETURNING id");
+            insert.bind(1, payload);
+            insert.bind(2, backendKey);
+            insert.bind(3, epoch);
+            return lcm_detail::StepReturningId(insert);
+        });
     } catch (const std::exception& ex) {
-        NoteIfCorruption_("EnqueuePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::EnqueuePendingCreate failed err=%s", ex.what());
         throw;
     }
@@ -62,20 +61,15 @@ std::vector<PendingCreate> LocalCacheManager::LoadPendingCreates() {
 }
 
 void LocalCacheManager::UpdatePendingCreate(std::int64_t id, int attempts, const std::string& lastError) {
-    try {
-        const ConnGuard guard(*this, "UpdatePendingCreate");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement update(db, "UPDATE pending_creates SET attempts = ?, last_error = ? WHERE id = ?");
-        update.bind(1, attempts);
-        update.bind(2, lastError);
-        update.bind(3, id);
-        update.exec();
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("UpdatePendingCreate", ex);
-        LOG_ERROR("LocalCacheManager::UpdatePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    LoggedQueueOp_("UpdatePendingCreate", id, [&]() {
+        RunDurableTxn_("UpdatePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement update(db, "UPDATE pending_creates SET attempts = ?, last_error = ? WHERE id = ?");
+            update.bind(1, attempts);
+            update.bind(2, lastError);
+            update.bind(3, id);
+            update.exec();
+        });
+    });
 }
 
 bool LocalCacheManager::ClaimPendingCreate(std::int64_t id) {
@@ -83,7 +77,7 @@ bool LocalCacheManager::ClaimPendingCreate(std::int64_t id) {
         const std::int64_t now =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
-        const bool claimed = RunTxn_("ClaimPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+        const bool claimed = RunDurableTxn_("ClaimPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
             SQLite::Statement claim(
                 db, "UPDATE pending_creates SET claimed_by = ?, claimed_at = ? WHERE id = ? AND claimed_at = 0");
             claim.bind(1, claimToken_);
@@ -102,7 +96,7 @@ bool LocalCacheManager::ClaimPendingCreate(std::int64_t id) {
 
 void LocalCacheManager::ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) {
     try {
-        RunTxn_("ReleasePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+        RunDurableTxn_("ReleasePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
             SQLite::Statement release(db, "UPDATE pending_creates SET attempts = ?, last_error = ?, claimed_by = '', "
                                           "claimed_at = 0 WHERE id = ?");
             release.bind(1, attempts);
@@ -126,19 +120,14 @@ void LocalCacheManager::ReleasePendingCreate(std::int64_t id, int attempts, cons
 }
 
 void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::string& payload) {
-    try {
-        const ConnGuard guard(*this, "UpdatePendingCreatePayload");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement update(db, "UPDATE pending_creates SET payload = ? WHERE id = ?");
-        update.bind(1, payload);
-        update.bind(2, id);
-        update.exec();
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("UpdatePendingCreatePayload", ex);
-        LOG_ERROR("LocalCacheManager::UpdatePendingCreatePayload failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    LoggedQueueOp_("UpdatePendingCreatePayload", id, [&]() {
+        RunDurableTxn_("UpdatePendingCreatePayload", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement update(db, "UPDATE pending_creates SET payload = ? WHERE id = ?");
+            update.bind(1, payload);
+            update.bind(2, id);
+            update.exec();
+        });
+    });
 }
 
 bool LocalCacheManager::DeletePendingCreate(std::int64_t id) {
@@ -150,7 +139,7 @@ bool LocalCacheManager::DiscardPendingCreate(std::int64_t id) {
         const std::int64_t now =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
-        return RunTxn_("DiscardPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+        return RunDurableTxn_("DiscardPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
             SQLite::Statement find(db, "SELECT claimed_at, payload FROM pending_creates WHERE id = ?");
             find.bind(1, id);
             if (!find.executeStep()) {
@@ -182,7 +171,7 @@ void LocalCacheManager::ArchivePendingCreate(std::int64_t id, const std::string&
                                              const std::string& terminalError) {
     try {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
-        RunTxn_("ArchivePendingCreate", [&](const ConnGuard& guard, SQLite::Database& db) {
+        RunDurableTxn_("ArchivePendingCreate", [&](const ConnGuard& guard, SQLite::Database& db) {
             SQLite::Statement select(
                 db, "SELECT payload, attempts, last_error, created_at, backend_key FROM pending_creates WHERE id = ?");
             select.bind(1, id);
@@ -285,7 +274,7 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
     try {
         // The body returns the dead-letter id it restored (0 when none), so the log waits for the commit.
         const std::int64_t restoredDeadId =
-            RunTxn_("RestoreDeadPendingCreate", [&](const ConnGuard&, SQLite::Database& db) -> std::int64_t {
+            RunDurableTxn_("RestoreDeadPendingCreate", [&](const ConnGuard&, SQLite::Database& db) -> std::int64_t {
                 // Of a row discarded while it was being sent, the claim comes back too: that send may still land.
                 SQLite::Statement sel(db, "SELECT dead_id, payload, backend_key, "
                                           "CASE WHEN terminal_reason = ?2 THEN claimed_by ELSE '' END, "
@@ -369,7 +358,7 @@ std::vector<std::int64_t> DeleteDeadRows(SQLite::Database& db, const char* sql,
 std::vector<std::int64_t> LocalCacheManager::DeleteDeadRows_(const char* op, const char* sql,
                                                              const std::vector<std::int64_t>& deadIds) {
     try {
-        return RunTxn_(
+        return RunDurableTxn_(
             op, [sql, &deadIds](const ConnGuard&, SQLite::Database& db) { return DeleteDeadRows(db, sql, deadIds); });
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::%s failed rows=%zu err=%s", op, deadIds.size(), ex.what());
@@ -383,38 +372,38 @@ std::vector<std::int64_t> LocalCacheManager::DeleteDeadPendingCreates(const std:
 
 std::int64_t LocalCacheManager::AddPendingFieldEdit(const PendingFieldEditRecord& edit) {
     try {
-        const ConnGuard guard(*this, "AddPendingFieldEdit");
-        SQLite::Database& db = conn(guard);
-        const auto now = std::chrono::system_clock::now();
-        const std::int64_t epoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-        SQLite::Statement insert(db, "INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, "
+        return RunDurableTxn_("AddPendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) {
+            const auto now = std::chrono::system_clock::now();
+            const std::int64_t epoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+            SQLite::Statement insert(db,
+                                     "INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, "
                                      "original_rich_value, original_value, has_original_value, backend_key, attempts, "
                                      "last_error, created_at, queued_account, sent_display_value) "
                                      "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?) RETURNING id");
-        insert.bind(1, edit.IssueKey);
-        insert.bind(2, edit.FieldId);
-        insert.bind(3, edit.FieldsPayloadJson);
-        if (edit.OriginalRichValue.empty())
-            insert.bind(4); // NULL
-        else
-            insert.bind(4, edit.OriginalRichValue);
-        // original_value is stored NULL when blank to save space, but has_original_value records
-        // whether a base was CAPTURED (presence) independent of its emptiness (ADR-0016).
-        if (edit.OriginalValue.empty())
-            insert.bind(5); // NULL
-        else
-            insert.bind(5, edit.OriginalValue);
-        insert.bind(6, edit.HasOriginalValue ? 1 : 0);
-        insert.bind(7, edit.BackendKey);
-        insert.bind(8, epoch);
-        insert.bind(9, edit.QueuedAccount);
-        if (edit.HasSentDisplayValue)
-            insert.bind(10, edit.SentDisplayValue);
-        else
-            insert.bind(10); // NULL
-        return lcm_detail::StepReturningId(insert);
+            insert.bind(1, edit.IssueKey);
+            insert.bind(2, edit.FieldId);
+            insert.bind(3, edit.FieldsPayloadJson);
+            if (edit.OriginalRichValue.empty())
+                insert.bind(4); // NULL
+            else
+                insert.bind(4, edit.OriginalRichValue);
+            // original_value is stored NULL when blank to save space, but has_original_value records
+            // whether a base was CAPTURED (presence) independent of its emptiness (ADR-0016).
+            if (edit.OriginalValue.empty())
+                insert.bind(5); // NULL
+            else
+                insert.bind(5, edit.OriginalValue);
+            insert.bind(6, edit.HasOriginalValue ? 1 : 0);
+            insert.bind(7, edit.BackendKey);
+            insert.bind(8, epoch);
+            insert.bind(9, edit.QueuedAccount);
+            if (edit.HasSentDisplayValue)
+                insert.bind(10, edit.SentDisplayValue);
+            else
+                insert.bind(10); // NULL
+            return lcm_detail::StepReturningId(insert);
+        });
     } catch (const std::exception& ex) {
-        NoteIfCorruption_("AddPendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::AddPendingFieldEdit failed err=%s", ex.what());
         throw;
     }
@@ -464,57 +453,42 @@ std::vector<PendingFieldEditRecord> LocalCacheManager::LoadPendingFieldEdits() {
 }
 
 void LocalCacheManager::UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) {
-    try {
-        const ConnGuard guard(*this, "UpdatePendingFieldEdit");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement update(db, "UPDATE pending_field_edits SET attempts = ?, last_error = ? WHERE id = ?");
-        update.bind(1, attempts);
-        update.bind(2, lastError);
-        update.bind(3, id);
-        update.exec();
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("UpdatePendingFieldEdit", ex);
-        LOG_ERROR("LocalCacheManager::UpdatePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    LoggedQueueOp_("UpdatePendingFieldEdit", id, [&]() {
+        RunDurableTxn_("UpdatePendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement update(db, "UPDATE pending_field_edits SET attempts = ?, last_error = ? WHERE id = ?");
+            update.bind(1, attempts);
+            update.bind(2, lastError);
+            update.bind(3, id);
+            update.exec();
+        });
+    });
 }
 
 void LocalCacheManager::MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) {
-    try {
-        const ConnGuard guard(*this, "MarkFieldEditConflict");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement upd(
-            db, "UPDATE pending_field_edits SET has_merge_conflict = 1, conflict_context_json = ? WHERE id = ?");
-        upd.bind(1, contextJson);
-        upd.bind(2, id);
-        upd.exec();
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("MarkFieldEditConflict", ex);
-        LOG_ERROR("LocalCacheManager::MarkFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    LoggedQueueOp_("MarkFieldEditConflict", id, [&]() {
+        RunDurableTxn_("MarkFieldEditConflict", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement upd(
+                db, "UPDATE pending_field_edits SET has_merge_conflict = 1, conflict_context_json = ? WHERE id = ?");
+            upd.bind(1, contextJson);
+            upd.bind(2, id);
+            upd.exec();
+        });
+    });
 }
 
 void LocalCacheManager::ResolveFieldEditConflict(std::int64_t id, const std::string& resolvedPayloadJson) {
-    try {
-        const ConnGuard guard(*this, "ResolveFieldEditConflict");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement upd(db,
-                              "UPDATE pending_field_edits SET has_merge_conflict = 0, conflict_context_json = NULL, "
-                              "original_rich_value = NULL, original_value = NULL, has_original_value = 0, "
-                              "sent_display_value = NULL, "
-                              "fields_payload_json = ? WHERE id = ?");
-        upd.bind(1, resolvedPayloadJson);
-        upd.bind(2, id);
-        upd.exec();
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("ResolveFieldEditConflict", ex);
-        LOG_ERROR("LocalCacheManager::ResolveFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    LoggedQueueOp_("ResolveFieldEditConflict", id, [&]() {
+        RunDurableTxn_("ResolveFieldEditConflict", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement upd(
+                db, "UPDATE pending_field_edits SET has_merge_conflict = 0, conflict_context_json = NULL, "
+                    "original_rich_value = NULL, original_value = NULL, has_original_value = 0, "
+                    "sent_display_value = NULL, "
+                    "fields_payload_json = ? WHERE id = ?");
+            upd.bind(1, resolvedPayloadJson);
+            upd.bind(2, id);
+            upd.exec();
+        });
+    });
 }
 
 bool LocalCacheManager::DeletePendingFieldEdit(std::int64_t id) {
@@ -525,7 +499,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
                                                 const std::string& terminalError) {
     try {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
-        RunTxn_("ArchivePendingFieldEdit", [&](const ConnGuard& guard, SQLite::Database& db) {
+        RunDurableTxn_("ArchivePendingFieldEdit", [&](const ConnGuard& guard, SQLite::Database& db) {
             SQLite::Statement select(db, "SELECT issue_key, field_id, fields_payload_json, "
                                          "COALESCE(original_rich_value,''), attempts, last_error, created_at, "
                                          "COALESCE(original_value,''), COALESCE(has_original_value, 0), "
@@ -646,7 +620,7 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
     try {
         // The body returns the dead-letter id it restored (0 when none), so the log waits for the commit.
         const std::int64_t restoredDeadId =
-            RunTxn_("RestoreDeadPendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) -> std::int64_t {
+            RunDurableTxn_("RestoreDeadPendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) -> std::int64_t {
                 SQLite::Statement sel(db,
                                       "SELECT dead_id, issue_key, field_id, fields_payload_json, original_rich_value, "
                                       "original_value, COALESCE(has_original_value, 0), COALESCE(backend_key, ''), "

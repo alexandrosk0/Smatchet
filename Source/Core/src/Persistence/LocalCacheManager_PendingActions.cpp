@@ -106,15 +106,15 @@ std::int64_t LocalCacheManager::EnqueuePendingAction(const std::string& backendK
                                                      const std::string& issueKey, const std::string& payloadJson,
                                                      const std::string& state) {
     return LoggedQueueOp_("EnqueuePendingAction", 0, [&]() {
-        const ConnGuard guard(*this, "EnqueuePendingAction");
-        SQLite::Database& db = conn(guard);
-        // RETURNING reads the id from this statement itself: last_insert_rowid() on the shared
-        // connection could report another thread's concurrent insert.
-        SQLite::Statement insert(db, "INSERT INTO pending_actions (backend_key, kind, issue_key, payload_json, "
-                                     "state, attempts, last_error, created_at) VALUES (?, ?, ?, ?, ?, 0, '', ?) "
-                                     "RETURNING id");
-        BindAll(insert, 1, backendKey, kind, issueKey, payloadJson, state, NowEpochSec());
-        const std::int64_t id = lcm_detail::StepReturningId(insert);
+        const std::int64_t id = RunDurableTxn_("EnqueuePendingAction", [&](const ConnGuard&, SQLite::Database& db) {
+            // RETURNING reads the id from this statement itself: last_insert_rowid() on the shared
+            // connection could report another thread's concurrent insert.
+            SQLite::Statement insert(db, "INSERT INTO pending_actions (backend_key, kind, issue_key, payload_json, "
+                                         "state, attempts, last_error, created_at) VALUES (?, ?, ?, ?, ?, 0, '', ?) "
+                                         "RETURNING id");
+            BindAll(insert, 1, backendKey, kind, issueKey, payloadJson, state, NowEpochSec());
+            return lcm_detail::StepReturningId(insert);
+        });
         LOG_TRACE("cache.queue: enqueue action id=%lld kind=%s issue=%s state=%s key='%s'", static_cast<long long>(id),
                   kind.c_str(), issueKey.c_str(), state.c_str(), backendKey.c_str());
         return id;
@@ -137,13 +137,15 @@ std::vector<PendingActionRecord> LocalCacheManager::LoadPendingActions() {
 void LocalCacheManager::UpdatePendingAction(std::int64_t id, const std::string& state, int attempts,
                                             const std::string& lastError) {
     LoggedQueueOp_("UpdatePendingAction", id, [&]() {
-        const ConnGuard guard(*this, "UpdatePendingAction");
-        // Moving to `sending` is the claim; any other state releases it.
-        const bool claim = state == PendingActionState::kSending;
-        ExecBound(guard, conn(guard),
-                  "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
-                  "WHERE id = ?",
-                  state, attempts, lastError, claim ? claimToken_ : std::string(), claim ? NowEpochSec() : 0, id);
+        RunDurableTxn_("UpdatePendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
+            // Moving to `sending` is the claim; any other state releases it.
+            const bool claim = state == PendingActionState::kSending;
+            ExecBound(
+                guard, db,
+                "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
+                "WHERE id = ?",
+                state, attempts, lastError, claim ? claimToken_ : std::string(), claim ? NowEpochSec() : 0, id);
+        });
     });
 }
 
@@ -151,15 +153,15 @@ bool LocalCacheManager::TransitionPendingAction(std::int64_t id, const std::stri
                                                 const std::string& toState, int attempts,
                                                 const std::string& lastError) {
     return LoggedQueueOp_("TransitionPendingAction", id, [&]() {
-        const ConnGuard guard(*this, "TransitionPendingAction");
         // One statement, so the state check and the write are atomic against a concurrent discard.
         const bool claim = toState == PendingActionState::kSending;
-        const bool moved =
-            ExecBound(guard, conn(guard),
-                      "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, "
-                      "claimed_at = ? WHERE id = ? AND state = ?",
-                      toState, attempts, lastError, claim ? claimToken_ : std::string(), claim ? NowEpochSec() : 0, id,
-                      fromState) == 1;
+        const bool moved = RunDurableTxn_("TransitionPendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
+            return ExecBound(guard, db,
+                             "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, "
+                             "claimed_at = ? WHERE id = ? AND state = ?",
+                             toState, attempts, lastError, claim ? claimToken_ : std::string(),
+                             claim ? NowEpochSec() : 0, id, fromState) == 1;
+        });
         LOG_TRACE("cache.queue: action id=%lld %s -> %s: %s", static_cast<long long>(id), fromState.c_str(),
                   toState.c_str(), moved ? "moved" : "no match (discarded or changed)");
         return moved;
@@ -169,14 +171,15 @@ bool LocalCacheManager::TransitionPendingAction(std::int64_t id, const std::stri
 bool LocalCacheManager::TakeOverPendingActionClaim(std::int64_t id, std::int64_t staleClaimedAtEpochSec, int attempts,
                                                    const std::string& lastError) {
     return LoggedQueueOp_("TakeOverPendingActionClaim", id, [&]() {
-        const ConnGuard guard(*this, "TakeOverPendingActionClaim");
         // The claim the caller read is the identity of the take-over: whoever changes it first (another process taking
         // the row over, or finishing it) makes every later caller's statement match nothing.
-        const bool taken =
-            ExecBound(guard, conn(guard),
-                      "UPDATE pending_actions SET attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
-                      "WHERE id = ? AND state = 'sending' AND claimed_at = ?",
-                      attempts, lastError, claimToken_, NowEpochSec(), id, staleClaimedAtEpochSec) == 1;
+        const bool taken = RunDurableTxn_("TakeOverPendingActionClaim", [&](const ConnGuard& guard,
+                                                                            SQLite::Database& db) {
+            return ExecBound(guard, db,
+                             "UPDATE pending_actions SET attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
+                             "WHERE id = ? AND state = 'sending' AND claimed_at = ?",
+                             attempts, lastError, claimToken_, NowEpochSec(), id, staleClaimedAtEpochSec) == 1;
+        });
         LOG_TRACE("cache.queue: action id=%lld claim take-over (claimed_at=%lld): %s", static_cast<long long>(id),
                   static_cast<long long>(staleClaimedAtEpochSec), taken ? "won" : "lost");
         return taken;
@@ -191,7 +194,7 @@ void LocalCacheManager::ArchivePendingAction(std::int64_t id, const std::string&
                                              const std::string& terminalError) {
     LoggedQueueOp_("ArchivePendingAction", id, [&]() {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
-        RunTxn_("ArchivePendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
+        RunDurableTxn_("ArchivePendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
             // One INSERT … SELECT copies the row as stored; only last_error may be replaced.
             const int copied =
                 ExecBound(guard, db,
@@ -233,7 +236,7 @@ std::vector<DeadPendingAction> LocalCacheManager::LoadDeadPendingActions() {
 
 bool LocalCacheManager::RestoreDeadPendingAction(std::int64_t originalId) {
     return LoggedQueueOp_("RestoreDeadPendingAction", originalId, [&]() {
-        return RunTxn_("RestoreDeadPendingAction", [&](const ConnGuard& guard, SQLite::Database& db) -> bool {
+        return RunDurableTxn_("RestoreDeadPendingAction", [&](const ConnGuard& guard, SQLite::Database& db) -> bool {
             SQLite::Statement newest(db, "SELECT dead_id FROM pending_actions_dead WHERE original_id = ? "
                                          "ORDER BY dead_id DESC LIMIT 1");
             newest.bind(1, originalId);
@@ -258,7 +261,8 @@ bool LocalCacheManager::RestoreDeadPendingAction(std::int64_t originalId) {
 
 void LocalCacheManager::DeleteDeadPendingAction(std::int64_t deadId) {
     LoggedQueueOp_("DeleteDeadPendingAction", deadId, [&]() {
-        const ConnGuard guard(*this, "DeleteDeadPendingAction");
-        ExecBound(guard, conn(guard), "DELETE FROM pending_actions_dead WHERE dead_id = ?", deadId);
+        RunDurableTxn_("DeleteDeadPendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
+            ExecBound(guard, db, "DELETE FROM pending_actions_dead WHERE dead_id = ?", deadId);
+        });
     });
 }

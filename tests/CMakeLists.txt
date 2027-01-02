@@ -1208,6 +1208,8 @@ add_executable(SmatchetTests
     # backoff-retry absorb a transient SQLITE_BUSY instead of crashing the ctor). [high-risk]
     # (timing-dependent), file-backed via support/TempDbFile.h. Links the production LCM TU below.
     Core/LocalCacheManagerContention.test.cpp
+    # DAT-01: every write of a queued row flushes the write-ahead log before it returns (support/WalSyncCounter.h).
+    Core/LocalCacheManagerDurableQueue.test.cpp
     # Pure classification behind LCM corrupt-cache recovery — header-only seam
     # (Source/Core/include/Persistence/SqliteOpenRecoveryPure.h); pins the transient
     # SQLITE_BUSY/CANTOPEN/IOERR codes the file-backed corruption test cannot force. No .cpp to link.
