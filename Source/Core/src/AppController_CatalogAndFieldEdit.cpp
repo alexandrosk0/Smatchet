@@ -10,8 +10,10 @@
 #include "FieldEditPipelineService.h"   // field-edit delegators forward to fieldEdit_ (decomposition Phase 2).
 #include "IssueTransitionsCacheService.h" // transitions delegators forward to transitions_.
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
+#include "KeptFieldEditStore.h"     // its members, next to the delegators they belong with
 #include "LocalCacheManager.h" // direct: AppController.h now fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
-#include "LookupPayloadsPure.h" // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "LookupPayloadsPure.h"  // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "OfflineQueueService.h" // KeptFieldEditStore forwards to offlineQueue_.
 #include "ScopeExit.h"
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
@@ -1949,6 +1951,30 @@ FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditComm
 
 FieldEditCommitOutcome AppController::QueueFieldEditRequestWithoutSending(const FieldEditCommitRequest& req) {
     return fieldEdit_->QueueWithoutSending(req);
+}
+
+KeptFieldEdit KeptFieldEditStore::Prepare(const FieldEditCommitRequest& req) const {
+    return app_.fieldEdit_->PrepareKeptEdit(req);
+}
+
+std::int64_t KeptFieldEditStore::Keep(const PendingFieldEditRecord& row, std::string& outError) const {
+    if (!app_.offlineQueue_) {
+        outError = "Offline queue not initialized.";
+        return 0;
+    }
+    return app_.offlineQueue_->KeepFieldEditRow(row, outError);
+}
+
+void KeptFieldEditStore::Settle(std::int64_t ticket) const {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->SettleFieldEditRow(ticket);
+    }
+}
+
+void KeptFieldEditStore::TakePlaceOfQueued(std::int64_t ticket, std::int64_t queuedId) const {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->QueueKeptFieldEditRow(ticket, queuedId);
+    }
 }
 
 std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,

@@ -36,12 +36,13 @@
 --   ui.invalidate_field_cache_for(ticket_id, field_id)              -- drop one cell
 --
 -- Field icons (priority + custom) — these run AFTER the cached provider returns false:
---   register_field_icon_map(field_id, { ["high"] = "art/my-field/high.png", medium = "https://..." })
+--   register_field_icon_map(field_id, { ["high"] = "art/my-field/high.png", medium = "https://<your Jira site>/..." })
 --     Read-only grid: icon replaces text (hover for value). Editable SingleSelect: icon replaces closed-combo preview text.
 --     Built-in priority also uses shipped Scripts/art/priority/<slug>.png when present (offline), else Jira iconUrl / domain fetch.
 --     Keys: normalized option text (lowercase). Values: a path under Scripts/ (relative, or absolute
---     inside that folder), or https URL (fetched with size cap + disk cache). A path outside Scripts/
---     is refused and the cell keeps its text.
+--     inside that folder), or an https URL on your Jira site (fetched with size cap + disk cache).
+--     A full path must be spelled through the app's own folder, not through a link to it.
+--     A path outside Scripts/ or a URL on any other host is refused and the cell keeps its text.
 --   register_field_icon_map("My Field", { ... }, true)  -- third arg true = match by display name
 --   unregister_field_icon_map("priority")
 --   unregister_field_icon_map("My Field", true)

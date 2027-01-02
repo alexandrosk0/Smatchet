@@ -223,6 +223,8 @@ class AppController : public IAppThreading,
     /// touch AppController internals directly. Tests substitute `FakeOfflineQueueDeps` /
     /// `FakeTicketSyncDeps` so they can exercise the services without an AppController.
     friend class GridContextDepsAdapter;
+    /// Forwards to `fieldEdit_` and `offlineQueue_`, for the grid's save before the app is suspended.
+    friend class KeptFieldEditStore;
 
   public:
     /// Creates the default (kDefaultPaneId) GridLiveContext so `focusedContext()` is valid
@@ -826,8 +828,10 @@ class AppController : public IAppThreading,
                                    const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
 
     /**
-     * Resolve a URL or local path for field icons / Lua `imgui.image`.
-     * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
+     * Resolve a local path for field icons / Lua `imgui.image`. The file must lie under the Lua scripts directory
+     * or the runtime asset directory; anything else, an http(s) URL included, gives an empty string. Which URLs an
+     * icon may use is decided in SmatchetFieldIconRender, which also has a worker follow the links in the path and
+     * check it again before the file is opened: this looks at the text only. UI thread only.
      */
     std::string ResolveFieldIconAssetPath(const std::string& pathOrUrl) const;
 
@@ -2651,12 +2655,11 @@ class AppController : public IAppThreading,
     /// roster is not read again: during a sync the recorded ids are older than the rows on screen.
     void ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey, const std::vector<CachedTicket>& rows);
 
-    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
-    /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
-    /// from `LuaDrawList::Replay`. Both base directories (`luaScriptsDirectory_`,
-    /// `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never re-assigned,
-    /// so the function is pure w.r.t. its input string for the process lifetime. UI-thread only.
-    /// Size cap: `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
+    /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path input: the same few paths are
+    /// normalised every frame from `LuaDrawList::Replay` and from grid cells. Both base directories
+    /// (`luaScriptsDirectory_`, `ConfigManager::GetRuntimeAssetDirectory`) are set once at startup and never
+    /// re-assigned, so the function is pure w.r.t. its input string for the process lifetime. UI-thread only. Size cap:
+    /// `limits::Get().FieldIconPathCacheMax` (cleared wholesale when reached).
     mutable std::unordered_map<std::string, std::string> fieldIconAssetPathCache_;
 
     // The IssueEditMetaCache struct + editMetaMutex_ + its three containers + the editmeta
@@ -2817,15 +2820,6 @@ class AppController : public IAppThreading,
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> bulkImportPrefetchAnsweredUntil_;
 
     PluginHost* runtimePluginHost_ = nullptr;
-
-#if defined(SMATCHET_WITH_MCP)
-    // `limits::Get().McpActivityLogMax` + `mcpActivityMutex_` + `mcpActivityLog_` moved into
-    // AppController::Impl (pImpl #19b). The HTTP-traffic tracking atomics below stay (hot,
-    // lock-free, read on the UI thread; not part of the activity-log storage).
-    /** `steady_clock` epoch offset in nanoseconds; 0 means no client HTTP activity yet. */
-    std::atomic<std::uint64_t> mcpLastClientHttpActivityNs_{0};
-    std::atomic<std::uint64_t> mcpHttpTrafficEpoch_{0};
-#endif
 
 #if defined(SMATCHET_WITH_AI)
     // Smatchet Assistant — Phase B. `aiAssistant_` (unique_ptr<AiAssistantController>) moved into

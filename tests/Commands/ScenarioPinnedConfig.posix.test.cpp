@@ -3,12 +3,16 @@
 
 #include <doctest/doctest.h>
 
+#include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h"
 #include "AppController.h"
 #include "Commands/Command.h"
+#include "Commands/CommandRegistry.h"
+#include "Commands/IMainThreadPoster.h"
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/ProbeScenario.h"
 #include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "Config/TrackerConfigSaveRepair.h"
+#include "Interfaces/IAppScenarios.h"
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiSession.h"
 #include "../support/HeadlessImGui.h"
@@ -16,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -63,6 +68,22 @@ class LuaProviderHost : public AppController {
                                            std::string&) override {
         return true;
     }
+};
+
+/// A command thread's poster: a posted task is one step of the UI thread, and `afterTask` is what comes next there.
+struct UiStepPoster : IMainThreadPoster {
+    std::function<void()> afterTask;
+    bool IsOnUiThread() const override { return false; }
+    void PostToMainThread(std::function<void()> task) override {
+        task();
+        afterTask();
+    }
+};
+
+struct RunnerFacet : IAppScenarios {
+    smatchet::cmd::ScenarioRunner runner;
+    smatchet::cmd::ScenarioRunner& Scenarios() override { return runner; }
+    const smatchet::cmd::ScenarioRunner& Scenarios() const override { return runner; }
 };
 
 void Start(smatchet::cmd::IScenario& scenario, AppController& app) {
@@ -294,4 +315,42 @@ TEST_CASE("ScenarioRunner::Start: releases the pins of a scenario that finished 
     smatchet::cmd::RunPendingPostCaptureRestore(); // the next frame's drain finds nothing left
     CHECK(releases == 1);
     runner.Cancel();
+}
+
+// The command palette a scenario opens ranks recent commands first and reads them once, on the next frame.
+TEST_CASE("scenario.run: is a recent command by the time the UI thread goes on after starting the scenario") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    RunnerFacet scenarios;
+    scenarios.runner.RegisterFactory("starts", []() -> std::unique_ptr<smatchet::cmd::IScenario> {
+        return smatchet::cmd::MakeProbeScenario("starts", nullptr, [](IAppScenarioHost&) {}, 1);
+    });
+    smatchet::cmd::CommandRegistry reg;
+    UiStepPoster poster;
+    std::vector<std::string> recentsOnNextFrame;
+    poster.afterTask = [&reg, &recentsOnNextFrame]() { recentsOnNextFrame = reg.Recents(8); };
+    smatchet::cmd::RegisterScenarioCommands(reg, scenarios, poster);
+
+    smatchet::cmd::CommandContext ctx;
+    ctx.ScenarioHost = &app;
+    ctx.ConfirmedDestructive = true;
+    nlohmann::json args = nlohmann::json::object();
+    std::vector<std::string> expected;
+    SUBCASE("started") {
+        args["name"] = "starts";
+        expected.push_back("scenario.run");
+        CHECK(reg.Dispatch("scenario.run", args, ctx).Ok);
+    }
+    SUBCASE("started, by a caller that keeps it out of the recent commands") {
+        args["name"] = "starts";
+        ctx.RecordRecent = false;
+        CHECK(reg.Dispatch("scenario.run", args, ctx).Ok);
+    }
+    SUBCASE("refused: a run that did not start is not recent") {
+        args["name"] = "no-such-scenario";
+        CHECK_FALSE(reg.Dispatch("scenario.run", args, ctx).Ok);
+    }
+    CHECK(recentsOnNextFrame == expected);
+    CHECK(reg.Recents(8) == expected); // once, not twice
+    scenarios.runner.Cancel();
 }

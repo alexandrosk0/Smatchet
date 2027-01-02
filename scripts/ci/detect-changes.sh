@@ -5,7 +5,7 @@
 #   bash scripts/ci/detect-changes.sh <range>
 #
 # <range> is a git diff range, normally `<base>...HEAD` (three-dot: diff against the
-# merge-base) or `<before>...HEAD` on a push. Run from inside the repository whose
+# merge-base) or `<last tested commit>...HEAD` on a develop push. Run from inside the repository whose
 # history the range names.
 #
 # Prints exactly three `key=value` lines on stdout, in this order, ready to append to

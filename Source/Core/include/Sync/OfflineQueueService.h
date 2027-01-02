@@ -32,6 +32,7 @@
 // `DeadLetterDeleteSummary`, …) live in this leaf header (top-level / global namespace).
 // Relocated out of AppController.h so this service no longer drags in the orchestrator
 // (core-include-dag Phase 3 — severs the Sync -> AppController include back-edge).
+#include "Sync/HeldFieldEditRows.h"
 #include "Sync/OfflineQueueTypes.h"
 
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
@@ -168,6 +169,28 @@ class OfflineQueueService {
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
                                        const std::string& backendKey = std::string(),
                                        const std::string& queuedAccount = std::string());
+
+    /// Store an edit that is still in this process's memory, so that a kill of the app does not lose it. The row is
+    /// held (Sync/HeldFieldEditRows.h): not sent, shown or counted while this process lives. An edit whose request may
+    /// be on its way carries `SentDisplayValue`, and the replay after a kill then drops it when the tracker has it.
+    /// The same checks as QueueFieldEditOffline; returns the ticket of the hold, or 0 with `outError`. Writes SQLite: a
+    /// worker.
+    std::int64_t KeepFieldEditRow(const PendingFieldEditRecord& edit, std::string& outError);
+
+    /// The edit of a kept row is settled in memory: delete the row. One that cannot be deleted now, or while there is
+    /// no cache, stays held, and each later call and each load of the view tries again. A row whose cache was replaced
+    /// since is only released. Writes SQLite: a worker.
+    void SettleFieldEditRow(std::int64_t ticket);
+
+    /// The edit of a kept row went to the queue as row `queuedId`. The kept row is the older one, so a newer edit of
+    /// the cell stays behind it, and it knows what was sent: it becomes the queued edit and the new row goes. When the
+    /// new row is already being sent or gone, the kept one goes instead. Writes SQLite: a worker.
+    void QueueKeptFieldEditRow(std::int64_t ticket, std::int64_t queuedId);
+
+    /// Whether the row belongs to an edit this process still has in memory (KeepFieldEditRow).
+    bool IsFieldEditRowHeld(const ISyncCache& cache, std::int64_t id) const {
+        return heldFieldEdits_.IsHeld(cache, id);
+    }
 
     /// False only when the queue was read and holds no edit of this cell. An unreadable queue answers true: a write
     /// sent past an edit that waits in it would be overwritten when that edit replays. Reads SQLite: a worker.
@@ -317,7 +340,9 @@ class OfflineQueueService {
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
     /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
+    /// `AlreadyApplied` = the row was being sent when the app was killed, and the tracker has its value → drop the row
+    /// without a request.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held, AlreadyApplied };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -360,6 +385,11 @@ class OfflineQueueService {
     bool ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
                                 const CachedTicket& fresh) const;
 
+    /// True when `row` may have been sent before the app was killed and `fresh` shows what that send would have left.
+    /// Weaker than ServerHoldsQueuedValue, as two options can share a name: only such a row is judged by it (ADR-0016).
+    bool SentValueArrived(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                          const CachedTicket& fresh) const;
+
     /// Scalar conflict gate: compare the captured display base against the re-fetched display value via
     /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
     /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
@@ -373,7 +403,7 @@ class OfflineQueueService {
 
     /// 3-way merge gate: merge the captured rich base against the re-fetched server document.
     /// Mutates `fieldsPayload` in place on a clean merge. Returns Suspend when a conflict was
-    /// recorded, Proceed otherwise.
+    /// recorded, AlreadyApplied for a row that was being sent and whose text the server has, Proceed otherwise.
     FieldEditConflictOutcome ResolveFieldEditThreeWayMerge(const PendingFieldEditRecord& row,
                                                            nlohmann::json& fieldsPayload, const CachedTicket& fresh,
                                                            ISyncCache* cache, FieldEditReplayTally& tally);
@@ -402,6 +432,19 @@ class OfflineQueueService {
     /// delete either comes first (false: nothing is sent) or is refused. False too when the user discarded the row, it
     /// changed, or it cannot be read (#2996).
     bool BeginFieldEditSend(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
+
+    /// The tracker has the edit's value: delete its row and announce it. Shared by a send that succeeded and a row that
+    /// was already applied.
+    void FinishReplayedFieldEdit(const PendingFieldEditRecord& row, ISyncCache& cache, bool alreadyApplied,
+                                 IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally);
+
+    /// Delete the rows of settled edits that are still in `cache`.
+    void DeleteSettledFieldEditRows(ISyncCache& cache);
+    /// False when the queue could not be read, which is logged.
+    bool LoadFieldEditsToReplay(ISyncCache& cache, const std::string& backendKey,
+                                std::vector<PendingFieldEditRecord>& outRows) const;
+    /// The body of QueueFieldEditOffline (returns the row's id) and KeepFieldEditRow (returns the hold's ticket).
+    std::int64_t AddFieldEditRow(const PendingFieldEditRecord& asked, bool held, std::string& outError);
 
     /// Handle a failed `UpdateIssueFields` for a replayed field edit: one that waits for its setup stays as it is, one
     /// that can be repeated (`TrackerError::CanRepeatQueuedWrite`) bumps the attempt count (archiving at the cap), and
@@ -513,6 +556,8 @@ class OfflineQueueService {
     bool EnsureSnapshotLoaded();
 
     IOfflineQueueDeps& deps_;
+    /// Before snapshot_, whose loader reads it.
+    smatchet::sync::HeldFieldEditRows heldFieldEdits_;
     smatchet::SourcedSnapshot<OfflineQueueSnapshot, ISyncCache> snapshot_;
 
     /// When each tracker's next pass of a queue is due, and which passes run. Shared with the passes.

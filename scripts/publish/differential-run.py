@@ -43,8 +43,12 @@ Usage:
   differential-run.py compare --old <record dir> --new <record dir> --approved <file>
                           [--report <dir>] [--candidate-is-published] [--draft]
   differential-run.py coverage --commands-snap <file> --lua-snap <file>
+  differential-run.py proposed --log <job log> --out <file>
+  differential-run.py annotate (--log <job log> | --entries <file>) --rules <file> [--previous <approved file>]
+                          [--read <checksum>] --out <approved file>
 
 Exit: 0 no unapproved difference, no stale entry · 1 otherwise, or a build could not be driven · 2 bad usage.
+`annotate`: 0 written, every entry completed · 1 some have no entry, or the new ones are not read yet · 2 an input is wrong.
 """
 
 import argparse
@@ -75,6 +79,7 @@ import differential_github  # noqa: E402
 import differential_jira  # noqa: E402
 import differential_linear  # noqa: E402
 import differential_plane  # noqa: E402
+import differential_rules  # noqa: E402
 import differential_script as script  # noqa: E402
 
 
@@ -1357,11 +1362,14 @@ def read_proposed(lines):
     return entries
 
 
+def read_proposed_log(path):
+    return read_proposed(differential.read_bounded(path, MAX_LOG_BYTES).decode("utf-8", errors="replace").splitlines())
+
+
 def proposed(options):
     """Reads the proposed entries a draft run printed out of a saved log. Writes the file only when the block is whole."""
     try:
-        text = differential.read_bounded(options.log, MAX_LOG_BYTES).decode("utf-8", errors="replace")
-        entries = read_proposed(text.splitlines())
+        entries = read_proposed_log(options.log)
     except (differential.RecordError, ValueError) as error:
         print("differential-run: %s" % error, file=sys.stderr)
         return 1
@@ -1373,6 +1381,52 @@ def proposed(options):
     say("differential-run: %d proposed entr%s written to %s; each needs kind, why and ref, and a review"
         % (len(entries), "y" if len(entries) == 1 else "ies", options.out))
     return 0
+
+
+def annotate(options):
+    """Completes proposed entries from a rules file. 0: each has its entry; 1: some have none, so the gate still stops on
+    them, or the new ones were not read yet and nothing was written; 2: an input is wrong and nothing was written."""
+    try:
+        baseline, rules = differential_rules.load_rules(options.rules)
+        proposals = (read_proposed_log(options.log) if options.log
+                     else differential.read_json_file(options.entries, PROPOSED_READ_LIMIT))
+        previous = []
+        if options.previous:
+            earlier_baseline, previous = differential.load_approved(options.previous)
+            if earlier_baseline != baseline:
+                raise differential.RecordError("%s is for %s and the rules are for %s" % (options.previous, earlier_baseline, baseline))
+        result = differential_rules.annotate(proposals, rules, previous)
+        read = not result.new or options.read == result.checksum
+        differential_rules.write_approved(options.out, baseline, result.kept + [entry for _, entry, _, _ in result.new], read)
+    except (differential.RecordError, ValueError) as error:
+        print("differential-run: %s; nothing was written" % error, file=sys.stderr)
+        return 2
+    except RecursionError:
+        print("differential-run: an input is nested too deep; nothing was written", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print("differential-run: cannot write %s: %s" % (options.out, error), file=sys.stderr)
+        return 2
+    for rule in rules:
+        found = [(mark, line, differential_rules.parting(entry)) for by, entry, mark, line in result.new if by is rule]
+        if found:
+            say("%s (%s, %s), %d new: %s" % (rule.name, rule.kind, rule.ref, len(found), rule.why))
+        for mark, line, parting in found:
+            say("  %-7s  %s" % (mark, line))
+            if parting:
+                say("           %s" % parting)
+    for entry in result.gone:
+        say("  DROPPED from the previous list  %s" % differential_rules.line_of(entry))
+    for reason, line in result.open:
+        say("  %s  %s" % (reason, line))
+    say("differential-run: %d proposed: %d new with a rule, %d without an entry, the others known; %d kept from the "
+        "previous list" % (len(proposals), len(result.new), len(result.open), len(result.kept)))
+    if not read:
+        say("differential-run: NOTHING WRITTEN. Read the listing above, and for every new line: does the rule's reason explain this line? "
+            "Then run again with --read %s" % result.checksum)
+        return 1
+    say("differential-run: written to %s" % options.out)
+    return 1 if result.open else 0
 
 
 def distinct_ports(free_port, tries=20):
@@ -1644,6 +1698,15 @@ def main(argv):
     reader.add_argument("--log", required=True, help="the saved log of the job that ran the draft")
     reader.add_argument("--out", required=True, help="file to write the entries to")
     reader.set_defaults(handler=proposed)
+    completer = commands.add_parser("annotate", help="complete proposed entries from the rules file")
+    source = completer.add_mutually_exclusive_group(required=True)
+    source.add_argument("--log", default="", help="the saved log of the job that ran the draft")
+    source.add_argument("--entries", default="", help="proposed entries as a file")
+    completer.add_argument("--rules", required=True, help="the rules file (differential-rules.json)")
+    completer.add_argument("--previous", default="", help="the approved-changes file to add to (default: start empty)")
+    completer.add_argument("--read", default="", help="the checksum of the listing of new entries, once it was read")
+    completer.add_argument("--out", required=True, help="approved-changes file to write")
+    completer.set_defaults(handler=annotate)
     try:
         options = parser.parse_args(argv)
     except SystemExit as error:

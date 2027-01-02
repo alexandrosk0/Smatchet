@@ -2,13 +2,13 @@
 
 // Pure allowlist policy for the Lua `imgui.image(path)` binding (LuaDrawList::Image).
 //
-// SECURITY (Pillar 3 / SSRF): the image replay path (SmatchetFieldIconRender::DrawImagePathOrUrl ->
-// AppController::ResolveFieldIconAssetPath) passes http(s) URLs straight through to the icon fetch,
-// which performs an unauthenticated outbound GET. A Lua-console script must NOT be able to drive an
+// SECURITY (Pillar 3 / SSRF): the image replay path (SmatchetFieldIconRender::DrawImagePathOrUrl)
+// hands an http(s) URL on the tracker's own site to the icon fetch, which performs an
+// unauthenticated outbound GET. A Lua-console script must NOT be able to drive an
 // arbitrary outbound request (server-side request forgery, data exfil via crafted URL, or a tracking
 // pixel), so the Lua binding refuses http(s) URLs and permits only non-http(s) local asset paths.
-// Internal field-icon-map / priority-icon URL fetches are unaffected — they never route through this
-// Lua binding.
+// Icon maps (`register_field_icon_map`) may name a URL, but only one on the tracker's own site: that
+// check is SmatchetFieldIconRender's, at the point of use, for every icon a script names.
 //
 // Split into a header-only predicate so it is unit-testable on the desktop test build with no Lua
 // state, no sol2, and no AppController. The scheme check is whitespace-trimmed and ASCII

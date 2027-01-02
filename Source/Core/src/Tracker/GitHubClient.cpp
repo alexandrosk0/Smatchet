@@ -2,6 +2,7 @@
 
 #include "GitHubRestHeaders.h"
 
+#include "AuditedCommentPost.h"
 #include "BackendAuditTrail.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -821,33 +822,34 @@ Result<std::vector<TrackerIssueComment>, TrackerError> GitHubClient::FetchIssueC
 
 TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                                 const std::string& plainText) {
-    // cfg-carrying mutation — resolve credentials from the live cfg (matches
-    // CreateIssue / UpdateField). Direct-post: comments are exempt from the
-    // offline-queue + audit-trail wiring (mirrors the existing Jira comment post).
-    const auto resolved = WriteAuth(cfg);
-    if (!resolved) {
-        return resolved.error();
-    }
-    const smatchet::github::GitHubRequestAuth& auth = resolved.value();
-    smatchet::github::ParsedIssueKey parsed;
-    if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
-        return TrackerErrorInvalidRequest(
-            "GitHubClient::AddIssueCommentPlain: invalid issueKey shape (expected owner/repo#N): " + issueKey);
-    }
-    const std::string url = auth.BaseUrl +
-                            smatchet::github::BuildIssuePatchUrlSuffix(parsed.Owner, parsed.Repo, parsed.Number) +
-                            "/comments";
-    nlohmann::json body = nlohmann::json::object();
-    body["body"] = smatchet::github::MentionTokensToLogins(plainText);
-    const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
-    if (resp.status_code != 201 && resp.status_code != 200) {
-        const std::string msg =
-            smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
-        LOG_ERROR("GitHubClient::AddIssueCommentPlain: HTTP %ld for %s — %s", resp.status_code, issueKey.c_str(),
-                  msg.c_str());
-        return ClassifyRejectedTrackerResponse(resp, msg);
-    }
-    return TrackerError::Ok();
+    return smatchet::tracker::PostCommentAudited("github_client", issueKey, plainText, [&]() -> TrackerError {
+        // cfg-carrying mutation: the credentials come from the live cfg (matches CreateIssue / UpdateField). The caller
+        // queues a retryable failure (PendingActionQueueService).
+        const auto resolved = WriteAuth(cfg);
+        if (!resolved) {
+            return resolved.error();
+        }
+        const smatchet::github::GitHubRequestAuth& auth = resolved.value();
+        smatchet::github::ParsedIssueKey parsed;
+        if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
+            return TrackerErrorInvalidRequest(
+                "GitHubClient::AddIssueCommentPlain: invalid issueKey shape (expected owner/repo#N): " + issueKey);
+        }
+        const std::string url = auth.BaseUrl +
+                                smatchet::github::BuildIssuePatchUrlSuffix(parsed.Owner, parsed.Repo, parsed.Number) +
+                                "/comments";
+        nlohmann::json body = nlohmann::json::object();
+        body["body"] = smatchet::github::MentionTokensToLogins(plainText);
+        const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
+        if (resp.status_code != 201 && resp.status_code != 200) {
+            const std::string msg =
+                smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
+            LOG_ERROR("GitHubClient::AddIssueCommentPlain: HTTP %ld for %s — %s", resp.status_code, issueKey.c_str(),
+                      msg.c_str());
+            return ClassifyRejectedTrackerResponse(resp, msg);
+        }
+        return TrackerError::Ok();
+    });
 }
 
 // github-commit-tracker-rows — shared read-only message for commit-key mutations.

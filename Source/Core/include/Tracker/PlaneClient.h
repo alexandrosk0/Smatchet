@@ -270,6 +270,9 @@ class PlaneClient : public ITrackerBackend,
     TrackerError SendAudited(const TrackerConfig& cfg, const Result<IssueWrite, TrackerError>& prepared,
                              const char* action, const char* operation, const std::string& issueKey,
                              const nlohmann::json& auditData, const nlohmann::json& resultData);
+    /// The POST of AddIssueCommentPlain, without the Backend Audit entries.
+    TrackerError SendIssueComment(const TrackerConfig& cfg, const IssueTarget& target, const std::string& issueKey,
+                                  const std::string& plainText);
     /// CreateIssue without the Backend Audit entries.
     Result<std::string, TrackerError> SendIssueCreate(const nlohmann::json& fields);
 

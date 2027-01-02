@@ -74,7 +74,7 @@ kept), three columns of the queue tables that move with each replay tick, the or
 threads wrote to the audit log (each source's own order is compared, a change of order between
 the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
 it again at start or not; many repeats still show, and the first GitHub session, which has none,
-is compared), the permission rows the build saves for a new issue of GitHub or Plane (it makes one only if it
+is compared), the permission rows the build saves for a new issue of GitHub, Plane or Linear (it makes one only if it
 draws the issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
@@ -171,10 +171,9 @@ one entry for each intended difference:
   justified again or left out, never carried over.
 
 Known for the first release file (candidate against v0.7.0): v0.7.0 loses the History and
-Comments fields from `fields.list_available` in some runs (#3482, fixed on develop; v0.6.9 has
-the same race), so the
-three lines `history`, `comments` and `total` 5 to 7 need `old-build-defect` entries with
-`sometimes`.
+Comments fields from `fields.list_available` in some runs, on Jira and on Linear (#3482, fixed on
+develop; v0.6.9 has the same race). Each form of its answer has its own `old-build-defect` entry
+with `sometimes`: nine in all, for `history`, `comments`, `total` and the order of the fields.
 
 What the run is told about the candidate is asserted, not compared, and no entry can approve it
 away: the version (`--candidate-version`), the commit it was built from (`--candidate-commit`,
@@ -187,8 +186,34 @@ driven also prints those entries into its log, packed, between `PROPOSED ENTRIES
 (the log cuts a printed value at 200 characters and an entry needs the whole one);
 `differential-run.py proposed --log <saved log> --out <file>`
 reads them back, and writes nothing unless the block is whole and has its stated checksum. A list that packs
-to more than 3 MiB is not printed, and the log says so. After a release is published, set
-`baseline` to its tag and empty the list, as for the package contents.
+to more than 3 MiB is not printed, and the log says so.
+
+A change that causes many differences needs its reason written once. `differential-rules.json` holds
+one rule per change: `name`, `kind`, `ref`, `why`, and `match`, a pattern over the line the report
+prints, in which a long value is cut. The first rule that matches decides:
+
+```bash
+python3 scripts/publish/differential-run.py annotate --log job.log \
+  --rules scripts/publish/differential-rules.json \
+  --previous scripts/publish/differential-approved.json --out approved.json
+```
+
+- `--previous` is the list to add to, because a draft run proposes only what that list does not approve
+  yet. An entry of it is dropped, and named, when the run shows its place differently or a `hold` rule
+  matches it. A `sometimes` entry stays beside another value at its place. An entry that matches
+  nothing any more is named by the run itself and is removed by hand.
+- A rule only supplies the words. When something is new, the command lists every new entry under its
+  rule and writes nothing. Read each line and ask whether the rule's reason explains it: a pattern also
+  fits changes it was not written for. `CHANGED` marks a place that was approved with another value,
+  `GONE` a value that is gone or emptied, `SETTING` a setting that is newly on or changed. Under a line
+  that cuts a value or shows only some lines of a text stands the first place where the two sides part;
+  the whole values, and a long value that is new or gone, are in the proposed entries (`proposed --log`). Then run it again with
+  `--read <checksum>`; the checksum fits only that listing. With nothing new it writes at once.
+- A difference that no rule matches, or that a rule of kind `hold` matches (a change that waits for the
+  owner's answer), gets no entry and the command fails (exit 1).
+
+After a release is published, set `baseline` to its tag in both files and empty both lists, as for
+the package contents.
 
 ### What it does not cover
 

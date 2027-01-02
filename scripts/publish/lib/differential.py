@@ -185,7 +185,7 @@ def _no_duplicate_keys(pairs):
 def read_json_file(path, limit):
     try:
         return json.loads(read_bounded(path, limit).decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
-    except (ValueError, UnicodeDecodeError) as error:
+    except (ValueError, UnicodeDecodeError, RecursionError) as error:
         raise RecordError("%s is not readable JSON: %s" % (path, error))
 
 
@@ -1421,6 +1421,7 @@ OLD_DEFECT = "old-build-defect"
 # and nothing else: the entry still names one place and one from/to. Never on an intended change.
 SOMETIMES_KEY = "sometimes"
 REFERENCE = re.compile(r"^#[1-9]\d*$")
+RELEASE_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 MIN_WHY = 10
 
 
@@ -1429,7 +1430,7 @@ def load_approved(path):
     document = read_json_file(path, MAX_APPROVED_BYTES)
     if not isinstance(document, dict) or set(document) != {"baseline", "entries"}:
         raise RecordError("%s must be an object with exactly `baseline` and `entries`" % path)
-    if not isinstance(document["baseline"], str) or not re.match(r"^v\d+\.\d+\.\d+$", document["baseline"]):
+    if not isinstance(document["baseline"], str) or not RELEASE_TAG.match(document["baseline"]):
         raise RecordError("%s: `baseline` must be a release tag such as v1.2.3" % path)
     if not isinstance(document["entries"], list):
         raise RecordError("%s: `entries` must be a list" % path)
