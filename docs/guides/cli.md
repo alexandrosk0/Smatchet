@@ -26,7 +26,7 @@ The Smatchet CLI exposes the full [unified Command System](docs/plans/command-sy
 ## Quick start
 
 ```bash
-# Requires a running Smatchet instance with MCP enabled (mcp_enabled: true in config).
+# Requires a running Smatchet instance with MCP enabled (mcp_enabled: true in config); the last command is different.
 
 # List all available commands
 Smatchet.exe cmd commands.list --pretty
@@ -43,10 +43,9 @@ Smatchet.exe cmd tickets.list_active --quiet | head -10
 # Preview a config change without applying it
 Smatchet.exe cmd config.set --key=logMinLevel --value=debug --dry-run
 
-# Run a perf benchmark scenario
-Smatchet.exe cmd perf.reset
-Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=600 --yes
-Smatchet.exe cmd perf.snapshot --pretty
+# Run a perf benchmark scenario in an instance of its own (close any Smatchet window with MCP on first); the result
+# holds the timings
+Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=600 --yes --spawn
 ```
 
 ---
@@ -446,14 +445,15 @@ Automated multi-frame test scenarios driven inside the render loop.
 | Command | Params | Notes |
 |---|---|---|
 | `scenario.list` | — | Names of registered scenarios |
-| `scenario.run` | `name` *(required)*, `frames?` (default 600), `outPath?` | Destructive (`--yes`). Starts scenario; result JSON written to `outPath`. |
-| `scenario.cancel` | — | Abort the active scenario |
+| `scenario.run` | `name` *(required)*, `frames?` (default 600), `outPath?` | Destructive (`--yes`). Starts scenario; result JSON written to `outPath`. Every built-in scenario is [local-user-only](#local-user-only-commands-and-settings): use the command palette, or `--spawn` while no Smatchet window with MCP on is open (an open one receives the command and refuses it). |
+| `scenario.cancel` | — | Abort the active scenario. Local-user-only while a local-user-only scenario runs |
 
 Built-in scenario: **`priority-grid-scroll`** — drives the priority grid at 8 px/frame for N frames, collecting per-scope perf timings.
 
 ```bash
-Smatchet.exe cmd scenario.list
-Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
+# Each starts an instance of its own (close any Smatchet window with MCP on first)
+Smatchet.exe cmd scenario.list --spawn
+Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes --spawn
 ```
 
 ---
@@ -485,6 +485,7 @@ A command line **attached to an open window** talks to that window over MCP, so 
 | Reserved | What |
 |---|---|
 | Commands | `debug.lua_eval`, `debug.lua_log_test`, `debug.crash`, `debug.grid.edit-burst`, `lua.approve-script`, `ai.probe`, `ai.send-once` |
+| `scenario.run`, `ui_test.run`, `scenario.cancel` | Starting a scenario or the UI tests, and cancelling such a run. A scenario drives the window, settings and data as a test does, so each one is reserved unless its code says otherwise; none of the built-in ones does. All three stay in the MCP tool list; the first two answer `forbidden`, and `scenario.cancel` does while such a run is active, and so does starting any scenario over it |
 | `bug.report` | Filing a report without showing the dialog |
 | `app.set_readonly` | Turning read-only mode **off** (turning it on is open to every caller) |
 | `config.set` | `domain`, `email`, `trackerType`, `planeUrl`, `planeWorkspaceSlug`, `mcpPort` (any value); turning **on** `mcpEnabled`, `mcpAllowRemote`, `mcpAllowLuaExecution`, `logTrackerHttpBodies`; turning **off** `readOnlyMode`. A `--dry-run` of one of these is refused the same way |
@@ -614,23 +615,19 @@ Smatchet.exe cmd tickets.list_active --limit=50 --offset=50 --quiet
 Measure UI performance without a human driver.
 
 ```bash
-# 1. Instrument hot paths (add SMATCHET_UI_PERF_SCOPE("temp:...") markers)
+# 1. Instrument hot paths (add SMATCHET_UI_PERF_SCOPE("perf_temp:...") markers)
 # 2. Build
 cmake --build --preset ninja-iter-msvc --target SmatchetStandalone
 
-# 3. With app running — reset, run scenario, read results
-Smatchet.exe cmd perf.reset
-Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=600 --yes
-Smatchet.exe cmd perf.snapshot --pretty
+# 3. Run the scenario in an instance of its own (close any Smatchet window with MCP on first) and keep the result
+Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=600 --yes --spawn > perf-before.json
 
 # Sort by dominant scope
-Smatchet.exe cmd perf.snapshot | jq '.data.rows | sort_by(-.lastTotalMs) | .[0:5]'
+jq '.data.rows | sort_by(-.lastTotalMs) | .[0:5]' perf-before.json
 
-# Write to file
-Smatchet.exe cmd perf.dump --outPath=C:/tmp/perf-baseline.json
-
-# Confirm temp: markers removed after fix
-Smatchet.exe cmd perf.snapshot --quiet | grep temp:   # → no output expected
+# After the fix: remove the perf_temp: markers, build, run step 3 again into perf-after.json, and check that it has rows
+# and that none of them is such a marker
+jq '.data.rows | {rows: length, temp: map(select(.name | startswith("perf_temp:"))) | length}' perf-after.json   # → "temp": 0
 ```
 
 See [`docs/guides/perf-workflow.md`](perf-workflow.md) for the full profiling methodology.

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <doctest/doctest.h>
 
 #include "Commands/Scenarios/ScenarioCaptureSizing.h"
@@ -120,6 +121,40 @@ TEST_CASE("screenshot scenarios: no OnFinish restores state before the captured 
         }
     }
     CHECK(checked >= 5); // the scan found the scenarios
+}
+
+TEST_CASE("scenarios: none overrides who may start it") {
+    // IScenario::LocalUserOnly() is true unless a scenario overrides it. This scan sees every scenario source,
+    // including the ones a build leaves out. A scenario that must be open to an MCP client or a script is added
+    // to `allowed` by hand, with the review that needs.
+    const std::vector<std::string> allowed = {};
+    const ghc::filesystem::path root = ghc::filesystem::path(SMATCHET_TESTS_REPO_ROOT) / "Source/Core";
+    std::size_t scanned = 0;
+    std::vector<std::string> overriding;
+    for (const char* sub : {"src/Commands/Scenarios", "include/Commands/Scenarios"}) {
+        for (const auto& entry : ghc::filesystem::directory_iterator(root / sub)) {
+            const std::string ext = entry.path().extension().string();
+            if (ext != ".cpp" && ext != ".h") {
+                continue;
+            }
+            ++scanned;
+            std::ifstream in(entry.path().string(), std::ios::binary);
+            const std::string code =
+                WithoutLineComments(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+            const std::size_t at = code.find("LocalUserOnly() const"); // a declaration, not a call
+            if (at != std::string::npos && entry.path().filename() != "IScenario.h") {
+                overriding.push_back(entry.path().filename().string());
+            }
+        }
+    }
+    CHECK(scanned >= 30); // the scan found the scenarios
+    std::sort(overriding.begin(), overriding.end());
+    std::string names;
+    for (const std::string& name : overriding) {
+        names += name + " ";
+    }
+    INFO("files that override LocalUserOnly(): ", names);
+    CHECK(overriding == allowed);
 }
 
 TEST_CASE("scenario capture sizing defaults to bucket-C golden dimensions") {

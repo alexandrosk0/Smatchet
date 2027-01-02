@@ -56,6 +56,22 @@ std::string NumberBeyondIntError(const std::string& scenario, const nlohmann::js
     return std::string();
 }
 
+// The answer to an MCP client or a script that asked for `name` and may not start it: it is the local user's to start,
+// or it would end a run that is.
+CommandResult RefuseRemoteStart(const std::string& name, bool nameIsLocalUserOnly, const CommandContext& ctx) {
+    LOG_WARN("ScenarioRunner: refused %s'%s' from source=%s", nameIsLocalUserOnly ? "local-user-only scenario " : "",
+             name.c_str(), CommandSourceString(ctx.Source));
+    if (nameIsLocalUserOnly) {
+        return CommandResult::Failure(
+            ErrorCode::Forbidden, "Scenario '" + name + "' can only be run by the person using this computer.",
+            "Run it from the command palette, or from the command line with --spawn while no Smatchet "
+            "window with MCP on is open.");
+    }
+    return CommandResult::Failure(ErrorCode::Forbidden,
+                                  "The running scenario can only be replaced by the person using this computer.",
+                                  "Run '" + name + "' again once it has finished.");
+}
+
 } // namespace
 
 void ScenarioRunner::RegisterFactory(const std::string& name, Factory f) { factories_[name] = std::move(f); }
@@ -75,12 +91,10 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
     }
 
     std::unique_ptr<IScenario> scenario = it->second();
-    if (scenario->LocalUserOnly() && IsRemoteControl(ctx)) {
-        LOG_WARN("ScenarioRunner: refused local-user-only scenario '%s' from source=%s", name.c_str(),
-                 CommandSourceString(ctx.Source));
-        return CommandResult::Failure(ErrorCode::Forbidden,
-                                      "Scenario '" + name + "' can only be run by the person using this computer.",
-                                      "Run it from the command line with --spawn.");
+    // Starting one ends the run that is active, so that run has to be the caller's to cancel too.
+    const bool localUserOnly = scenario->LocalUserOnly();
+    if ((localUserOnly || ActiveIsLocalUserOnly()) && IsRemoteControl(ctx)) {
+        return RefuseRemoteStart(name, localUserOnly, ctx);
     }
 
     const std::string argError = NumberBeyondIntError(name, args);
