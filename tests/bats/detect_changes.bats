@@ -98,6 +98,7 @@ rewrite_line() {
         Source/Plugins/Mcp/CMakeLists.txt
         Source/Standalone/CMakeLists.txt
         .github/workflows/sanitizer-nightly.yml
+        scripts/ci/run-doctest-shards.py
         tests/Core/Foo.test.cpp
         tests/CMakeLists.txt
         tests/support/StubAiClient.h
