@@ -489,6 +489,10 @@ class SmatchetUI {
     // carries the active view, store, and the action closures captured once at frame top.
     void drawViewsSidebar(ViewsDashboardDrawCtx& ctx);
     void drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx);
+    void drawViewsEditorBody(ViewsDashboardDrawCtx& ctx);
+    void drawViewsEditorPage(AppController& app, UiDrawSession& d);
+    /// What stands above the editor; returns the active view, or nullptr after saying that there is none.
+    const ViewDefinition* drawViewsPreamble(AppController& app, UiDrawSession& d);
     void drawViewsFilterTab(ViewsDashboardDrawCtx& ctx);
     void drawViewsFieldsTab(ViewsDashboardDrawCtx& ctx);
     void drawViewsColumnsTab(ViewsDashboardDrawCtx& ctx);

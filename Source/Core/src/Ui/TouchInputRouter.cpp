@@ -9,6 +9,8 @@
 #include "imgui_internal.h" // context hooks, input queue, HoveredWindow/HoveredId, window scroll state
 
 #include <algorithm>
+#include <cmath>
+#include <vector>
 #include <cfloat>
 #include <memory>
 #include <utility>
@@ -96,7 +98,7 @@ ImGuiMouseSource EventMouseSource(const ImGuiInputEvent& e) {
 struct TouchInputRouter::TickGlue {
     TouchInputRouter& router;
     ImGuiContext& g;
-    PressClass Classify(Vec2 p) { return router.Classify(g, p); }
+    PressClass Classify(Vec2 p, Vec2 now) { return router.Classify(g, p, now); }
     // A quick second tap is a double-tap only on the item the first tap pressed. HoveredId is still
     // last frame's here, which (pointer held at the second press point) is the item under it.
     bool SameTarget(Vec2, Vec2) { return router.lastLeftDownItem_ != 0 && g.HoveredId == router.lastLeftDownItem_; }
@@ -217,6 +219,8 @@ void TouchInputRouter::PreNewFrame(ImGuiContext& g) {
     // reads now (also last frame's).
     dragSurfacesPrev_.swap(dragSurfacesCur_);
     dragSurfacesCur_.clear();
+    sidewaysSurfacesPrev_.swap(sidewaysSurfacesCur_);
+    sidewaysSurfacesCur_.clear();
 
     ScanQueue(g);
     if (GesturesEnabled()) {
@@ -396,10 +400,22 @@ void TouchInputRouter::ApplyPan(ImGuiContext& g, Vec2 delta) {
     }
 }
 
-// What does a drag that starts at `p` mean? Reads last frame's hover state, which describes `p`
+namespace {
+bool HasItem(const std::vector<unsigned int>& items, unsigned int id) {
+    return id != 0 && std::find(items.begin(), items.end(), id) != items.end();
+}
+} // namespace
+
+// Does the item under the press take this drag for itself?
+bool TouchInputRouter::ItemTakesDrag(unsigned int itemId, Vec2 press, Vec2 now) const {
+    const bool sideways = std::fabs(now.x - press.x) >= std::fabs(now.y - press.y);
+    return HasItem(dragSurfacesPrev_, itemId) || (sideways && HasItem(sidewaysSurfacesPrev_, itemId));
+}
+
+// What does a drag that starts at `p` and has come to `now` mean? Reads last frame's hover state, which describes `p`
 // because the pointer has been held at the press point since the press (the machine never
 // classifies in the same tick as the press).
-PressClass TouchInputRouter::Classify(ImGuiContext& g, Vec2 p) {
+PressClass TouchInputRouter::Classify(ImGuiContext& g, Vec2 p, Vec2 now) {
     panTarget_[0] = 0;
     panTarget_[1] = 0;
     ImGuiWindow* hovered = g.HoveredWindow;
@@ -426,8 +442,7 @@ PressClass TouchInputRouter::Classify(ImGuiContext& g, Vec2 p) {
         return PressClass::DragThrough;
     }
     const ImVec2 pt(p.x, p.y);
-    if (g.HoveredId != 0 &&
-        std::find(dragSurfacesPrev_.begin(), dragSurfacesPrev_.end(), g.HoveredId) != dragSurfacesPrev_.end()) {
+    if (ItemTakesDrag(g.HoveredId, p, now)) {
         return PressClass::DragThrough;
     }
     ImGuiWindow* scrollX = nullptr;
@@ -503,6 +518,14 @@ void MarkLastItemAsTouchDragSurface() {
     TouchInputRouter* router = TouchInputRouter::ForContext(g);
     if (router != nullptr && g->LastItemData.ID != 0) {
         router->AddDragSurface(g->LastItemData.ID);
+    }
+}
+
+void MarkLastItemAsSidewaysDragSurface() {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    TouchInputRouter* router = TouchInputRouter::ForContext(g);
+    if (router != nullptr && g->LastItemData.ID != 0) {
+        router->AddSidewaysDragSurface(g->LastItemData.ID);
     }
 }
 

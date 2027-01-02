@@ -11,6 +11,7 @@
 #include "RecentSelections.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "SmatchetTheme.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "StringUtil.h"
@@ -69,6 +70,7 @@ struct GridHeaderRightChips {
     ImVec4 trColor{};
     std::string trTip;
     bool showTrackerChip = false;
+    bool trackerTrouble = false; // the phone shows the chip only then
     float trackerChipFade01 = 0.0f;
     float trW = 0.0f;
 
@@ -724,7 +726,9 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     // The placeholder distinguishes this ISSUE-search box from the command-search entry points (menu-bar box /
     // Ctrl+Shift+P palette), shows a query, and names the key that jumps here. The ##GridFilter id is unchanged: it
     // is the grid-rendered probe several UI tests key on.
-    opts.hint = "Search issues: key, query (status = Done), or title text (Ctrl+F)";
+    const std::string hint = smatchet::ui::KeyNamedText(SmatchetLocalization::T(
+        "gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)"));
+    opts.hint = hint.c_str();
     if (ownsAcp) {
         // Only the owner's box drives the shared state; another pane's box gets it once it holds the caret.
         opts.flags = ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory;
@@ -792,11 +796,12 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
             NoteGridSearchCleared(d, pane);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", GridSearchClearRevertsQuery(d, pane)
+            const char* const tip = GridSearchClearRevertsQuery(d, pane)
                                         ? SmatchetLocalization::T("gridsearch.clear_tip_revert",
                                                                   "Empty the box and go back to the view's saved "
                                                                   "query (Esc in the box)")
-                                        : SmatchetLocalization::T("gridsearch.clear_tip", "Empty the box (Esc in it)"));
+                                        : SmatchetLocalization::T("gridsearch.clear_tip", "Empty the box (Esc in it)");
+            ImGui::SetTooltip("%s", smatchet::ui::KeyNamedText(tip).c_str());
         }
     }
 }
@@ -806,12 +811,18 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
 bool DrawRefreshViewButton(const std::vector<Keybinding>& bindings) {
     const bool clicked = SmatchetIconButton(ICON_FA_ARROWS_ROTATE, "Refresh View", nullptr);
     if (ImGui::IsItemHovered()) {
-        std::string tip = SmatchetLocalization::TranslateSource(
-            "Re-run this view's query and refresh the grid. Only issues that changed are downloaded; Shift+click "
-            "re-downloads everything.");
-        tip = smatchet::ui::WithKeyLine(tip, "Keys: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{}"));
+        std::string tip = smatchet::ui::ForKeyboard(
+            SmatchetLocalization::TranslateSource(
+                "Re-run this view's query and refresh the grid. Only issues that changed are downloaded; Shift+click "
+                "re-downloads everything."),
+            SmatchetLocalization::T(
+                "grid.refresh_tip_no_keys",
+                "Re-run this view's query and refresh the grid. Only issues that changed are downloaded."));
         tip = smatchet::ui::WithKeyLine(
-            tip, "Download everything: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{\"full\":true}"));
+            tip, "Keys: ", smatchet::ui::ShownKeys(BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{}")));
+        tip = smatchet::ui::WithKeyLine(
+            tip, "Download everything: ",
+            smatchet::ui::ShownKeys(BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{\"full\":true}")));
         ImGui::SetTooltip("%s", tip.c_str());
     }
     return clicked;
@@ -822,7 +833,7 @@ bool DrawNewIssueButton(const std::vector<Keybinding>& bindings) {
     if (ImGui::IsItemHovered()) {
         const std::string tip = smatchet::ui::WithKeyLine(
             SmatchetLocalization::TranslateSource("Create a new issue draft and scroll grid to bottom"),
-            "Keys: ", BoundHotkeyDisplayAll(bindings, "issue.new_draft", "{}"));
+            "Keys: ", smatchet::ui::ShownKeys(BoundHotkeyDisplayAll(bindings, "issue.new_draft", "{}")));
         ImGui::SetTooltip("%s", tip.c_str());
     }
     return clicked;
@@ -974,6 +985,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 // Resolve the tracker connectivity chip label/color/tip from banner + connectivity state.
 void ResolveTrackerChip(AppController& app, const TrackerConnectivityBannerForUi& trackerBanner,
                         GridHeaderRightChips& c) {
+    c.trackerTrouble = true;
     if (trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error) {
         c.trLabel = "● TRACKER ERROR";
         c.trColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
@@ -990,11 +1002,13 @@ void ResolveTrackerChip(AppController& app, const TrackerConnectivityBannerForUi
             c.trLabel = "● TRACKER …";
             c.trColor = ImVec4(0.55f, 0.58f, 0.62f, 1.0f);
             c.trTip = "Checking tracker reachability.";
+            c.trackerTrouble = false;
             break;
         case AppController::TrackerConnectivityState::AuthenticatedReachable:
             c.trLabel = "● TRACKER OK";
             c.trColor = ImVec4(0.2f, 0.82f, 0.38f, 1.0f);
             c.trTip = "Live tracker connection.";
+            c.trackerTrouble = false;
             break;
         case AppController::TrackerConnectivityState::ReachableAuthOrConfigError:
             c.trLabel = "● TRACKER AUTH";
@@ -1310,7 +1324,8 @@ void DrawPhoneFilterRow(AppController& app, UiDrawSession& d, const Views& viewS
     if (ImGui::BeginChild("##PhoneFilterRow", ImVec2(0.0f, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
                           ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollbar)) {
         ImGui::AlignTextToFramePadding();
-        if (c.showTrackerChip) {
+        // "OK" is no news, and for its ten seconds it would push the filters out of a phone's width.
+        if (c.showTrackerChip && c.trackerTrouble) {
             ImGui::TextColored(LerpTowardBackground(c.trColor, c.headerBgCol, c.trackerChipFade01), "%s", c.trLabel);
             if (!c.trTip.empty() && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s", c.trTip.c_str());

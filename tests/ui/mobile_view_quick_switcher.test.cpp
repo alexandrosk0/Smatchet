@@ -30,6 +30,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -76,6 +77,7 @@ bool EnterMobileGridShell(ImGuiTestContext* ctx) {
     g_ui.mobilePage = MobilePage::Grid;
     g_ui.viewsDirty = false;
     g_ui.viewsShowDiscardConfirm = false;
+    SmatchetToastManager::Instance().DismissAllLive();
     ctx->SetRef("##MobileShell");
     return YieldUntil(ctx, [&] {
         const ImGuiWindow* w = ImGui::FindWindowByName("##MobileShell");
@@ -87,7 +89,7 @@ bool EnterMobileGridShell(ImGuiTestContext* ctx) {
 // (3) The band renders on the Grid page and is absent on a non-Grid page.
 // ============================================================================
 void RegisterBandGatedToGridPage(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileViewQuickSwitcher", "Band_GatedToGridPage");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileViewQuickSwitcher", "Band_GatedToGridAndViewsPages");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -103,8 +105,13 @@ void RegisterBandGatedToGridPage(ImGuiTestEngine* engine) {
         const bool bandOnGrid = YieldUntil(ctx, [&] { return ctx->ItemExists("**/+##MobileNewView"); });
         IM_CHECK_NO_RET(bandOnGrid);
 
-        // Switch to a non-Grid page: the band (and its "+" button) must disappear.
+        // The Views page edits the view picked in the band, so it is there too.
         g_ui.mobilePage = MobilePage::Views;
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(ctx->ItemExists("**/+##MobileNewView"));
+
+        // On a page that is not about a view the band (and its "+" button) must disappear.
+        g_ui.mobilePage = MobilePage::Log;
         const bool bandGoneOffGrid = YieldUntil(ctx, [&] { return !ctx->ItemExists("**/+##MobileNewView"); });
         IM_CHECK_NO_RET(bandGoneOffGrid);
     };
@@ -140,6 +147,9 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(false);
             return;
         }
+        // Toasts of earlier tests stack up to the view tabs in a low window and would take the click.
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
         ctx->ItemClick("**/+##MobileNewView");
         const bool secondTabExists = YieldUntil(ctx, [&] { return ctx->ItemExists("**/Default Plane View"); });
         IM_CHECK_NO_RET(secondTabExists);
@@ -156,6 +166,8 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
         g_ui.viewsShowDiscardConfirm = false;
         const std::string beforeName(g_ui.viewNameBuf);      // "New View" — the just-created active view
         IM_CHECK_NO_RET(beforeName != "Default Plane View"); // precondition: we start on the other view
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
         ctx->ItemClick("**/Default Plane View");
         const bool switched = YieldUntil(ctx, [] { return g_ui.viewNameBuf == "Default Plane View"; });
         if (!switched) {

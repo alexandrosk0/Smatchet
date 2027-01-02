@@ -14,6 +14,7 @@
 #include "SmatchetGridUiSupport.h" // SyncWithCurrentView
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Views.h"
 
 #include "Ui/GestureKeys.h"
@@ -78,7 +79,8 @@ void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
     // Render the handle as a small invisible button so it has its own hit rect
     // (separate from the row body). The visual is six dots drawn manually.
     ImGui::PushID(id);
-    const float handleWidth = ImGui::GetFontSize() * 0.75f;
+    const bool phone = g_ui.effectiveUiMode == EffectiveUiMode::Mobile; // dots and grip sized for a finger
+    const float handleWidth = ImGui::GetFontSize() * (phone ? 1.25f : 0.75f);
     const float handleHeight = ImGui::GetFrameHeight();
     ImVec2 cursor = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##handle", ImVec2(handleWidth, handleHeight));
@@ -99,8 +101,8 @@ void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
     const float cy0 = cursor.y + handleHeight * 0.25f;
     const float cy1 = cursor.y + handleHeight * 0.50f;
     const float cy2 = cursor.y + handleHeight * 0.75f;
-    const float r = 1.5f;
-    const float dx = 2.5f;
+    const float r = phone ? ImGui::GetFontSize() * 0.07f : 1.5f;
+    const float dx = phone ? ImGui::GetFontSize() * 0.15f : 2.5f;
     dl->AddCircleFilled(ImVec2(cx - dx, cy0), r, col);
     dl->AddCircleFilled(ImVec2(cx + dx, cy0), r, col);
     dl->AddCircleFilled(ImVec2(cx - dx, cy1), r, col);
@@ -112,8 +114,8 @@ void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
 }
 
 std::string ColumnOrderHint(const std::vector<Keybinding>& bindings) {
-    const std::string up = BoundHotkeyDisplay(bindings, "ui.list.move_up");
-    const std::string down = BoundHotkeyDisplay(bindings, "ui.list.move_down");
+    const std::string up = smatchet::ui::ShownKeys(BoundHotkeyDisplay(bindings, "ui.list.move_up"));
+    const std::string down = smatchet::ui::ShownKeys(BoundHotkeyDisplay(bindings, "ui.list.move_down"));
     if (up.empty() || down.empty()) {
         return SmatchetLocalization::T("views.columns.drag_hint", "— drag the handle");
     }
@@ -232,7 +234,8 @@ void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
                           single ? ImVec4(0.18f, 0.40f, 0.66f, 0.65f) : ImVec4(0.50f, 0.42f, 0.18f, 0.65f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
                           single ? ImVec4(0.24f, 0.50f, 0.78f, 0.85f) : ImVec4(0.62f, 0.52f, 0.22f, 0.85f));
-    if (ImGui::SmallButton(pillLabel)) {
+    const bool phone = g_ui.effectiveUiMode == EffectiveUiMode::Mobile;
+    if (phone ? ImGui::Button(pillLabel) : ImGui::SmallButton(pillLabel)) {
         ImGui::OpenPopup("##ProjectPillPopup");
     }
     ImGui::PopStyleColor(2);

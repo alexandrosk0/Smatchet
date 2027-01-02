@@ -1,5 +1,7 @@
 #include "FilterDropdown.h"
 
+#include "SmatchetUiModeIds.h"
+
 #include "FilterDropdownPure.h"
 #include "RecentSelections.h"
 #include "SmatchetLocalization.h"
@@ -590,6 +592,9 @@ float DrawKeyCap(ImDrawList* dl, float x, float y, float h, const char* text, Im
 bool HostIsModal() { return (ImGui::GetCurrentWindow()->Flags & ImGuiWindowFlags_Modal) != 0; }
 
 void DrawFooter(const Options& options, float width) {
+    if (!SmatchetHostHasKeyboard()) {
+        return; // it only names keys
+    }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize() * kSmallTextScale;

@@ -41,7 +41,8 @@ bool SubmitMultilineInput(const char* label, std::string& value, const ImVec2& s
 /// A button that prints `keyHint` dim at its right edge, inside the frame. The label sits at the
 /// left; the button widens to fit both, and `size.x` is a minimum width (0 = fit). The id comes from
 /// `label` alone, as for ImGui::Button, so the hint never changes which button a caller or a test
-/// finds. A null or empty `keyHint` draws a plain button. Returns true on click.
+/// finds. A null or empty `keyHint` draws a plain button, and so does a device without a hardware keyboard.
+/// Returns true on click.
 bool KeyHintButton(const char* label, const char* keyHint, const ImVec2& size = ImVec2(0.0f, 0.0f));
 
 /// The localized name of the composer submit key ("Ctrl+Enter").
@@ -50,6 +51,23 @@ const char* CtrlEnterKeyName();
 /// The localized names of the two keys that answer a dialog ("Enter", "Esc").
 const char* EnterKeyName();
 const char* EscKeyName();
+
+/// One of the app's own texts, already localized, as this device shows it: without a hardware keyboard the brackets
+/// that name a key ("Paste (Ctrl+V)") are left out. Never for the user's own text.
+std::string KeyNamedText(const char* text);
+
+/// `keys` as given, or empty without a hardware keyboard: the callers leave an empty key name out.
+std::string ShownKeys(const std::string& keys);
+
+/// KeyNamedText for a text that holds a user's words too (a field's name): only the brackets at its end go.
+std::string KeyNamedTail(const std::string& text);
+
+/// The text for a device with a hardware keyboard, or the one for a device without.
+const char* ForKeyboard(const char* with, const char* without);
+
+/// A dim line, or the hover, of something that only explains keys: nothing without a hardware keyboard.
+void KeyHelpText(const char* text);
+bool KeyHelpHovered();
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 /// Bucket-E seams: the key name and the placeholder are draw-list text, not items, so a test asks what

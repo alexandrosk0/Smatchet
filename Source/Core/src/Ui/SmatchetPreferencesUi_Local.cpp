@@ -162,7 +162,13 @@ void DrawAppearanceTouchSection(UiDrawSession& d) {
             d.cfg.TouchLongPressSeconds = hold;
             MarkPrefsDirty(d);
         }
-        smatchet::ui::touch::MarkLastItemAsTouchDragSurface(); // finger drag moves the slider, not the page
+        // A finger drag moves the slider. On the phone it fills the page's width, so only a sideways one does and a
+        // swipe up or down scrolls.
+        if (d.effectiveUiMode == EffectiveUiMode::Mobile) {
+            smatchet::ui::touch::MarkLastItemAsSidewaysDragSurface();
+        } else {
+            smatchet::ui::touch::MarkLastItemAsTouchDragSurface();
+        }
         ImGui::SetItemTooltip("How long to hold a finger still before the context menu opens.");
         ImGui::EndDisabled();
     }
@@ -225,13 +231,14 @@ void DrawMobileNavPagesEditor(UiDrawSession& d, std::vector<std::string>& nav) {
     ImGui::Spacing();
     ImGui::TextDisabled("Bottom navigation");
     static const char* const kAllPageIds[] = {"grid", "views", "log", "settings", "ai"};
+    const bool phone = d.effectiveUiMode == EffectiveUiMode::Mobile; // full height under a finger
 
     for (int i = 0; i < static_cast<int>(nav.size()); ++i) {
         ImGui::PushID(i);
         // Explicit hide action — a button, not a checkbox seeded to a constant. A visible
         // page only ever has one meaningful action here: drop it from the ordered nav list.
         // Re-adding a hidden page is handled by the separate unchecked-rows loop below.
-        if (ImGui::SmallButton("Hide")) {
+        if (phone ? ImGui::Button("Hide") : ImGui::SmallButton("Hide")) {
             nav.erase(nav.begin() + i);
             ConfigManager::SanitizeMobileNav(d.cfg);
             MarkPrefsDirty(d);
@@ -251,6 +258,9 @@ void DrawMobileNavPagesEditor(UiDrawSession& d, std::vector<std::string>& nav) {
             MarkPrefsDirty(d);
         }
         ImGui::SameLine();
+        if (phone) {
+            ImGui::AlignTextToFramePadding();
+        }
         ImGui::TextUnformatted(mobileNavPageLabel(nav[static_cast<std::size_t>(i)]).c_str());
         ImGui::PopID();
     }

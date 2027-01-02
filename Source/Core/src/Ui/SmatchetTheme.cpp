@@ -887,6 +887,8 @@ void SmatchetTheme::ApplyTouchScale(float scale) {
     }
 }
 
+void SmatchetTheme::MakePopupsOpaque() { ImGui::GetStyle().Colors[ImGuiCol_PopupBg].w = 1.0f; }
+
 void SmatchetTheme::ApplyTouchTargetOverlay(float hostScale) {
     ImGuiStyle& style = ImGui::GetStyle();
     SmatchetTouchSizingPure::TouchStyleFields f;

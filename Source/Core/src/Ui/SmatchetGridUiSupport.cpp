@@ -2,6 +2,7 @@
 #include "SmatchetCommentsModalUi.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 
 #include "AppController.h"
 #include "AnnotateAnalysisUi.h"
@@ -380,7 +381,7 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
         label = SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
                                              static_cast<int>(cells));
     }
-    if (ImGui::MenuItem(label.c_str())) {
+    if (ImGui::MenuItem(smatchet::ui::KeyNamedTail(label).c_str())) {
         UndoNewestGridEntry(*app, *ui, ui->pane().id);
     }
 }
@@ -415,15 +416,18 @@ void DrawPasteMenuItems(UiDrawSession* ui, const std::string& issueKey, const st
         return;
     }
     SpreadsheetState& gs = ui->pane().gridState;
-    if (ImGui::MenuItem(SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)"))) {
+    if (ImGui::MenuItem(
+            smatchet::ui::KeyNamedText(SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)")).c_str())) {
         gs.ClearBulkCommand();
         gs.BulkCommand = GridBulkCommand::Paste;
         gs.BulkIssueId = issueKey;
         gs.BulkFieldId = fieldId;
     }
     const bool hasRange = keyMenu->sel->Active && keyMenu->sel->RangeMulti;
-    if (ImGui::MenuItem(SmatchetLocalization::T("grid.paste.menu_fill_down", "Fill down (Ctrl+D)"), nullptr, false,
-                        hasRange)) {
+    if (ImGui::MenuItem(
+            smatchet::ui::KeyNamedText(SmatchetLocalization::T("grid.paste.menu_fill_down", "Fill down (Ctrl+D)"))
+                .c_str(),
+            nullptr, false, hasRange)) {
         gs.ClearBulkCommand();
         gs.BulkCommand = GridBulkCommand::FillDown;
     }

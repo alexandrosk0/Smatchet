@@ -223,7 +223,7 @@ class GestureMachine {
 
     // Advance to ImGui time `now`: process buffered raw events, then time-driven transitions
     // (long-press, pan delta, fling). The glue provides
-    //   PressClass Classify(Vec2 pressPos)      - what a drag starting there means
+    //   PressClass Classify(Vec2 pressPos, Vec2 pos) - what a drag from there to `pos` means
     //   bool SameTarget(Vec2 firstTap, Vec2 p)  - does a quick second tap at p hit the first tap's item
     // Each is asked at most once per press and never in the same tick as the press itself, so the
     // glue's hover state already reflects the press point.
@@ -401,7 +401,7 @@ class GestureMachine {
             }
             finger_ = p;
             doubleTapCandidate_ = false;
-            const PressClass cls = glue.Classify(pressPos_);
+            const PressClass cls = glue.Classify(pressPos_, p);
             if (cls == PressClass::Pannable) {
                 state_ = GestureState::Pan;
                 absorbTap_ = false;

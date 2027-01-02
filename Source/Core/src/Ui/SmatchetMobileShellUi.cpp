@@ -261,9 +261,10 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
         const float totalH = ::ImGui::GetContentRegionAvail().y;
         // Bands are placed edge to edge: the item spacing ImGui adds between them would be empty screen.
         float bandY = ::ImGui::GetCursorPosY();
-        // The Grid page carries a touch view quick-switcher band between the app bar and the
-        // content dock (P1.2); other pages reserve no switcher height.
-        const float switcherH = gridPage ? BandHeight(kBandMinHeightPx) : 0.0f;
+        // The pages about one view, the list and its editor, carry the view tabs between the app bar and the
+        // content; other pages reserve no height for them.
+        const bool viewTabs = gridPage || d.mobilePage == MobilePage::Views;
+        const float switcherH = viewTabs ? BandHeight(kBandMinHeightPx) : 0.0f;
         const float contentH = totalH - appBarH - navH - switcherH;
 
         if (::ImGui::BeginChild("##MobileAppBar", ::ImVec2(0.0f, appBarH), false, ImGuiWindowFlags_NoScrollbar)) {
@@ -274,7 +275,7 @@ void SmatchetUI::drawMobileShell(AppController& app, UiDrawSession& d) {
         bandY += appBarH;
         ::ImGui::SetCursorPosY(bandY);
 
-        if (gridPage && switcherH > 0.0f) {
+        if (viewTabs) {
             drawMobileViewQuickSwitcher(app, d, switcherH);
             bandY += switcherH;
             ::ImGui::SetCursorPosY(bandY);
@@ -446,7 +447,9 @@ void SmatchetUI::drawMobileBottomNav(AppController& app, UiDrawSession& d) {
         return;
     }
     const float spacing = ::ImGui::GetStyle().ItemSpacing.x;
-    const float avail = ::ImGui::GetContentRegionAvail().x;
+    // The same room at both ends as between two buttons.
+    const float avail = ::ImGui::GetContentRegionAvail().x - spacing * 2.0f;
+    ::ImGui::SetCursorPosX(::ImGui::GetCursorPosX() + spacing);
     const float btnW = (avail - spacing * static_cast<float>(count - 1)) / static_cast<float>(count);
     const float btnH = ::ImGui::GetContentRegionAvail().y;
 

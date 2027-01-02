@@ -23,6 +23,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetLocalizedImGui.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "StringUtil.h"
 #include "Views.h"
 #include "Tracker/QueryFacetClausesPure.h"
@@ -562,7 +563,9 @@ bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool
     const bool remove = crossClicked || (focused && ImGui::IsKeyPressed(ImGuiKey_Delete, false));
     if (ImGui::IsItemHovered()) {
         SmatchetLocalizedImGui::SetTooltip(
-            "%s", SmatchetLocalization::T("gridfacet.remove", "Remove this condition (Delete)"));
+            "%s",
+            smatchet::ui::KeyNamedText(SmatchetLocalization::T("gridfacet.remove", "Remove this condition (Delete)"))
+                .c_str());
     }
     ImGui::PopID();
     return remove;

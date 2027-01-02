@@ -33,7 +33,7 @@
         <activity
             android:name=".SmatchetActivity"
             android:exported="true"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|density|uiMode"
             android:windowSoftInputMode="adjustResize">
 
             <meta-data

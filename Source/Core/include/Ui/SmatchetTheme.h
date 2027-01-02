@@ -110,6 +110,10 @@ void ReassertHostDensityScale(float newScale);
  *  back to the host base); never call with 1/scale. No-op on scale <= 0 / NaN / == 1.0. */
 void ApplyTouchScale(float scale);
 
+/** Gives popups, menus and tooltips of the LIVE style a solid background: on a phone a menu lies over a full screen of
+ *  text, which shows through the theme's slightly transparent one. The next ApplyStyle brings the theme's back. */
+void MakePopupsOpaque();
+
 /** Touchscreen hit targets (docs/plans/shipped/touchscreen-support.md): grow TouchExtraPadding,
  *  scrollbar / grab size, frame padding height and the resize-border hover band of the LIVE style
  *  to touch minimums (SmatchetTouchSizingPure::ComputeTouchTargetStyle, scaled by `hostScale`).

@@ -773,8 +773,10 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         const float saveAsW = ImGui::CalcTextSize("Save as new...").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
         const float discardW = ImGui::CalcTextSize("Discard").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const std::string saveKeyName = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_active");
-        const std::string saveAsKeyName = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_as_new");
+        const std::string saveKeyName =
+            smatchet::ui::ShownKeys(BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_active"));
+        const std::string saveAsKeyName =
+            smatchet::ui::ShownKeys(BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_as_new"));
         // Each button prints its key while the three still fit beside the message; a narrow pane keeps the plain
         // buttons (the key stays in the tooltip) so Discard is never pushed out of the strip.
         const auto hintWidth = [](const std::string& key) {

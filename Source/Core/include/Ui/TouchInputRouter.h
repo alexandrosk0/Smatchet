@@ -74,13 +74,19 @@ class TouchInputRouter {
     // headers). See MarkLastItemAsTouchDragSurface().
     void AddDragSurface(unsigned int itemId) { dragSurfacesCur_.push_back(itemId); }
 
+    // The same for a drag that is more sideways than up or down. See MarkLastItemAsSidewaysDragSurface().
+    void AddSidewaysDragSurface(unsigned int itemId) { sidewaysSurfacesCur_.push_back(itemId); }
+
     // --- hook entry points (called by the context hooks in TouchInputRouter.cpp) ---
     void PreNewFrame(ImGuiContext& g);
     void PostNewFrame(ImGuiContext& g);
 
   private:
     struct TickGlue; // adapts this router to GestureMachine::Tick's Classify / SameTarget
-    SmatchetTouchGesturePure::PressClass Classify(ImGuiContext& g, SmatchetTouchGesturePure::Vec2 p);
+    bool ItemTakesDrag(unsigned int itemId, SmatchetTouchGesturePure::Vec2 press,
+                       SmatchetTouchGesturePure::Vec2 now) const;
+    SmatchetTouchGesturePure::PressClass Classify(ImGuiContext& g, SmatchetTouchGesturePure::Vec2 p,
+                                                  SmatchetTouchGesturePure::Vec2 now);
     void ScanQueue(ImGuiContext& g);
     void Emit(ImGuiContext& g);
     void ApplyPan(ImGuiContext& g, SmatchetTouchGesturePure::Vec2 delta);
@@ -91,6 +97,8 @@ class TouchInputRouter {
     std::vector<SmatchetTouchGesturePure::Action> actions_;
     std::vector<unsigned int> dragSurfacesCur_;
     std::vector<unsigned int> dragSurfacesPrev_;
+    std::vector<unsigned int> sidewaysSurfacesCur_;
+    std::vector<unsigned int> sidewaysSurfacesPrev_;
     // EventIds of the queue entries this router added; a touch-sourced position event that is not
     // one of them came from backend cursor polling and must not move the held-back pointer.
     std::vector<unsigned int> ownEventIds_;
@@ -124,6 +132,10 @@ void MoveTouchRouterHooksToEnd(ImGuiContext* ctx);
 // scrollable window (a drag source NOT marked this way pans its window when touched). No-op
 // without a router.
 void MarkLastItemAsTouchDragSurface();
+
+// As above, but only for a drag that is at least as much sideways as up or down; any other scrolls the window. For a
+// slider on a page the user swipes through.
+void MarkLastItemAsSidewaysDragSurface();
 
 } // namespace touch
 } // namespace ui

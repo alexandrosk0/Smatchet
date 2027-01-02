@@ -1624,7 +1624,7 @@ static bool ConflictStillOpen(const UiDrawSession& d) {
 }
 
 static void DrawConflictKeysHint(const char* key, const char* fallback) {
-    ImGui::TextDisabled("%s", SmatchetLocalization::T(key, fallback));
+    smatchet::ui::KeyHelpText(SmatchetLocalization::T(key, fallback));
 }
 
 // Writes the resolution on a worker. The popup and its editor buffer stay until the queue accepts it.

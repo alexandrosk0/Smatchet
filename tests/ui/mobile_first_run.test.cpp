@@ -38,6 +38,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -354,6 +355,19 @@ void RegisterBottomNavLabelsFit(ImGuiTestEngine* engine) {
         // At the base size the word is wider than its button, so the row has to use smaller letters.
         IM_CHECK_GT(ImGui::CalcTextSize("Settings").x, tab.RectFull.GetWidth());
         IM_CHECK_EQ(GlyphsDrawnIn(*tab.Window, tab.RectFull), 8);
+
+        // The row keeps the same distance from both screen edges.
+        ImGuiTestItemList buttons;
+        ctx->GatherItems(&buttons, tab.Window->ID, 2);
+        float left = FLT_MAX;
+        float right = 0.0f;
+        for (const ImGuiTestItemInfo& button : buttons) {
+            left = ImMin(left, button.RectFull.Min.x);
+            right = ImMax(right, button.RectFull.Max.x);
+        }
+        const ImRect bar = tab.Window->Rect();
+        IM_CHECK_GE(left - bar.Min.x, 4.0f);
+        IM_CHECK_LT(std::fabs((left - bar.Min.x) - (bar.Max.x - right)), 1.5f);
     };
 }
 

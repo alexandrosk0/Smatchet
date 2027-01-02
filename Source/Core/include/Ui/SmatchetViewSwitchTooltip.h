@@ -7,6 +7,7 @@
 
 #include "Config/KeybindingsConfig.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetUiModeIds.h"
 #include "ViewPickerPure.h"
 
 #include "imgui.h"
@@ -19,6 +20,10 @@ namespace SmatchetViewSwitchTooltip {
 /// Shows `lead` (already localized) followed by the bound view-switch keys as the current item's tooltip.
 /// Call after the item, while it is hovered.
 inline void Show(const char* lead, const std::vector<Keybinding>& bindings) {
+    if (!SmatchetHostHasKeyboard()) {
+        ::ImGui::SetTooltip("%s", lead != nullptr ? lead : "");
+        return;
+    }
     const std::string tip = smatchet::views::ViewSwitchKeysTooltip(
         lead != nullptr ? lead : "", bindings, SmatchetLocalization::T("views.next_view_key", "Next view:"),
         SmatchetLocalization::T("views.previous_view_key", "Previous view:"));

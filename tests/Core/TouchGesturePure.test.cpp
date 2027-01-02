@@ -22,7 +22,7 @@ struct FakeGlue {
     PressClass cls;
     int* calls;
     bool sameTarget;
-    PressClass Classify(Vec2) const {
+    PressClass Classify(Vec2, Vec2) const {
         if (calls) {
             ++*calls;
         }

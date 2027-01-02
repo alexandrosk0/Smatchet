@@ -89,6 +89,16 @@ void SmatchetSetHostKeyboardHeight(float px);
 float SmatchetHostKeyboardHeight();
 bool SmatchetHostPrefersDesktopUi();
 
+// Whether a hardware keyboard is attached. True unless a host says otherwise, so the desktop names its keys in menus,
+// buttons and tooltips; a phone without a keyboard leaves them out. Inline, because the menu wrapper in
+// SmatchetLocalizedImGui.h reads it and that header is used where the mobile shell is not linked. UI thread only.
+inline bool& SmatchetHostKeyboardFlag() {
+    static bool present = true;
+    return present;
+}
+inline void SmatchetSetHostHasKeyboard(bool present) { SmatchetHostKeyboardFlag() = present; }
+inline bool SmatchetHostHasKeyboard() { return SmatchetHostKeyboardFlag(); }
+
 // --- Inline string converters (round-trip through ConfigManager JSON keys). ---
 
 inline const char* uiModeToString(UiMode m) {
