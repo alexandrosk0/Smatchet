@@ -264,6 +264,23 @@ TEST_CASE("ResolveBugReportTarget — fresh-install default seeds the project re
     CHECK(t.Pat.empty());
 }
 
+TEST_CASE("ResolveBugReportTarget — a server at <name>.ghe.com") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.BugReportGitHubPat = "p";
+    cfg.BugReportGitHubBaseUrl = "https://api.octo.ghe.com";
+    const ResolvedBugTarget t = ResolveBugReportTarget(cfg, "");
+    CHECK(t.Ok);
+    CHECK(t.Error.empty());
+    CHECK(t.BaseUrl == "https://api.octo.ghe.com");
+
+    cfg.BugReportGitHubBaseUrl.clear();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://api.octo.ghe.com"; // the tracker's own server is never taken over
+    const ResolvedBugTarget unnamed = ResolveBugReportTarget(cfg, "");
+    CHECK_FALSE(unnamed.Ok);
+    CHECK(unnamed.Error.find("https://api.<name>.ghe.com") != std::string::npos);
+}
+
 TEST_CASE("ResolveBugReportTarget — error paths: missing repo / no PAT / bad baseUrl") {
     TrackerConfig empty;
     empty.BugReportRelayUrl.clear(); // disable the seeded relay to reach the direct-path errors
@@ -317,6 +334,30 @@ TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server
     CHECK_FALSE(IsTrustedUploadUrl(enterprise, "https://uploads.github.com/repos/o/r/releases/1/assets"));
     CHECK_FALSE(IsTrustedUploadUrl(enterprise, "https://github.example.test:8443/assets"));
     CHECK_FALSE(IsTrustedUploadUrl("", ""));
+
+    const std::string residency = "https://api.octo.ghe.com";
+    CHECK(IsTrustedUploadUrl(residency, "https://uploads.octo.ghe.com/repos/o/r/releases/1/assets{?name,label}"));
+    CHECK(IsTrustedUploadUrl(residency, "https://api.octo.ghe.com/repos/o/r/releases/1/assets"));
+    CHECK(IsTrustedUploadUrl(residency, "https://UPLOADS.Octo.GHE.com:443/assets"));
+    for (const char* upload :
+         {"http://uploads.octo.ghe.com/assets", "https://uploads.other.ghe.com/assets",
+          "https://uploads.github.com/assets", "https://uploads.octo.ghe.com:8443/assets",
+          "https://uploads.octo.ghe.com.evil.example/assets", "https://uploads.octo.ghe.com@evil.example/assets",
+          "https://uploads.ghe.com/assets", "https://uploads.octo.ghe.com\\@evil.example/assets",
+          "https://uploads.octo.ghe.com./assets", "https://uploads.octo.ghe.com%2eevil.example/assets",
+          "https://uploads.octo.ghe.com{.evil.example/assets"}) {
+        CAPTURE(upload);
+        CHECK_FALSE(IsTrustedUploadUrl(residency, upload));
+    }
+}
+
+TEST_CASE("BuildBugReportBrowseUrl — the web page of the issue on each kind of server") {
+    using smatchet::diagnostics::BuildBugReportBrowseUrl;
+    CHECK(BuildBugReportBrowseUrl("https://api.github.com", "o/r#7") == "https://github.com/o/r/issues/7");
+    CHECK(BuildBugReportBrowseUrl("https://github.example.test/api/v3", "o/r#7") ==
+          "https://github.example.test/o/r/issues/7");
+    CHECK(BuildBugReportBrowseUrl("https://api.octo.ghe.com", "o/r#7") == "https://octo.ghe.com/o/r/issues/7");
+    CHECK(BuildBugReportBrowseUrl("https://api.github.com", "no key").empty());
 }
 
 TEST_CASE("RedactUserFolders — takes the user's name out of profile paths, keeps the rest") {

@@ -9,6 +9,7 @@
 #include "StringUtil.h"
 #include "Json/BoundedJsonParse.h"
 #include "TextRedaction.h"
+#include "Tracker/TrackerWebAddressPure.h"
 #include "TrackerHttpPure.h"
 #include "UrlAuthorityPure.h"
 #include "Utf8RepairPure.h"
@@ -130,9 +131,9 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
     std::string baseUrl = cfg.BugReportGitHubBaseUrl;
     if (baseUrl.empty()) {
         if (!TrackerIsOnGitHubCom(cfg)) {
-            out.Error = "Set bugreport_github_base_url in smatchet_config.json: https://api.github.com, or "
-                        "https://<host>/api/v3 for GitHub Enterprise. The tracker uses another server than github.com, "
-                        "so the server for bug reports has to be named.";
+            out.Error = "Set bugreport_github_base_url in smatchet_config.json: https://api.github.com, "
+                        "https://api.<name>.ghe.com, or https://<host>/api/v3 for GitHub Enterprise. The tracker uses "
+                        "another server than github.com, so the server for bug reports has to be named.";
             return out;
         }
         baseUrl = kGitHubComApi;
@@ -165,7 +166,22 @@ bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl
     if (base == "https://api.github.com") {
         return upload == "https://uploads.github.com";
     }
+    const std::string residency = base.compare(0, 8, "https://") == 0
+                                      ? smatchet::web_address::GitHubResidencyWebHost(base.substr(8))
+                                      : std::string();
+    if (!residency.empty() && upload == "https://uploads." + residency) {
+        return true; // assumed from uploads.github.com; the name is the configured customer's own
+    }
     return upload == base && upload.compare(0, 8, "https://") == 0;
+}
+
+std::string BuildBugReportBrowseUrl(const std::string& baseUrl, const std::string& issueKey) {
+    smatchet::github::ParsedIssueKey parsed;
+    if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
+        return std::string();
+    }
+    return smatchet::web_address::GitHubWebHost(baseUrl) + "/" + parsed.Owner + "/" + parsed.Repo + "/issues/" +
+           std::to_string(parsed.Number);
 }
 
 nlohmann::json BuildRelayRequest(const std::string& title, const std::string& body, const std::string& screenshotBase64,

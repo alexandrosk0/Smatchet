@@ -225,6 +225,9 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Persistence/AttachmentCachePure.cpp"
     "${_fuzz_core}/src/Tracker/JiraCommentMappingPure.cpp"
     "${_fuzz_core}/src/Tracker/GitHubClientHelpers.cpp"
+    # It also checks a GitHub server address (TrackerWebAddressPure, which reads the host with HttpsAuthorityPure).
+    "${_fuzz_core}/src/Tracker/TrackerWebAddressPure.cpp"
+    "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
     # GitHubClientHelpers upgrades a cleartext base address (TrackerHttpPure), whose only other
     # dependency is AiErrorRedact.
     "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
@@ -337,7 +340,6 @@ smatchet_add_fuzz_target(fuzz_jql_escape
 smatchet_add_fuzz_target(fuzz_jira_link_gesture
     SOURCES
         fuzz_jira_link_gesture.cpp
-        "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
         "${_fuzz_core}/src/Tracker/JiraLinkGesturePure.cpp"
         "${_fuzz_core}/src/Tracker/JqlEscape.cpp"
         "${_fuzz_core}/src/Tracker/TrackerFieldValueParseExplain.cpp"
@@ -356,7 +358,6 @@ smatchet_add_fuzz_target(fuzz_jira_link_gesture
 smatchet_add_fuzz_target(fuzz_tracker_links
     SOURCES
         fuzz_tracker_links.cpp
-        "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
         "${_fuzz_core}/src/Tracker/NamedIssueView.cpp"
         "${_fuzz_core}/src/Tracker/GitHubQueryFromJql.cpp"
         "${_fuzz_core}/src/Tracker/PlaneIssueMappingPure.cpp"

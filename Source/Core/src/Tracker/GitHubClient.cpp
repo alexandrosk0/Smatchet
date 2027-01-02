@@ -351,7 +351,8 @@ bool IsGitHubUserAnswer(const std::string& body) {
 TrackerReachabilityProbeResult ProbeBaseUrlError(long status) {
     return ProbeResult(TrackerReachabilityProbeKind::ReachableAuthOrConfigError,
                        "HTTP " + std::to_string(status) +
-                           " (check Base URL — expected https://api.github.com or https://<enterprise>/api/v3)");
+                           " (check Base URL — expected https://api.github.com, https://api.<name>.ghe.com or "
+                           "https://<enterprise>/api/v3)");
 }
 
 // Classify a probe answer other than 200.

@@ -491,24 +491,6 @@ std::string RemoveUploaded(const ResolvedBugTarget& target, const UploadedFile& 
     return std::string(" The ") + what + " may still be on GitHub: " + file.Where;
 }
 
-// Build the github.com browse URL for a created issue key, mapping the API base URL back to the
-// web host. The public api host maps to github.com and an Enterprise api/v3 base maps to its host.
-std::string BuildBugReportBrowseUrl(const ResolvedBugTarget& target, const std::string& issueKey) {
-    smatchet::github::ParsedIssueKey parsed;
-    if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
-        return std::string();
-    }
-    std::string host = "https://github.com";
-    if (target.BaseUrl != "https://api.github.com") {
-        const std::string apiSuffix = "/api/v3";
-        if (target.BaseUrl.size() > apiSuffix.size() &&
-            target.BaseUrl.compare(target.BaseUrl.size() - apiSuffix.size(), apiSuffix.size(), apiSuffix) == 0) {
-            host = target.BaseUrl.substr(0, target.BaseUrl.size() - apiSuffix.size());
-        }
-    }
-    return host + "/" + parsed.Owner + "/" + parsed.Repo + "/issues/" + std::to_string(parsed.Number);
-}
-
 // Direct path: the issue and its attachments are made with the configured token. The uploads come first, because the
 // issue links to them, and are removed again when GitHub refuses the issue.
 SubmitResult SendDirect(const ResolvedBugTarget& target, const ComposedReport& report, const ReportFiles& files) {
@@ -535,7 +517,7 @@ SubmitResult SendDirect(const ResolvedBugTarget& target, const ComposedReport& r
         result.Ok = true;
         result.IssueKey = created.IssueKey;
         // Built from the key: IAppMeta's browse URL is the active tracker's, not this repository's.
-        result.Url = BuildBugReportBrowseUrl(target, created.IssueKey);
+        result.Url = BuildBugReportBrowseUrl(target.BaseUrl, created.IssueKey);
         return result;
     }
     result.Error = created.Error.empty() ? "Bug report submit failed" : created.Error;

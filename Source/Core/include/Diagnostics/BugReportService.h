@@ -57,8 +57,13 @@ struct ResolvedBugTarget {
 ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::string& envToken);
 
 /// Where a crash dump and the GitHub token may be uploaded: `uploadUrl` (from the release answer) must be on
-/// GitHub's own upload host over https, or, for GitHub Enterprise, on the server of the configured base URL. Pure.
+/// GitHub's own upload host over https (at <name>.ghe.com the one of that name), or, for GitHub Enterprise, on the
+/// server of the configured base URL. Pure.
 bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl);
+
+/// The web page of the issue `issueKey` ("owner/repo#12") on the server with the API address `baseUrl`. Empty when the
+/// key has another form. Pure.
+std::string BuildBugReportBrowseUrl(const std::string& baseUrl, const std::string& issueKey);
 
 /// Build the "[Bug] <first description line>" issue title, capped UTF-8-safely
 /// under GitHub's 256-char title limit (a longer title 422s the create — #989).

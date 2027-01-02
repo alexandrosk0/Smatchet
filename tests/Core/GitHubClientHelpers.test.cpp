@@ -95,6 +95,30 @@ TEST_CASE("IsValidGitHubBaseUrl — an address that could be read as another hos
     CHECK(noSuffix.error().find("secret") == std::string::npos);
 }
 
+TEST_CASE("IsValidGitHubBaseUrl — a server at <name>.ghe.com has its API at api.<name>.ghe.com") {
+    CHECK(IsValidGitHubBaseUrl("https://api.octo-corp.ghe.com"));
+    for (const char* url : {"https://octo.ghe.com", "https://octo.ghe.com/api/v3", "https://api.octo.ghe.com/api/v3"}) {
+        CAPTURE(url);
+        const auto result = IsValidGitHubBaseUrl(url);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().find("https://api.octo.ghe.com") != std::string::npos); // says what to write
+    }
+    for (const char* url : {"http://api.octo.ghe.com", "https://api.octo.ghe.com/", "https://api.octo.ghe.com:8443",
+                            "https://api.octo.ghe.com/x", "https://api.ghe.com", "https://api.a.b.ghe.com",
+                            "https://api.octo.ghe.com.evil.example", "https://api.octo.ghe.com@evil.example",
+                            "https://evil.example?api.octo.ghe.com", "https://api.octoghe.com"}) {
+        CAPTURE(url);
+        CHECK_FALSE(IsValidGitHubBaseUrl(url));
+    }
+    for (const char* url : {"https://user:secret@octo.ghe.com", "https://octo.ghe.com/api/v3?token=secret",
+                            "https://api.octo.ghe.com?token=secret"}) {
+        CAPTURE(url);
+        const auto result = IsValidGitHubBaseUrl(url);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().find("secret") == std::string::npos);
+    }
+}
+
 // github-commit-tracker-rows — commit key parser + commit URL helpers.
 
 TEST_CASE("ParseGitHubCommitKey — canonical owner/repo@<full-sha>") {
