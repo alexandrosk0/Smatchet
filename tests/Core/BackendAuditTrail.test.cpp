@@ -9,6 +9,9 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "AuditEventWindow.h"
+#include "FileIo.h"
+#include "Json/BoundedJsonParse.h"
+#include "Persistence/AuditLineQueuePure.h"
 #include "Persistence/FieldEditAuditSource.h"
 #include "TestEnvGuard.h"
 
@@ -22,6 +25,10 @@
 #include <string>
 #include <system_error>
 #include <thread>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 using namespace BackendAuditTrail;
 
@@ -215,6 +222,265 @@ TEST_CASE("BackendAuditTrail: file IO surface (begin/result + failure error stri
         CHECK((*it)["success"].get<bool>() == false);
         CHECK((*it)["error"].get<std::string>() == "Backend error: 500");
     }
+}
+
+TEST_CASE("BackendAuditTrail: long text in an event is cut at 1000 bytes and the event reads back") {
+    const std::string mark = "... [truncated]";
+    CHECK(RedactText("project", std::string(1500, 'a')) == std::string(1000, 'a') + mark);
+    std::string accented; // 600 two-byte characters: byte 1000 is the start of one
+    std::string accentedCut;
+    for (int i = 0; i < 600; ++i) {
+        accented += u8"\u00e9";
+        if (i < 500) {
+            accentedCut += u8"\u00e9";
+        }
+    }
+    CHECK(RedactText("project", accented) == accentedCut + mark);
+
+    AuditDirGuard guard;
+    const std::string opId = MakeOperationId("long-text");
+    AppendResult("update_issue", "test", "ABC-1", opId, false, accented, nlohmann::json{{"note", accented}});
+    REQUIRE(WaitForOperationLines(opId, 1) >= 1);
+    const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
+    const auto it = std::find_if(events.begin(), events.end(), [&](const nlohmann::json& e) {
+        return e.value("operation_id", std::string()) == opId;
+    });
+    REQUIRE(it != events.end());
+    CHECK((*it)["error"].get<std::string>() == accentedCut + mark);
+    CHECK((*it)["data"]["note"].get<std::string>() == accentedCut + mark);
+}
+
+TEST_CASE("BackendAuditTrail: text cut inside a character, or not valid UTF-8, still gives a readable event") {
+    const std::string mark = "... [truncated]";
+    // Byte 1000 falls inside the three-byte character: the cut backs off to its start.
+    const std::string euroAtLimit = std::string(999, '.') + u8"\u20ac" + std::string(500, '.');
+    CHECK(RedactText("project", euroAtLimit) == std::string(999, '.') + mark);
+    const std::string fourByteAtLimit = std::string(997, '.') + u8"\U0001F600" + std::string(500, '.');
+    CHECK(RedactText("project", fourByteAtLimit) == std::string(997, '.') + mark);
+    const std::string broken = std::string("half a character: \xC3") + " and the rest";
+
+    AuditDirGuard guard;
+    const std::string opId = MakeOperationId("cut-text");
+    {
+        const FieldEditAuditSource::ScopedOverride byTool(FieldEditAuditSource::kMcp);
+        AppendResult("update_issue", "test", "ABC-1", opId, false, euroAtLimit, nlohmann::json{{"note", euroAtLimit}});
+        AppendResult("update_issue", "test", "ABC-2", opId, false, broken, nlohmann::json{{"note", broken}});
+    }
+    REQUIRE(WaitForOperationLines(opId, 2) >= 2);
+    const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
+    int seen = 0;
+    for (const nlohmann::json& e : events) {
+        if (e.value("operation_id", std::string()) != opId) {
+            continue;
+        }
+        ++seen;
+        CHECK(e.value("source", std::string()) == "test"); // the rest of the row is kept too
+        CHECK(e.value("caller", std::string()) == "mcp");
+        if (e.value("issue_key", std::string()) == "ABC-1") {
+            CHECK(e["error"].get<std::string>() == std::string(999, '.') + mark);
+            CHECK(e["data"]["note"].get<std::string>() == std::string(999, '.') + mark);
+        } else {
+            const std::string shown = std::string("half a character: ") + u8"\ufffd" + " and the rest";
+            CHECK(e["error"].get<std::string>() == shown);
+            CHECK(e["data"]["note"].get<std::string>() == shown);
+        }
+    }
+    CHECK(seen == 2);
+}
+
+TEST_CASE("json_safe::DumpLossy writes what dump() writes, and replaces what dump() throws on") {
+    const nlohmann::json plain = {{"a", 1}, {"text", u8"caf\u00e9 \u20ac"}, {"list", {true, nullptr, "x"}}};
+    CHECK(smatchet::json_safe::DumpLossy(plain) == plain.dump());
+    CHECK(smatchet::json_safe::DumpLossy(plain, 2) == plain.dump(2));
+    const nlohmann::json broken = {{"text", std::string("a\xE2\x82z")}};
+    CHECK_THROWS(broken.dump());
+    const std::string text = smatchet::json_safe::DumpLossy(broken);
+    std::string err;
+    const nlohmann::json back = smatchet::json_safe::ParseBounded(text, err);
+    REQUIRE(err.empty());
+    CHECK(back["text"].get<std::string>() == std::string("a") + u8"\ufffd" + "z");
+}
+
+TEST_CASE("BackendAuditTrail: events a full writer queue dropped are counted in the file") {
+    AuditDirGuard guard;
+    const std::string opId = MakeOperationId("flood");
+    const std::size_t posted = 700; // more than the queue holds
+    {
+        // The writer takes this lock for every line, so it waits here while the queue fills and overflows.
+        smatchet::fileio::ScopedFileLock stall(GetAuditFilePath());
+        REQUIRE(stall.Held());
+        for (std::size_t i = 0; i < posted; ++i) {
+            AppendResult("update_issue", "test", "ABC-1", opId, true, "", nlohmann::json{{"i", i}});
+        }
+    }
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    std::size_t written = 0;
+    std::size_t dropped = 0;
+    std::size_t records = 0;
+    for (const nlohmann::json& e : ReadRecentEvents(2000).value_or({})) {
+        if (e.value("action", std::string()) == "audit_events_dropped") {
+            ++records;
+            dropped += e["data"]["count"].get<std::size_t>();
+            CHECK_FALSE(e.value("success", true));
+            CHECK(e.value("phase", std::string()) == "result");
+            CHECK(e.value("caller", std::string()) == "app");
+        } else if (e.value("operation_id", std::string()) == opId) {
+            ++written;
+        }
+    }
+    CHECK(dropped > 0U);
+    CHECK(written + dropped == posted); // every event is either in the file or counted
+    CHECK(records >= 1U);
+    CHECK(records <= 4U); // a few records for the whole flood, not one per line
+}
+
+TEST_CASE("BackendAuditTrail: a dropped-event count that could not be written is written later") {
+    AuditDirGuard guard;
+    namespace fs = ghc::filesystem;
+    const std::string path = GetAuditFilePath();
+    const std::string fallback = (fs::path(path).parent_path() / "smatchet_backend_audit_fallback.jsonl").string();
+    std::error_code ec;
+    // A directory where each file should be: no line can be written to either.
+    REQUIRE(fs::create_directory(path, ec));
+    REQUIRE(fs::create_directory(fallback, ec));
+    const std::size_t posted = 700;
+    {
+        smatchet::fileio::ScopedFileLock stall(path);
+        for (std::size_t i = 0; i < posted; ++i) {
+            AppendResult("update_issue", "test", "ABC-1", "flood", true, "");
+        }
+    }
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    fs::remove(path, ec);
+    REQUIRE_FALSE(ec);
+    fs::remove(fallback, ec);
+
+    AppendResult("update_issue", "test", "ABC-2", "after", true, "");
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    std::size_t dropped = 0;
+    std::size_t after = 0;
+    for (const nlohmann::json& e : ReadRecentEvents(2000).value_or({})) {
+        if (e.value("action", std::string()) == "audit_events_dropped") {
+            dropped += e["data"]["count"].get<std::size_t>();
+        } else if (e.value("operation_id", std::string()) == "after") {
+            ++after;
+        }
+    }
+    CHECK(after == 1U);
+    CHECK(dropped > 0U); // the flood's count outlived the writes that failed
+    CHECK(dropped < posted);
+}
+
+TEST_CASE("BackendAuditTrail: an event written after a line that was cut short still reads back") {
+    AuditDirGuard guard;
+    {
+        std::ofstream file(GetAuditFilePath(), std::ios::binary | std::ios::trunc);
+        file << "{\"action\":\"update_issue\",\"operation_id\":\"cut"; // the disk was full, or the process died
+        REQUIRE(file.good());
+    }
+    const std::string opId = MakeOperationId("after-cut");
+    AppendResult("update_issue", "test", "ABC-1", opId, true, "");
+    AppendResult("update_issue", "test", "ABC-2", opId, true, "");
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    const std::vector<nlohmann::json> events = ReadRecentEvents(500).value_or({});
+    CHECK(std::count_if(events.begin(), events.end(),
+                        [&](const nlohmann::json& e) { return e.value("operation_id", std::string()) == opId; }) == 2);
+    std::ifstream file(GetAuditFilePath(), std::ios::binary);
+    std::string line;
+    int lines = 0;
+    while (std::getline(file, line)) {
+        ++lines;
+        CHECK_FALSE(line.empty()); // only the line after the cut one starts with a line break
+    }
+    CHECK(lines == 3);
+}
+
+#if defined(__linux__)
+TEST_CASE("BackendAuditTrail: a write that fails on a full disk is seen, and the dropped-event count is kept") {
+    AuditDirGuard guard;
+    const std::string path = GetAuditFilePath();
+    REQUIRE(::symlink("/dev/full", path.c_str()) == 0); // opens, and every write fails with ENOSPC
+    {
+        smatchet::fileio::ScopedFileLock stall(path);
+        REQUIRE(stall.Held());
+        for (int i = 0; i < 700; ++i) { // more than the queue holds
+            AppendResult("update_issue", "test", "ABC-1", "flood", true, "");
+        }
+    }
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    REQUIRE(::unlink(path.c_str()) == 0);
+
+    AppendResult("update_issue", "test", "ABC-2", "after", true, "");
+    REQUIRE(WaitForPendingWrites(std::chrono::seconds(30)));
+    std::size_t dropped = 0;
+    for (const nlohmann::json& e : ReadRecentEvents(2000).value_or({})) {
+        if (e.value("action", std::string()) == "audit_events_dropped") {
+            dropped += e["data"]["count"].get<std::size_t>();
+        }
+    }
+    CHECK(dropped > 0U);
+}
+#endif
+
+TEST_CASE("AuditDropLedger: one record when the queue empties or every few lines, and a failed one is kept") {
+    AuditDropLedger ledger(4);
+    CHECK(ledger.AfterLine(0, false) == 0U); // nothing dropped, nothing to record
+    CHECK(ledger.AfterLine(0, true) == 0U);
+
+    // A drop before every line: one record per four lines, not one per line.
+    CHECK(ledger.AfterLine(1, false) == 0U);
+    CHECK(ledger.AfterLine(1, false) == 0U);
+    CHECK(ledger.AfterLine(1, false) == 0U);
+    CHECK(ledger.AfterLine(1, false) == 4U);
+    ledger.Recorded(4);
+    CHECK(ledger.Unrecorded() == 0U);
+
+    // The queue emptied: the count is recorded at once.
+    CHECK(ledger.AfterLine(3, false) == 0U);
+    CHECK(ledger.AfterLine(2, true) == 5U);
+    // The record did not reach the file, so Recorded() is not called: the count is offered again, with new drops.
+    CHECK(ledger.Unrecorded() == 5U);
+    CHECK(ledger.AfterLine(0, true) == 5U);
+    CHECK(ledger.AfterLine(2, true) == 7U);
+    ledger.Recorded(7);
+    CHECK(ledger.Unrecorded() == 0U);
+    CHECK(ledger.AfterLine(0, true) == 0U);
+
+    // Lines without drops do not bring the next record forward.
+    for (int i = 0; i < 10; ++i) {
+        CHECK(ledger.AfterLine(0, false) == 0U);
+    }
+    CHECK(ledger.AfterLine(1, false) == 0U);
+
+    AuditDropLedger everyLine(0); // zero is taken as one
+    CHECK(everyLine.AfterLine(1, false) == 1U);
+}
+
+TEST_CASE("AuditLineQueue: a full queue drops its oldest line and reports how many went") {
+    AuditLineQueue queue(3);
+    CHECK(queue.Empty());
+    for (const char* line : {"1", "2", "3"}) {
+        queue.Push(line);
+    }
+    std::size_t dropped = 99;
+    CHECK(queue.Pop(dropped) == "1");
+    CHECK(dropped == 0U);
+    for (const char* line : {"4", "5", "6", "7"}) { // room for one; three of the oldest go
+        queue.Push(line);
+    }
+    CHECK(queue.Size() == 3U);
+    CHECK(queue.Pop(dropped) == "5");
+    CHECK(dropped == 3U);
+    CHECK(queue.Pop(dropped) == "6"); // reported once
+    CHECK(dropped == 0U);
+    CHECK(queue.Pop(dropped) == "7");
+    CHECK(queue.Empty());
+
+    AuditLineQueue one(0); // a capacity of zero still holds the newest line
+    one.Push("a");
+    one.Push("b");
+    CHECK(one.Pop(dropped) == "b");
+    CHECK(dropped == 1U);
 }
 
 // Runtime user-data-dir change: writer re-resolves GetAuditFilePath() per event, so events

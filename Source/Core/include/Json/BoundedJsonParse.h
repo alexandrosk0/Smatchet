@@ -43,6 +43,13 @@ inline const char* OverflowError() { return "input too deeply nested or too many
 inline const char* TooLargeError() { return "input too large"; }
 inline const char* InvalidJsonError() { return "invalid JSON"; }
 
+/// `value` as JSON text for a file, a database column or a log. A string that is not valid UTF-8 keeps its
+/// valid parts and gets U+FFFD for each bad sequence; a plain dump() throws on it, and the record is then lost.
+/// Not for a payload that is sent to a tracker: there the bytes are the user's data.
+inline std::string DumpLossy(const nlohmann::json& value, int indent = -1) {
+    return value.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 // Bounded SAX handler: wraps nlohmann's own DOM builder, rejecting once the live
 // container depth exceeds maxDepth_ or the total node count exceeds maxNodes_.
 // Returning `false` from any callback aborts sax_parse without descending

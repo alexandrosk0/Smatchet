@@ -11,6 +11,7 @@
 // test target and the TSan subset link the cpr-free `TrackerHttpPure.cpp` for `RedactHttpBodyForLog`.
 
 #include "../support/AuditEventWindow.h"
+#include "Json/BoundedJsonParse.h"
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/LinearTestAccounts.h"
@@ -768,6 +769,39 @@ TEST_CASE("OfflineQueueServiceRuntime: field-edit → merge conflict marks row, 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a text conflict is recorded when the tracker's text is not valid UTF-8" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "PROJ-31";
+    fresh.fieldValues["summary"] = "Server moved on\xC3";
+    fresh.fieldRichValues["summary"] = "Server moved on\xC3"; // plain-text rich, ending inside a character
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
+    std::string err;
+    const nlohmann::json payload = nlohmann::json{{"summary", "My local change"}};
+    const auto id = svc.QueueFieldEditOffline("PROJ-31", "summary", payload.dump(), err, "Common ancestor");
+    REQUIRE(err.empty());
+    REQUIRE(id > 0);
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict);
+    std::string parseErr;
+    const nlohmann::json ctx = smatchet::json_safe::ParseBounded(row.ConflictContextJson, parseErr);
+    REQUIRE(parseErr.empty());
+    CHECK(ctx.value("kind", std::string()) == "text");
+    CHECK(ctx.value("theirs", std::string()) == std::string("Server moved on") + u8"\ufffd");
+    CHECK(ctx.value("mine", std::string()) == "My local change");
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 — Scalar conflict: server moved since the user edited → suspend (kind:scalar), no PUT.
 // ---------------------------------------------------------------------------
@@ -803,6 +837,37 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     CHECK(row.ConflictContextJson.find("\"kind\":\"scalar\"") != std::string::npos);
     CHECK(row.ConflictContextJson.find("fieldKind") == std::string::npos);
     CHECK(svc.GetDeadPendingFieldEdits().empty());
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a conflict is recorded when the tracker's value is not valid UTF-8" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "PROJ-51";
+    fresh.fieldValues["status"] = "Done\xC3"; // theirs, ending inside a character
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    const auto svcOwner = smatchet_tests::NewQueueService(deps);
+    OfflineQueueService& svc = *svcOwner;
+    std::string err;
+    const std::string payload = nlohmann::json{{"status", "In Review"}}.dump();
+    const auto id = svc.QueueFieldEditOffline("PROJ-51", "status", payload, err, std::string(), "In Progress", true);
+    REQUIRE(err.empty());
+    REQUIRE(id > 0);
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict);
+    std::string parseErr;
+    const nlohmann::json ctx = smatchet::json_safe::ParseBounded(row.ConflictContextJson, parseErr);
+    REQUIRE(parseErr.empty());
+    CHECK(ctx.value("kind", std::string()) == "scalar");
+    CHECK(ctx.value("theirs", std::string()) == std::string("Done") + u8"\ufffd");
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
