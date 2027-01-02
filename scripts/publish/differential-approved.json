@@ -24139,27 +24139,6 @@
     },
     {
       "also_in": [
-        "writes",
-        "queue",
-        "replay",
-        "cli",
-        "interface"
-      ],
-      "from": "<absent>",
-      "kind": "intended",
-      "ref": "#2880",
-      "to": "http://127.0.0.1:<tracker port>",
-      "where": [
-        "files",
-        "reads",
-        "json",
-        "smatchet_config.json",
-        "token_site"
-      ],
-      "why": "The saved token is bound to the site it was entered for."
-    },
-    {
-      "also_in": [
         "reads",
         "writes",
         "queue",
@@ -30139,25 +30118,6 @@
       ],
       "from": "<absent>",
       "kind": "intended",
-      "ref": "#2880",
-      "to": "http://127.0.0.1:<tracker port>",
-      "where": [
-        "files",
-        "plane-reads",
-        "json",
-        "smatchet_config.json",
-        "plane_api_key_site"
-      ],
-      "why": "The saved Plane key is bound to the site it was entered for."
-    },
-    {
-      "also_in": [
-        "plane-writes",
-        "plane-queue",
-        "plane-replay"
-      ],
-      "from": "<absent>",
-      "kind": "intended",
       "ref": "#3342",
       "to": {
         "children": [],
@@ -31056,20 +31016,6 @@
       "why": "The saved window layout moved with the restyled main window and with the changed panels and side bars (#2156, #2339, #3467)."
     },
     {
-      "from": "<absent>",
-      "kind": "intended",
-      "ref": "#2880",
-      "to": "",
-      "where": [
-        "files",
-        "setup",
-        "json",
-        "smatchet_config.json",
-        "token_site"
-      ],
-      "why": "The saved token is bound to the site it was entered for."
-    },
-    {
       "kind": "intended",
       "pixels": 10,
       "ref": "#2620",
@@ -31325,6 +31271,1537 @@
         "total"
       ],
       "why": "Linear's field list also holds the title and the description, so it counts 9; v0.7.0 counts 7, or 5 when it lacks History and Comments."
+    },
+    {
+      "from": true,
+      "kind": "intended",
+      "ref": "#2342",
+      "to": false,
+      "where": [
+        "surface",
+        "commands",
+        "sync.full",
+        "destructive"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sync.full downloads everything again and keeps the local cache; cache.recreate empties it."
+    },
+    {
+      "from": "string",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "string (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "_VERSION"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "table",
+      "where": [
+        "surface",
+        "lua_core",
+        "args"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "assert"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_core",
+        "debug"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "decode_json"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "error"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_core",
+        "io"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "ipairs"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_core",
+        "loadstring"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "log_info"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "next"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_core",
+        "package"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "pairs"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "pcall"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "print"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "register_field_display_cached"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "register_field_display_cached_by_name"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "register_field_icon_map"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_core",
+        "require"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "select"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "userdata",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_core",
+        "sol.gc@<address>"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "userdata",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_core",
+        "sol.☢☢"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_core",
+        "sol.🔩"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "tonumber"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "tostring"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "type"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "unregister_field_display_cached"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "unregister_field_display_cached_by_name"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "unregister_field_icon_map"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_core",
+        "xpcall"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "string",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "string (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "_VERSION"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "assert"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_main",
+        "debug"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "decode_json"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "error"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_main",
+        "io"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "ipairs"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_main",
+        "loadstring"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "log_info"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "next"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_main",
+        "package"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "pairs"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "pcall"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "print"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "register_field_display_cached"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "register_field_display_cached_by_name"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "register_field_icon_map"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "boolean (by lookup, not listed)",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "boolean",
+      "where": [
+        "surface",
+        "lua_main",
+        "require"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "select"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "userdata",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_main",
+        "sol.gc@<address> x2"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "userdata",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_main",
+        "sol.☢☢"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "lua_main",
+        "sol.🔩"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "tonumber"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "tostring"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "type"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "unregister_field_display_cached"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "unregister_field_display_cached_by_name"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "unregister_field_icon_map"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "function",
+      "kind": "intended",
+      "ref": "#2925",
+      "to": "function (by lookup, not listed)",
+      "where": [
+        "surface",
+        "lua_main",
+        "xpcall"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names."
+    },
+    {
+      "from": "wipe local cache + full re-fetch",
+      "kind": "intended",
+      "ref": "#2342",
+      "to": "re-download the whole active view (cache kept)",
+      "where": [
+        "answers",
+        "reads",
+        "sync.full#1",
+        "data",
+        "wouldDo"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sync.full downloads everything again and keeps the local cache; cache.recreate empties it."
+    },
+    {
+      "from": "nil|Ticket not found in local cache",
+      "kind": "intended",
+      "ref": "#2540",
+      "to": "nil|Ticket not loaded in the focused view",
+      "where": [
+        "answers",
+        "reads",
+        "debug.lua_eval#4",
+        "data",
+        "result"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Lua get_ticket in a draw callback or toolbar button finds only the issues loaded in the focused view."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3395",
+      "to": true,
+      "where": [
+        "answers",
+        "interface",
+        "view.activate#1",
+        "data",
+        "unchanged"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: view.activate on the view that is already active no longer syncs."
+    },
+    {
+      "from": "Watchers fetch failed: FetchIssueWatchers is not supported by this backend.",
+      "kind": "intended",
+      "ref": "#3450",
+      "to": "Watchers fetch failed: GitHub does not say who watches an issue. It can still be watched from Smatchet.",
+      "where": [
+        "answers",
+        "github-reads",
+        "users.watchers#1",
+        "error",
+        "message"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: the message about watchers says what GitHub supports."
+    },
+    {
+      "also_in": [
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2225",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "replay",
+        "reads",
+        "{\"body\":null,\"headers\":{\"accept\":\"application/json\",\"authorization\":\"<fixture credentials>\",\"content-type\":null,\"user-agent\":\"Smatchet/1.0 Jira-Client\"},\"method\":\"GET\",\"path\":\"/rest/api/3/search/jql\",\"query\":{\"fields\":[\"updated\"],\"jql\":[\"parent in (\\\"UPG-1\\\",\\\"UPG-2\\\",\\\"UPG-3\\\",\\\"UPG-4\\\",\\\"UPG-5\\\",\\\"UPG-6\\\",\\\"UPG-7\\\",\\\"UPG-8\\\")\"],\"maxResults\":[\"100\"]},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3410",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "linear-writes",
+        "reads",
+        "{\"body\":{\"query\":\"query Issues($filter: IssueFilter, $first: Int, $after: String) {\\n  issues(filter: $filter, first: $first, after: $after) {\\n    nodes {\\n      id\\n      identifier\\n      number\\n      title\\n      description\\n      url\\n      priority\\n      priorityLabel\\n      createdAt\\n      updatedAt\\n      state { id name type }\\n      assignee { id name displayName }\\n      creator { id name displayName }\\n      labels { nodes { id name } }\\n      team { id key name }\\n      project { id name }\\n      cycle { id number name }\\n      parent { identifier title }\\n    }\\n    pageInfo { hasNextPage endCursor }\\n  }\\n}\\n\",\"variables\":{\"after\":null,\"filter\":{\"parent\":{\"or\":[{\"number\":{\"eq\":1},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":2},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":3},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":4},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":5},\"team\":{\"key\":{\"eq\":\"DIF\"}}}]}},\"first\":50}},\"headers\":{\"accept\":\"*/*\",\"authorization\":\"<fixture credentials>\",\"content-type\":\"application/json\",\"user-agent\":\"curl/8.24.0\"},\"method\":\"POST\",\"path\":\"/graphql\",\"query\":{},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sub-issues load by themselves on Linear too; loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "linear-writes"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3410",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "linear-reads",
+        "reads",
+        "{\"body\":{\"query\":\"query Issues($filter: IssueFilter, $first: Int, $after: String) {\\n  issues(filter: $filter, first: $first, after: $after) {\\n    nodes {\\n      id\\n      identifier\\n      number\\n      title\\n      description\\n      url\\n      priority\\n      priorityLabel\\n      createdAt\\n      updatedAt\\n      state { id name type }\\n      assignee { id name displayName }\\n      creator { id name displayName }\\n      labels { nodes { id name } }\\n      team { id key name }\\n      project { id name }\\n      cycle { id number name }\\n      parent { identifier title }\\n    }\\n    pageInfo { hasNextPage endCursor }\\n  }\\n}\\n\",\"variables\":{\"after\":null,\"filter\":{\"parent\":{\"or\":[{\"number\":{\"eq\":1},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":2},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":3},\"team\":{\"key\":{\"eq\":\"DIF\"}}}]}},\"first\":50}},\"headers\":{\"accept\":\"*/*\",\"authorization\":\"<fixture credentials>\",\"content-type\":\"application/json\",\"user-agent\":\"curl/8.24.0\"},\"method\":\"POST\",\"path\":\"/graphql\",\"query\":{},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sub-issues load by themselves on Linear too; loadParentIssues turns it off."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3410",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "linear-reads",
+        "reads",
+        "{\"body\":{\"query\":\"query Issues($filter: IssueFilter, $first: Int, $after: String) {\\n  issues(filter: $filter, first: $first, after: $after) {\\n    nodes {\\n      id\\n      identifier\\n      number\\n      title\\n      description\\n      url\\n      priority\\n      priorityLabel\\n      createdAt\\n      updatedAt\\n      state { id name type }\\n      assignee { id name displayName }\\n      creator { id name displayName }\\n      labels { nodes { id name } }\\n      team { id key name }\\n      project { id name }\\n      cycle { id number name }\\n      parent { identifier title }\\n    }\\n    pageInfo { hasNextPage endCursor }\\n  }\\n}\\n\",\"variables\":{\"after\":null,\"filter\":{\"parent\":{\"or\":[{\"number\":{\"eq\":3},\"team\":{\"key\":{\"eq\":\"DIF\"}}}]}},\"first\":50}},\"headers\":{\"accept\":\"*/*\",\"authorization\":\"<fixture credentials>\",\"content-type\":\"application/json\",\"user-agent\":\"curl/8.24.0\"},\"method\":\"POST\",\"path\":\"/graphql\",\"query\":{},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sub-issues load by themselves on Linear too; loadParentIssues turns it off."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3410",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "linear-replay",
+        "reads",
+        "{\"body\":{\"query\":\"query Issues($filter: IssueFilter, $first: Int, $after: String) {\\n  issues(filter: $filter, first: $first, after: $after) {\\n    nodes {\\n      id\\n      identifier\\n      number\\n      title\\n      description\\n      url\\n      priority\\n      priorityLabel\\n      createdAt\\n      updatedAt\\n      state { id name type }\\n      assignee { id name displayName }\\n      creator { id name displayName }\\n      labels { nodes { id name } }\\n      team { id key name }\\n      project { id name }\\n      cycle { id number name }\\n      parent { identifier title }\\n    }\\n    pageInfo { hasNextPage endCursor }\\n  }\\n}\\n\",\"variables\":{\"after\":null,\"filter\":{\"parent\":{\"or\":[{\"number\":{\"eq\":1},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":2},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":3},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":4},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":5},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":6},\"team\":{\"key\":{\"eq\":\"DIF\"}}},{\"number\":{\"eq\":7},\"team\":{\"key\":{\"eq\":\"DIF\"}}}]}},\"first\":50}},\"headers\":{\"accept\":\"*/*\",\"authorization\":\"<fixture credentials>\",\"content-type\":\"application/json\",\"user-agent\":\"curl/8.24.0\"},\"method\":\"POST\",\"path\":\"/graphql\",\"query\":{},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: sub-issues load by themselves on Linear too; loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "queue",
+        "replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2225",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "writes",
+        "reads",
+        "{\"body\":null,\"headers\":{\"accept\":\"application/json\",\"authorization\":\"<fixture credentials>\",\"content-type\":null,\"user-agent\":\"Smatchet/1.0 Jira-Client\"},\"method\":\"GET\",\"path\":\"/rest/api/3/search/jql\",\"query\":{\"fields\":[\"updated\"],\"jql\":[\"parent in (\\\"UPG-1\\\",\\\"UPG-2\\\",\\\"UPG-3\\\",\\\"UPG-4\\\",\\\"UPG-5\\\",\\\"UPG-6\\\")\"],\"maxResults\":[\"100\"]},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2225",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "reads",
+        "reads",
+        "{\"body\":null,\"headers\":{\"accept\":\"application/json\",\"authorization\":\"<fixture credentials>\",\"content-type\":null,\"user-agent\":\"Smatchet/1.0 Jira-Client\"},\"method\":\"GET\",\"path\":\"/rest/api/3/search/jql\",\"query\":{\"fields\":[\"summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,created,updated\"],\"jql\":[\"parent in (\\\"UPG-1\\\",\\\"UPG-2\\\",\\\"UPG-3\\\")\"],\"maxResults\":[\"100\"]},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "writes"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2225",
+      "to": "<sent>",
+      "where": [
+        "requests",
+        "reads",
+        "reads",
+        "{\"body\":null,\"headers\":{\"accept\":\"application/json\",\"authorization\":\"<fixture credentials>\",\"content-type\":null,\"user-agent\":\"Smatchet/1.0 Jira-Client\"},\"method\":\"GET\",\"path\":\"/rest/api/3/search/jql\",\"query\":{\"fields\":[\"updated\"],\"jql\":[\"parent in (\\\"UPG-1\\\",\\\"UPG-2\\\",\\\"UPG-3\\\")\"],\"maxResults\":[\"100\"]},\"status\":200}"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2342",
+      "to": 43200,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "field_catalog_refresh_ttl_sec"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a start within 12 hours uses the saved field list if it fits the view."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": {
+        "args_json": "{}",
+        "command_id": "ui.open_view",
+        "enabled": true,
+        "hotkey": "Ctrl+Shift+V",
+        "hotkeys": [
+          "Ctrl+Shift+V"
+        ]
+      },
+      "kind": "intended",
+      "ref": "#2781",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "ui.open_view"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+Shift+V no longer opens a view; it pastes as plain text. A binding the user changed stays."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2767",
+      "to": {
+        "args_json": "{}",
+        "command_id": "pane.next",
+        "enabled": true,
+        "hotkey": "Ctrl+Tab",
+        "hotkeys": [
+          "Ctrl+Tab"
+        ]
+      },
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "pane.next"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+Tab steps through the tabs; it no longer opens the window switcher."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2767",
+      "to": {
+        "args_json": "{}",
+        "command_id": "pane.prev",
+        "enabled": true,
+        "hotkey": "Ctrl+Shift+Tab",
+        "hotkeys": [
+          "Ctrl+Shift+Tab"
+        ]
+      },
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "pane.prev"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+Tab steps through the tabs; it no longer opens the window switcher."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2781",
+      "to": {
+        "args_json": "{}",
+        "command_id": "issue.new_draft",
+        "enabled": true,
+        "hotkey": "Ctrl+N",
+        "hotkeys": [
+          "Ctrl+N"
+        ]
+      },
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "issue.new_draft"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+N starts a new issue everywhere; a new view is Alt+N."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2781",
+      "to": {
+        "args_json": "{}",
+        "command_id": "view.dashboard.new_view",
+        "enabled": true,
+        "hotkey": "Alt+N",
+        "hotkeys": [
+          "Alt+N"
+        ]
+      },
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "view.dashboard.new_view"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+N starts a new issue everywhere; a new view is Alt+N."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2225",
+      "to": true,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "load_parent_issues"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": false,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "skip_layout_reset_confirm"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: resetting the layout no longer asks first; Undo replaces the question."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<encrypted>",
+      "kind": "intended",
+      "ref": "#3600",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "token_enc"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a value given by a SMATCHET_* variable or a command-line option is used for that run and no longer saved; the run gives the tracker token by SMATCHET_TRACKER_TOKEN."
+    },
+    {
+      "also_in": [
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay",
+        "plane-reads",
+        "plane-writes",
+        "plane-queue",
+        "plane-replay",
+        "linear-reads",
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2342",
+      "to": "<now epoch-s>",
+      "where": [
+        "files",
+        "reads",
+        "json",
+        "smatchet_field_catalog_cache.json",
+        "entries",
+        "0",
+        "savedUnix"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a start within 12 hours uses the saved field list if it fits the view."
+    },
+    {
+      "also_in": [
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<encrypted>",
+      "kind": "intended",
+      "ref": "#3600",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "github-reads",
+        "json",
+        "smatchet_config.json",
+        "github_pat_enc"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a value given by a SMATCHET_* variable or a command-line option is used for that run and no longer saved; the run gives the tracker token by SMATCHET_TRACKER_TOKEN."
+    },
+    {
+      "also_in": [
+        "linear-writes",
+        "linear-queue",
+        "linear-replay"
+      ],
+      "from": "<encrypted>",
+      "kind": "intended",
+      "ref": "#3600",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "linear-reads",
+        "json",
+        "smatchet_config.json",
+        "linear_api_key_enc"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a value given by a SMATCHET_* variable or a command-line option is used for that run and no longer saved; the run gives the tracker token by SMATCHET_TRACKER_TOKEN."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": "<encrypted>",
+      "kind": "intended",
+      "ref": "#3600",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_config.json",
+        "plane_api_key_enc"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a value given by a SMATCHET_* variable or a command-line option is used for that run and no longer saved; the run gives the tracker token by SMATCHET_TRACKER_TOKEN."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:assignee"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:created"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:labels"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:priority"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:status"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:summary"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": 180.0,
+      "kind": "intended",
+      "ref": "#3395",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "column_widths",
+        "field:updated"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
+    },
+    {
+      "also_in": [
+        "plane-writes",
+        "plane-queue",
+        "plane-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#3395",
+      "to": [
+        {
+          "key": "id",
+          "width": 90.0
+        }
+      ],
+      "where": [
+        "files",
+        "plane-reads",
+        "json",
+        "smatchet_views.json",
+        "backends",
+        "Plane",
+        "views",
+        "differential_view",
+        "columns"
+      ],
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test."
     }
   ]
 }

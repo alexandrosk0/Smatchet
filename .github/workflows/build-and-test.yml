@@ -100,14 +100,20 @@ on:
         default: false
 
 # A pull request's superseded run is cancelled: only the newest push to the PR
-# matters. Every other run (a push to develop, a merge-queue entry, a manual or
-# release-gate dispatch) gets a group of its own and always finishes. Develop
-# used to share one group with cancel-in-progress, so a second merge within the
-# run's ~40 minutes cancelled the after-merge lanes of the first, and most
-# develop commits never got a complete verdict; the release gate now needs one
-# for the exact commit it releases.
+# matters. Pushes to develop share one group without cancel-in-progress: a run that
+# holds the group always finishes, and of the runs waiting behind it GitHub keeps
+# only the newest and cancels the others before any of their jobs start. An overtaken
+# commit is untested, not passed:
+#   - the run that overtook it covers its changes, because the `changes` job compares
+#     with the last commit whose run succeeded (scripts/ci/develop-tested-base.sh);
+#   - the release gate reads its cancelled run as missing and runs it again. A re-run
+#     has a group of its own, so the next push cannot overtake it a second time.
+# Do not use cancel-in-progress for develop: a merge within the run's length then
+# cancels the run before it, and most commits never get a complete verdict.
+# A merge-queue entry, a manual and a release-gate dispatch each have their own group.
+# Tests: tests/bats/develop_push_overtake.bats.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.run_attempt == '1')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -125,6 +131,8 @@ jobs:
       code: ${{ steps.detect.outputs.code }}
       source_core_cpp: ${{ steps.detect.outputs.source_core_cpp }}
       android_only: ${{ steps.detect.outputs.android_only }}
+      # Develop pushes only: the last tested commit before this one; empty when unknown.
+      push_base: ${{ steps.detect.outputs.push_base }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,6 +145,10 @@ jobs:
         shell: bash
         env:
           INPUT_FULL_RUN: ${{ inputs.full_run }}
+          # For scripts/ci/develop-tested-base.sh, which reads this workflow's own develop
+          # runs. Not on a pull request, where this step runs the PR's scripts.
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
           # Merge-queue: a queued merge MUST report both MSVC required contexts
@@ -178,8 +190,16 @@ jobs:
             before="${{ github.event.before }}"
             if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
               range="HEAD~1...HEAD"
+            elif base="$(bash scripts/ci/develop-tested-base.sh "$before")"; then
+              # Not always $before: its run may have been overtaken before it started.
+              range="${base}...HEAD"
+              echo "push_base=${base}" >> "$GITHUB_OUTPUT"
             else
-              range="${before}...HEAD"
+              echo "the last tested develop commit is unknown — forcing full build (code=true, source_core_cpp=true)."
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              echo "source_core_cpp=true" >> "$GITHUB_OUTPUT"
+              echo "android_only=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
           fi
           # The classification itself lives in scripts/ci/detect-changes.sh so
@@ -318,8 +338,8 @@ jobs:
         run: cmake --preset ninja-test-msvc
 
       # The only save of the sources every Windows job shares, so it does not wait for the
-      # build: develop runs are often cancelled by the next merge. The key is the restore
-      # step's, so that nothing the build writes can change it.
+      # build, which can fail. The key is the restore step's, so that nothing the build
+      # writes can change it.
       - name: Save FetchContent _deps (msvc)
         if: github.ref == 'refs/heads/develop' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2994,8 +3014,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-          # The base commit too: the operand-order check compares with HEAD^1.
-          fetch-depth: 2
+          # The operand-order check compares with HEAD^1, or on develop with push_base.
+          fetch-depth: 0
           persist-credentials: false
 
       # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
@@ -3079,12 +3099,18 @@ jobs:
 
       - name: Changed tests compare nothing that one side changes and the other reads
         # MSVC and Clang run the two sides of a comparison in a different order, so such a CHECK
-        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit,
-        # and the previous commit on develop. Last: a header that does not compile is reported in
-        # full by the steps above.
+        # passes here and fails on Windows. HEAD^1 is the base of a pull request's merge commit.
+        # A develop push compares with the last tested commit, and checks every test file when
+        # that is unknown. Last: a header that does not compile is reported in full by the steps above.
+        id: operand-order
+        env:
+          PUSH_BASE: ${{ needs.changes.outputs.push_base }}
         run: |
+          if [ "${{ github.event_name }}" != push ]; then mode=(--base 'HEAD^1')
+          elif [ -n "$PUSH_BASE" ]; then mode=(--base "$PUSH_BASE")
+          else mode=(--all); fi
           python3 scripts/dev/check-operand-order.py --selftest
-          python3 scripts/dev/check-operand-order.py --base HEAD^1
+          python3 scripts/dev/check-operand-order.py "${mode[@]}"
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
@@ -3452,6 +3478,8 @@ jobs:
       - name: Resolve diff range (first-party C++ only)
         id: range
         shell: bash
+        env:
+          PUSH_BASE: ${{ needs.changes.outputs.push_base }}
         run: |
           set -uo pipefail
           # Mirror the `changes` job's range logic so the lint scans exactly the
@@ -3467,19 +3495,22 @@ jobs:
             before="${{ github.event.before }}"
             if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
               range="HEAD~1...HEAD"
+            elif [ -n "$PUSH_BASE" ]; then
+              range="${PUSH_BASE}...HEAD"
             else
-              range="${before}...HEAD"
+              range=""  # the last tested commit is unknown: every first-party file
             fi
           fi
           echo "range=${range}" >> "$GITHUB_OUTPUT"
           # First-party C++ in the diff (added/modified; deletions excluded via
           # --diff-filter=d). ThirdParty / build / _deps are out of scope.
-          files="$(git diff --name-only --diff-filter=d "$range" 2>/dev/null \
+          if [ -n "$range" ]; then listing=(git diff --name-only --diff-filter=d "$range"); else listing=(git ls-files); fi
+          files="$("${listing[@]}" 2>/dev/null \
             | grep -E '^Source/.*\.(cpp|h|hpp|cc|cxx|hh)$' \
             | grep -vE '(ThirdParty|/_deps/)' || true)"
           # Persist the newline list to a file (GITHUB_OUTPUT can't hold newlines cleanly).
           printf '%s\n' "$files" | sed '/^$/d' > /tmp/cpp-lint-files.txt
-          echo "Diff range: ${range}"
+          echo "Diff range: ${range:-none, whole tree}"
           echo "First-party C++ files in diff:"
           sed 's/^/  /' /tmp/cpp-lint-files.txt || true
           echo "count=$(wc -l < /tmp/cpp-lint-files.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"

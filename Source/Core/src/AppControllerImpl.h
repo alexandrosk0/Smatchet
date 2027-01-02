@@ -17,6 +17,9 @@
 #include "AttachmentStagingStore.h"
 #include "AttachmentStagingTickets.h"
 #include "Commands/SerialWorkLane.h"
+#if defined(SMATCHET_WITH_MCP)
+#include "Diagnostics/McpActivityLog.h"
+#endif
 #include "ClipboardAttachmentSource.h"
 #include "UnappliedFieldEdits.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
@@ -289,9 +292,7 @@ struct AppController::Impl {
 #endif
 
 #if defined(SMATCHET_WITH_MCP)
-    // Activity-log cap: limits::Get().McpActivityLogMax (default 100), read in AppendMcpActivity.
-    mutable std::mutex mcpActivityMutex_;
-    std::deque<std::string> mcpActivityLog_;
+    smatchet::McpActivityLog mcpActivity_;
 #endif
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)

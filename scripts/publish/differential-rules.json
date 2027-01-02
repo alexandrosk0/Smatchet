@@ -1,0 +1,890 @@
+{
+  "baseline": "v0.7.0",
+  "rules": [
+    {
+      "name": "token_from_env",
+      "kind": "intended",
+      "ref": "#3600",
+      "why": "Accepted by the owner on 2027-01-01: a value given by a SMATCHET_* variable or a command-line option is used for that run and no longer saved; the run gives the tracker token by SMATCHET_TRACKER_TOKEN.",
+      "match": "smatchet_config\\.json / (token|github_pat|linear_api_key|plane_api_key)_enc: <encrypted> -> <absent>"
+    },
+    {
+      "name": "audit_shape",
+      "kind": "intended",
+      "ref": "#2262",
+      "why": "Accepted by the owner on 2026-12-30: field_edit_diff lines of the audit file no longer carry `kind`, and `after` is a list of values.",
+      "match": "smatchet_backend_audit\\.jsonl.*field_edit_diff\\.\\w+#\\d+ / data / (kind|after):"
+    },
+    {
+      "name": "open_view_key",
+      "kind": "intended",
+      "ref": "#2781",
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+Shift+V no longer opens a view; it pastes as plain text. A binding the user changed stays.",
+      "match": "keybindings / bindings / ui\\.open_view"
+    },
+    {
+      "name": "lua_G",
+      "kind": "intended",
+      "ref": "#2925",
+      "why": "Accepted by the owner on 2027-01-01: in Lua `_G` is the script's own environment, no longer the table all scripts share, so pairs(_G) lists other names.",
+      "match": "^surface / lua_(core|main) / (?!Ticket|Smatchet|__smatchet)(sol\\.|.*(: <absent> -> |by lookup, not listed))"
+    },
+    {
+      "name": "parents_load",
+      "kind": "intended",
+      "ref": "#2225",
+      "why": "Accepted by the owner on 2027-01-01: parent issues and sub-issues load by themselves, on by default (#2207, #2223, #2225); loadParentIssues turns it off.",
+      "match": "load_parent_issues|^requests / .*\\\"?jql\\\"?\\W+parent in \\((?!.*\\\"fields\\\":\\s*\\[\\\"updated\\\"\\])"
+    },
+    {
+      "name": "parents_load_linear",
+      "kind": "intended",
+      "ref": "#3410",
+      "why": "Accepted by the owner on 2027-01-01: sub-issues load by themselves on Linear too; loadParentIssues turns it off.",
+      "match": "^requests / linear-.*query Issues.*\\\"parent\\\":\\{\\\"or\\\""
+    },
+    {
+      "name": "keys_moved0",
+      "kind": "intended",
+      "ref": "#2781",
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+N starts a new issue everywhere; a new view is Alt+N.",
+      "match": "keybindings / bindings / (issue\\.new_draft|view\\.dashboard\\.new_view)"
+    },
+    {
+      "name": "keys_moved1",
+      "kind": "intended",
+      "ref": "#2767",
+      "why": "Accepted by the owner on 2027-01-01: Ctrl+Tab steps through the tabs; it no longer opens the window switcher.",
+      "match": "keybindings / bindings / pane\\.(next|prev)"
+    },
+    {
+      "name": "startup_fields",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Accepted by the owner on 2027-01-01: a start within 12 hours uses the saved field list if it fits the view.",
+      "match": "field_catalog_refresh_ttl_sec|/ savedUnix"
+    },
+    {
+      "name": "preferences_toggle",
+      "kind": "intended",
+      "ref": "#2156",
+      "why": "The bottom panel's command really hides its tabs, so the next toggle of Preferences opens it. Cause read from the code, not proven by a test.",
+      "match": "view\\.toggle\\.preferences|show_preferences_window"
+    },
+    {
+      "name": "cjk",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "A setting for CJK glyphs.",
+      "match": "cjk_glyphs"
+    },
+    {
+      "name": "result_limit",
+      "kind": "hold",
+      "ref": "#2341",
+      "why": "#3625 restores the limits of 0.7.0; read the values of this block before it gets an entry.",
+      "match": "smatchet_config\\.json / limits:"
+    },
+    {
+      "name": "activate_no_sync",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "Accepted by the owner on 2027-01-01: view.activate on the view that is already active no longer syncs.",
+      "match": "view\\.activate#\\d+ / data / unchanged"
+    },
+    {
+      "name": "view_no_fields",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "Accepted by the owner on 2027-01-01: a view created by command without fields no longer takes over the columns of the view shown before (#2231, #3395). Read from the code, not proven by a test.",
+      "match": "smatchet_views\\.json / backends / Plane / views / differential_view / (column_widths / \\S+: 180\\.0 -> <absent>|columns: <absent>)"
+    },
+    {
+      "name": "parents_linear",
+      "kind": "intended",
+      "ref": "#3410",
+      "why": "Issues carry their parent; it is empty here.",
+      "match": "(answers|database) / linear-.*(\\|parent|fields / parent): <absent>"
+    },
+    {
+      "name": "parents_plane",
+      "kind": "intended",
+      "ref": "#3440",
+      "why": "Issues carry their parent; it is empty here.",
+      "match": "(answers|database) / plane-.*(\\|parent|fields / parent): <absent>"
+    },
+    {
+      "name": "dep_httplib",
+      "kind": "intended",
+      "ref": "#2349",
+      "why": "The bundled cpp-httplib was updated.",
+      "match": "/ deps / cpp-httplib / version"
+    },
+    {
+      "name": "zoom_v3",
+      "kind": "intended",
+      "ref": "#2279",
+      "why": "A marker that missing zoom keys were added once.",
+      "match": "zoom_v3"
+    },
+    {
+      "name": "layout_question",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "Accepted by the owner on 2027-01-01: resetting the layout no longer asks first; Undo replaces the question.",
+      "match": "skip_layout_reset_confirm"
+    },
+    {
+      "name": "sync_full",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Accepted by the owner on 2027-01-01: sync.full downloads everything again and keeps the local cache; cache.recreate empties it.",
+      "match": "/ sync\\.full(#\\d+ / data / wouldDo| / destructive)"
+    },
+    {
+      "name": "get_ticket",
+      "kind": "intended",
+      "ref": "#2540",
+      "why": "Accepted by the owner on 2027-01-01: Lua get_ticket in a draw callback or toolbar button finds only the issues loaded in the focused view.",
+      "match": "Ticket not loaded in the focused view"
+    },
+    {
+      "name": "texts1",
+      "kind": "intended",
+      "ref": "#3450",
+      "why": "Accepted by the owner on 2027-01-01: the message about watchers says what GitHub supports.",
+      "match": "users\\.watchers#\\d+ / error / message"
+    },
+    {
+      "name": "gh_lua_title",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Creating an issue on GitHub from Lua works, so the audit file has its rows and the later rows are numbered after it. Titles are redacted (#3403, accepted by the owner: Linear on 2026-12-31, GitHub on 2027-01-01).",
+      "match": "files / github-.*smatchet_backend_audit\\.jsonl.*\\[redacted\\]"
+    },
+    {
+      "name": "refresh_setting",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "A setting for how long saved look-ups count as fresh.",
+      "match": "lookup_cache_ttl_sec"
+    },
+    {
+      "name": "o09_token",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "Accepted by the owner on 2026-12-31: cmd sends the saved MCP token only to this machine, on a recorded or named port; other addresses need --mcp-send-token.",
+      "match": "^answers / cli / cli help"
+    },
+    {
+      "name": "o10_lua",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "Accepted by the owner on 2026-12-31: a Lua write on the UI thread returns (true, started) while the write is still running; it can still fail.",
+      "match": "true\\|started"
+    },
+    {
+      "name": "o05_outage",
+      "kind": "intended",
+      "ref": "#3443",
+      "why": "Accepted by the owner on 2026-12-31: a queued create that fails starts a connection check at once, so an outage is noticed sooner.",
+      "match": "sync\\.tracker_status"
+    },
+    {
+      "name": "o08_array",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "Accepted by the owner on 2026-12-31: MCP tool descriptions declare list arguments as array, not object.",
+      "match": "^surface / tools / \\S+ / properties / \\w+ / (items|type):"
+    },
+    {
+      "name": "o07_order",
+      "kind": "old-build-defect",
+      "ref": "#3342",
+      "why": "Accepted by the owner on 2026-12-31: Linear's field list puts project before priority.",
+      "match": "linear-reads / fields\\.list_available.*<order>",
+      "sometimes": "v0.7.0 fetches the field list for the focused view and for the default pane; the pane's result lacks the two fields and replaces the other when it arrives last."
+    },
+    {
+      "name": "o04_priority",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Accepted by the owner on 2026-12-31: Plane's priority is a field of type option, with its values.",
+      "match": "^answers / plane.*priority / type|field_catalog_cache\\.json / Plane\\|.*priority / "
+    },
+    {
+      "name": "o01_plane_new",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Accepted by the owner on 2026-12-31: a new Plane issue with no priority given is created as none, not medium, and sends no type.",
+      "match": "^requests / plane-\\w+ / writes / \\d+ / body / (priority: medium|type: Task) -> <absent>|\\|priority / field_value: medium -> none"
+    },
+    {
+      "name": "o02_plane_people",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Accepted by the owner on 2026-12-31: assignees set by command or Lua, and labels of a Lua create, reach Plane.",
+      "match": "^requests / plane-\\w+ / writes / \\d+ / body / (assignees?|labels):|^database / plane-.*\\|(assignee|labels) / field_value:  -> "
+    },
+    {
+      "name": "o03_plane_state",
+      "kind": "intended",
+      "ref": "#3403",
+      "why": "Accepted by the owner on 2026-12-31: a transition by status name sends the state's id to Plane; the tracker stand-in returns what it was sent.",
+      "match": "^requests / plane-writes / writes / \\d+ / body / state|DIF-1\\|status / field_value: Done|plane-(writes|replay) / tickets\\.(get#\\d+ / data / fields|list_active#\\d+ / data / items / DIF-1) / status: Done"
+    },
+    {
+      "name": "o11_view_query",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "Accepted by the owner on 2026-12-31: a view chosen by command becomes the query of the next sync and the saved current query, on all trackers.",
+      "match": "plane-reads / json / smatchet_config\\.json / jql:"
+    },
+    {
+      "name": "o06_mcp",
+      "kind": "intended",
+      "ref": "#3559",
+      "why": "Accepted by the owner on 2026-12-31: the audit file records MCP commands as mcp, not ui.",
+      "match": "smatchet_backend_audit\\.jsonl.* / source: ui -> mcp"
+    },
+    {
+      "name": "o06_mcp_order",
+      "kind": "intended",
+      "ref": "#3559",
+      "why": "Accepted by the owner on 2026-12-31: the audit file records MCP commands as mcp, not ui. The comparison sorts the rows by that name, so they now stand before the replay rows; the file's own order is not compared.",
+      "match": "smatchet_backend_audit\\.jsonl / <order>"
+    },
+    {
+      "name": "o06_plane_rows",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Accepted by the owner on 2026-12-31: Plane edits and creates have their own rows in the audit file; later operation numbers follow from it.",
+      "match": "files / plane-.*smatchet_backend_audit\\.jsonl / (issue_(create|update_fields)\\.\\w+#\\d+: <absent>|field_edit_diff\\.\\w+#\\d+ / operation_id)"
+    },
+    {
+      "name": "o06_linear_title",
+      "kind": "intended",
+      "ref": "#3403",
+      "why": "Accepted by the owner on 2026-12-31: the title of a Linear create is redacted in the audit file.",
+      "match": "files / linear-.*smatchet_backend_audit\\.jsonl / issue_create\\.begin#\\d+ / data / diff / \\d+ / (after|before): .* -> \\[redacted\\]"
+    },
+    {
+      "name": "o06_linear_error",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Accepted by the owner on 2026-12-31: the error text of a failed Linear request says more.",
+      "match": "files / linear-.*smatchet_backend_audit\\.jsonl.* / error: HTTP 0 -> Linear request failed"
+    },
+    {
+      "name": "audit_row_removed",
+      "kind": "intended",
+      "ref": "#3433",
+      "why": "Audit rows of a replayed create also say whether the queue row was removed; an added member.",
+      "match": "smatchet_backend_audit\\.jsonl.* / queue_row_removed: <absent> -> "
+    },
+    {
+      "name": "audit_added",
+      "kind": "intended",
+      "ref": "#2262",
+      "why": "Audit rows of a field edit also name the site and account and say whether the edit was queued; added members.",
+      "match": "smatchet_backend_audit\\.jsonl.* / (backend_key|queued): <absent> -> "
+    },
+    {
+      "name": "gh_lua_rows",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Creating an issue on GitHub from Lua works, so the audit file has its rows and the later rows are numbered after it.",
+      "match": "files / github-.*smatchet_backend_audit\\.jsonl"
+    },
+    {
+      "name": "jira_burst_rows",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "debug.grid.edit-burst no longer writes a real ticket (Issue #3095), so its audit rows show an edit that was not sent.",
+      "match": "files / writes / .*smatchet_backend_audit\\.jsonl / (issue_update_fields|field_edit_diff)\\.\\w+#\\d+: "
+    },
+    {
+      "name": "audit_rest",
+      "kind": "hold",
+      "ref": "#3593",
+      "why": "An audit line that no rule above describes.",
+      "match": "smatchet_backend_audit\\.jsonl"
+    },
+    {
+      "name": "array_params",
+      "kind": "intended",
+      "ref": "#3559",
+      "why": "The command list marks list parameters with array: true; an added member.",
+      "match": "^surface / commands / \\S+ / params / \\w+ / array:"
+    },
+    {
+      "name": "plane_assignee_kind",
+      "kind": "hold",
+      "ref": "#3620",
+      "why": "A saved Plane field list gets today's assignee and priority on load; read the lines of a run that has the fix.",
+      "match": "field_catalog_cache\\.json / Plane\\|.*assignee / "
+    },
+    {
+      "name": "linear_error_db",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Accepted by the owner on 2027-01-01: the longer error text of a failed Linear request is also in the offline queue.",
+      "match": "Linear request failed"
+    },
+    {
+      "name": "glyph_edge",
+      "kind": "intended",
+      "ref": "#2620",
+      "why": "Accepted by the owner on 2027-01-01: 10 pixels at the edge of a letter differ, the same in every run. Cause probable, not proven: the letters sit elsewhere in the font texture since icons were added. Nobody opened this run's picture; the golden files, last taken again in #2620, differ in the same way.",
+      "match": "^images / code-syntax-coloring / pixels: 10 pixel"
+    },
+    {
+      "name": "lua_types",
+      "kind": "intended",
+      "ref": "#3369",
+      "why": "Accepted by the owner on 2026-12-30: the Lua type tables are blocked by name inside a script; methods on objects still work.",
+      "match": "^surface / lua_\\w+ / (Ticket|SmatchetDrawList|__smatchet_)"
+    },
+    {
+      "name": "search_cmd",
+      "kind": "intended",
+      "ref": "#2456",
+      "why": "Accepted by the owner on 2026-12-30: commands.search ranks exact word matches first.",
+      "match": "commands\\.search#1|^answers / cli / cli argument"
+    },
+    {
+      "name": "config_set_yes",
+      "kind": "intended",
+      "ref": "#2880",
+      "why": "Accepted by the owner on 2026-12-30: config.set asks for --yes, or refuses, for settings that change where data goes.",
+      "match": "config\\.set#[1-6] / data / hint"
+    },
+    {
+      "name": "db_moved",
+      "kind": "intended",
+      "ref": "#2547",
+      "why": "Accepted by the owner on 2026-12-30: the cache database is in the user-data folder, not beside the program.",
+      "match": "^database / setup / location|/ (beside-program|names) / Smatchet_LocalCache"
+    },
+    {
+      "name": "dryrun_fields",
+      "kind": "intended",
+      "ref": "#2231",
+      "why": "Accepted by the owner on 2026-12-30: the dry run of view.update describes ordered columns, not fields.",
+      "match": "view\\.update.*wouldDo"
+    },
+    {
+      "name": "ai_models",
+      "kind": "intended",
+      "ref": "#3383",
+      "why": "Accepted by the owner on 2026-12-30: the AI model list was renewed.",
+      "match": "ai\\.list-models"
+    },
+    {
+      "name": "pane_catalog",
+      "kind": "intended",
+      "ref": "#2452",
+      "why": "Accepted by the owner on 2026-12-30: two more Jira reads: a pane's own field list is now fetched for its view's project, so createmeta and the project are read (traced in the code after the acceptance).",
+      "match": "createmeta|/project/UPG"
+    },
+    {
+      "name": "images",
+      "kind": "intended",
+      "ref": "#2202",
+      "why": "Accepted by the owner on 2026-12-30: the main window was restyled (#2202, #2155, #2620, #2430, #2456, #3350). Nobody opened this run's pictures; the causes come from the golden files.",
+      "match": "^images / (command-palette-fuzzy|dock-gap-sentinel|user-info-(desktop|narrow)-(separate|unified)) / pixels"
+    },
+    {
+      "name": "race_3482",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs; develop always lists them (#2452, #2476).",
+      "match": "^answers / (reads / fields\\.list_available#1 / data / (total|items / (comments|history))|linear-reads / fields\\.list_available#1 / data / items / (comments|history)): ",
+      "sometimes": "v0.7.0 fetches the field list for the focused view and for the default pane; the pane's result lacks the two fields and replaces the other when it arrives last."
+    },
+    {
+      "name": "grid_burst",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "debug.grid.edit-burst, a measurement command, no longer changes a real ticket (Issue #3095).",
+      "match": "Differential grid edit|UPG-3\\|updated / field_value: 2026-01-01T00:00:01"
+    },
+    {
+      "name": "set_fields",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "ticket.set_fields also says how many fields were saved, queued and failed.",
+      "match": "ticket\\.set_fields#\\d+ / data / (saved|queued|failed)"
+    },
+    {
+      "name": "replay_dry",
+      "kind": "intended",
+      "ref": "#3529",
+      "why": "The dry run of offline.replay_now says how many actions are queued and why nothing would run.",
+      "match": "offline\\.replay_now.*wouldDo"
+    },
+    {
+      "name": "linear_total",
+      "kind": "old-build-defect",
+      "ref": "#3342",
+      "why": "Linear's field list also holds the title and the description, so it counts 9; v0.7.0 counts 7, or 5 when it lacks History and Comments.",
+      "match": "^answers / linear-reads / fields\\.list_available#1 / data / total:",
+      "sometimes": "v0.7.0 fetches the field list for the focused view and for the default pane; the pane's result lacks the two fields and replaces the other when it arrives last."
+    },
+    {
+      "name": "linear_fields",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Linear's field list also holds the title and the description.",
+      "match": "linear-reads / fields\\.list_available"
+    },
+    {
+      "name": "libcurl",
+      "kind": "intended",
+      "ref": "#2925",
+      "why": "The pinned libcurl 8.24.0 names itself in the user-agent header.",
+      "match": "headers / user-agent: curl/"
+    },
+    {
+      "name": "plane_reads",
+      "kind": "intended",
+      "ref": "#3440",
+      "why": "Plane reads ask for the parent too, one issue is read by its key, and a refresh asks only for what changed; the user-agent names libcurl 8.24.0 (#2925).",
+      "match": "^requests / plane-\\w+ / reads"
+    },
+    {
+      "name": "linear_org",
+      "kind": "intended",
+      "ref": "#3441",
+      "why": "Linear is asked for the workspace with the user, so queued changes stay with their account.",
+      "match": "^requests / linear-.*(viewer \\{)"
+    },
+    {
+      "name": "linear_team",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Linear's team lists are read in pages of 250.",
+      "match": "^requests / linear-.*team\\(id:\\$id\\)"
+    },
+    {
+      "name": "linear_archived",
+      "kind": "intended",
+      "ref": "#3561",
+      "why": "Linear issues asked for by key are found when they are archived too (includeArchived).",
+      "match": "^requests / linear-.*includeArchived: true"
+    },
+    {
+      "name": "linear_issues",
+      "kind": "intended",
+      "ref": "#3410",
+      "why": "Linear issues are read with their parent, and sub-issues are loaded; the user-agent names libcurl 8.24.0 (#2925).",
+      "match": "^requests / linear-.*query Issues"
+    },
+    {
+      "name": "linear_ids",
+      "kind": "intended",
+      "ref": "#2925",
+      "why": "The same request as before; only the user-agent header names libcurl 8.24.0.",
+      "match": "^requests / linear-.*issue\\(id:\\$id\\)\\{ id \\}"
+    },
+    {
+      "name": "queued_account",
+      "kind": "intended",
+      "ref": "#3441",
+      "why": "A queued Linear create names the account that made it.",
+      "match": "queuedAccount"
+    },
+    {
+      "name": "gh_lua_create",
+      "kind": "intended",
+      "ref": "#3342",
+      "why": "Creating an issue on GitHub from Lua works; the later issue numbers and rows follow from it.",
+      "match": "github-writes / debug\\.lua_eval#1|github-writes / tickets\\.list_active|github-replay / tickets\\.list_active|github-writes / writes / 9|issues/6\\\"|^database / github-(writes|replay) / rows / \\S+ / fixture/differential#[678]\\b(?!.*backend_key: GitHub)|issueOrPullRequest.*\\\"n4\\\":|o6:String"
+    },
+    {
+      "name": "gh_replay_read",
+      "kind": "intended",
+      "ref": "#3515",
+      "why": "Issues created by a replay on GitHub are read back at once.",
+      "match": "^requests / github-replay / reads.*issueOrPullRequest"
+    },
+    {
+      "name": "gh_pr_view",
+      "kind": "intended",
+      "ref": "#3395",
+      "why": "The view of pull requests on GitHub loads them.",
+      "match": "github-reads / tickets\\.list_active#2|differential#4\\b|\\\"n0\\\":4\\D|is:pr"
+    },
+    {
+      "name": "backend_key",
+      "kind": "intended",
+      "ref": "#2273",
+      "why": "Cached rows are keyed by site and account, not by tracker kind.",
+      "match": "backend_key: (Jira|GitHub|Plane|Linear) -> |cache_identity_rekey"
+    },
+    {
+      "name": "legacy_marker",
+      "kind": "intended",
+      "ref": "#3512",
+      "why": "The cache records whether rows under the old keys are left.",
+      "match": "cache_identity_legacy_keys_left"
+    },
+    {
+      "name": "parents",
+      "kind": "intended",
+      "ref": "#3427",
+      "why": "Issues carry their parent; it is empty here.",
+      "match": "\\|parent: <absent>|fields / parent: <absent>|subIssuesSummary"
+    },
+    {
+      "name": "gh_json",
+      "kind": "intended",
+      "ref": "#3427",
+      "why": "GitHub requests say that they accept and send JSON.",
+      "match": "^requests / github.*(\\\"content-type\\\":(\\\"application/json\\\"|null)).*\\\"path\\\":\\\"/(rate_limit|repos/fixture/differential/issues/\\d+)\\\"|^requests / github.*headers / content-type"
+    },
+    {
+      "name": "gh_lists",
+      "kind": "intended",
+      "ref": "#3357",
+      "why": "GitHub's assignees, labels and milestones are read for the pickers.",
+      "match": "^requests / github.*/(assignees|labels|milestones)\\\""
+    },
+    {
+      "name": "gh_search",
+      "kind": "intended",
+      "ref": "#3350",
+      "why": "The GitHub search asks for issues only.",
+      "match": "^requests / github.*search\\(query"
+    },
+    {
+      "name": "kept_fields",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Saved field values stay when a view shows fewer fields.",
+      "match": "^database / interface / rows"
+    },
+    {
+      "name": "delta",
+      "kind": "intended",
+      "ref": "#2342",
+      "why": "Only changed issues are downloaded again; a read also asks for the issue links, and for the change history only when its column is shown. The command cache.recreate is new.",
+      "match": "^requests / .*search/jql|sync\\.(full|incremental)|sync\\.stats|cache\\.recreate|delta_sync|refresh_ttl|lookup_cache_ttl|ticket_sync_meta|savedUnix"
+    },
+    {
+      "name": "users_page",
+      "kind": "intended",
+      "ref": "#2226",
+      "why": "The user list is read in pages.",
+      "match": "users/search"
+    },
+    {
+      "name": "left_view",
+      "kind": "intended",
+      "ref": "#2407",
+      "why": "Issues that left a view are remembered and listed.",
+      "match": "left_view"
+    },
+    {
+      "name": "lookup",
+      "kind": "intended",
+      "ref": "#2249",
+      "why": "Lists needed offline (statuses, permissions, projects) are kept in the cache.",
+      "match": "^database .*lookup_cache"
+    },
+    {
+      "name": "pending_actions",
+      "kind": "intended",
+      "ref": "#2257",
+      "why": "Comments, worklogs and watches written offline are queued.",
+      "match": "^database .*pending_actions"
+    },
+    {
+      "name": "namespaces",
+      "kind": "intended",
+      "ref": "#2565",
+      "why": "Cached rows of a site nobody uses any more age out.",
+      "match": "^database .*cache_namespace_seen"
+    },
+    {
+      "name": "last_seen",
+      "kind": "intended",
+      "ref": "#3443",
+      "why": "Cached issues unseen for 30 days are removed; each row says when it was last seen.",
+      "match": "^database .*ticket_last_seen"
+    },
+    {
+      "name": "user_version",
+      "kind": "intended",
+      "ref": "#3406",
+      "why": "The database carries a version number.",
+      "match": "^database .*user_version"
+    },
+    {
+      "name": "queue_rows",
+      "kind": "intended",
+      "ref": "#3433",
+      "why": "Queue rows record who sends them and to which account, so a write is sent once. The account column of queued edits came with #3409.",
+      "match": "^database .*(pending_creates|pending_field_edits)"
+    },
+    {
+      "name": "catalog_key",
+      "kind": "intended",
+      "ref": "#2296",
+      "why": "The saved field list is stored under the tracker it belongs to and records its format.",
+      "match": "field_catalog_cache\\.json / (GitHub\\||Jira\\|\\||entries / 0 / (backend|cacheKey|endpoint))|kindKeyed"
+    },
+    {
+      "name": "catalog_plane_linear",
+      "kind": "intended",
+      "ref": "#3403",
+      "why": "The saved field lists of Plane and Linear are stored per project and account.",
+      "match": "field_catalog_cache\\.json / (Linear\\||entries / 1)"
+    },
+    {
+      "name": "lua_shipped",
+      "kind": "intended",
+      "ref": "#3350",
+      "why": "The Lua scripts, licences and icon font are part of the package again, so the window that showed the missing-script error no longer opens by itself.",
+      "match": "^surface / installed|script-approvals|approved_lua_scripts|show_lua_automation_window|\\[Window\\]\\[Scripting\\] / (DockId: 0x0000000A,1|Pos: 0,219 -> 0,559|Size: 1028,477)"
+    },
+    {
+      "name": "deps",
+      "kind": "intended",
+      "ref": "#2925",
+      "why": "Bundled libraries were updated and pinned.",
+      "match": "/ deps /|cli pretty"
+    },
+    {
+      "name": "bare",
+      "kind": "intended",
+      "ref": "#3467",
+      "why": "A setting says whether a bare number in a duration means hours; the list of allowed settings in the message also names those of #2207 and #2342.",
+      "match": "bareDurationIsHours|bare_duration|config\\.set#7"
+    },
+    {
+      "name": "dump_self",
+      "kind": "intended",
+      "ref": "#3424",
+      "why": "debug.dump_self answers in an app started by the command line too.",
+      "match": "debug\\.dump_self"
+    },
+    {
+      "name": "ai_tokens",
+      "kind": "intended",
+      "ref": "#3383",
+      "why": "Reasoning models get the parameter they accept for the answer's length.",
+      "match": "ai\\.dump-request"
+    },
+    {
+      "name": "imgui",
+      "kind": "intended",
+      "ref": "#2202",
+      "why": "The saved window layout moved with the restyled main window and with the changed panels and side bars (#2156, #2339, #3467).",
+      "match": "/ imgui\\.ini /"
+    },
+    {
+      "name": "toggles",
+      "kind": "intended",
+      "ref": "#2339",
+      "why": "The side-bar toggles really close and restore the panels.",
+      "match": "interface / .*(view\\.toggle|view\\.sidebar)|assistant_panel_open|show_secondary|show_preferences|show_views_dash"
+    },
+    {
+      "name": "refresh_active",
+      "kind": "intended",
+      "ref": "#2781",
+      "why": "Commands and keys to refresh, to start an issue and to save a view.",
+      "match": "view\\.refresh_active|issue\\.new_draft|view\\.dashboard\\.|view\\.save_a|migrated_global_keys|Ctrl\\+K:|ui\\.open_view"
+    },
+    {
+      "name": "view_cols",
+      "kind": "intended",
+      "ref": "#2231",
+      "why": "Views store and answer ordered columns with their widths.",
+      "match": "^surface / \\w+ / view\\.(create|update|set_column)|\\\"?columns\\\"?|column_widths|view\\.(list|current|create|update).*(fields|width)"
+    },
+    {
+      "name": "parent_settings",
+      "kind": "intended",
+      "ref": "#2207",
+      "why": "Settings to show and group parent issues.",
+      "match": "hide_parents|story_group_sort|load_parent"
+    },
+    {
+      "name": "p2777",
+      "kind": "intended",
+      "ref": "#2777",
+      "why": "Keys and commands to sort and arrange grid columns.",
+      "match": "grid\\.column\\.|grid\\.sort\\.edit|migrated_grid_column_keys"
+    },
+    {
+      "name": "p2767",
+      "kind": "intended",
+      "ref": "#2767",
+      "why": "Keys and commands to move between, open and close tabs.",
+      "match": "pane\\.(focus|reopen|close|new|next|prev)|migrated_tab_keys"
+    },
+    {
+      "name": "p2443",
+      "kind": "intended",
+      "ref": "#2443",
+      "why": "Keys and commands for the next and previous view and for the settings search.",
+      "match": "preferences\\.search\\.focus|view\\.(next|previous)|migrated_action_keys"
+    },
+    {
+      "name": "p2440",
+      "kind": "intended",
+      "ref": "#2440",
+      "why": "Keys and commands for lists, splitters and panels.",
+      "match": "ui\\.(list|splitter)\\.|view\\.panel\\.|migrated_gesture"
+    },
+    {
+      "name": "p3333",
+      "kind": "intended",
+      "ref": "#3333",
+      "why": "Keys and commands to change a column's width.",
+      "match": "ui\\.table\\.column|migrated_table_column"
+    },
+    {
+      "name": "p2432",
+      "kind": "intended",
+      "ref": "#2432",
+      "why": "Bulk field edit and a key for the grid search.",
+      "match": "grid\\.search\\.focus|ticket\\.set_field_bulk|migrated_grid_search_focus"
+    },
+    {
+      "name": "p2792",
+      "kind": "intended",
+      "ref": "#2792",
+      "why": "A window that lists the shortcuts.",
+      "match": "app\\.shortcuts\\.open|migrated_shortcuts_help"
+    },
+    {
+      "name": "p3476",
+      "kind": "intended",
+      "ref": "#3476",
+      "why": "Commands to save and list drafts.",
+      "match": "draft\\.(list|save)"
+    },
+    {
+      "name": "p2639",
+      "kind": "intended",
+      "ref": "#2639",
+      "why": "A command to add a filter to the grid search.",
+      "match": "grid\\.search\\.add_filter"
+    },
+    {
+      "name": "p2742",
+      "kind": "intended",
+      "ref": "#2742",
+      "why": "A command to switch views.",
+      "match": "view\\.switcher"
+    },
+    {
+      "name": "p3344",
+      "kind": "intended",
+      "ref": "#3344",
+      "why": "A command to undo a bulk edit.",
+      "match": "ticket\\.revert_bulk"
+    },
+    {
+      "name": "p2584",
+      "kind": "intended",
+      "ref": "#2584",
+      "why": "A scenario that measures a cold start.",
+      "match": "cold-start"
+    },
+    {
+      "name": "p3365",
+      "kind": "intended",
+      "ref": "#3365",
+      "why": "A setting for tap-to-toggle dictation.",
+      "match": "whisper"
+    },
+    {
+      "name": "p2276",
+      "kind": "intended",
+      "ref": "#2276",
+      "why": "Zoom with the mouse wheel.",
+      "match": "zoom"
+    },
+    {
+      "name": "p2212",
+      "kind": "intended",
+      "ref": "#2212",
+      "why": "Several Jira sites; the active one is stored.",
+      "match": "active_jira_domain"
+    },
+    {
+      "name": "p3369",
+      "kind": "intended",
+      "ref": "#3369",
+      "why": "A custom AI endpoint needs consent, which is stored.",
+      "match": "ai_allow_custom"
+    },
+    {
+      "name": "p3372",
+      "kind": "intended",
+      "ref": "#3372",
+      "why": "The create form can stay open for another issue.",
+      "match": "create_another"
+    },
+    {
+      "name": "p2731",
+      "kind": "intended",
+      "ref": "#2731",
+      "why": "Description templates for new issues.",
+      "match": "description_templates"
+    },
+    {
+      "name": "p2219",
+      "kind": "intended",
+      "ref": "#2219",
+      "why": "The grid row under the pointer is highlighted, on by default; a setting turns it off.",
+      "match": "highlight_grid_row"
+    },
+    {
+      "name": "p2341",
+      "kind": "intended",
+      "ref": "#2341",
+      "why": "Limits that were fixed in the code are settings.",
+      "match": "/ limits:"
+    },
+    {
+      "name": "p3441",
+      "kind": "intended",
+      "ref": "#3441",
+      "why": "Linear accounts are stored.",
+      "match": "linear_accounts"
+    },
+    {
+      "name": "p2655",
+      "kind": "intended",
+      "ref": "#2655",
+      "why": "A marker that clashing shortcuts were repaired.",
+      "match": "repaired_migrated"
+    },
+    {
+      "name": "p2243",
+      "kind": "intended",
+      "ref": "#2243",
+      "why": "A setting to hide the status bar.",
+      "match": "status_bar_auto"
+    },
+    {
+      "name": "p2370",
+      "kind": "intended",
+      "ref": "#2370",
+      "why": "Settings for touch input.",
+      "match": "touch"
+    },
+    {
+      "name": "p2335",
+      "kind": "intended",
+      "ref": "#2335",
+      "why": "The toolbar's Views button opens the views window.",
+      "match": "toolbar / buttons"
+    }
+  ]
+}

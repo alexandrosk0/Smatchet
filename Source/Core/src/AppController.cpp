@@ -30,6 +30,7 @@
 
 #include <cctype>
 
+#include <cstddef>
 #include <cstdint>
 
 #include <cerrno>
@@ -113,6 +114,7 @@
 #include "Tracker/StreamedFetchCollect.h"
 
 #include "TrackerHttpUtils.h"
+#include "TunableLimits.h"
 
 #include "JqlProjectScope.h"
 #include "Logger.h"
@@ -733,6 +735,22 @@ AiAssistantController& AppController::GetAiAssistantController() {
     // the exception and leaves aiAssistant_ null — at which point
     // HasAiAssistantController() correctly returns false and callers handle it.
     return *impl_->aiAssistant_; // pre-condition: HasAiAssistantController() == true
+}
+#endif
+
+#if defined(SMATCHET_WITH_MCP)
+void AppController::AppendMcpActivity(const std::string& line) {
+    impl_->mcpActivity_.Append(line, static_cast<std::size_t>(smatchet::limits::Get().McpActivityLogMax));
+}
+
+std::vector<std::string> AppController::CopyMcpActivityLog() const { return impl_->mcpActivity_.Lines(); }
+
+void AppController::NotifyMcpClientHttpActivity() { impl_->mcpActivity_.NoteClientRequest(); }
+
+std::uint64_t AppController::GetMcpHttpTrafficEpoch() const { return impl_->mcpActivity_.ClientRequestCount(); }
+
+bool AppController::TryGetMcpLastClientHttpActivity(std::chrono::steady_clock::time_point* out) const {
+    return impl_->mcpActivity_.TryGetLastClientRequest(out);
 }
 #endif
 
