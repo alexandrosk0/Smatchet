@@ -582,11 +582,16 @@ TEST_CASE("RedactLogLine redacts a named value in every common spelling") {
         {R"({"url":"https://h.io","token":["p@ss","word"]})", R"({"url":"https://h.io","token":[<redacted>]})"},
         {R"("{\"url\":\"https://h.io\",\"token\":\"p@ss word\"}")",
          R"("{\"url\":\"https://h.io\",\"token\":\"<redacted>\"}")"},
+        // An address that is a secret's value itself.
+        {"token=https://x-access-token:abc@h.io/hook/d next", "token=<redacted>access-token:<redacted> next"},
         // The rest of an address stays readable.
         {"https://x-access-token:abc@h.io/o/r.git", "https://x-access-token:<redacted>@h.io/o/r.git"},
         // JSON, also inside a JSON string.
         {R"({"password":"a://b:token=x@\"c d","n":1})", R"({"password":"<redacted>","n":1})"},
         {R"(say \"token=abc\" next)", R"(say \"token=<redacted>\" next)"},
+        {R"("{\"a\":\"say \\\"token=abc\\\" next\"}")", R"("{\"a\":\"say \\\"token=<redacted>\\\" next\"}")"},
+        {R"({"cmd":"login password=abc\\","n":1})", R"({"cmd":"login password=<redacted>","n":1})"},
+        {R"({"cmd":"login password=\\\\\\","n":1})", R"({"cmd":"login password=<redacted>","n":1})"},
         {R"({"password":"x","user":"bob"})", R"({"password":"<redacted>","user":"bob"})"},
         {R"({"password" : "two words & more"})", R"({"password" : "<redacted>"})"},
         {R"({"client_secret":"a\"b","n":1})", R"({"client_secret":"<redacted>","n":1})"},

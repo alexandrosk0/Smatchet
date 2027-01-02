@@ -303,12 +303,16 @@ std::size_t UnquotedValueEnd(const std::string& s, std::size_t begin) {
         }
         ++end;
     }
-    if (end < s.size() && IsQuote(s[end])) { // the backslashes before a quote are the quote's
-        while (end > begin && s[end - 1] == '\\') {
-            --end;
-        }
+    if (end >= s.size() || !IsQuote(s[end])) {
+        return end;
     }
-    return end;
+    // One backslash before a quote escapes it, three do so in JSON inside a JSON string. All others are the value's.
+    std::size_t valueEnd = end;
+    while (valueEnd > begin && s[valueEnd - 1] == '\\') {
+        --valueEnd;
+    }
+    const std::size_t count = end - valueEnd;
+    return count % 2 == 0 ? end : end - count % 4;
 }
 
 // Where the credentials start when s[begin, end) is an authentication scheme with more text after it ("Bearer x").
@@ -368,6 +372,7 @@ Span NamedValueAt(const std::string& s, std::size_t nameEnd, std::size_t separat
 // '&', a quote or a space: `name=value`, `name: value`, `"name":"value"`.
 void RedactSecretParams(std::string& s) {
     SpanRewriter rewriter(s);
+    std::size_t hiddenEnd = kNpos; // where the last hidden value ends
     std::size_t i = 0;
     while (i < s.size()) {
         const std::size_t nameEnd = MatchSecretParamName(s, i);
@@ -377,13 +382,15 @@ void RedactSecretParams(std::string& s) {
             continue;
         }
         const Span value = NamedValueAt(s, nameEnd, separatorEnd);
-        // "https://x-access-token:<redacted>@host/path": the URL pass has hidden the password, the rest is no secret.
+        // "https://x-access-token:<redacted>@host/path": the URL pass has hidden the password, the rest is no secret,
+        // unless the address is a secret's value itself ("token=https://x-access-token:<redacted>@host/path").
         const std::size_t markerEnd = value.Begin + sizeof(kRedacted) - 1;
-        const bool isUrlPassword = value.Begin == separatorEnd && s[separatorEnd - 1] == ':' &&
+        const bool isUrlPassword = i != hiddenEnd && value.Begin == separatorEnd && s[separatorEnd - 1] == ':' &&
                                    s.compare(value.Begin, sizeof(kRedacted) - 1, kRedacted) == 0 &&
                                    markerEnd < value.End && s[markerEnd] == '@';
         if (value.End > value.Begin && !isUrlPassword) {
             rewriter.Replace(value.Begin, kRedacted, value.End);
+            hiddenEnd = value.End;
         }
         i = value.End;
     }
