@@ -544,7 +544,8 @@ TEST_CASE("BackendAuditTrail: every row names its caller next to its source") {
 TEST_CASE("BackendAuditTrail: a server's error text keeps its row, without the secrets in it") {
     AuditDirGuard guard;
     const smatchet_tests::AuditEventWindow audit;
-    std::string error = "rejected: Authorization: Bearer abc.def-123 ghp_0123456789abcdefghijABCDEFGHIJ012345 ";
+    // Quoted, because an unquoted Authorization value hides the rest of the line.
+    std::string error = R"(rejected: "Authorization": "Bearer abc.def-123" ghp_0123456789abcdefghijABCDEFGHIJ012345 )";
     bool cut = false;
     SUBCASE("cut in the middle of a character") {
         cut = true;
