@@ -154,13 +154,17 @@ class SiteMerge {
         const Site& first = FirstSite();
         if (&first == &Lead()[0]) {
             CopyKeys(isFirstOurs_ ? merge_.Ours : file_, FirstSiteKeys(), j);
+            if (!isFirstOurs_) {
+                ChangeStoredFirstSite(j);
+            }
         } else {
             StoreFirstSite(first, j);
         }
         if (merge_.IsDomainOverridden) { // what the user entered beside the overriding address
             const bool isTokenEntered = IsOtherFirst("token_enc") && HasOwnToken(now_[0]);
             const bool isTokenCleared = IsOtherFirst("token_enc") && !HasOwnToken(now_[0]);
-            if (isTokenEntered || (isTokenCleared && !HasNewToken(theirs_[0]))) { // only what the user saw is cleared
+            if (isTokenEntered ||
+                (isTokenCleared && !HasNewToken(theirs_[0], then_[0]))) { // only what the user saw is cleared
                 CopyKeys(merge_.Ours, FirstTokenKeys(), j);
             }
             // Without its token an account belongs to the first site it was entered beside, not to another instance's.
@@ -180,8 +184,8 @@ class SiteMerge {
     bool IsOtherFirst(const char* key) const {
         return JsonStringFieldOr(then_[0].Row, key) != JsonStringFieldOr(now_[0].Row, key);
     }
-    // Whether the file's first site has a token that is not the one this config had.
-    bool HasNewToken(const Site& stored) const {
+    // Whether the file's first site has a token that is not the one this config had for `before`.
+    static bool HasNewToken(const Site& stored, const Site& before) {
         if (!HasOwnToken(stored)) {
             return false;
         }
@@ -189,7 +193,36 @@ class SiteMerge {
         const std::string token = TrimCopyAsciiWhitespace(
             detail::ReadStoredSecret(stored.Row, "token", "token_enc", detail::PlatformSecretStorage(), codec).Value);
         const nlohmann::json now = detail::WithoutSecrets({{"token_enc", token}});
-        return JsonStringFieldOr(now, "token_enc") != JsonStringFieldOr(then_[0].Row, "token_enc");
+        return JsonStringFieldOr(now, "token_enc") != JsonStringFieldOr(before.Row, "token_enc");
+    }
+
+    // The file's first site is stored as it is, except for what the user changed here: the address, the
+    // account, or the token they removed. Here it may be an extra site still, which another instance made the first
+    // one.
+    void ChangeStoredFirstSite(nlohmann::json& j) const {
+        const Site* const before = FindSite(then_, theirs_[0].Domain);
+        const Site* const after = FindSite(now_, theirs_[0].Domain);
+        if (after == nullptr) {
+            return;
+        }
+        const std::string email = JsonStringFieldOr(after->Row, "email");
+        if (email != (before != nullptr ? JsonStringFieldOr(before->Row, "email") : std::string())) {
+            j["email"] = email;
+        }
+        // The stored token goes along to an address entered here only when it is the one the user saw there.
+        const bool isTokenSeen = before != nullptr && (!HasOwnToken(theirs_[0]) ||
+                                                       (HasOwnToken(*before) && !HasNewToken(theirs_[0], *before)));
+        if (isTokenSeen && !detail::SameSetting("domain", before->Domain, after->Domain)) {
+            j["domain"] = after->Domain;
+            if (HasOwnToken(theirs_[0])) {
+                j["token_site"] = detail::SecretSiteOf(after->Domain);
+            }
+        }
+        // Only what the user saw is cleared, so neither a new token nor one that this machine cannot decrypt.
+        const bool isTokenCleared = before != nullptr && HasOwnToken(*before) && !HasOwnToken(*after);
+        if (isTokenCleared && HasOwnToken(theirs_[0]) && !HasNewToken(theirs_[0], *before)) {
+            CopyKeys({{"token", ""}}, FirstTokenKeys(), j); // as a save writes a cleared one
+        }
     }
     const Sites& Lead() const { return isFirstOurs_ ? ours_ : theirs_; }
     const Sites& SideOf(const std::string& domain) const { return IsChanged(then_, now_, domain) ? ours_ : theirs_; }
@@ -201,11 +234,13 @@ class SiteMerge {
         if (found == nullptr) {
             return lead;
         }
-        const bool usedOtherToken = found != &side[0] && !HasOwnToken(*found);
-        // The address this config chose stands, also against the same host with another port or scheme.
-        const bool isOtherAddress =
-            isFirstOurs_ && detail::SecretSiteOf(found->Domain) != detail::SecretSiteOf(lead.Domain);
-        return usedOtherToken || isOtherAddress ? lead : *found;
+        if (isFirstOurs_) { // The address this config chose stands, also against the same host with another port.
+            const bool isSameAddress = detail::SecretSiteOf(found->Domain) == detail::SecretSiteOf(lead.Domain);
+            return HasOwnToken(*found) && isSameAddress ? *found : lead;
+        }
+        // A token entered here takes its site along. Any other change is made to the stored site, see
+        // ChangeStoredFirstSite.
+        return HasOwnToken(*found) && IsTokenChanged(lead.Domain) ? *found : lead;
     }
 
     // Whether a site of `side` has a token with `firstAddress` stored as the first one: its own, or that of the first
@@ -231,11 +266,21 @@ class SiteMerge {
         return instead != nullptr && Fits(*instead, other, firstAddress) ? instead : nullptr;
     }
 
+    // An account entered for a site says nothing about its token.
+    bool IsTokenChanged(const std::string& domain) const {
+        const Site* const before = FindSite(then_, domain);
+        const Site* const after = FindSite(now_, domain);
+        if (before == nullptr || after == nullptr) {
+            return before != after;
+        }
+        return JsonStringFieldOr(before->Row, "token_enc") != JsonStringFieldOr(after->Row, "token_enc");
+    }
+
     // `config.set domain` can name an extra site as the first one. Its token then is only in its row, which `SitesOf`
-    // leaves out. Null when there is none, or when this config changed the site.
+    // leaves out. Null when there is none, or when this config changed the site's token.
     const nlohmann::json* RowOfFirst(const Site& first) const {
         const auto rows = file_.find("jira_backends");
-        if (HasOwnToken(first) || rows == file_.end() || !rows->is_array() || IsChanged(then_, now_, first.Domain)) {
+        if (HasOwnToken(first) || rows == file_.end() || !rows->is_array() || IsTokenChanged(first.Domain)) {
             return nullptr;
         }
         for (const nlohmann::json& row : *rows) {
