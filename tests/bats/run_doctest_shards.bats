@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # tests/bats/run_doctest_shards.bats
 # ----------------------------------------------------------------------------
-# Pins scripts/ci/run-doctest-shards.py and the two MSVC rig steps of
-# sanitizer-nightly.yml that call it.
+# Pins scripts/ci/run-doctest-shards.py, the two MSVC rig steps of
+# sanitizer-nightly.yml that call it, and the one of build-and-test.yml.
 #
 # The defect this guards (Issue #3400, runs 51936581342 / 52097766894 /
 # 52297487899): the instrumented rig ran as one process, grew past the step's
@@ -17,7 +17,9 @@
 #     that is still running at the limit is `time-limit`, never silence;
 #   - a run passes only when every case reported an end and the ranges add up;
 #   - the workflow gives the runner a limit below the step's own, so the runner
-#     speaks first, and files a time-limit Issue under its own title.
+#     speaks first, and files a time-limit Issue under its own title;
+#   - the per-PR job does the same: as one process the rig took 45 minutes there, and
+#     the job's limit cancelled a pull request in which no test had failed.
 #
 # The rig is a stub that prints what doctest 2.4.11 prints with --duration=true.
 #
@@ -34,6 +36,7 @@ setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SUT="$REPO_ROOT/scripts/ci/run-doctest-shards.py"
     NIGHTLY="$REPO_ROOT/.github/workflows/sanitizer-nightly.yml"
+    PER_PR="$REPO_ROOT/.github/workflows/build-and-test.yml"
     PY="$(command -v python3 || command -v python || true)"
     [ -n "$PY" ] || { echo "python3/python is required" >&2; return 1; }
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/doctest-shards.XXXXXX")"
@@ -441,4 +444,92 @@ EOF
     grep -vF 'verdict=time-limit' "$NIGHTLY" > "$SANDBOX/nobranch.yml"
     run _lint_nightly "$SANDBOX/nobranch.yml"
     [[ "$output" == *"sanitizer-nightly-rig: the Issue step does not tell"* ]]
+}
+
+# Prints one problem per line for the per-PR job of a build-and-test.yml; nothing when it holds.
+_lint_per_pr() {
+    "$PY" - "$1" <<'EOF'
+import re, sys, yaml
+
+job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["sanitizer-asan"]
+steps = job["steps"]
+# The build took up to 25 minutes, and the steps before it up to 2.
+BEFORE_RIG = 27
+WHOLE = re.compile(r"python \.\./\.\./scripts/ci/run-doctest-shards\.py tests/SmatchetTests\.exe"
+                   r" --jobs (\d+) --shards (\d+) --timeout-minutes (\d+) 2>&1 \| tee \.\./\.\./(rig-msvc-asan\.log)")
+runs = [s for s in steps if "SmatchetTests.exe" in str(s.get("run") or "")]
+if len(runs) != 1:
+    print(f"the rig is not run in exactly one step (found {len(runs)})")
+    sys.exit()
+step = runs[0]
+# Two lines and no more: an added filter, `|| true` or a later command could drop cases or hide the exit code.
+lines = [line.strip() for line in step["run"].splitlines() if line.strip()]
+call = WHOLE.fullmatch(lines[1]) if len(lines) == 2 and lines[0] == "set -o pipefail" else None
+if not call:
+    print("the rig step's script is not `set -o pipefail` and the runner's line, and nothing else")
+    sys.exit()
+jobs, shards, limit = (int(call.group(n)) for n in (1, 2, 3))
+if not 1 < jobs <= shards:
+    print(f"{jobs} ranges at a time out of {shards} do not run side by side")
+step_limit, job_limit = step.get("timeout-minutes"), job.get("timeout-minutes")
+if not isinstance(step_limit, int) or limit >= step_limit:
+    print(f"the runner's limit ({limit}) is not below the step's ({step_limit}), so it prints no verdict")
+elif BEFORE_RIG + step_limit > job_limit:
+    print(f"the step's limit ({step_limit}) after a {BEFORE_RIG}-minute build is past the job's ({job_limit}), "
+          "which cancels the job without a verdict")
+if "if" in step:
+    print("the rig step has `if`, which can leave the rig unrun")
+if job.get("if") != "${{ needs.changes.outputs.source_core_cpp == 'true' }}":
+    print("the job's `if` is not the one of the sanitizer lanes, and a skipped check counts as passed")
+if "continue-on-error" in job:
+    print("the job's failure is ignored")
+if step.get("id") != "rig_asan":
+    print("the rig step's id is not `rig_asan`, which the warning about the label reads")
+if step.get("continue-on-error") not in (None, "${{ steps.oob.outputs.oob == '1' }}"):
+    print("the rig step's failure is ignored without the label")
+report = re.compile(r"grep [^\n|]*'ERROR: AddressSanitizer' " + re.escape(call.group(4)) + r"(?=\s)")
+if not any(report.search(str(s.get("run") or "")) for s in steps):
+    print("no step that shows the sanitizer report reads the rig's log")
+EOF
+}
+
+@test "the per-PR MSVC rig runs through the runner, which ends before the step and the job do" {
+    "$PY" -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
+    run _lint_per_pr "$PER_PR"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "selftest: a per-PR job that holds the defect is refused" {
+    "$PY" -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
+    local line='python \S*run-doctest-shards\.py tests\/SmatchetTests\.exe' edit want
+    while IFS='|' read -r edit want; do
+        sed -E "${edit//LINE/$line}" "$PER_PR" > "$SANDBOX/edited.yml"
+        run cmp -s "$PER_PR" "$SANDBOX/edited.yml"
+        [ "$status" -ne 0 ] || { echo "no edit: $edit"; false; }
+        run _lint_per_pr "$SANDBOX/edited.yml"
+        [[ "$output" == *"$want"* ]] || { echo "$edit: $output"; false; }
+    done <<'EOF'
+s/LINE .*$/.\/tests\/SmatchetTests.exe/|script is not
+s/(LINE) /\1 --test-case-exclude=x /|script is not
+s/(LINE .*)$/\1; true/|script is not
+s/(LINE --jobs) [0-9]+/\1 1/|do not run side by side
+s/(LINE .*--timeout-minutes) [0-9]+/\1 999/|is not below the step's
+s/^( +)(- name: Run sanitized doctest rig \(ASan\))$/\1\2\n\1  if: false/|has `if`
+s/(ERROR: AddressSanitizer.) rig-msvc-asan\.log/\1 LastTest.log/|reads the rig's log
+s/^( +)id: rig_asan$/\1id: rig/|id is not `rig_asan`
+s/^(  sanitizer-asan:)$/\1\n    continue-on-error: true/|the job's failure is ignored
+/^  sanitizer-asan:$/,/^    runs-on:/s/^(    if:) .*$/\1 false/|the job's `if` is not
+EOF
+    # The job's limit back to where the build and the rig no longer fit in it.
+    "$PY" - "$PER_PR" "$SANDBOX/short.yml" <<'EOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+head, job = text.split("\n  sanitizer-asan:\n")
+open(sys.argv[2], "w", encoding="utf-8").write(
+    head + "\n  sanitizer-asan:\n" + re.sub(r"(\n    timeout-minutes:) \d+", r"\1 45", job, count=1))
+EOF
+    run _lint_per_pr "$SANDBOX/short.yml"
+    [[ "$output" == *"is past the job's (45)"* ]]
 }

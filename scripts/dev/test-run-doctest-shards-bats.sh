@@ -6,7 +6,7 @@
 # Auto-enrolled by scripts/dev/test-all.sh via the test-*.sh glob.
 #
 # Wraps the pin for scripts/ci/run-doctest-shards.py, which runs the instrumented doctest rig of
-# the MSVC sanitizer-nightly jobs as several processes, and for the two workflow steps that call
+# the MSVC sanitizer jobs (nightly and per-PR) as several processes, and for the three workflow steps that call
 # it: every run ends with a verdict line, a rig still running at the time limit is `time-limit`
 # and never silence (Issue #3400), a run passes only when every case reported an end, and the
 # runner's limit stays below the step's. Emits the canonical `Passed: N  Failed: M` line that

@@ -2575,7 +2575,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    # The build takes 5 to 20 minutes and the instrumented unit tests 18 to 27: 45 cancelled the job in the middle of its tests.
+    # The steps before the rig take up to 27 minutes and the rig step at most 40, so the rig
+    # ends with a verdict before this limit cancels the job without one.
     timeout-minutes: 70
 
     steps:
@@ -2662,15 +2663,24 @@ jobs:
       # __SANITIZE_ADDRESS__ (#1215). A real heap-use-after-free / leak / overflow in
       # any covered TU now reds this step (it could not before — the rig compiled
       # uninstrumented).
+      #
+      # It runs as 16 ranges of test cases, 4 processes at a time, each with a temp folder of
+      # its own, as in sanitizer-nightly.yml. As one process it took 28 to 45 minutes here,
+      # and the job's limit cancelled a run in which no test had failed (job 164826199691).
+      # scripts/ci/run-doctest-shards.py passes only when every case the exe counts reported an
+      # end and every range exited 0; it lists the slowest cases in the job summary. Its own
+      # limit comes before the step's, so a rig that is too slow names the ranges still running.
       - name: Run sanitized doctest rig (ASan)
         id: rig_asan
         continue-on-error: ${{ steps.oob.outputs.oob == '1' }}
         shell: bash
+        timeout-minutes: 40
         working-directory: build/ninja-msvc-asan
         env:
           ASAN_OPTIONS: abort_on_error=0
         run: |
-          ./tests/SmatchetTests.exe
+          set -o pipefail
+          python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 4 --shards 16 --timeout-minutes 35 2>&1 | tee ../../rig-msvc-asan.log
 
       - name: Warn on downgraded ASan failure
         if: ${{ (steps.ctest_asan.outcome == 'failure' || steps.rig_asan.outcome == 'failure') && steps.oob.outputs.oob == '1' }}
@@ -2683,10 +2693,11 @@ jobs:
         run: |
           echo "## Sanitized doctest rig (MSVC ASan)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          if [ -f build/ninja-msvc-asan/Testing/Temporary/LastTest.log ]; then
-            grep -A 30 'ERROR: AddressSanitizer' \
-              build/ninja-msvc-asan/Testing/Temporary/LastTest.log \
+          if [ -f rig-msvc-asan.log ]; then
+            grep -a -A 30 'ERROR: AddressSanitizer' rig-msvc-asan.log \
               | head -80 >> "$GITHUB_STEP_SUMMARY" || true
+            grep -a -E '^(::error::|doctest-shards: verdict=)' rig-msvc-asan.log \
+              | head -40 >> "$GITHUB_STEP_SUMMARY" || true
           fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 

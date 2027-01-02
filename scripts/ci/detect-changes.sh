@@ -178,7 +178,8 @@ echo "non-docs changes present: ${code}" >&2
 #   * the lanes' own configuration — cmake/Sanitizers.cmake and the CMakeLists that
 #     include it or call smatchet_apply_sanitizers() (the root one, Source/Core,
 #     Source/Plugins and Source/Standalone; tests/ is covered below), the pinned clang-cl action,
-#     CMakePresets.json (the asan presets), sanitizer-nightly.yml, and the sanitizer
+#     CMakePresets.json (the asan presets), sanitizer-nightly.yml, the
+#     runner of the MSVC rig (scripts/ci/run-doctest-shards.py), and the sanitizer
 #     jobs of build-and-test.yml (workflow_sanitizer_touched: only a diff that touches
 #     sanitizer lines, so an unrelated workflow edit does not pay for two 25-30 minute
 #     Windows jobs);
@@ -198,7 +199,7 @@ else
         case "$f" in
             Source/Core/*.cpp|Source/Core/*.h|Source/Core/*.hpp|Source/Core/*.cc|Source/Core/*.cxx|Source/Core/*.hh|Source/Plugins/*.cpp|Source/Plugins/*.h|Source/Plugins/*.hpp|Source/Plugins/*.cc|Source/Plugins/*.cxx|Source/Plugins/*.hh)
                 source_core_cpp=true; break ;;
-            cmake/Sanitizers.cmake|.github/actions/setup-pinned-llvm/*|CMakePresets.json|.github/workflows/sanitizer-nightly.yml)
+            cmake/Sanitizers.cmake|.github/actions/setup-pinned-llvm/*|CMakePresets.json|.github/workflows/sanitizer-nightly.yml|scripts/ci/run-doctest-shards.py)
                 source_core_cpp=true; break ;;
             CMakeLists.txt|Source/Core/*CMakeLists.txt|Source/Plugins/*CMakeLists.txt|Source/Standalone/CMakeLists.txt)
                 source_core_cpp=true; break ;;

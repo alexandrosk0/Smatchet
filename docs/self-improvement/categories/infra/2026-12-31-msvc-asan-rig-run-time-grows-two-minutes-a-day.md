@@ -16,10 +16,19 @@
   `SmatchetAgentDebug.test.cpp` (file order) went from 5.5 to 14.1 minutes; no case was named for that growth, because the
   one-process runs printed no per-case times. Each run now lists its 15 slowest cases in the job summary and warns when a
   passed run used three quarters of its limit.
-  Concrete next action: compare the slowest-case lists of a week of nightlies to see whether the growth is a few cases or
-  the whole rig. Then either make the regex-against-scanner differential cases cheaper under `_DEBUG` with
+  Update 2027-01-02: the per-PR job `Sanitizer (ASAN via MSVC)` still ran the rig as one process. On 2027-01-01 and 01-02
+  that step took 28 to 45 minutes in every run that ended, after a build of up to 25, and the 70-minute job limit cancelled
+  job 164826199691 with no test failed. It now uses the same runner (16 ranges, 4 at a time, limit 35). The job limit
+  stays 70. The lists of three nightlies answer part of the question: one new case is the largest growth, `AdfToMarkdown:
+  no order of text, code, emoji and cards comes back as a mention` (#3560, 12-30), which converts all 20,412 orders of two
+  and three pieces in three documents. It took 272, 296 and, on a slow runner, 620 seconds, more than the regex
+  differential above; `CommentHtmlToMarkdown stays fast on hostile input (#3168)` adds 49 to 65. The sixteen ranges are
+  equal in cases, not in time: 7 to 434 seconds in run 53135646133. Two checks in
+  `MarkdownConvertAdf.test.cpp` still have a limit in seconds (10 and 20, the second for about 7 in this build); if one
+  fails under the four-way load, move it to `tests/support/TimeGrowth.h`, as the cases beside it are.
+  Concrete next action: make the regex-against-scanner differential cases cheaper under `_DEBUG` with
   `__SANITIZE_ADDRESS__` (fewer inputs, same properties; the Clang rig keeps the full set), or measure the MSVC lane as
   RelWithDebInfo and decide whether Debug iterator checks are worth more than twice the run time. No longer time limit
   without such a measurement.
   Status: open
-  Last-reviewed: 2026-12-31
+  Last-reviewed: 2027-01-02
