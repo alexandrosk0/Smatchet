@@ -17,10 +17,12 @@
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
+#include "ConfigManager_Internal.h"
 #include "ConfigSaveWorker.h"
 #include "Config/TrackerConfigSaveQueue.h"
 #include "Config/TrackerConfigSaveRepair.h"
 #include "FileIo.h"
+#include "ScopeExit.h"
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
@@ -978,6 +980,79 @@ TEST_CASE("a failed raw config key batch is retried, not dropped (#2641)") {
         const nlohmann::json j = ConfigManager::LoadMergedConfigJson();
         return j.contains("test_issue_2641_raw_key") && j["test_issue_2641_raw_key"] == 7;
     }));
+}
+
+TEST_CASE("a secret migration that cannot write the file does not count as a change of the settings") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    const TrackerConfig loaded = ConfigManager::Load();
+    const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
+    const std::uint64_t count = ConfigManager::ChangeCount();
+    {
+        DataSyncFaultScope fault;
+        CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+        CHECK(ConfigManager::ChangeCount() == count); // it runs at every load until the file can be written
+    }
+    TrackerConfig migrated = loaded;
+    migrated.Domain = "migrated";
+    CHECK(smatchet::config_detail::SaveSecretMigration(migrated, onDisk));
+    CHECK(ConfigManager::ChangeCount() != count);
+    CHECK(DomainOnDisk() == "migrated"); // a write that works also ends the failure episode
+}
+
+TEST_CASE("a secret migration with nothing to write is not done, writes nothing and does not count as a change") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("same");
+    ConfigManager::Save(ConfigManager::Load()); // a load fills in values that a default-built image lacks
+    const TrackerConfig loaded = ConfigManager::Load();
+    const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
+    const std::uint64_t count = ConfigManager::ChangeCount();
+    DataSyncFaultScope fault; // a write would fail and raise the notice: none is tried
+    CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+    CHECK(ConfigManager::ChangeCount() == count);
+    CHECK_FALSE(ConfigManager::TakeConfigWriteFailureNotice());
+}
+
+TEST_CASE("a secret migration that cannot write a queued snapshot keeps it, and does not count as a change") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    const TrackerConfig loaded = ConfigManager::Load();
+    const nlohmann::json onDisk = ConfigManager::LoadMergedConfigJson();
+    // A one-slot queue in place of the worker, whose own retries would also move the count.
+    static std::unique_ptr<TrackerConfig> slot;
+    slot = std::make_unique<TrackerConfig>(loaded);
+    slot->Domain = "queued";
+    const smatchet::ScopeExit clearHooks([]() {
+        smatchet::config_save_queue::SetTakePendingHook(nullptr);
+        smatchet::config_save_queue::SetRequeueFailedHook(nullptr);
+        slot.reset();
+    });
+    smatchet::config_save_queue::SetTakePendingHook([](TrackerConfig& out) {
+        if (!slot) {
+            return false;
+        }
+        out = std::move(*slot);
+        slot.reset();
+        return true;
+    });
+    smatchet::config_save_queue::SetRequeueFailedHook(
+        [](const TrackerConfig& failed, bool) { slot = std::make_unique<TrackerConfig>(failed); });
+
+    const std::uint64_t count = ConfigManager::ChangeCount();
+    {
+        DataSyncFaultScope fault;
+        for (int load = 0; load < 2; ++load) {
+            CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk));
+            CHECK(ConfigManager::ChangeCount() == count);
+            REQUIRE(slot);
+            CHECK(slot->Domain == "queued");
+        }
+    }
+    CHECK_FALSE(smatchet::config_detail::SaveSecretMigration(loaded, onDisk)); // the file holds the snapshot instead
+    CHECK(ConfigManager::ChangeCount() != count);
+    CHECK_FALSE(slot);
+    CHECK(DomainOnDisk() == "queued");
+    (void)ConfigManager::TakeConfigWriteFailureNotice();
 }
 
 TEST_CASE("UpdateConfigJson writes a failed queued snapshot and its keys as one image (#2641)") {

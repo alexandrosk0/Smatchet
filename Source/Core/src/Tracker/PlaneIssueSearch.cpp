@@ -653,6 +653,7 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamedImpl(const BatchCallbac
             std::vector<CachedState> tempCachedStates = PairsToCached<CachedState>(statePairs);
             std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
             cachedStates_ = std::move(tempCachedStates);
+            RememberListLocked(cachedStates_, planeProjectId);
         }
 
         // Assignee-display lookup for the pure mapper: translate cached TrackerUsers into the

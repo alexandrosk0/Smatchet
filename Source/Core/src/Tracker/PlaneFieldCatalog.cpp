@@ -395,7 +395,7 @@ std::vector<CachedT> PairsToCached(std::vector<std::pair<std::string, std::strin
 } // namespace
 
 Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(const TrackerConfig& cfg,
-                                                                               const std::string& projectKeyArg) {
+                                                                               const std::string& projectKey) {
     TrackerFieldCatalogResult outCatalog;
     std::string outError;
     std::vector<std::string> warns;
@@ -404,7 +404,6 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     // Project is an explicit per-call argument (no global cfg.PlaneProjectId).
     // Empty ≡ unscoped: caller didn't pin a project, so refuse rather than silently fetching
     // a stale catalog. See remove-global-project-key.md §2.5 / §7.
-    const std::string projectKey = projectKeyArg;
 
     if (cfg.PlaneUrl.empty() || cfg.PlaneWorkspaceSlug.empty() || projectKey.empty()) {
         return Result<TrackerFieldCatalogResult, TrackerError>::Err(TrackerErrorInvalidRequest(
@@ -427,17 +426,16 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
         headers.insert({kv.first, kv.second});
     }
 
-    std::string resolvedProjectId;
+    std::string planeProjectId;
     std::string resolvedProjectIdentifier;
     TrackerError resolveClassified;
-    if (!ResolvePlaneProject(planeApi, cfg, projectKey, headers, resolvedProjectId, resolvedProjectIdentifier,
-                             &outError, &resolveClassified)) {
+    if (!ResolvePlaneProject(planeApi, cfg, projectKey, headers, planeProjectId, resolvedProjectIdentifier, &outError,
+                             &resolveClassified)) {
         // Classified at the resolve failure site (N12 slice 3) — the catalog chain's
         // ErrorTransient consumers (13b) read IsRetryable() off this kind.
         return Result<TrackerFieldCatalogResult, TrackerError>::Err(
             resolveClassified.IsOk() ? TrackerErrorUnknown(std::move(outError)) : resolveClassified);
     }
-    const std::string planeProjectId = resolvedProjectId;
 
     // Built-in fields are emitted in a fixed order; the network-backed states / cycles / members /
     // labels / custom-property phases each map their rows into the matching field + parallel cache.
@@ -503,13 +501,15 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     // Securely publish the fully loaded local cache results under a quick brief lock.
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        listsProject_ = ProjectRef{resolvedProjectId, resolvedProjectIdentifier};
+        listsProject_ = ProjectRef{planeProjectId, resolvedProjectIdentifier};
         listsAskedFor_ = projectKey;
         projectRefs_[projectKey] = listsProject_;
         cachedStates_ = std::move(localStates);
         cachedCycles_ = std::move(localCycles);
         cachedUsers_ = std::move(localUsers);
         cachedLabels_ = std::move(localLabels);
+        RememberListLocked(cachedStates_, planeProjectId);
+        RememberListLocked(cachedLabels_, planeProjectId);
     }
 
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
@@ -545,7 +545,7 @@ PlaneClient::FetchProjectOptions(const TrackerConfig& cfg, const std::string& pr
                            return smatchet::plane::UserDisplayLookup{std::move(pair.first), std::move(pair.second)};
                        });
     }
-    if (failure.IsOk() && options.empty()) {
+    if (failure.IsOk() && options.empty() && (payloadKey != "labels" || !warns.empty())) {
         // Without the list a name cannot be told from a mistake.
         failure = TrackerErrorInvalidRequest("This Plane project lists no " + payloadKey +
                                              (warns.empty() ? std::string(".") : " (" + warns.front() + ")."));

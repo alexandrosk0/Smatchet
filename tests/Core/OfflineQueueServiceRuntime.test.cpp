@@ -3617,8 +3617,9 @@ TEST_CASE("OfflineQueueServiceRuntime: an edit whose project is not known yet wa
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: an imported update that the client holds back waits and is never archived" *
-          doctest::test_suite("[high-risk]")) {
+TEST_CASE(
+    "OfflineQueueServiceRuntime: a create or imported update that the client holds back waits and is never archived" *
+    doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
     PrimeCreatePipelineHappy(deps);
@@ -3626,13 +3627,22 @@ TEST_CASE("OfflineQueueServiceRuntime: an imported update that the client holds 
     const auto svcOwner = smatchet_tests::NewQueueService(deps);
     OfflineQueueService& svc = *svcOwner;
     IssueDraft draft = MakeBasicCreateDraft();
-    draft.ExistingIssueKey = "PROJ-1"; // an import row for an issue that exists
+    bool update = false;
+    SUBCASE("a create (#3586)") {}
+    SUBCASE("an import row for an issue that exists") {
+        update = true;
+        draft.ExistingIssueKey = "PROJ-1";
+    }
     REQUIRE(svc.QueueCreateOffline(draft) > 0);
     TrackerError busy = TrackerErrorTransport("an earlier bulk edit is still running");
     busy.RequestNotSent = true;
     busy.WaitsForSetup = true;
     for (int pass = 0; pass < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++pass) {
-        deps.BackendImpl->EnqueueUpdateIssueFieldsError(busy);
+        if (update) {
+            deps.BackendImpl->EnqueueUpdateIssueFieldsError(busy);
+        } else {
+            deps.BackendImpl->EnqueueCreateIssueFailure(busy);
+        }
         ReplayQueuedNow(svc);
     }
     const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
@@ -3642,10 +3652,14 @@ TEST_CASE("OfflineQueueServiceRuntime: an imported update that the client holds 
     CHECK(rows[0].LastError == "an earlier bulk edit is still running");
     CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
 
-    ReplayQueuedNow(svc); // the bulk edit has ended
+    const auto createCalls = deps.BackendImpl->CreateIssueCallCount();
+    if (update) {
+        CHECK(createCalls == 0u);
+    }
+    ReplayQueuedNow(svc); // the client takes it now
     CHECK(deps.CacheImpl->LoadPendingCreates().empty());
     CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
-    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == createCalls + (update ? 0u : 1u));
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a Linear edit queued before accounts were stored waits, also with a team id") {

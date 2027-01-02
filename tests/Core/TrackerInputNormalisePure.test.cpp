@@ -147,6 +147,16 @@ TEST_CASE("GitHub base URL: a repository URL becomes the API base and fills owne
     CHECK_FALSE(gheApi.Rewritten);
     CHECK(gheApi.Owner.empty());
 
+    // GitHub's own cloud with data residency: the API has a host of its own (#3587).
+    const SiteUrlParse residency = GitHubBase("https://octo.ghe.com/acme/app/issues/7");
+    CHECK(residency.Value == "https://api.octo.ghe.com");
+    CHECK(residency.Owner == "acme");
+    CHECK(residency.Repo == "app");
+    CHECK(GitHubBase("octo.ghe.com").Value == "https://api.octo.ghe.com");
+    CHECK_FALSE(GitHubBase("https://api.octo.ghe.com").Rewritten);
+    CHECK(GitHubBase("https://a.b.ghe.com/acme/app").Value == "https://a.b.ghe.com/api/v3");
+    CHECK(GitHubBase("https://octoghe.com/acme/app").Value == "https://octoghe.com/api/v3");
+
     CHECK(GitHubBase("git hub").Message.Id == ParseMessageId::SiteUrlHasSpaces);
     CHECK(GitHubBase("").Ok);
 }

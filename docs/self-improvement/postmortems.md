@@ -34,6 +34,23 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2027-01-01 · PR #3578 · red-check: both Windows-on-ARM jobs stop at an object file with too many sections
+
+### What escaped
+`Windows-on-ARM native build + ctest` and `Windows-on-ARM ARM64 installer smoke` went red on develop with #3578 (`3e33d31e6`, run 53086962159). Both stop at `tests/Core/OfflineQueueServiceRuntime.test.cpp` with C1128, "number of sections exceeded object file format limit: compile with /bigobj". Both jobs were green on the commit before (`f5dfdbf90`). So was the ARM64 installer build of the next merge, #3601 (`df5a12263`, job 164509225221), with the same file and toolset: its flags brought the file back under the limit as a side effect, probably `/Zc:inline`. Nothing says by how much.
+
+### Root cause
+An object file holds 65,279 sections unless cl.exe gets `/bigobj`, and a template-heavy test file makes several for every function. That test file had grown with every offline-queue change, and #3578 took it over the limit. No pull request could see it: the x64 test builds (RelWithDebInfo and Debug) stay below the limit, the ARM64 job of a pull request builds the app without the tests, and the two jobs that build the tests for ARM64 run after the merge only. Nothing measured how close a file was.
+
+### Preventing gate
+`SmatchetTests` compiles with `/bigobj`, which moves the limit to about four billion, so that build no longer depends on the margin #3601 happened to leave. `scripts/dev/check-warning-flags.py`, which the Windows build of every pull request that changes code runs, fails when cl.exe compiles that target without it (`tests/bats/build_warnings_gate.bats`). Other targets have no check: a pull request compiles the product sources for ARM64 and the UI tests for x64, and by a MinGW count of the largest of them none has more than 56% of the sections of the file that failed.
+
+### Eval case
+none — not agent-reviewable (the section count of an object file is not visible in a diff).
+
+### Filed as
+This entry, the flag and the check in the same pull request.
+
 ## 2026-12-29 · PR #3467 · post-merge break: the upgrade matrix fails for every candidate with a new setting
 
 ### What escaped

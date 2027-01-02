@@ -51,7 +51,7 @@ These override settings or safeguards. On managed machines, make sure they are *
 
 | Variable | Effect when set |
 |---|---|
-| `SMATCHET_UPDATE_ALLOW_UNSIGNED` | The updater accepts an installer that fails signature or publisher checks. For release-pipeline testing only |
+| `SMATCHET_UPDATE_ALLOW_UNSIGNED` | Nothing. Earlier releases let it skip the updater's signature and publisher checks; this release ignores it. Remove it wherever it is set |
 | `SMATCHET_LUA_CONSENT=off` | Turns the script approval gate off |
 | `SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=false` | Allows MCP without a token on loopback |
 | `SMATCHET_MCP_ALLOW_REMOTE` | Binds MCP to all interfaces |

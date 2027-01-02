@@ -61,10 +61,31 @@ std::string PlaceBase(const std::string& webBase) {
     return IsPlainPath(path) ? authority + path : std::string();
 }
 
+std::string GitHubResidencyWebHost(const std::string& host) {
+    static const std::string kApiLabel = "api.";
+    static const std::string kSuffix = ".ghe.com";
+    std::string web = ToLowerAsciiCopy(host);
+    if (web.compare(0, kApiLabel.size(), kApiLabel) == 0) {
+        web.erase(0, kApiLabel.size());
+    }
+    if (web.size() <= kSuffix.size() || web.compare(web.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0 ||
+        !std::all_of(web.begin(), web.end() - static_cast<std::ptrdiff_t>(kSuffix.size()),
+                     [](char c) { return IsAlnum(c) || c == '-'; })) {
+        return std::string();
+    }
+    return web;
+}
+
 std::string GitHubWebHost(const std::string& apiBaseUrl) {
     static const std::string kApiSuffix = "/api/v3";
     if (apiBaseUrl == "https://api.github.com") {
         return "https://github.com";
+    }
+    if (apiBaseUrl.compare(0, kHttpsLen, "https://") == 0) {
+        const std::string residency = GitHubResidencyWebHost(apiBaseUrl.substr(kHttpsLen));
+        if (!residency.empty()) {
+            return "https://" + residency;
+        }
     }
     if (apiBaseUrl.size() > kApiSuffix.size() &&
         apiBaseUrl.compare(apiBaseUrl.size() - kApiSuffix.size(), kApiSuffix.size(), kApiSuffix) == 0) {

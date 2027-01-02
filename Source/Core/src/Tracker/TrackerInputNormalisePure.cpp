@@ -1,6 +1,7 @@
 #include "TrackerInputNormalisePure.h"
 
 #include "StringUtil.h"
+#include "TrackerWebAddressPure.h"
 
 #include <cstddef>
 #include <string>
@@ -180,10 +181,14 @@ SiteUrlParse NormaliseGitHubBase(const std::string& s, const TrackerParseExplain
     const bool dotCom = site.Host == "github.com" || site.Host == "www.github.com" || site.Host == "api.github.com";
     const std::vector<std::string>& seg = site.Segments;
     const bool apiPath = seg.size() >= 2 && seg[0] == "api" && seg[1] == "v3";
-    const bool repoPath = seg.size() >= 2 && seg[0] != "api" && site.Host != "api.github.com";
+    const std::string residency = smatchet::web_address::GitHubResidencyWebHost(site.Host);
+    const bool apiHost = site.Host == "api.github.com" || (!residency.empty() && site.Host != residency);
+    const bool repoPath = seg.size() >= 2 && seg[0] != "api" && !apiHost;
     std::string base;
     if (dotCom) {
         base = "https://api.github.com";
+    } else if (!residency.empty()) {
+        base = "https://api." + residency; // it has no /api/v3
     } else if (apiPath || repoPath) {
         base = SchemeOrHttps(site) + "://" + site.Host + "/api/v3";
     } else {

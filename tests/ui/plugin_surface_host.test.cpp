@@ -17,6 +17,8 @@
 #include "PluginHost.h"
 #include "SmatchetUiSession.h"
 
+#include "../support/ScopedLimits.h"
+
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
@@ -27,11 +29,15 @@
 #include "PluginMcpStatusCapability.h"
 #endif
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -289,6 +295,61 @@ void RegisterMcpFactoryVariant(ImGuiTestEngine* engine) {
 }
 #endif
 
+#if defined(SMATCHET_WITH_MCP)
+// What the MCP window and debug.mcp_status read from the app. Other tests log to the same app, so the first variant
+// pushes their lines out and the second compares with what was there before.
+bool StartsWithTimeOfDay(const std::string& line) {
+    const std::string shape = "dd:dd:dd ";
+    for (std::size_t i = 0; i < shape.size(); ++i) {
+        const char c = i < line.size() ? line[i] : '\0';
+        if (shape[i] == 'd' ? (c < '0' || c > '9') : c != shape[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void RegisterMcpActivityVariants(ImGuiTestEngine* engine) {
+    IM_REGISTER_TEST(engine, "PluginSurface", "McpActivity_KeepsTheNewestLines")->TestFunc = [](ImGuiTestContext*) {
+        AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.McpActivityLogMax = 12; });
+        for (int i = 0; i < 14; ++i) {
+            app->AppendMcpActivity("line " + std::to_string(i));
+        }
+        std::vector<std::string> log = app->CopyMcpActivityLog();
+        IM_CHECK_EQ(log.size(), 12u);
+        IM_CHECK(StartsWithTimeOfDay(log.front()));
+        IM_CHECK_STR_EQ(log.front().substr(9).c_str(), "line 2");
+        IM_CHECK_STR_EQ(log.back().substr(9).c_str(), "line 13");
+
+        limits.Update([](smatchet::limits::LimitsConfig& l) { l.McpActivityLogMax = 10; });
+        IM_CHECK_EQ(app->CopyMcpActivityLog().size(), 12u); // a lower limit takes effect with the next line
+        app->AppendMcpActivity("line 14");
+        log = app->CopyMcpActivityLog();
+        IM_CHECK_EQ(log.size(), 10u);
+        IM_CHECK_STR_EQ(log.front().substr(9).c_str(), "line 5");
+    };
+    IM_REGISTER_TEST(engine, "PluginSurface", "McpActivity_CountsClientRequests")->TestFunc = [](ImGuiTestContext*) {
+        AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::vector<std::string> lines = app->CopyMcpActivityLog();
+        const std::uint64_t requests = app->GetMcpHttpTrafficEpoch();
+        const auto before = std::chrono::steady_clock::now();
+        app->NotifyMcpClientHttpActivity();
+        std::thread([app]() { app->NotifyMcpClientHttpActivity(); }).join();
+        const auto after = std::chrono::steady_clock::now();
+
+        IM_CHECK(app->GetMcpHttpTrafficEpoch() == requests + 2);
+        std::chrono::steady_clock::time_point last;
+        IM_CHECK(app->TryGetMcpLastClientHttpActivity(&last));
+        IM_CHECK(last >= before && last <= after);
+        IM_CHECK(!app->TryGetMcpLastClientHttpActivity(nullptr));
+        IM_CHECK(app->CopyMcpActivityLog() == lines); // a request alone writes no line
+    };
+}
+#endif
+
 } // namespace
 
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine) {
@@ -297,6 +358,7 @@ extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine) 
 #if defined(SMATCHET_WITH_MCP)
     RegisterMcpStatusVariant(engine);
     RegisterMcpFactoryVariant(engine);
+    RegisterMcpActivityVariants(engine);
 #endif
 }
 

@@ -997,6 +997,19 @@ TEST_CASE("IssueCreatePipeline: a rejected create is final; an unusable success 
     CHECK(IsAmbiguousCreateFailure(result) == mayHaveLanded);
 }
 
+TEST_CASE("IssueCreatePipeline: a create the client held back says that it waits (#3586)") {
+    FailedCreateClient client;
+    client.Failure = TrackerErrorInvalidRequest("the field list is not loaded yet");
+    client.Failure.RequestNotSent = true;
+    SUBCASE("refused for good") {}
+    SUBCASE("held back") { client.Failure.WaitsForSetup = true; }
+    const auto result =
+        IssueCreatePipeline::Run(client, nullptr, "Plane", MakeBasicCreateDraft(), EmptyRequired(), BasicCatalog());
+    CHECK_FALSE(result.Ok);
+    CHECK_FALSE(result.ReplayMayDuplicate);
+    CHECK(result.ErrorWaits == client.Failure.WaitsForSetup);
+}
+
 TEST_CASE("IssueCreatePipeline: a transient set-replace update can still queue") {
     FailedCreateClient client;
     client.Failure = TrackerErrorTransport("Operation timed out");
