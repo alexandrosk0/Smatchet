@@ -7,6 +7,8 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 - release assets exist
 - portable Windows ZIP contains the expected standalone exe
 - Windows version metadata is readable from the packaged exe
+- the portable, the light and the installed exe load the DLLs they are linked with from System32 only
+  (`check-dll-search.py`)
 - installer runs silently
 - installed `Smatchet.exe` exists and launches
 - uninstall registration is created
@@ -23,7 +25,8 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 
 `.github/workflows/release.yml` runs all of this on the signed packages before a release becomes
 public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs it on every
-`develop` commit, both through `scripts/publish/verify-shipped-binaries.sh`.
+`develop` commit, without the checks of the light app, both through
+`scripts/publish/verify-shipped-binaries.sh`.
 
 Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
 installs each of the newest published releases, creates data with that build, installs the new

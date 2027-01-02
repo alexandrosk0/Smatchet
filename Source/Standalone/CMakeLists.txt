@@ -59,6 +59,14 @@ if(WIN32)
     # WIN32_EXECUTABLE -> /SUBSYSTEM:WINDOWS, whose default entry is WinMain. Standalone uses int main().
     if(MSVC)
         target_link_options(SmatchetStandalone PRIVATE "/ENTRY:mainCRTStartup")
+        # The DLLs that the published exe is linked with load from System32 only (0x800 is
+        # LOAD_LIBRARY_SEARCH_SYSTEM32). SetDefaultDllDirectories in main() covers what is loaded later. Only here:
+        # a developer or sanitizer build may need a runtime DLL from beside the exe or from PATH, and the release's
+        # UI-test build runs with Mesa's opengl32.dll beside it (release.yml, verify-release-tests).
+        # scripts/publish/check-dll-search.py checks the finished file.
+        if(SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME AND NOT SMATCHET_BUILD_UI_TESTS)
+            target_link_options(SmatchetStandalone PRIVATE "/DEPENDENTLOADFLAG:0x800")
+        endif()
     endif()
 endif()
 smatchet_configure_opengl_core_impl_target(SmatchetStandalone)
