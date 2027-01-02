@@ -74,6 +74,7 @@ ResolvedBugTarget Direct(const std::string& url) {
 ReportFiles Screenshot() {
     ReportFiles files;
     files.ScreenshotPath = ConfigManager::GetUserDataDirectory() + "shot.png";
+    files.ScreenshotRedacted = true;
     std::ofstream(files.ScreenshotPath, std::ios::binary) << "png";
     return files;
 }
@@ -106,6 +107,24 @@ TEST_CASE("Report over the relay: the text arrives as composed") {
     CHECK(sent["title"] == "[Bug] it broke");
     CHECK(sent["body"] == "what happened");
     CHECK(sent["screenshotBase64"] == "cG5n");
+}
+
+TEST_CASE("Report: with a picture that was not drawn redacted, nothing is sent") {
+    smatchet_tests::TestEnvGuard env;
+    Server server;
+    ScriptUploads(server);
+    server.Http.ScriptJson("/", {{"ok", true}, {"issueKey", "a/b#7"}}, "POST");
+    server.Http.ScriptJson(kIssues, {{"number", 12}}, "POST");
+    ReportFiles files = Screenshot();
+    files.ScreenshotRedacted = ReportFiles().ScreenshotRedacted; // what a caller gets that does not say
+    for (const ResolvedBugTarget& target : {Relay(server.Url() + "/"), Direct(server.Url())}) {
+        CAPTURE(target.UseRelay);
+        const SubmitResult r = SendReport(target, Report(), files);
+        CHECK_FALSE(r.Ok);
+        CHECK_FALSE(r.Error.empty());
+        CHECK_FALSE(r.MayHaveArrived);
+    }
+    CHECK(server.Requests.Snapshot().empty());
 }
 
 TEST_CASE("Report over the relay: a failure says whether the issue may exist") {
@@ -280,6 +299,7 @@ TEST_CASE("Report over the relay: an attachment that cannot be read is mentioned
     server.Http.ScriptJson("/", {{"ok", true}, {"issueKey", "a/b#7"}}, "POST");
     ReportFiles files;
     files.ScreenshotPath = ConfigManager::GetUserDataDirectory() + "missing.png";
+    files.ScreenshotRedacted = true;
     CHECK(SendReport(Relay(server.Url() + "/"), Report(), files).Ok);
     CHECK(server.LastBody()["body"] == "what happened\n\n_The screenshot could not be read, so it is not attached._");
 }

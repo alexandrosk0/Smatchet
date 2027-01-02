@@ -728,7 +728,8 @@ static bool CaptureFrameRgb(GLFWwindow* window, MainBootState& boot, std::vector
 // Screenshot request from `debug.window.screenshot` — capture frame + write PNG
 // via stb_image_write. PNG keeps tests/golden/* repo bloat down (~40× smaller than
 // raw PPM-P6 on typical UI captures) and is readable by every image tool.
-static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
+// `isRedacted`: this frame was drawn with the redaction font and without images.
+static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot, bool isRedacted) {
     if (!g_ui.requestScreenshot) {
         return;
     }
@@ -747,7 +748,10 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
     int fh = 0;
     std::vector<unsigned char> rgb;
     std::string error = "The window has no visible frame to capture (is it minimized?).";
-    if (CaptureFrameRgb(window, boot, rgb, fw, fh) && fw > 0 && fh > 0 && !screenshotPath.empty()) {
+    if (bugReportShot && !isRedacted) {
+        error = "The frame was not redacted.";
+        LOG_WARN("BugReport: the frame was not redacted; it is not captured");
+    } else if (CaptureFrameRgb(window, boot, rgb, fw, fh) && fw > 0 && fh > 0 && !screenshotPath.empty()) {
         // "Log a Bug" capture: downscale so the base64 PNG fits the relay
         // payload cap. A full-size frame is several times too big. Text
         // redaction already happened at render time via the font swap, so
@@ -762,11 +766,8 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
     }
     smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, error);
-    // Signal the bug-report modal regardless of capture success — on failure the
-    // staged PNG is absent and the worker degrades gracefully; either way the
-    // modal's handshake must unblock (never leave bugReportInFlight stuck).
     if (bugReportShot) {
-        g_ui.bugReportShotReady = true;
+        smatchet::ui::FinishBugReportShot(g_ui, screenshotPath, isRedacted, error);
     }
 }
 
@@ -832,14 +833,11 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         }
     }
 
-    // font-redaction censor — if the bug-report modal armed a capture last frame,
-    // swap the whole UI to the redaction font BEFORE NewFrame so this (captured)
-    // frame renders all text as blocks. Popped after the screenshot capture below.
-    const bool redactThisFrame = g_ui.requestRedactFontThisFrame;
+    // font-redaction censor — if the bug-report modal asked for it last frame,
+    // swap the whole UI to the redaction font BEFORE NewFrame so this frame
+    // renders all text as blocks. A report asks for two such frames and captures the second. Popped below.
+    const bool redactThisFrame = g_ui.requestRedactFontThisFrame && SmatchetPushRedactionFonts();
     g_ui.requestRedactFontThisFrame = false;
-    if (redactThisFrame) {
-        SmatchetPushRedactionFonts();
-    }
 
     // Start the ImGui frame
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
@@ -880,6 +878,9 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
                                             : bg;
     g_ui.requestClearColorActive = false;
     ImDrawData* drawData = ImGui::GetDrawData();
+    if (redactThisFrame) {
+        SmatchetHideImagesForRedaction(drawData);
+    }
     smatchet::ui::GuardImGuiDynamicTextures(drawData); // [P0 #1122] shared dynamic-texture guard
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
         // Swapchain resize tracks the framebuffer; skip rendering at 0x0 (minimised).
@@ -1111,9 +1112,9 @@ static int RunFrameLoop(MainBootState& boot) {
 
             HandleFullScreenToggle(window);
             HandleResizeRequest(window);
-            HandleScreenshotRequest(window, boot);
+            HandleScreenshotRequest(window, boot, redactThisFrame);
 
-            // Restore normal fonts after the redacted capture frame (next frame is normal).
+            // Restore normal fonts after a redacted frame; the next one is normal unless it is asked for too.
             if (redactThisFrame) {
                 SmatchetPopRedactionFonts();
             }

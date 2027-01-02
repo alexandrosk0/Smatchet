@@ -323,11 +323,22 @@ TEST_CASE("Report dialog: the screenshot is taken without the dialog, then the r
     CHECK(t.S().requestScreenshotBugReport);
     CHECK(t.threads.Tasks.empty());
     SUBCASE("captured") {
+        t.S().bugReportShotRedacted = true;
         t.S().bugReportShotReady = true;
         t.Draw();
         t.threads.RunAll();
         CHECK(Has(t.SentBody(), "it broke"));
         CHECK(Has(t.SentBody(), "screenshot could not be read")); // this test made no file
+    }
+    SUBCASE("captured without redaction") {
+        t.S().bugReportShotReady = true;
+        t.Draw();
+        t.threads.RunAll();
+        CHECK_FALSE(t.S().bugReportInFlight);
+        CHECK(t.Sent() == 0);
+        CHECK(t.S().bugReportDoc.OwnText == "it broke");
+        REQUIRE(t.S().bugReportResult != nullptr);
+        CHECK_FALSE(t.S().bugReportResult->Error.empty());
     }
     SUBCASE("never captured") {
         t.S().bugReportShotDeadline = -1.0;

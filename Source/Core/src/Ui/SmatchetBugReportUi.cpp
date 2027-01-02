@@ -110,6 +110,7 @@ std::string PendingShotStamp() {
 void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, const std::string& shotPath) {
     smatchet::diagnostics::ReportFiles files;
     files.ScreenshotPath = shotPath;
+    files.ScreenshotRedacted = d.bugReportShotRedacted;
     // Only with consent: this is the one place a dump gets attached.
     files.DumpPath = d.bugReportInclCrashDump ? d.bugReportCrashDumpPath : std::string();
     try {
@@ -124,8 +125,19 @@ void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, const st
     }
 }
 
+// Ends a send that has no screenshot. The person asked for one, so the report does not go without it.
+void FailShot(UiDrawSession& d, const char* error) {
+    if (d.requestScreenshotBugReport) { // else the pending capture is a command's own
+        d.requestScreenshot = false;
+        d.requestScreenshotBugReport = false;
+    }
+    SubmitResult fail;
+    fail.Error = error;
+    FinishSubmit(d, fail);
+}
+
 // Per-frame screenshot handshake: advance the capture state machine before the modal
-// draws. Standalone capture path sets bugReportShotReady once the PNG lands; launch the
+// draws. Standalone capture path sets bugReportShotReady once the PNG lands or failed; launch the
 // submit worker on the ready edge, request the capture on the armed frame, time out if it
 // never lands. Lifts the branch-heavy state machine out of the draw body.
 void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
@@ -135,12 +147,23 @@ void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) 
     if (d.bugReportShotReady) {
         d.bugReportShotReady = false;
         d.bugReportShotPending = false;
-        LaunchSubmit(app, meta, d, d.bugReportStagedShotPath);
-    } else if (d.bugReportShotArmed) {
-        // The frame after Submit. The modal is suppressed THIS frame (an early exit in the
+        if (d.bugReportShotRedacted) {
+            LaunchSubmit(app, meta, d, d.bugReportStagedShotPath);
+        } else {
+            FailShot(d, SmatchetLocalization::T(
+                            "bugreport.screenshot_failed",
+                            "The screenshot could not be taken — try again, or submit without a screenshot."));
+        }
+    } else if (d.bugReportShotFramesLeft > 1) {
+        // Drawn redacted but not captured: a window that fits its size to its text still has the width of the
+        // readable text in the first redacted frame.
+        --d.bugReportShotFramesLeft;
+        d.requestRedactFontThisFrame = true; // for the next frame
+    } else if (d.bugReportShotFramesLeft == 1) {
+        // The modal is suppressed since the frame after Submit (an early exit in the
         // draw body skips it), so the captured frame won't contain the modal. Request the
         // capture now; main.cpp writes the PNG this frame and sets bugReportShotReady.
-        d.bugReportShotArmed = false;
+        d.bugReportShotFramesLeft = 0;
         d.requestScreenshotPath = d.bugReportStagedShotPath;
         d.requestScreenshot = true;
         d.requestScreenshotBugReport = true;
@@ -148,11 +171,9 @@ void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) 
         d.bugReportShotDeadline = ImGui::GetTime() + kShotCaptureTimeoutSec;
     } else if (ImGui::GetTime() > d.bugReportShotDeadline) {
         // Capture never landed (minimized window, zero-size framebuffer, …) — free the modal.
-        d.requestScreenshot = false;
-        d.requestScreenshotBugReport = false;
-        SubmitResult fail;
-        fail.Error = "Screenshot capture timed out — try again, or submit without a screenshot.";
-        FinishSubmit(d, fail);
+        FailShot(d,
+                 SmatchetLocalization::T("bugreport.screenshot_timeout",
+                                         "Screenshot capture timed out — try again, or submit without a screenshot."));
     }
 }
 
@@ -349,14 +370,15 @@ void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     if (d.bugReportInclScreenshot) {
         // ARM the capture — don't request it on this frame (the modal is still drawn
         // this frame, so capturing now would include it). The handshake requests the
-        // capture next frame, where the modal is suppressed → a clean screenshot.
+        // capture on the second frame from now; the modal is suppressed until then.
         d.bugReportStagedShotPath =
             ConfigManager::GetUserDataDirectory() + "bug_reports/_pending_" + PendingShotStamp() + ".png";
         d.bugReportShotReady = false;
+        d.bugReportShotRedacted = false;
         d.bugReportShotPending = true;
-        d.bugReportShotArmed = true;
+        d.bugReportShotFramesLeft = 2;
         // Set on THIS (Submit) frame so main.cpp swaps to the redaction font before
-        // NewFrame on the NEXT (captured) frame — the whole UI renders as blocks.
+        // NewFrame on the NEXT frame — the whole UI renders as blocks. The handshake renews it.
         d.requestRedactFontThisFrame = true;
         // Generous fallback deadline (the handshake resets it once the capture is requested).
         d.bugReportShotDeadline = ImGui::GetTime() + kShotCaptureTimeoutSec + 2.0;
@@ -506,13 +528,14 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
     }
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
     // Screenshot toggle — standalone only (DX12 has no GL capture path). The shot is
-    // always text-redacted: every glyph renders as a block on the capture frame, so
-    // layout, colour, and icons stay sharp while text is unreadable.
+    // always redacted: every glyph renders as a block on the capture frame and images are
+    // left out, so layout, colour, and icons stay sharp while the content is unreadable.
     ImGui::Checkbox("Attach screenshot (text redacted)", &d.bugReportInclScreenshot);
     ImGui::SameLine();
     SmatchetHelpMarker::Render("bugreport.screenshot_redaction.help",
                                "The screenshot is captured with all text rendered as blocks (██) — sharp, "
-                               "layout-preserving, no readable text. Icons + colour stay intact.");
+                               "layout-preserving, no readable text. Images and attachment previews are left out. "
+                               "The app's own icons, colour and the number of characters stay visible.");
 #endif
 
     DrawCrashDumpConsent(d);

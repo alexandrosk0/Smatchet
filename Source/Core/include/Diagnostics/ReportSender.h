@@ -15,6 +15,7 @@ struct ResolvedBugTarget;
 /// Files attached to a report, as local paths. Empty: not attached. No path ever gets into the report.
 struct ReportFiles {
     std::string ScreenshotPath;
+    bool ScreenshotRedacted = false; // it was redacted when it was drawn; a report with any other one is not sent
     std::string DumpPath;
 };
 
